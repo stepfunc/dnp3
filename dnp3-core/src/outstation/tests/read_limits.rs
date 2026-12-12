@@ -6,8 +6,9 @@
 
 //! The limits on what one READ selects, on a READ answered at once and on one the unsolicited
 //! confirm wait defers: the header limit, the static selections of a class 0 header, the attribute
-//! selections and the visit budget. Past a limit the outstation answers what it selected with
-//! PARAMETER_ERROR. A deferred READ that selects nothing is still answered, with its error
+//! selections and the work budget. Past a limit the outstation answers what it selected with
+//! PARAMETER_ERROR, and past the work budget it answers nothing else. A deferred READ that selects
+//! nothing is still answered, with its error
 
 #![expect(
     clippy::arithmetic_side_effects,
@@ -66,7 +67,8 @@ fn binary_0_response(iin1: u8, iin2: u8, reported: usize) -> Vec<u8> {
 }
 
 /// The outstation selects up to the configured number of headers, but no fewer than the default,
-/// and answers the headers past the limit with PARAMETER_ERROR instead of their data
+/// and answers the headers past the limit with PARAMETER_ERROR instead of their data. A READ's
+/// headers don't count toward `max_non_read_headers`, which 200 of them would exceed
 #[test]
 fn read_header_limit_is_the_configured_value_but_not_below_the_default() {
     let max = default_max();
@@ -81,6 +83,8 @@ fn read_header_limit_is_the_configured_value_but_not_below_the_default() {
             iin2::PARAMETER_ERROR,
         ),
         ("at a configured 100", Some(100), 100, 100, 0),
+        // more headers than a request other than a READ may carry
+        ("at a configured 200", Some(200), 200, 200, 0),
         (
             "past a configured 100",
             Some(100),
@@ -251,15 +255,7 @@ fn deferred_read_is_held_to_the_header_limit() {
 #[test]
 fn deferred_read_that_selects_nothing_is_answered_with_its_error() {
     // (case, the points added, the request and the IIN2 of the response)
-    let cases: [(&str, Points, Vec<u8>, u8); 3] = [
-        (
-            // 1001 binary inputs allow 8008 visits: 9 g1v0 headers that each visit every point
-            // exceed it
-            "past the visit budget",
-            |db| add_binary_inputs_from(db, 1, 1000),
-            read_request(&[0x01, 0x00, 0x06], 9),
-            iin2::PARAMETER_ERROR,
-        ),
+    let cases: [(&str, Points, Vec<u8>, u8); 2] = [
         (
             "g13v1 only, which isn't supported",
             |_| {},
@@ -279,6 +275,27 @@ fn deferred_read_that_selects_nothing_is_answered_with_its_error() {
             check_deferred_read(None, points, &request, &solicited(0, false, PENDING, iin2));
         });
     }
+}
+
+/// A READ over budget during the unsolicited confirm wait is answered at once with IIN2.2, and
+/// isn't deferred, so the unsolicited response is retried when the wait times out: catches
+/// deferring a READ that admission rejects, which is then answered only once the wait ends
+#[test]
+fn read_over_budget_in_the_unsolicited_confirm_wait_is_answered_at_once() {
+    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+    let mut harness = outstation.begin_unsolicited();
+    let unsolicited = harness.send_unsolicited_event();
+    // 1001 binary inputs allow 8008 records: 9 g1v0 headers name 9009
+    harness.transaction(|db| add_binary_inputs_from(db, 1, 1000));
+
+    harness.test_request_response(
+        &read_request(&[0x01, 0x00, 0x06], 9),
+        &solicited(0, false, iin1::RESTART, iin2::PARAMETER_ERROR),
+    );
+
+    harness.advance_to_next_deadline();
+    harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, true)]);
+    harness.expect_response(&unsolicited);
 }
 
 /// g0v248 (device serial number), set 0, visible string "S"

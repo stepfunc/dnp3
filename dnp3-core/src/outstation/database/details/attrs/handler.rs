@@ -7,7 +7,7 @@
 use crate::app::attr::AttrSet;
 use crate::app::Iin2;
 use crate::outstation::database::details::attrs::map::SetMap;
-use crate::outstation::database::details::{Visits, WriteProgress};
+use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::read::AttrHeader;
 use crate::outstation::read_log::ReadLog;
 use crate::util::bounded::{BoundedQueue, Full};
@@ -147,10 +147,8 @@ impl AttrHandler {
         self.map.set_count()
     }
 
-    /// Select the attributes a header asks for, with the sets visited
-    ///
-    /// Only the all objects variations visit the sets; a specific set is looked up
-    pub(crate) fn select<L: ReadLog>(&mut self, header: AttrHeader) -> (Iin2, Visits) {
+    /// Select the attributes a header asks for
+    pub(crate) fn select<L: ReadLog>(&mut self, header: AttrHeader) -> Iin2 {
         match header {
             AttrHeader::All(var) => {
                 let selected: fn(AttrSet) -> Selected = match var {
@@ -160,34 +158,31 @@ impl AttrHandler {
                     254 => Selected::all,
                     _ => {
                         L::attr_variation_with_all_objects(var);
-                        return (Iin2::PARAMETER_ERROR, Visits::NONE);
+                        return Iin2::PARAMETER_ERROR;
                     }
                 };
                 let mut iin2 = Iin2::default();
-                let mut visits = Visits::NONE;
                 for set in self.map.sets() {
                     iin2 |= self.selection.push::<L>(selected(set));
-                    visits.increment();
                 }
-                (iin2, visits)
+                iin2
             }
             AttrHeader::Specific(var, range) => {
                 let set = match range.to_attr_set() {
                     Some(x) => x,
                     None => {
                         L::attr_range_unsupported(range);
-                        return (Iin2::PARAMETER_ERROR, Visits::NONE);
+                        return Iin2::PARAMETER_ERROR;
                     }
                 };
-                let iin2 = match var {
+                match var {
                     254 => self.selection.push::<L>(Selected::all(set)),
                     255 => self.selection.push::<L>(Selected::single(set, 255)),
                     _ => match self.map.get(set, var) {
                         Ok(_) => self.selection.push::<L>(Selected::single(set, var)),
                         Err(err) => err.into(),
                     },
-                };
-                (iin2, Visits::NONE)
+                }
             }
         }
     }

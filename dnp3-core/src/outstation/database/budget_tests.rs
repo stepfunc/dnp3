@@ -4,15 +4,16 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Pins for the work budget: the records a READ's selection may visit, 8 per installed static
-//! point or attribute set and 16 per event slot, but never less than 4096 for either, and the
-//! same static allowance for an ASSIGN_CLASS
+//! Pins for admission against the work budget: the records a request's headers name, 8 per
+//! installed static point or attribute set and 16 per event slot, but never less than 4096 for
+//! either
 //!
-//! A READ is answered as today while its visits fit, and rejected with IIN2.2 and no objects
-//! after the header that exceeds them. An answered READ of static headers reports the same
-//! objects as reading each header on its own, in order, which is the oracle here. An ASSIGN_CLASS
-//! is charged for counting and changing its points, and one visit for its callback, per header,
-//! and one that exceeds the allowance changes nothing.
+//! A header names all the points of its type or of class 0, the points installed in its range,
+//! or the event buffer's capacity. A READ within the budget is answered as today, and one over it
+//! is rejected with IIN2.2 and no objects, with nothing selected. An answered READ of static
+//! headers reports the same objects as reading each header on its own, in order, which is the
+//! oracle here. An ASSIGN_CLASS or a freeze is admitted against the same static allowance, and
+//! an ASSIGN_CLASS over it changes nothing.
 
 use scursor::WriteCursor;
 
@@ -22,6 +23,7 @@ use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2};
+use crate::outstation::database::details::budget::{OverBudget, Pool};
 use crate::outstation::database::*;
 
 const NONE: Iin2 = Iin2::new(0);
@@ -38,6 +40,10 @@ const ALL_BINARY: &[u8] = &[1, 0, 6];
 const BINARY_0: &[u8] = &[1, 0, 0, 0, 0];
 /// g13v1, all objects: a binary output command event, which READ doesn't support
 const COMMAND_EVENTS: &[u8] = &[13, 1, 6];
+/// g20v0, all objects
+const ALL_COUNTERS: &[u8] = &[20, 0, 6];
+/// g60v3: class 2
+const ASSIGN_CLASS_2: &[u8] = &[60, 3, 6];
 
 fn handle(events: EventBufferConfig) -> Database {
     Database::create(
@@ -47,10 +53,10 @@ fn handle(events: EventBufferConfig) -> Database {
     )
 }
 
-/// a database of binary inputs at `indices`, with no events
-fn binary_inputs(indices: impl Iterator<Item = u16>) -> Database {
+/// a database of class 1 binary inputs at `indices`, with an event buffer of `events`
+fn binary_inputs_with(indices: impl Iterator<Item = u16>, events: EventBufferConfig) -> Database {
     let indices: Vec<u16> = indices.collect();
-    let mut database = handle(EventBufferConfig::no_events());
+    let mut database = handle(events);
     database.with_database(|db| {
         for index in &indices {
             db.add(
@@ -61,6 +67,11 @@ fn binary_inputs(indices: impl Iterator<Item = u16>) -> Database {
         }
     });
     database
+}
+
+/// a database of binary inputs at `indices`, with no events
+fn binary_inputs(indices: impl Iterator<Item = u16>) -> Database {
+    binary_inputs_with(indices, EventBufferConfig::no_events())
 }
 
 /// a database of one binary input with `count` class 1 events, in a buffer of `count` slots
@@ -90,15 +101,17 @@ fn binary_range(start: u16, stop: u16) -> Vec<u8> {
     header
 }
 
-/// select a READ of the object headers, then write everything selected into one fragment
+fn parse(function: FunctionCode, objects: &[u8]) -> HeaderCollection<'_> {
+    HeaderCollection::parse(ParseOptions::parse_everything(), function, objects).unwrap()
+}
+
+/// admit and select a READ of the object headers, then write everything selected into one
+/// fragment, or give the IIN2.2 and no objects of a READ that isn't admitted
 fn read(handle: &mut Database, objects: &[u8]) -> (Iin2, Vec<u8>) {
-    let headers = HeaderCollection::parse(
-        ParseOptions::parse_everything(),
-        FunctionCode::Read,
-        objects,
-    )
-    .unwrap();
-    let iin2 = select_read(handle, &headers);
+    let headers = parse(FunctionCode::Read, objects);
+    let Ok(iin2) = select_read(handle, &headers) else {
+        return (PE, vec![]);
+    };
     let mut buffer = vec![0u8; 1 << 20];
     let mut cursor = WriteCursor::new(&mut buffer);
     let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
@@ -114,6 +127,20 @@ fn each_alone(handle: &mut Database, headers: &[&[u8]]) -> Vec<u8> {
         .collect()
 }
 
+/// admit a request of the function and object headers
+fn admit(handle: &mut Database, function: FunctionCode, objects: &[u8]) -> Result<(), OverBudget> {
+    let headers = parse(function, objects);
+    handle.with_database(|db| db.inner.admit(&headers))
+}
+
+/// the rejection of a request naming more static records than `allowance`
+fn over_static(allowance: usize) -> Result<(), OverBudget> {
+    Err(OverBudget::Records {
+        pool: Pool::Static,
+        allowance,
+    })
+}
+
 #[test]
 fn class_0_twice_is_answered() {
     let mut db = binary_inputs(0..1000);
@@ -122,8 +149,8 @@ fn class_0_twice_is_answered() {
 }
 
 #[test]
-fn static_headers_are_answered_up_to_8_visits_per_point() {
-    // each header visits the 1000 points once, for a snapshot
+fn static_headers_are_answered_up_to_8_records_per_point() {
+    // each header names the 1000 points
     let mut db = binary_inputs(0..1000);
     let expected = each_alone(&mut db, &[ALL_BINARY; 8]);
     assert_eq!(read(&mut db, &repeat(ALL_BINARY, 8)), (NONE, expected));
@@ -131,13 +158,33 @@ fn static_headers_are_answered_up_to_8_visits_per_point() {
 }
 
 #[test]
-fn a_range_counts_its_points_and_then_snapshots_them() {
-    // each header visits the 1000 points twice
+fn a_range_names_its_points_once() {
+    // each header names the 1000 points, priced once rather than counted and then snapshot
     let mut db = binary_inputs(0..1000);
     let range = binary_range(0, 999);
-    let expected = each_alone(&mut db, &[range.as_slice(); 4]);
-    assert_eq!(read(&mut db, &repeat(&range, 4)), (NONE, expected));
-    assert_eq!(read(&mut db, &repeat(&range, 5)), (PE, vec![]));
+    let expected = each_alone(&mut db, &[range.as_slice(); 8]);
+    assert_eq!(read(&mut db, &repeat(&range, 8)), (NONE, expected));
+    assert_eq!(read(&mut db, &repeat(&range, 9)), (PE, vec![]));
+}
+
+/// Catches a range count that stops at what remains rather than one past it, which can't tell a
+/// range that just fits from one that's one over, and a range priced by its span rather than the
+/// points installed in it
+#[test]
+fn a_range_one_point_over_what_remains_is_rejected() {
+    // 500 points at the even indices allow the minimum of 4096: 8 headers of all of them leave 96
+    let mut db = binary_inputs((0..500).map(|i| i * 2));
+    let request = |stop| [repeat(ALL_BINARY, 8), binary_range(0, stop)].concat();
+
+    // 96 points installed in 0 to 190, which is missing the odd indices
+    let range = binary_range(0, 190);
+    let mut headers = vec![ALL_BINARY; 8];
+    headers.push(&range);
+    let expected = each_alone(&mut db, &headers);
+    assert_eq!(read(&mut db, &request(190)), (PE, expected));
+
+    // and 97 in 0 to 192
+    assert_eq!(read(&mut db, &request(192)), (PE, vec![]));
 }
 
 #[test]
@@ -150,7 +197,7 @@ fn class_0_counts_against_the_static_budget() {
 
 #[test]
 fn small_databases_answer_redundant_reads() {
-    // 20 headers visit 200 points, under the minimum of 4096
+    // 20 headers name 200 points, under the minimum of 4096
     let mut db = binary_inputs(0..10);
     let expected = each_alone(&mut db, &[CLASS_0; 20]);
     assert_eq!(read(&mut db, &repeat(CLASS_0, 20)), (NONE, expected));
@@ -158,7 +205,7 @@ fn small_databases_answer_redundant_reads() {
 
 #[test]
 fn a_scan_of_sparse_ranges_is_answered() {
-    // 64 points in each of 32 blocks of 2048 indices: each range visits its 64 points twice
+    // 64 points in each of 32 blocks of 2048 indices: each range names its 64 points
     let mut db = binary_inputs((0..32).flat_map(|block| (0..64).map(move |i| block * 2048 + i)));
     let ranges: Vec<Vec<u8>> = (0..32)
         .map(|block| binary_range(block * 2048, block * 2048 + 2047))
@@ -170,8 +217,8 @@ fn a_scan_of_sparse_ranges_is_answered() {
 }
 
 #[test]
-fn event_headers_are_answered_up_to_16_visits_per_slot() {
-    // each class 1 header visits the 1000 events, whether or not an earlier header selected them
+fn event_headers_are_answered_up_to_16_records_per_slot() {
+    // each class 1 header names the 1000 slots, whether or not an earlier header selected them
     let expected = read(&mut binary_events(1000), CLASS_1).1;
     assert_eq!(
         read(&mut binary_events(1000), &repeat(CLASS_1, 16)),
@@ -180,75 +227,127 @@ fn event_headers_are_answered_up_to_16_visits_per_slot() {
 
     let mut db = binary_events(1000);
     assert_eq!(read(&mut db, &repeat(CLASS_1, 17)), (PE, vec![]));
-    // the events the rejected READ selected are reported by the next one
+    // the rejected READ selected nothing, so the next one reports every event
     assert_eq!(
         read(&mut db, CLASS_1),
         read(&mut binary_events(1000), CLASS_1)
     );
 }
 
+/// Catches pricing an event header at the events the buffer holds rather than at its capacity,
+/// which admits any number of headers on an empty buffer
 #[test]
-fn static_headers_past_the_selection_limit_cost_nothing() {
-    // the 64 selections fill the queue, and the full headers after them are skipped with IIN2.2
-    // without visiting the 1000 points
+fn event_headers_are_priced_at_the_buffer_capacity() {
+    // 16 headers of 256 slots reach the minimum of 4096 exactly
+    let mut db = handle(EventBufferConfig::no_events().max_class_1(256));
+    assert_eq!(read(&mut db, &repeat(CLASS_1, 16)), (NONE, vec![]));
+    assert_eq!(read(&mut db, &repeat(CLASS_1, 17)), (PE, vec![]));
+}
+
+#[test]
+fn static_headers_past_the_selection_limit_are_priced() {
+    // the 64 selections fill the queue, and the full headers after them are skipped with IIN2.2,
+    // while the 1000 points each of them names are priced: 7 fit with the 64 points, 8 don't
     let mut db = binary_inputs(0..1000);
     let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
     let expected = each_alone(&mut db, &vec![BINARY_0; max]);
-    let request = [repeat(BINARY_0, max), repeat(ALL_BINARY, 20)].concat();
-    assert_eq!(read(&mut db, &request), (PE, expected));
+    let request = |count| [repeat(BINARY_0, max), repeat(ALL_BINARY, count)].concat();
+    assert_eq!(read(&mut db, &request(7)), (PE, expected));
+    assert_eq!(read(&mut db, &request(8)), (PE, vec![]));
 }
 
 #[test]
-fn a_rejected_read_still_reports_headers_read_does_not_support() {
-    // the header after the one that exceeds the budget is still parsed, and reported
+fn a_rejected_read_reports_only_iin2_2() {
+    // the header READ doesn't support isn't reported once the READ is rejected
     let mut db = binary_inputs(0..1000);
     let request = [repeat(ALL_BINARY, 9), COMMAND_EVENTS.to_vec()].concat();
-    assert_eq!(read(&mut db, &request), (PE | OU, vec![]));
+    assert_eq!(read(&mut db, &request), (PE, vec![]));
 }
 
-/// apply an ASSIGN_CLASS of the object headers, returning its IIN2: none if it was applied
+/// Catches pricing a header that READ doesn't support, which selects nothing, as anything more
+/// than nothing, such as a pass over the database
+#[test]
+fn headers_read_does_not_support_name_nothing() {
+    let mut db = binary_inputs(0..1000);
+    let expected = each_alone(&mut db, &[ALL_BINARY]);
+    let request = [ALL_BINARY.to_vec(), repeat(COMMAND_EVENTS, 10)].concat();
+    assert_eq!(read(&mut db, &request), (OU, expected));
+}
+
+/// Catches a cost rule that doesn't map the freezes to the counters they name, which admits any
+/// number of freezes of every counter
+#[test]
+fn a_freeze_names_its_counters() {
+    let mut db = handle(EventBufferConfig::no_events());
+    db.with_database(|db| {
+        for index in 0..1000 {
+            db.add(index, None, CounterConfig::default());
+        }
+    });
+    let freeze = FunctionCode::ImmediateFreeze;
+    assert_eq!(admit(&mut db, freeze, &repeat(ALL_COUNTERS, 8)), Ok(()));
+    assert_eq!(
+        admit(&mut db, freeze, &repeat(ALL_COUNTERS, 9)),
+        over_static(8000)
+    );
+}
+
+/// admit an ASSIGN_CLASS of the object headers and apply it, as the outstation does, returning
+/// its IIN2: none if it was applied
 fn assign(handle: &mut Database, objects: &[u8]) -> Iin2 {
-    let headers = HeaderCollection::parse(
-        ParseOptions::parse_everything(),
-        FunctionCode::AssignClass,
-        objects,
-    )
-    .unwrap();
+    if admit(handle, FunctionCode::AssignClass, objects).is_err() {
+        return PE;
+    }
+    let headers = parse(FunctionCode::AssignClass, objects);
     handle
         .with_database(|db| db.inner.assign_classes(&headers))
         .err()
         .unwrap_or_default()
 }
 
-/// g60v3: class 2
-const ASSIGN_CLASS_2: &[u8] = &[60, 3, 6];
-
 #[test]
-fn assignments_of_all_points_are_charged_up_to_the_allowance() {
-    // 15 points: each header costs 16 (changing them and the callback), so 256 headers reach the
-    // minimum allowance of 4096 exactly
-    let mut db = binary_inputs(0..15);
+fn assignments_of_all_points_are_admitted_up_to_the_allowance() {
+    // 1000 points allow 8000 records, and each header names the 1000
+    let mut db = binary_inputs(0..1000);
     let request = |count| [ASSIGN_CLASS_2, &repeat(ALL_BINARY, count)].concat();
-    assert_eq!(assign(&mut db, &request(256)), NONE);
-    assert_eq!(assign(&mut db, &request(257)), PE);
+    assert_eq!(assign(&mut db, &request(8)), NONE);
+    assert_eq!(assign(&mut db, &request(9)), PE);
 }
 
 #[test]
-fn assignments_of_ranges_are_charged_for_counting_and_changing_their_points() {
-    // the 15 points of the range are counted and changed, and its callback is charged: 31 a
-    // header, so 132 fit in 4096 and 133 don't
-    let mut db = binary_inputs(0..15);
-    let range = [1, 0, 0, 0, 14];
+fn assignments_of_ranges_are_admitted_for_the_points_installed() {
+    // the range names its 1000 points, so 8 fit in 8000 and 9 don't
+    let mut db = binary_inputs(0..1000);
+    let range = binary_range(0, 999);
     let request = |count| [ASSIGN_CLASS_2, &repeat(&range, count)].concat();
-    assert_eq!(assign(&mut db, &request(132)), NONE);
-    assert_eq!(assign(&mut db, &request(133)), PE);
+    assert_eq!(assign(&mut db, &request(8)), NONE);
+    assert_eq!(assign(&mut db, &request(9)), PE);
+}
+
+/// Catches pricing a `g110v0` range of an ASSIGN_CLASS as values, which it never is, rather than
+/// as the octet strings it names: it would be rejected, or admitted without counting them
+#[test]
+fn an_assignment_of_a_g110v0_range_names_its_octet_strings() {
+    let mut db = handle(EventBufferConfig::no_events());
+    db.with_database(|db| {
+        for index in 0..1000 {
+            db.add(index, None, OctetStringConfig::default());
+        }
+    });
+    // g110v0, 16-bit start/stop, 0 to 999
+    let strings = [110, 0, 1, 0, 0, 0xE7, 0x03];
+    let request = |count| [ASSIGN_CLASS_2, &repeat(&strings, count)].concat();
+    assert_eq!(assign(&mut db, &request(8)), NONE);
+    assert_eq!(
+        admit(&mut db, FunctionCode::AssignClass, &request(9)),
+        over_static(8000)
+    );
 }
 
 #[test]
 fn an_assignment_over_the_allowance_changes_nothing() {
-    let mut db = handle(EventBufferConfig::all_classes(1));
-    db.with_database(|db| db.add(0, Some(EventClass::Class1), BinaryInputConfig::default()));
-    let request = [ASSIGN_CLASS_2, &repeat(ALL_BINARY, 2049)].concat();
+    let mut db = binary_inputs_with(0..1000, EventBufferConfig::all_classes(1));
+    let request = [ASSIGN_CLASS_2, &repeat(ALL_BINARY, 9)].concat();
     assert_eq!(assign(&mut db, &request), PE);
 
     // binary input 0's next event is still in class 1, and is in class 2 once an assignment

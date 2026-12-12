@@ -22,6 +22,7 @@ use crate::app::variations::Variation;
 use crate::app::{FunctionCode, QualifierCode};
 use crate::decode::AppDecodeLevel;
 
+use crate::app::parse::cost::Cost;
 use crate::app::parse::free_format::FreeFormatVariation;
 use crate::app::parse::options::ParseOptions;
 use scursor::{ReadCursor, ReadError};
@@ -117,7 +118,7 @@ impl<'a> ParsedFragment<'a> {
         Ok(Request {
             header: RequestHeader::new(self.control, function),
             raw_fragment: self.raw_fragment,
-            objects: self.objects,
+            objects: self.objects.map(|headers| (headers, Cost::of(&headers))),
         })
     }
 
@@ -397,7 +398,8 @@ impl ObjectHeader<'_> {
 pub(crate) struct Request<'a> {
     pub(crate) header: RequestHeader,
     pub(crate) raw_fragment: &'a [u8],
-    pub(crate) objects: Result<HeaderCollection<'a>, ObjectParseError>,
+    /// the object headers, with what they cost the outstation
+    pub(crate) objects: Result<(HeaderCollection<'a>, Cost), ObjectParseError>,
 }
 
 #[derive(Copy, Clone)]
@@ -483,6 +485,11 @@ impl<'a> HeaderCollection<'a> {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.data.is_empty()
+    }
+
+    /// The function the headers were parsed for
+    pub(crate) fn function(&self) -> FunctionCode {
+        self.function
     }
 
     /// return and iterator of the headers that lazily parses them
@@ -1641,7 +1648,7 @@ mod test {
             let request = parse_header(fragment).unwrap().to_request().unwrap();
             assert_eq!(request.header.function, function);
             assert_eq!(request.raw_fragment, fragment);
-            assert!(request.objects.unwrap().is_empty());
+            assert!(request.objects.unwrap().0.is_empty());
         }
     }
 
@@ -1767,6 +1774,7 @@ mod test {
         let variations: Vec<Variation> = request
             .objects
             .unwrap()
+            .0
             .iter()
             .map(|x| x.variation())
             .collect();

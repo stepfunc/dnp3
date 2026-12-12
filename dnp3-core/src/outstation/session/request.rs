@@ -6,18 +6,19 @@
 
 use xxhash_rust::xxh64::xxh64;
 
+use super::admission::{Admitted, Priced};
 use super::context::SessionContext;
 use super::phase::{Answer, SolTx};
 use super::response::ResponseSlot;
 use super::state::{FragmentType, Intake, KeepAlive, LastValidRequest, Received, SessionState};
-use crate::app::parse::parser::{parse_fragment, HeaderCollection, Request};
+use crate::app::parse::parser::{parse_fragment, Request};
 use crate::app::{
-    ControlField, FunctionCode, HeaderParseError, Iin, Iin2, ObjectParseError, ResponseFunction,
-    ResponseHeader, Sequence,
+    ControlField, FunctionCode, HeaderParseError, Iin, Iin2, ObjectParseError, RequestHeader,
+    ResponseFunction, ResponseHeader, Sequence,
 };
 use crate::decode::AppDecodeLevel;
 use crate::outstation::control::select::Selection;
-use crate::outstation::database::{select_read, DatabaseAccess};
+use crate::outstation::database::DatabaseAccess;
 use crate::outstation::read_log::Tracing;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::{Fragment, FragmentAddr, FragmentInfo};
@@ -99,20 +100,21 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }))
     }
 
-    /// Defer a READ received during `UnsolConfirmWait` so it runs once the wait ends.
+    /// Defer an admitted READ received during `UnsolConfirmWait` so it runs once the wait ends.
     pub(super) fn defer_read(
         &mut self,
         hash: u64,
         seq: Sequence,
         info: FragmentInfo,
-        objects: HeaderCollection<'_>,
+        objects: Admitted<'_>,
     ) {
         self.state
             .deferred_read
-            .set::<Tracing>(hash, seq, info, objects);
+            .set::<Tracing>(hash, seq, info, objects.headers());
     }
 
-    /// Execute an accepted request and publish any solicited response into `sol`.
+    /// Execute an accepted request and publish any solicited response into `sol`. A request is
+    /// admitted before anything in it runs, or rejected whole.
     ///
     /// Always discards any deferred READ (IEEE 1815-2012 Table 6-1 rows 4-9 and 24-29); READs
     /// during `UnsolConfirmWait` are deferred by `Phase` before calling this method.
@@ -136,7 +138,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 // repeated READ. We deliberately answer it as a new READ instead: the fresh
                 // response carries current values, and events that were never confirmed are still
                 // buffered, so they are reported again.
-                let iin2 = select_read(&mut self.db, &objects);
+                let Ok(iin2) = self.select_read(objects) else {
+                    return self.reject_over_budget(sol, info.addr, header, hash);
+                };
                 let tx = self.publish_read_response(sol, info.addr, true, seq, iin2);
                 self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
                 Answer::Respond(tx)
@@ -149,14 +153,18 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
                 Answer::Respond(tx)
             }
+            FragmentType::OverBudget(hash) => self.reject_over_budget(sol, info.addr, header, hash),
             FragmentType::NewNonRead {
                 hash,
                 objects,
                 selection,
             } => {
+                let Ok(objects) = self.admit(objects) else {
+                    return self.reject_over_budget(sol, info.addr, header, hash);
+                };
                 let last = LastValidRequest::new(seq, hash);
                 let result = self
-                    .handle_non_read(sol, header.function, last, selection, objects)
+                    .handle_non_read(sol, header.function, last, selection, objects.headers())
                     .await;
                 self.state.last_valid_request = Some(last);
                 match result {
@@ -167,7 +175,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                     }
                 }
             }
-            FragmentType::RepeatNonRead => {
+            FragmentType::Resend => {
                 // IEEE 1815-2012 Table 6-1: send the same response, byte for byte, which waits for
                 // its confirm again if it asked for one.
                 match sol.header() {
@@ -179,6 +187,26 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 Answer::Broadcast(self.process_broadcast(header, objects).await)
             }
         }
+    }
+
+    /// Answer a request rejected over budget by its function's normal response rule, with nothing
+    /// in it run: a null response with IIN2.2, or silence from a function that's never answered.
+    /// It becomes the last request, so a repeat of it is answered the same way.
+    fn reject_over_budget(
+        &mut self,
+        sol: &mut ResponseSlot,
+        to: FragmentAddr,
+        header: RequestHeader,
+        hash: u64,
+    ) -> Answer {
+        let seq = header.control.seq;
+        self.state.last_valid_request = Some(LastValidRequest::over_budget(seq, hash));
+        if header.function.is_no_response() {
+            sol.clear();
+            return Answer::Rejected(None);
+        }
+        let header = ResponseHeader::solicited(seq, Iin::default() | Iin2::PARAMETER_ERROR);
+        Answer::Rejected(Some(self.publish_solicited(to, sol.empty(header))))
     }
 
     /// Build an IIN2.0 answer to a request with an unknown function code in `transient`.
@@ -271,24 +299,27 @@ impl SessionState {
         if let Some(mode) = info.destination.broadcast() {
             self.selection = Selection::None;
             self.broadcast.received(mode);
-            return Some(FragmentType::Broadcast(request.objects));
+            return Some(FragmentType::Broadcast(request.objects.map(Priced::new)));
         }
 
         let this_hash = xxh64(request.raw_fragment, 0);
 
         let object_headers = match request.objects {
-            Ok(x) => x,
+            Ok(x) => Priced::new(x),
             Err(err) => {
                 self.selection = Selection::None;
                 return Some(FragmentType::MalformedRequest(this_hash, err));
             }
         };
 
-        let is_repeat = self.last_valid_request.is_some_and(|last| {
+        let repeats = self.last_valid_request.filter(|last| {
             last.seq == request.header.control.seq && last.request_hash == this_hash
         });
+        let is_repeat = repeats.is_some();
 
-        if request.header.function == FunctionCode::Read {
+        // a repeat of a request rejected over budget, READ or not, gets the same answer
+        if request.header.function == FunctionCode::Read && !repeats.is_some_and(|x| x.over_budget)
+        {
             self.selection = Selection::None;
             return Some(if is_repeat {
                 FragmentType::RepeatRead(this_hash, object_headers)
@@ -303,7 +334,7 @@ impl SessionState {
             {
                 self.selection = Selection::None;
             }
-            return Some(FragmentType::RepeatNonRead);
+            return Some(FragmentType::Resend);
         }
 
         if request.header.function == FunctionCode::Select

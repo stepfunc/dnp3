@@ -9,7 +9,7 @@ use crate::app::Iin2;
 use crate::outstation::database::details::event::buffer::{EventBuffer, InsertError};
 use crate::outstation::database::details::family::{Family, UpdatableFlags};
 use crate::outstation::database::details::range::static_db::{PointConfig, StaticDatabase};
-use crate::outstation::database::read::{EventTarget, ReadHeader};
+use crate::outstation::database::read::{AttrHeader, EventTarget, ReadHeader};
 use crate::outstation::database::{
     ClassZeroConfig, EventBufferConfig, ResponseInfo, UpdateFlagsType, UpdateInfo, UpdateOptions,
 };
@@ -18,12 +18,12 @@ use crate::app::measurement::{
     AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, Counter,
     DoubleBitBinaryInput, Flags, FrozenCounter, OctetString, Time,
 };
+use crate::app::parse::cost::{cost, Named};
 use crate::app::parse::parser::HeaderCollection;
-use crate::app::FunctionCode;
 use crate::outstation::database::assign::Assignments;
 use crate::outstation::database::details::attrs::map::SetMap;
-use crate::outstation::database::details::budget::{self, Pool, WorkBudget};
-use crate::outstation::database::details::{Visits, WriteProgress};
+use crate::outstation::database::details::budget::{OverBudget, Pool, WorkBudget};
+use crate::outstation::database::details::WriteProgress;
 use crate::outstation::read_log::ReadLog;
 use crate::outstation::{BufferState, ClassCount};
 use scursor::WriteCursor;
@@ -89,26 +89,32 @@ impl Database {
     /// Start the selection for a READ from a reset, so that it never inherits what an earlier
     /// selection left selected or written
     ///
-    /// A READ whose selection visits more records than its budget allows is rejected after the
-    /// header that exceeds it: the selection is reset, so the response has no objects, and only
-    /// IIN2.2 is returned
+    /// Only an admitted READ is selected, so its work is bounded by its admission
     pub(crate) fn select_read<L: ReadLog>(
         &mut self,
         headers: impl Iterator<Item = ReadHeader>,
     ) -> Iin2 {
         self.reset();
+        headers.fold(Iin2::default(), |iin2, header| {
+            iin2 | self.select_by_header::<L>(header)
+        })
+    }
+
+    /// Admit the headers of a request whose records fit the budget of one request, scaled to the
+    /// points, attribute sets and event capacity
+    ///
+    /// Each header that names records is counted against its pool, a range counting the points
+    /// installed in it, but no more than one past what remains, so that one over is seen
+    pub(crate) fn admit(&self, headers: &HeaderCollection) -> Result<(), OverBudget> {
+        let function = headers.function();
         let mut budget = self.work_budget();
-        let mut iin2 = Iin2::default();
-        for header in headers {
-            let (pool, (header_iin2, visits)) = self.select_by_header::<L>(header);
-            if let Err(over) = budget.charge(pool, visits) {
-                L::read_over_budget(over);
-                self.reset();
-                return Iin2::PARAMETER_ERROR;
+        for header in headers.iter() {
+            if let Some(named) = cost(function, header).names {
+                let pool = Self::pool(named);
+                budget.charge(pool, self.count(named, budget.limit(pool)))?;
             }
-            iin2 |= header_iin2;
         }
-        iin2
+        Ok(())
     }
 
     /// The budget of a request, scaled to the points, attribute sets and event capacity
@@ -120,21 +126,57 @@ impl Database {
         WorkBudget::new(static_records, self.event_buffer.capacity())
     }
 
-    /// Apply an ASSIGN_CLASS request: check every assignment against the installed points and the
-    /// budget first, then change the class of their points, so a request with any error changes
-    /// nothing
+    /// The pool the records `named` count against
+    fn pool(named: Named) -> Pool {
+        match named {
+            Named::Read(ReadHeader::Event(..)) => Pool::Event,
+            Named::Read(ReadHeader::Class0 | ReadHeader::Static(..) | ReadHeader::Attr(_))
+            | Named::Points(..) => Pool::Static,
+        }
+    }
+
+    /// The records `named` names, counting at most `limit` in a range: the points of a type or of
+    /// class 0, the points installed in a range, the event buffer's capacity for events, and the
+    /// attribute sets, all of them or one
     ///
-    /// Each assignment is charged for counting and changing its points, and for its callback
+    /// A header that selects nothing, such as one for frozen analogs, names nothing.
+    fn count(&self, named: Named, limit: usize) -> usize {
+        match named {
+            Named::Read(ReadHeader::Class0) => self.static_db.class_zero_points(),
+            Named::Read(ReadHeader::Static(target, range)) => {
+                self.static_db.count(target, range, limit)
+            }
+            Named::Read(ReadHeader::Event(target, _)) => self.event_records(target),
+            Named::Read(ReadHeader::Attr(AttrHeader::All(_))) => self.attrs.set_count(),
+            Named::Read(ReadHeader::Attr(AttrHeader::Specific(..))) => 1,
+            Named::Points(point_type, indices) => {
+                self.static_db.count_points(point_type, indices, limit)
+            }
+        }
+    }
+
+    /// The event records a READ header of `target` names: the buffer's capacity, since one header
+    /// can walk all of it whatever its count, or nothing for frozen analogs, which aren't stored
+    pub(crate) fn event_records(&self, target: EventTarget) -> usize {
+        match target {
+            EventTarget::FrozenAnalog(_) => 0,
+            EventTarget::Class(_)
+            | EventTarget::Binary(_)
+            | EventTarget::DoubleBitBinary(_)
+            | EventTarget::BinaryOutputStatus(_)
+            | EventTarget::Counter(_)
+            | EventTarget::FrozenCounter(_)
+            | EventTarget::Analog(_)
+            | EventTarget::AnalogOutputStatus(_)
+            | EventTarget::OctetString => self.event_buffer.capacity(),
+        }
+    }
+
+    /// Apply an ASSIGN_CLASS request: check every assignment against the installed points first,
+    /// then change the class of their points, so a request with any error changes nothing
     pub(crate) fn assign_classes(&mut self, headers: &HeaderCollection) -> Result<(), Iin2> {
-        let mut budget = self.work_budget();
         for assignment in Assignments::new(headers) {
-            let visits = self.static_db.check_assignment(assignment?)?;
-            budget
-                .charge(Pool::Static, visits.plus(Visits::new(1)))
-                .map_err(|over| {
-                    budget::log_over_budget(FunctionCode::AssignClass, over);
-                    Iin2::PARAMETER_ERROR
-                })?;
+            self.static_db.check_assignment(assignment?)?;
         }
         for assignment in Assignments::new(headers).flatten() {
             self.static_db.assign(assignment);
@@ -146,33 +188,25 @@ impl Database {
     /// returning how many it selected
     pub(crate) fn select_unsolicited(&mut self, classes: EventClasses) -> usize {
         self.reset();
-        let (count, _visits) = self.event_buffer.select_by_class(classes, None);
-        count
+        self.event_buffer.select_by_class(classes, None)
     }
 
-    /// Select what a header asks for, with the pool its work counts against and the records it
-    /// visited
-    fn select_by_header<L: ReadLog>(&mut self, header: ReadHeader) -> (Pool, (Iin2, Visits)) {
+    /// Select what a header asks for
+    fn select_by_header<L: ReadLog>(&mut self, header: ReadHeader) -> Iin2 {
         match header {
-            ReadHeader::Class0 => (Pool::Static, self.static_db.select_class_zero()),
-            ReadHeader::Static(target, range) => {
-                (Pool::Static, self.static_db.select(target, range))
-            }
-            ReadHeader::Event(target, limit) => (Pool::Event, self.select_events(target, limit)),
-            ReadHeader::Attr(header) => (Pool::Static, self.attrs.select::<L>(header)),
+            ReadHeader::Class0 => self.static_db.select_class_zero(),
+            ReadHeader::Static(target, range) => self.static_db.select(target, range),
+            ReadHeader::Event(target, limit) => self.select_events(target, limit),
+            ReadHeader::Attr(header) => self.attrs.select::<L>(header),
         }
     }
 
-    /// Select the events a header asks for, with the records visited
-    pub(crate) fn select_events(
-        &mut self,
-        target: EventTarget,
-        limit: Option<usize>,
-    ) -> (Iin2, Visits) {
+    /// Select the events a header asks for
+    pub(crate) fn select_events(&mut self, target: EventTarget, limit: Option<usize>) -> Iin2 {
         match target {
             EventTarget::Class(class) => {
-                let (_count, visits) = self.event_buffer.select_by_class(class.into(), limit);
-                (Iin2::default(), visits)
+                self.event_buffer.select_by_class(class.into(), limit);
+                Iin2::default()
             }
             EventTarget::Binary(v) => self.select_events_by_type::<BinaryInput>(v, limit),
             EventTarget::DoubleBitBinary(v) => {
@@ -189,7 +223,7 @@ impl Database {
             }
             EventTarget::OctetString => self.select_events_by_type::<OctetString>(None, limit),
             // we know what it is, but don't support it
-            EventTarget::FrozenAnalog(_) => (Iin2::OBJECT_UNKNOWN, Visits::NONE),
+            EventTarget::FrozenAnalog(_) => Iin2::OBJECT_UNKNOWN,
         }
     }
 
@@ -202,17 +236,16 @@ impl Database {
         &mut self,
         variation: Option<T::EventVariation>,
         limit: Option<usize>,
-    ) -> (Iin2, Visits)
+    ) -> Iin2
     where
         T: Family,
     {
-        let (_count, visits) = self.event_buffer.select_by_type::<T>(variation, limit);
-        let iin2 = if !self.static_db.has_points::<T>() && !self.event_buffer.has_events::<T>() {
+        self.event_buffer.select_by_type::<T>(variation, limit);
+        if !self.static_db.has_points::<T>() && !self.event_buffer.has_events::<T>() {
             Iin2::OBJECT_UNKNOWN
         } else {
             Iin2::default()
-        };
-        (iin2, visits)
+        }
     }
 
     pub(crate) fn discard_unselected_events(&mut self, classes: EventClasses) -> ClassCount {

@@ -81,7 +81,7 @@ pub(crate) enum ReadHeader {
 /// What a READ of a variation selects, whatever its qualifier
 #[derive(Copy, Clone)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
-pub(super) enum ReadTarget {
+pub(crate) enum ReadTarget {
     Class0,
     Static(StaticTarget),
     Event(EventTarget),

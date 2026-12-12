@@ -6,8 +6,8 @@
 
 //! State shared by the outstation protocol state machine.
 
+use super::admission::Priced;
 use super::deferred::DeferredRead;
-use crate::app::parse::parser::HeaderCollection;
 use crate::app::EventClasses;
 use crate::app::{Iin1, ObjectParseError, Period, RequestHeader, ResponseHeader, Sequence};
 use crate::link::header::BroadcastConfirmMode;
@@ -79,11 +79,25 @@ impl RetryCounter {
 pub(super) struct LastValidRequest {
     pub(super) seq: Sequence,
     pub(super) request_hash: u64,
+    /// The request was rejected over budget, so a repeat of it is answered as it was.
+    pub(super) over_budget: bool,
 }
 
 impl LastValidRequest {
     pub(super) fn new(seq: Sequence, request_hash: u64) -> Self {
-        LastValidRequest { seq, request_hash }
+        LastValidRequest {
+            seq,
+            request_hash,
+            over_budget: false,
+        }
+    }
+
+    pub(super) fn over_budget(seq: Sequence, request_hash: u64) -> Self {
+        LastValidRequest {
+            seq,
+            request_hash,
+            over_budget: true,
+        }
     }
 }
 
@@ -330,18 +344,25 @@ impl SessionState {
 }
 
 /// A request, classified against the last valid request.
+///
+/// The headers of a request are priced, and only admission gives access to them.
 #[derive(Copy, Clone)]
 pub(super) enum FragmentType<'a> {
     MalformedRequest(u64, ObjectParseError),
-    NewRead(u64, HeaderCollection<'a>),
-    RepeatRead(u64, HeaderCollection<'a>),
+    /// A request rejected over budget, answered by its function's normal response rule with
+    /// nothing in it run.
+    OverBudget(u64),
+    NewRead(u64, Priced<'a>),
+    RepeatRead(u64, Priced<'a>),
     NewNonRead {
         hash: u64,
-        objects: HeaderCollection<'a>,
+        objects: Priced<'a>,
         selection: Selection,
     },
-    RepeatNonRead,
-    Broadcast(Result<HeaderCollection<'a>, ObjectParseError>),
+    /// A repeat answered from the stored response: of a request other than a READ, or of any
+    /// request rejected over budget.
+    Resend,
+    Broadcast(Result<Priced<'a>, ObjectParseError>),
 }
 
 /// A fragment from the master, after filtering and classification.

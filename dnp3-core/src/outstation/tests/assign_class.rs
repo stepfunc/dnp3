@@ -224,18 +224,19 @@ fn a_repeated_request_is_answered_again_without_being_applied_again() {
 }
 
 #[test]
-fn assignments_are_charged_against_the_work_budget() {
-    // 1000 points allow 8000 visits, and each all objects header costs 1001: 7 fit, 8 don't
+fn assignments_are_admitted_against_the_work_budget() {
+    // 1000 points allow 8000 records, and each all objects header names the 1000: 8 fit, 9 don't
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
     harness.transaction(binary_inputs(1000));
 
-    let seven = assign_class(0, &[header::CLASS_2, &ALL_BINARY.repeat(7)]);
-    harness.test_request_response(&seven, &empty_response(0, 0));
-    assert_eq!(harness.drain_events().len(), 9);
+    let eight = assign_class(0, &[header::CLASS_2, &ALL_BINARY.repeat(8)]);
+    harness.test_request_response(&eight, &empty_response(0, 0));
+    assert_eq!(harness.drain_events().len(), 10);
 
-    let eight = assign_class(1, &[header::CLASS_1, &ALL_BINARY.repeat(8)]);
-    harness.test_request_response(&eight, &empty_response(1, iin2::PARAMETER_ERROR));
+    let nine = assign_class(1, &[header::CLASS_1, &ALL_BINARY.repeat(9)]);
+    harness.test_request_response(&nine, &empty_response(1, iin2::PARAMETER_ERROR));
+    harness.check_no_events();
 }
 
 #[test]

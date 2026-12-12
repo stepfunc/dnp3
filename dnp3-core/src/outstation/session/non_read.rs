@@ -32,7 +32,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         selection: Selection,
         object_headers: HeaderCollection<'_>,
     ) -> Option<Prepared<'a>> {
-        let LastValidRequest { seq, request_hash } = request;
+        let LastValidRequest {
+            seq, request_hash, ..
+        } = request;
         let extra_iin2 = get_iin2(function, object_headers);
 
         let mut response = match function {

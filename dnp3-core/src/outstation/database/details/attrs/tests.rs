@@ -8,7 +8,7 @@ use super::*;
 use crate::app::attr::{var, AttrProp, AttrValue, StringAttr};
 use crate::app::attr::{AttrItem, AttrSet};
 use crate::app::Iin2;
-use crate::outstation::database::details::{Visits, WriteProgress};
+use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::read::AttrHeader;
 use crate::outstation::read_log::Tracing;
 use scursor::ReadCursor;
@@ -77,7 +77,7 @@ fn attribute_that_cannot_be_encoded_is_skipped_without_a_partial_header() {
     // every attribute is in set 0
     assert_eq!(
         handler.select::<Tracing>(AttrHeader::All(254)),
-        (Iin2::default(), Visits::new(1))
+        Iin2::default()
     );
 
     let mut buffer = [0; 64];

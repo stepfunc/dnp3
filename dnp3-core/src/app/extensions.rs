@@ -238,4 +238,43 @@ impl FunctionCode {
             | FunctionCode::SaveConfiguration => false,
         }
     }
+
+    /// whether a request with this function code is one the outstation never answers
+    pub(crate) fn is_no_response(self) -> bool {
+        match self {
+            FunctionCode::DirectOperateNoResponse
+            | FunctionCode::ImmediateFreezeNoResponse
+            | FunctionCode::FreezeClearNoResponse
+            | FunctionCode::FreezeAtTimeNoResponse => true,
+            FunctionCode::Confirm
+            | FunctionCode::Read
+            | FunctionCode::Write
+            | FunctionCode::Select
+            | FunctionCode::Operate
+            | FunctionCode::DirectOperate
+            | FunctionCode::ImmediateFreeze
+            | FunctionCode::FreezeClear
+            | FunctionCode::FreezeAtTime
+            | FunctionCode::ColdRestart
+            | FunctionCode::WarmRestart
+            | FunctionCode::InitializeData
+            | FunctionCode::InitializeApplication
+            | FunctionCode::StartApplication
+            | FunctionCode::StopApplication
+            | FunctionCode::SaveConfiguration
+            | FunctionCode::EnableUnsolicited
+            | FunctionCode::DisableUnsolicited
+            | FunctionCode::AssignClass
+            | FunctionCode::DelayMeasure
+            | FunctionCode::RecordCurrentTime
+            | FunctionCode::OpenFile
+            | FunctionCode::CloseFile
+            | FunctionCode::DeleteFile
+            | FunctionCode::GetFileInfo
+            | FunctionCode::AuthenticateFile
+            | FunctionCode::AbortFile
+            | FunctionCode::Response
+            | FunctionCode::UnsolicitedResponse => false,
+        }
+    }
 }
