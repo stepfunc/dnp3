@@ -89,9 +89,6 @@ private:
     void start_with_link_id(const char *remote_addr, uint16_t source, uint16_t destination, dnp3::MasterChannel &channel) override {}
 };
 
-// keeps every default
-class OutstationApplication : public dnp3::OutstationApplication {};
-
 class ReadHandler : public dnp3::ReadHandler {
 public:
     explicit ReadHandler(State &state) : state(state) {}
@@ -160,7 +157,7 @@ void run(State &state)
     dnp3::OutstationConfig outstation_config(outstation_address, master_address);
     dnp3::DatabaseConfig database_config(dnp3::EventBufferConfig::no_events());
     dnp3::OutstationBuilder builder;
-    auto outstation = builder.add_outstation(outstation_config, database_config, std::make_unique<OutstationApplication>());
+    auto outstation = builder.add_outstation(outstation_config, database_config, std::make_unique<dnp3::OutstationApplication>());
     auto add_points = dnp3::functional::database_transaction([](dnp3::Database &db) {
         db.add_binary_input(0, dnp3::EventClass::none, dnp3::BinaryInputConfig());
         db.update_binary_input(dnp3::BinaryInput(0, true, dnp3::Flags(dnp3::flag::online), dnp3::Timestamp::invalid_timestamp()),
