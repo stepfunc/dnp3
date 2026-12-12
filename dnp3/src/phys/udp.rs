@@ -183,26 +183,21 @@ fn is_icmp_error(err: &std::io::Error) -> bool {
     ) || (cfg!(windows) && err.raw_os_error() == Some(WSAENETRESET))
 }
 
-/// Whether the target numbers the errors std leaves uncategorized as Linux does on most
-/// architectures. MIPS and SPARC number them differently.
-const LINUX_ERRNO: bool = cfg!(all(
-    any(target_os = "linux", target_os = "android"),
-    not(any(
-        target_arch = "mips",
-        target_arch = "mips64",
-        target_arch = "mips32r6",
-        target_arch = "mips64r6",
-        target_arch = "sparc",
-        target_arch = "sparc64"
-    ))
-));
+/// The error for an ICMP protocol unreachable (a parameter problem on the BSDs), which std leaves
+/// uncategorized
+#[cfg(unix)]
+const ENOPROTOOPT: Option<i32> = Some(libc::ENOPROTOOPT);
+#[cfg(not(unix))]
+const ENOPROTOOPT: Option<i32> = None;
 
-/// Linux's error for an ICMP protocol unreachable, which std leaves uncategorized
-const ENOPROTOOPT: Option<i32> = if LINUX_ERRNO { Some(92) } else { None };
-
-/// Linux's errors for an ICMP fragmentation needed (`EMSGSIZE`), unknown host (`EHOSTDOWN`),
-/// isolated host (`ENONET`) and parameter problem (`EPROTO`), which std leaves uncategorized
-const ICMP_READ_ERRNOS: &[i32] = if LINUX_ERRNO { &[90, 112, 64, 71] } else { &[] };
+/// The errors for an ICMP fragmentation needed (`EMSGSIZE`), unknown host (`EHOSTDOWN`), isolated
+/// host (`ENONET`, only on Linux) and parameter problem (`EPROTO`), which std leaves uncategorized
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const ICMP_READ_ERRNOS: &[i32] = &[libc::EMSGSIZE, libc::EHOSTDOWN, libc::ENONET, libc::EPROTO];
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const ICMP_READ_ERRNOS: &[i32] = &[libc::EMSGSIZE, libc::EHOSTDOWN, libc::EPROTO];
+#[cfg(not(unix))]
+const ICMP_READ_ERRNOS: &[i32] = &[];
 
 /// The other ICMP errors a connected socket reports on its next read or write: an unreachable
 /// host or network, including one that a firewall prohibits, or protocol. A bound socket doesn't
@@ -438,18 +433,72 @@ mod tests {
         kinds.iter().copied().map(Fault::Kind).collect()
     }
 
-    /// The ICMP errors that only a connected socket reports, on this platform
-    fn connected_icmp_faults() -> Vec<Fault> {
-        let mut faults = faults(&[ErrorKind::HostUnreachable, ErrorKind::NetworkUnreachable]);
-        faults.extend(ENOPROTOOPT.map(Fault::Os));
-        faults
+    /// What a connected socket does with an error from a read or a write
+    #[derive(Copy, Clone, Debug, PartialEq)]
+    enum Handling {
+        /// a read skips it
+        Skipped,
+        /// a write sends the datagram again, once
+        Retried,
+        /// the read or write fails, which ends the session
+        Failed,
     }
 
-    /// The ICMP errors a connected socket reports, on this platform
-    fn all_connected_icmp_faults() -> Vec<Fault> {
-        let mut faults = vec![Fault::Kind(ErrorKind::ConnectionRefused)];
-        faults.extend(connected_icmp_faults());
-        faults
+    /// An error, and how a connected socket handles it on a read and on a write
+    #[derive(Copy, Clone, Debug, PartialEq)]
+    struct ConnectedCase {
+        fault: Fault,
+        read: Handling,
+        write: Handling,
+    }
+
+    /// An ICMP error, on a read or a write
+    fn icmp(fault: Fault) -> ConnectedCase {
+        ConnectedCase {
+            fault,
+            read: Handling::Skipped,
+            write: Handling::Retried,
+        }
+    }
+
+    /// An ICMP error on a read, which a write can also report for a local failure
+    fn icmp_on_read(fault: Fault) -> ConnectedCase {
+        ConnectedCase {
+            fault,
+            read: Handling::Skipped,
+            write: Handling::Failed,
+        }
+    }
+
+    /// An error that can persist, such as a host policy's denial, which a read would spin on
+    fn fatal(fault: Fault) -> ConnectedCase {
+        ConnectedCase {
+            fault,
+            read: Handling::Failed,
+            write: Handling::Failed,
+        }
+    }
+
+    /// The errors a connected socket handles differently from a bound one, with this target's
+    /// numbers for those that std leaves uncategorized
+    fn connected_cases() -> Vec<ConnectedCase> {
+        let mut cases = vec![
+            icmp(Fault::Kind(ErrorKind::HostUnreachable)),
+            icmp(Fault::Kind(ErrorKind::NetworkUnreachable)),
+            fatal(Fault::Kind(ErrorKind::PermissionDenied)),
+        ];
+        #[cfg(unix)]
+        cases.extend([
+            icmp(Fault::Os(libc::ENOPROTOOPT)),
+            icmp_on_read(Fault::Os(libc::EMSGSIZE)),
+            icmp_on_read(Fault::Os(libc::EHOSTDOWN)),
+            icmp_on_read(Fault::Os(libc::EPROTO)),
+            fatal(Fault::Os(libc::EACCES)),
+            fatal(Fault::Os(libc::EPERM)),
+        ]);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        cases.push(icmp_on_read(Fault::Os(libc::ENONET)));
+        cases
     }
 
     fn ttl_expired() -> std::io::Error {
@@ -575,16 +624,13 @@ mod tests {
         );
     }
 
-    /// A connected socket only sends to its remote, so these errors apply to every datagram. An
-    /// unreachable host or network is an ICMP error on a connected socket.
+    /// A connected socket only sends to its remote, so these errors apply to every datagram
     #[tokio::test]
     async fn write_fails_on_a_destination_error_on_a_connected_socket() {
-        let kinds = destination_errors().into_iter().filter(|kind| {
-            !matches!(
-                kind,
-                ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable
-            )
-        });
+        let mut kinds = vec![ErrorKind::AddrNotAvailable, ErrorKind::PermissionDenied];
+        if LINUX {
+            kinds.push(ErrorKind::InvalidInput);
+        }
         for kind in kinds {
             assert_eq!(
                 (kind, connected_write(&[Fault::Kind(kind)]).await),
@@ -593,36 +639,25 @@ mod tests {
         }
     }
 
-    /// A write can report these errors for a local failure, such as a datagram too large to send.
-    /// Catches a write that treats them as ICMP errors, as a read does.
-    #[tokio::test]
-    async fn write_fails_on_an_error_only_a_read_skips_on_a_connected_socket() {
-        let only_read = connected_icmp_read_faults()
-            .into_iter()
-            .filter(|fault| !connected_icmp_faults().contains(fault));
-        for fault in only_read {
-            let kind = std::io::Error::from(fault).kind();
-            assert_eq!(
-                (fault, connected_write(&[fault]).await),
-                (fault, WriteOutcome::new(Err(kind), (1, 0), &[]))
-            );
-        }
-    }
-
     #[tokio::test]
     async fn write_retries_once_after_an_icmp_error_on_a_connected_socket() {
-        for fault in all_connected_icmp_faults() {
-            assert_eq!(
-                (fault, connected_write(&[fault]).await),
-                (fault, WriteOutcome::new(Ok(()), (2, 0), &[1, 2, 3]))
-            );
-        }
+        assert_eq!(
+            connected_write(&[Fault::Kind(ErrorKind::ConnectionRefused)]).await,
+            WriteOutcome::new(Ok(()), (2, 0), &[1, 2, 3])
+        );
     }
 
     /// Also how a connected socket with no route to its remote loses each datagram
     #[tokio::test]
     async fn write_loses_a_datagram_after_a_second_icmp_error_on_a_connected_socket() {
-        for fault in all_connected_icmp_faults() {
+        let mut faults = vec![Fault::Kind(ErrorKind::ConnectionRefused)];
+        faults.extend(
+            connected_cases()
+                .into_iter()
+                .filter(|case| case.write == Handling::Retried)
+                .map(|case| case.fault),
+        );
+        for fault in faults {
             assert_eq!(
                 (fault, connected_write(&[fault; 3]).await),
                 (fault, WriteOutcome::new(Ok(()), (2, 1), &[]))
@@ -656,7 +691,17 @@ mod tests {
         }
     }
 
-    type ReadOutcome = Result<(Option<Vec<u8>>, PhysAddr), Option<i32>>;
+    /// The bytes read and their source
+    type ReadDatagram = (Option<Vec<u8>>, PhysAddr);
+
+    type ReadOutcome = Result<ReadDatagram, Option<i32>>;
+
+    /// An error's kind and platform code, which tell apart errors std leaves uncategorized
+    type ErrorId = (ErrorKind, Option<i32>);
+
+    fn error_id(err: &std::io::Error) -> ErrorId {
+        (err.kind(), err.raw_os_error())
+    }
 
     /// Read from a bound socket whose first read fails with the platform error `code`, and whose
     /// next read receives a datagram from the peer
@@ -671,7 +716,7 @@ mod tests {
     async fn read_after(
         connected: Option<SocketAddr>,
         fault: Fault,
-    ) -> std::io::Result<(Option<Vec<u8>>, PhysAddr)> {
+    ) -> std::io::Result<ReadDatagram> {
         let (mut layer, remote) = UdpLayer::scripted(connected, &[]);
         remote.received.send(Err(fault)).unwrap();
         remote.received.send(Ok((vec![2], peer()))).unwrap();
@@ -827,38 +872,53 @@ mod tests {
         assert!(result.is_err(), "read should wait for data, got {result:?}");
     }
 
-    /// The ICMP errors that only a connected socket's read skips, on this platform
-    fn connected_icmp_read_faults() -> Vec<Fault> {
-        let mut faults = connected_icmp_faults();
-        faults.extend(ICMP_READ_ERRNOS.iter().copied().map(Fault::Os));
-        faults
-    }
-
-    /// A connected socket reports an ICMP error, such as a host, network or protocol unreachable
-    /// or a fragmentation needed, on its next read, as it does a refusal. Catches a read that
-    /// returns these errors, which ends the session.
-    #[tokio::test]
-    async fn read_on_a_connected_socket_skips_an_unreachable_error() {
-        for fault in connected_icmp_read_faults() {
-            let outcome = read_after(Some(peer()), fault)
-                .await
-                .map_err(|err| err.kind());
-            assert_eq!(
-                (fault, outcome),
-                (fault, Ok((Some(vec![2]), PhysAddr::NONE)))
-            );
+    /// The outcome of a read whose first try fails with `fault` and whose next receives `[2]`
+    fn read_outcome(
+        fault: Fault,
+        read: Handling,
+        source: PhysAddr,
+    ) -> Result<ReadDatagram, ErrorId> {
+        match read {
+            Handling::Skipped => Ok((Some(vec![2]), source)),
+            Handling::Retried | Handling::Failed => Err(error_id(&fault.into())),
         }
     }
 
-    /// A host policy that denies reads fails every read the same way. Catches a read that skips
-    /// a permission error, which would spin on it.
+    /// The outcome of a write of `[1, 2, 3]` whose first send fails with `fault`
+    fn write_outcome(fault: Fault, write: Handling) -> WriteOutcome {
+        match write {
+            Handling::Retried => WriteOutcome::new(Ok(()), (2, 0), &[1, 2, 3]),
+            Handling::Skipped | Handling::Failed => {
+                WriteOutcome::new(Err(std::io::Error::from(fault).kind()), (1, 0), &[])
+            }
+        }
+    }
+
+    /// A connected socket reports an ICMP error about an earlier datagram on its next read or
+    /// write. A read skips it, unless it can also come from a persistent cause; a write retries
+    /// once, unless it can also come from a local failure. A bound socket doesn't get these, so
+    /// its read still fails on them. Catches a connected read that ends the session on an ICMP
+    /// error, one that spins on a permission error, a write that ignores a local failure, and a
+    /// bound read that skips these errors.
     #[tokio::test]
-    async fn read_on_a_connected_socket_fails_on_a_permission_error() {
-        let fault = Fault::Kind(ErrorKind::PermissionDenied);
-        let outcome = read_after(Some(peer()), fault)
-            .await
-            .map_err(|err| err.kind());
-        assert_eq!(outcome, Err(ErrorKind::PermissionDenied));
+    async fn connected_socket_skips_or_retries_each_icmp_error_and_fails_on_the_rest() {
+        for case in connected_cases() {
+            let fault = case.fault;
+            let read = read_after(Some(peer()), fault)
+                .await
+                .map_err(|err| error_id(&err));
+            let write = connected_write(&[fault]).await;
+            let bound_read = read_after(None, fault).await.map_err(|err| error_id(&err));
+            assert_eq!(
+                (case, read, write, bound_read),
+                (
+                    case,
+                    read_outcome(fault, case.read, PhysAddr::NONE),
+                    write_outcome(fault, case.write),
+                    read_outcome(fault, Handling::Failed, PhysAddr::from(peer())),
+                )
+            );
+        }
     }
 
     #[tokio::test]

@@ -464,6 +464,7 @@ name = "dnp3"
 version = "2.0.0-M1"
 dependencies = [
  "dnp3-core",
+ "libc",
  "proptest",
  "sfio-rustls-config",
  "sfio-tokio-mock-io",
