@@ -41,6 +41,8 @@ const ALL_BINARY: &[u8] = &[1, 0, 6];
 const BINARY_0: &[u8] = &[1, 0, 0, 0, 0];
 /// g13v1, all objects: a binary output command event, which READ doesn't support
 const COMMAND_EVENTS: &[u8] = &[13, 1, 6];
+/// g0v254, all objects: every attribute of every set
+const ALL_ATTRIBUTES: &[u8] = &[0, 254, 6];
 /// g20v0, all objects
 const ALL_COUNTERS: &[u8] = &[20, 0, 6];
 /// g60v3: class 2
@@ -293,6 +295,34 @@ fn a_freeze_names_its_counters() {
     );
 }
 
+/// define attribute sets 0 to `count - 1`, each with one attribute
+fn define_sets(handle: &mut Database, count: u8) {
+    handle.with_database(|db| {
+        for set in 0..count {
+            let value = OwnedAttrValue::VisibleString("A".into());
+            let attr = OwnedAttribute::new(AttrSet::new(set), 250, value);
+            db.define_attr(AttrProp::default(), attr).unwrap();
+        }
+    });
+}
+
+/// Catches a budget that leaves out the attribute sets, which rejects the READ that fits, and an
+/// all-sets header priced as fewer records than the sets it names, such as none or one, which
+/// admits the READ one header over
+#[test]
+fn a_header_of_every_attribute_set_names_each_set() {
+    // 510 points and 4 attribute sets allow 4112, of which 8 headers of all the points leave 32
+    let mut db = binary_inputs(0..510);
+    define_sets(&mut db, 4);
+    let request = |count| [repeat(ALL_BINARY, 8), repeat(ALL_ATTRIBUTES, count)].concat();
+
+    let mut headers = vec![ALL_BINARY; 8];
+    headers.extend([ALL_ATTRIBUTES; 8]);
+    let expected = each_alone(&mut db, &headers);
+    assert_eq!(read(&mut db, &request(8)), (NONE, expected));
+    assert_eq!(read(&mut db, &request(9)), (PE, vec![]));
+}
+
 /// Catches pricing an attribute header that selecting rejects: one naming several sets, or
 /// an all-objects header of a variation other than 254 and 255, which select nothing
 #[test]
@@ -300,13 +330,7 @@ fn attribute_headers_selection_rejects_name_nothing() {
     // 510 points and 2 attribute sets allow the minimum of 4096, of which 8 headers of all the
     // points leave 16
     let mut db = binary_inputs(0..510);
-    db.with_database(|db| {
-        for set in 0..2 {
-            let value = OwnedAttrValue::VisibleString("A".into());
-            let attr = OwnedAttribute::new(AttrSet::new(set), 250, value);
-            db.define_attr(AttrProp::default(), attr).unwrap();
-        }
-    });
+    define_sets(&mut db, 2);
     let expected = each_alone(&mut db, &[ALL_BINARY; 8]);
     // (g0v254 of sets 0 to 1, with a 1-byte start and stop, 17 times), (g0v250 of every set, 9
     // times): more than 16 if each names one set, or both sets
