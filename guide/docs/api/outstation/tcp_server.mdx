@@ -8,7 +8,7 @@ slug: /api/outstation/tcp_server
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Bind one or more outstation instances to a TCP server using an `AddressFilter`. Unlike most server protocols, each outstation can only communicate with one client at a time because DNP3 maintains event data for a specific master. To support multiple masters on the same port, preconfigure each master IP address and associate it with a specific outstation instance.
+Bind one or more outstation channels to a TCP server, each with its own `AddressFilter`. Unlike most server protocols, each outstation can only communicate with one client at a time because DNP3 maintains event data for a specific master. To support multiple masters on the same port, preconfigure each master IP address and associate it with a specific outstation instance.
 
 ```mermaid
 graph TD
@@ -81,8 +81,8 @@ values={[
 
 ## Adding outstations
 
-You can now start one or more outstations on the server. `OutstationServer::startOutstation` takes the outstation's `OutstationBuilder` and an `AddressFilter`, followed by the callback interfaces discussed in previous sections. The filter determines which masters are allowed to associate with a specific outstation.
-If the filter allows the same address(es) as an existing outstation's filter, then `OutstationServer::startOutstation` fails. The outstation starts disabled, like any other: once the server is bound, it closes the connections it's handed until you [enable](./outstation.mdx) it.
+You can now add one or more outstation channels to the server. `OutstationServer::addChannel` takes the channel's `OutstationBuilder`, with its outstations already added, an `AddressFilter` and a `ConnectionStateListener`, and returns the channel's `OutstationChannel`. The filter determines which masters are allowed to connect to the channel's outstations. Since each connection goes to one channel, the outstations' link addresses need only be unique on their own channel.
+If the filter allows the same address(es) as the filter of a channel already on the server, then `OutstationServer::addChannel` fails and leaves the builder as it was, so you can add it again with another filter. The channel starts disabled, like any other: once the server is bound, it closes the connections it's handed until you [enable](./outstation.mdx) it.
 
 <Tabs
 groupId="language"
@@ -152,14 +152,14 @@ The `AddressFilter` constructor accepts IPv4 wildcards (e.g. 192.168.0.*) which 
 
 ## ConnectionStateListener
 
-The `ConnectionStateListener` interface is provided when adding an outstation to the TCP server. It has a single method that informs your code when the outstation accepts a TCP connection.
+The `ConnectionStateListener` interface is provided when adding a channel to the TCP server. It has a single method that informs your code when the channel accepts a TCP connection.
 The listener only fires a connected event when it receives an IP address matching the `AddressFilter`. If the outstation that is already connected and processing a connection receives
 another matching connection, the listener will fire a disconnected event before firing a connected event.
 
 
 ## Binding the server
 
-Once you've added all the outstations associated with the server, you can then bind the server which will cause it to start accepting connections.
+Once you've added all the channels associated with the server, you can then bind the server which will cause it to start accepting connections.
 
 <Tabs
 groupId="language"

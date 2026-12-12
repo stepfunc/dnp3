@@ -352,7 +352,12 @@ dnp3_outstation_builder_t *create_outstation_builder(dnp3_outstation_t **outstat
 
     // ANCHOR: database_init
     // add the points before the channel starts
-    run_transaction(*outstation, &outstation_transaction_startup, NULL);
+    dnp3_database_transaction_t startup_transaction = {
+        .execute = &outstation_transaction_startup,
+        .on_destroy = NULL,
+        .ctx = NULL,
+    };
+    dnp3_outstation_transaction(*outstation, startup_transaction);
     // ANCHOR_END: database_init
     return builder;
 }
