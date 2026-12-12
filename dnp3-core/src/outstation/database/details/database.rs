@@ -77,6 +77,11 @@ impl Database {
         self.event_buffer.unwritten_classes()
     }
 
+    /// The number of events in `classes` that aren't written
+    pub(crate) fn unwritten_events(&self, classes: EventClasses) -> usize {
+        self.event_buffer.unwritten_events(classes)
+    }
+
     pub(crate) fn is_overflown(&self) -> bool {
         self.event_buffer.is_overflown()
     }
@@ -329,11 +334,5 @@ impl Database {
     /// write the selected events, returning how many and whether they all fit
     pub(crate) fn write_events(&mut self, cursor: &mut WriteCursor) -> (usize, WriteProgress) {
         self.event_buffer.write_events(cursor)
-    }
-
-    pub(crate) fn write_events_only(&mut self, cursor: &mut WriteCursor) -> usize {
-        // doesn't matter if we wrote all of them or not
-        let (num_events, _) = self.event_buffer.write_events(cursor);
-        num_events
     }
 }

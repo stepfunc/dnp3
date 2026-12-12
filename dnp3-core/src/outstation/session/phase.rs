@@ -385,6 +385,7 @@ impl Active {
         match waiting {
             Waiting::SolConfirmWait(wait) => {
                 if !ctx.has_reached(wait.deadline) {
+                    ctx.track_unsolicited_hold();
                     return Self::sol_wait(wait);
                 }
                 ctx.application
@@ -396,6 +397,7 @@ impl Active {
 
             Waiting::UnsolConfirmWait(wait) => {
                 if !ctx.has_reached(wait.deadline) {
+                    ctx.track_unsolicited_hold();
                     return Self::unsol_wait(wait);
                 }
                 Self::unsol_confirm_timeout(wait, slots, ctx, keep_alive)
@@ -483,9 +485,8 @@ impl Active {
                 }
 
                 ctx.db.with_database(|db| db.reset());
-                ctx.state.unsolicited = UnsolicitedState::Ready {
-                    retry_at: Some(ctx.new_unsolicited_retry_deadline()),
-                };
+                ctx.state.unsolicited =
+                    UnsolicitedState::RetryDelay(ctx.new_unsolicited_retry_deadline());
                 Self::idle_poll(slots, ctx, keep_alive)
             }
         }
@@ -608,10 +609,16 @@ impl Active {
                     if seq == wait.seq {
                         ctx.state.broadcast.confirmed(ResponseKind::Unsolicited);
                         ctx.application.on_unsolicited_confirmed(seq);
-                        if matches!(wait.kind, UnsolicitedWaitKind::Events { .. }) {
-                            ctx.clear_written_events().await;
+                        match wait.kind {
+                            // the state the response left: the leftovers of its batch keep the
+                            // batch's deadline
+                            UnsolicitedWaitKind::Events { .. } => {
+                                ctx.clear_written_events().await;
+                            }
+                            UnsolicitedWaitKind::Null => {
+                                ctx.state.unsolicited = UnsolicitedState::Ready;
+                            }
                         }
-                        ctx.state.unsolicited = UnsolicitedState::Ready { retry_at: None };
                         // IEEE 1815-2012 Table 6-1 row 2: a READ deferred during the wait is
                         // answered on entry to idle, so it's staged here, before a request read
                         // with the confirm is processed, which would take its place
@@ -744,10 +751,7 @@ impl Waiting {
             Self::SolConfirmWait(wait) => Some(wait.deadline),
             Self::UnsolConfirmWait(wait) => Some(wait.deadline),
             Self::Idle => {
-                let unsol = match ctx.state.unsolicited {
-                    UnsolicitedState::Ready { retry_at } => retry_at,
-                    UnsolicitedState::Disabled | UnsolicitedState::NullRequired => None,
-                };
+                let unsol = ctx.state.unsolicited.deadline();
                 match (unsol, keep_alive.next_deadline(ctx.config.address)) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),

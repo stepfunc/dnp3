@@ -29,15 +29,6 @@ const CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
 /// timeout, so any unsolicited response the outstation would send goes out within it
 const UNSOLICITED_SILENCE: Duration = Duration::from_secs(30);
 
-/// a new event at binary input `index`, which becomes true
-fn update_binary(db: &mut Database, index: u16) {
-    db.update(
-        index,
-        &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
-        UpdateOptions::default(),
-    );
-}
-
 /// Catches a class enabled or disabled by a request that names another: with class 1 disabled
 /// for unsolicited responses and class 2 enabled, a class 1 event isn't reported in an
 /// unsolicited response, and a class 2 event is reported on its own
@@ -67,11 +58,11 @@ fn unsolicited_responses_report_only_the_enabled_classes() {
             harness.transaction(|db| {
                 db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
                 db.add(1, Some(EventClass::Class2), BinaryInputConfig::default());
-                update_binary(db, 0);
+                set_binary(db, 0, true);
             });
             harness.expect_silence_for(UNSOLICITED_SILENCE);
 
-            harness.transaction(|db| update_binary(db, 1));
+            harness.transaction(|db| set_binary(db, 1, true));
             // IIN1.1 for the class 1 event, and the class 2 event at index 1
             harness.expect_response(&unsolicited(
                 1,
@@ -196,7 +187,7 @@ fn overflow_in_the_unsolicited_confirm_wait_is_reported_until_a_confirm_leaves_r
     fn overflow_response(seq: u8) -> Vec<u8> {
         with_objects(
             [0xF0 | seq, 0x82, iin1::RESTART, iin2::EVENT_BUFFER_OVERFLOW],
-            &[0x02, 0x01, 0x28, 0x01, 0x00, 0x00, 0x00, 0x01],
+            &g2v1_of(&[(0, false)]),
         )
     }
 
@@ -272,12 +263,12 @@ fn read_after_an_unsolicited_build_that_wrote_nothing_reports_only_what_it_selec
             &OctetString::new(&[0xAA; 255]).unwrap(),
             UpdateOptions::default(),
         );
-        update_binary(db, 0);
+        set_binary(db, 0, true);
     });
 
     // enable class 1 only, after which the unsolicited build selects the octet string event
     harness.test_request_response(
-        &app_request(FunctionCode::EnableUnsolicited, 0, &[header::CLASS_1]),
+        &enable_unsolicited(0, [true, false, false]),
         &solicited(0, false, iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2, 0),
     );
 

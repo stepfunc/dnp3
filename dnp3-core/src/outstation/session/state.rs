@@ -87,15 +87,20 @@ impl LastValidRequest {
     }
 }
 
-/// Unsolicited response readiness and configuration state.
+/// When the outstation may start a series of unsolicited responses with events (IEEE 1815-2012
+/// 4.6.2.2).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum UnsolicitedState {
     /// Unsolicited responses are disabled by configuration.
     Disabled,
     /// Must send and get confirmation of the startup NULL unsolicited response first.
     NullRequired,
-    /// Ready to send unsolicited events, optionally gated by a retry delay.
-    Ready { retry_at: Option<MonotonicTime> },
+    /// Sends as soon as events are queued, or with a hold, starts one when they are.
+    Ready,
+    /// Gathering events until the hold expires at the time, or the count is reached.
+    Holding(MonotonicTime),
+    /// A series failed, so the next waits for the retry delay to end at the time, with no hold.
+    RetryDelay(MonotonicTime),
 }
 
 impl UnsolicitedState {
@@ -104,6 +109,14 @@ impl UnsolicitedState {
             Self::NullRequired
         } else {
             Self::Disabled
+        }
+    }
+
+    /// When the outstation sends next if nothing else changes, while it's idle
+    pub(super) fn deadline(self) -> Option<MonotonicTime> {
+        match self {
+            Self::Holding(deadline) | Self::RetryDelay(deadline) => Some(deadline),
+            Self::Disabled | Self::NullRequired | Self::Ready => None,
         }
     }
 }

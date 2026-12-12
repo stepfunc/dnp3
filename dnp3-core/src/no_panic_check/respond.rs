@@ -27,7 +27,9 @@
 //! - [`budget`]: `WorkBudget` with any sizes, charged any sequence of visits to either pool
 //! - [`respond`]: the event writers for solicited responses, every variation, with and without
 //!   CTO, and the progress that decides whether a fragment continues
-//! - [`unsolicited`]: `select_unsolicited` and `write_events_only`
+//! - [`unsolicited`]: `unwritten_events`, which counts the events an unsolicited hold waits for,
+//!   `select_unsolicited`, and `write_events` with the progress that decides whether a hold's
+//!   batch continues
 //! - [`insert`]: `EventBuffer::insert` for every fixed-size type and `insert_event` for octet
 //!   strings, whose bytes are allocated outside the check: the per-class maximum, eviction of the
 //!   oldest event of a full class, and the event list's slots
@@ -251,8 +253,10 @@ fn static_points(points: &Points, range: IndexRange, buffer: &mut [u8]) {
 #[no_panic::no_panic]
 fn unsolicited(db: &mut Database, classes: EventClasses, buffer: &mut [u8]) {
     let mut cursor = WriteCursor::new(buffer);
+    black_box(db.inner.unwritten_events(classes));
     if db.inner.select_unsolicited(classes) != 0 {
-        black_box(db.inner.write_events_only(&mut cursor));
+        let (num_events, progress) = db.inner.write_events(&mut cursor);
+        black_box((num_events, progress == WriteProgress::Complete));
     }
     black_box(cursor.written());
 }

@@ -6,6 +6,7 @@
 
 use std::ffi::CStr;
 use std::net::AddrParseError;
+use std::num::NonZeroU16;
 use std::time::Duration;
 
 use dnp3::app::{BufferSize, BufferSizeError, Listener, MaybeAsync, Period, Timeout};
@@ -14,6 +15,7 @@ use dnp3::outstation::database::{ClassZeroConfig, DatabaseConfig, EventBufferCon
 use dnp3::outstation::{
     ConnectionState, OutstationBuilder, OutstationChannel as ChannelHandle,
     OutstationChannelConfig, OutstationConfig, OutstationError, OutstationHandle, OutstationTask,
+    UnsolicitedHold,
 };
 #[cfg(feature = "enable-tls")]
 use dnp3::tcp::tls::TlsServerConfig;
@@ -575,6 +577,23 @@ pub(crate) unsafe fn outstation_config_set_unsolicited_retry_delay(
     Config::update(instance, |x| {
         x.unsolicited_retry_delay(Period::saturating(value))
     })
+}
+
+pub(crate) unsafe fn outstation_config_set_unsolicited_hold(
+    instance: *mut crate::OutstationConfig,
+    hold: Duration,
+    count: u16,
+) -> Result<(), ffi::ParamError> {
+    // a hold of 0 sends at once and ignores the count; a hold shorter than a period's minimum is
+    // raised to it
+    let hold = (!hold.is_zero()).then(|| {
+        let hold = UnsolicitedHold::new(Period::saturating(hold));
+        match NonZeroU16::new(count) {
+            Some(count) => hold.or_count(count),
+            None => hold,
+        }
+    });
+    Config::update(instance, |x| x.unsolicited_hold(hold))
 }
 
 pub(crate) unsafe fn outstation_config_set_max_controls_per_request(

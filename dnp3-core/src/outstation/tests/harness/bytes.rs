@@ -87,6 +87,8 @@ pub(crate) mod iin1 {
     pub(crate) const CLASS_1: u8 = 0x02;
     /// IIN1.2, class 2 events
     pub(crate) const CLASS_2: u8 = 0x04;
+    /// IIN1.3, class 3 events
+    pub(crate) const CLASS_3: u8 = 0x08;
     /// IIN1.4, the outstation needs the time
     pub(crate) const NEED_TIME: u8 = 0x10;
     /// IIN1.5, some points are under local control
@@ -148,9 +150,19 @@ pub(crate) fn with_objects<const N: usize>(header: [u8; N], objects: &[u8]) -> V
     bytes
 }
 
+/// ENABLE_UNSOLICITED of the classes 1, 2 and 3 that `classes` names
+pub(crate) fn enable_unsolicited(seq: u8, classes: [bool; 3]) -> Vec<u8> {
+    for_classes(FunctionCode::EnableUnsolicited, seq, classes)
+}
+
 /// DISABLE_UNSOLICITED of the classes 1, 2 and 3 that `classes` names
 pub(crate) fn disable_unsolicited(seq: u8, classes: [bool; 3]) -> Vec<u8> {
-    let mut bytes = vec![0xC0 | seq, 0x15];
+    for_classes(FunctionCode::DisableUnsolicited, seq, classes)
+}
+
+/// a request of `function` with a header for each of the classes 1, 2 and 3 that `classes` names
+fn for_classes(function: FunctionCode, seq: u8, classes: [bool; 3]) -> Vec<u8> {
+    let mut bytes = vec![0xC0 | seq, function.as_u8()];
     for (variation, named) in [2, 3, 4].into_iter().zip(classes) {
         if named {
             bytes.extend_from_slice(&[60, variation, 0x06]);
@@ -208,17 +220,18 @@ pub(crate) fn g41v2_response(seq: u8, status: u8) -> Vec<u8> {
 pub(crate) const EVENTS_IN_MIN_FRAGMENT: u16 = 80;
 
 /// g2v1 events for the indices, each with flags ONLINE and state true
-#[expect(
-    clippy::arithmetic_side_effects,
-    reason = "tests pass ranges whose end is not below their start"
-)]
 pub(crate) fn g2v1_events(indices: Range<u16>) -> Vec<u8> {
-    let count = indices.end - indices.start;
+    let events: Vec<_> = indices.map(|index| (index, true)).collect();
+    g2v1_of(&events)
+}
+
+/// g2v1 events of binary inputs, each `(index, value)` with flags ONLINE, in one header
+pub(crate) fn g2v1_of(events: &[(u16, bool)]) -> Vec<u8> {
     let mut bytes = vec![0x02, 0x01, 0x28];
-    bytes.extend(count.to_le_bytes());
-    for index in indices {
+    bytes.extend(u16::try_from(events.len()).unwrap().to_le_bytes());
+    for (index, value) in events {
         bytes.extend(index.to_le_bytes());
-        bytes.push(0x81);
+        bytes.push(if *value { 0x81 } else { 0x01 });
     }
     bytes
 }

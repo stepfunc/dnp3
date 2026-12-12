@@ -12,7 +12,7 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::Timeout;
 use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
-use crate::outstation::config::OutstationConfig;
+use crate::outstation::config::{OutstationConfig, UnsolicitedHold};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::FragmentAddr;
@@ -119,6 +119,7 @@ pub(super) struct SessionConfig {
     pub(super) respond_to_any_master: bool,
     pub(super) max_unsolicited_retries: Option<usize>,
     pub(super) unsolicited_retry_delay: Period,
+    pub(super) unsolicited_hold: Option<UnsolicitedHold>,
     pub(super) max_controls_per_request: Option<u16>,
 }
 
@@ -133,6 +134,7 @@ impl From<&OutstationConfig> for SessionConfig {
             respond_to_any_master: config.respond_to_any_master,
             max_unsolicited_retries: config.max_unsolicited_retries,
             unsolicited_retry_delay: config.unsolicited_retry_delay,
+            unsolicited_hold: config.unsolicited_hold,
             max_controls_per_request: config.max_controls_per_request,
         }
     }

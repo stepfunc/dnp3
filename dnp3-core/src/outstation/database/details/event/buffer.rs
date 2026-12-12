@@ -184,6 +184,19 @@ mod records {
             max > 0 && self.total.get(class) >= max
         }
 
+        /// the number of records in `classes` that aren't written
+        pub(super) fn unwritten_count(&self, classes: EventClasses) -> usize {
+            [EventClass::Class1, EventClass::Class2, EventClass::Class3]
+                .into_iter()
+                .filter(|class| classes.matches(*class))
+                .map(|class| {
+                    self.total
+                        .get(class)
+                        .saturating_sub(self.written.get(class))
+                })
+                .fold(0, usize::saturating_add)
+        }
+
         pub(super) fn unwritten_classes(&self) -> EventClasses {
             let total = self.total;
             let written = self.written;
@@ -449,6 +462,11 @@ impl EventBuffer {
 
     pub(crate) fn unwritten_classes(&self) -> EventClasses {
         self.events.unwritten_classes()
+    }
+
+    /// the number of events in `classes` that aren't written
+    pub(crate) fn unwritten_events(&self, classes: EventClasses) -> usize {
+        self.events.unwritten_count(classes)
     }
 
     pub(crate) fn insert<T>(

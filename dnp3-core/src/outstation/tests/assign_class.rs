@@ -52,14 +52,6 @@ fn binary_inputs(count: u16) -> impl FnMut(&mut Database) {
     }
 }
 
-/// change binary input `index` to `value`, which generates an event in its class
-fn change(index: u16, value: bool) -> impl FnMut(&mut Database) {
-    move |db| {
-        let value = BinaryInput::new(value, Flags::ONLINE, Time::synchronized(0));
-        db.update(index, &value, UpdateOptions::detect_event());
-    }
-}
-
 #[test]
 fn an_accepted_request_is_reported_in_order() {
     let mut outstation = TestOutstation::new(get_default_config());
@@ -92,7 +84,7 @@ fn buffered_events_keep_their_class_and_later_ones_take_the_new_one() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
     harness.transaction(binary_inputs(1));
-    harness.transaction(change(0, true));
+    harness.transaction(|db| set_binary(db, 0, true));
 
     let request = assign_class(0, &[header::CLASS_2, ALL_BINARY]);
     harness.test_request_response(
@@ -101,7 +93,7 @@ fn buffered_events_keep_their_class_and_later_ones_take_the_new_one() {
     );
     harness.check_events(&assigned_all_binary_inputs(Some(EventClass::Class2)));
 
-    harness.transaction(change(0, false));
+    harness.transaction(|db| set_binary(db, 0, false));
     harness.test_request_response(
         &read_class_3(1),
         &solicited(1, false, iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2, 0),
@@ -117,7 +109,7 @@ fn points_assigned_to_no_class_generate_no_events() {
     harness.test_request_response(&request, &empty_response(0, 0));
     harness.check_events(&assigned_all_binary_inputs(None));
 
-    harness.transaction(change(0, true));
+    harness.transaction(|db| set_binary(db, 0, true));
     harness.test_request_response(&read_class_3(1), &empty_response(1, 0));
 }
 
@@ -134,7 +126,7 @@ fn a_rejected_request_changes_nothing_and_is_not_reported() {
     harness.test_request_response(&request, &empty_response(0, iin2::PARAMETER_ERROR));
 
     // binary input 0 is still in class 1
-    harness.transaction(change(0, true));
+    harness.transaction(|db| set_binary(db, 0, true));
     harness.test_request_response(
         &read_class_3(1),
         &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
@@ -180,7 +172,7 @@ fn a_request_that_fails_to_parse_after_valid_headers_changes_nothing() {
     let request = assign_class(0, &[header::CLASS_2, ALL_BINARY, &[200, 0, 6]]);
     harness.test_request_response(&request, &empty_response(0, iin2::OBJECT_UNKNOWN));
 
-    harness.transaction(change(0, true));
+    harness.transaction(|db| set_binary(db, 0, true));
     harness.test_request_response(
         &read_class_3(1),
         &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
@@ -201,7 +193,7 @@ fn an_application_without_support_answers_no_function_code_support() {
     harness.test_request_response(&request, &empty_response(0, iin2::NO_FUNC_CODE_SUPPORT));
 
     // binary input 0 is still in class 1
-    harness.transaction(change(0, true));
+    harness.transaction(|db| set_binary(db, 0, true));
     harness.test_request_response(
         &read_class_3(1),
         &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
@@ -224,7 +216,7 @@ fn a_repeated_request_is_answered_again_without_being_applied_again() {
     harness.transaction(binary_inputs(1));
     harness.test_request_response(&request, &empty_response(0, 0));
 
-    harness.transaction(change(0, true));
+    harness.transaction(|db| set_binary(db, 0, true));
     harness.test_request_response(
         &read_class_3(1),
         &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
@@ -253,7 +245,7 @@ fn an_assignment_during_an_unsolicited_confirm_wait_leaves_that_response_alone()
     harness.confirm_null_unsolicited();
     // unsolicited responses for class 1 only
     harness.test_request_response(
-        &app_request(FunctionCode::EnableUnsolicited, 0, &[header::CLASS_1]),
+        &enable_unsolicited(0, [true, false, false]),
         &empty_response(0, 0),
     );
     // binary input 0's class 1 event, waiting for its confirm
@@ -269,7 +261,7 @@ fn an_assignment_during_an_unsolicited_confirm_wait_leaves_that_response_alone()
     harness.confirm_unsolicited(1, 0..1, empty_buffer_state());
 
     // the next event is in class 2, which unsolicited responses don't report
-    harness.transaction(change(0, false));
+    harness.transaction(|db| set_binary(db, 0, false));
     harness.expect_silence_for(Duration::from_secs(10));
     harness.test_request_response(
         &read_class_3(2),
