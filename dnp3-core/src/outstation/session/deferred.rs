@@ -15,11 +15,11 @@ use crate::util::bounded::{BoundedQueue, Full};
 use crate::util::skipped::{Count, Skipped};
 
 #[derive(Copy, Clone)]
-pub(crate) struct DeferredInfo {
-    pub(crate) hash: u64,
-    pub(crate) seq: Sequence,
-    pub(crate) info: FragmentInfo,
-    pub(crate) iin2: Iin2,
+pub(super) struct DeferredInfo {
+    pub(super) hash: u64,
+    pub(super) seq: Sequence,
+    pub(super) info: FragmentInfo,
+    pub(super) iin2: Iin2,
 }
 
 impl DeferredInfo {
@@ -87,7 +87,7 @@ impl DeferredRead {
         self.info = Some(DeferredInfo::new(hash, seq, info, iin2));
     }
 
-    pub(crate) fn select(&mut self, db: &mut Database) -> Option<DeferredInfo> {
+    pub(super) fn select(&mut self, db: &mut Database) -> Option<DeferredInfo> {
         match self.info {
             None => None,
             Some(x) => {

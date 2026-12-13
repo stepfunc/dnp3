@@ -239,12 +239,16 @@ impl KeepAlive {
 
 /// A broadcast whose IIN1.0 hasn't been cleared.
 #[derive(Copy, Clone)]
-struct PendingBroadcast {
-    mode: BroadcastConfirmMode,
-    /// A solicited response has carried IIN1.0 for this broadcast.
-    solicited_reported: bool,
-    /// An unsolicited response has carried IIN1.0 for this broadcast.
-    unsolicited_reported: bool,
+enum PendingBroadcast {
+    /// The broadcast doesn't require a confirm: the first response that reports it ends it.
+    Unconfirmed,
+    /// The broadcast requires a confirm: a confirmed response that reported it ends it.
+    Mandatory {
+        /// A solicited response has carried IIN1.0 for this broadcast.
+        solicited_reported: bool,
+        /// An unsolicited response has carried IIN1.0 for this broadcast.
+        unsolicited_reported: bool,
+    },
 }
 
 #[derive(Copy, Clone)]
@@ -260,10 +264,14 @@ pub(super) struct BroadcastIin(Option<PendingBroadcast>);
 
 impl BroadcastIin {
     pub(super) fn received(&mut self, mode: BroadcastConfirmMode) {
-        self.0 = Some(PendingBroadcast {
-            mode,
-            solicited_reported: false,
-            unsolicited_reported: false,
+        self.0 = Some(match mode {
+            BroadcastConfirmMode::Mandatory => PendingBroadcast::Mandatory {
+                solicited_reported: false,
+                unsolicited_reported: false,
+            },
+            BroadcastConfirmMode::Optional | BroadcastConfirmMode::NotRequired => {
+                PendingBroadcast::Unconfirmed
+            }
         });
     }
 
@@ -276,27 +284,38 @@ impl BroadcastIin {
 
         header.iin |= Iin1::BROADCAST;
 
-        if pending.mode != BroadcastConfirmMode::Mandatory {
+        let PendingBroadcast::Mandatory {
+            solicited_reported,
+            unsolicited_reported,
+        } = pending
+        else {
             self.0 = None;
             return;
-        }
+        };
 
         match kind {
             ResponseKind::Solicited => {
                 header.control.con = true;
-                pending.solicited_reported = true;
+                *solicited_reported = true;
             }
-            ResponseKind::Unsolicited => pending.unsolicited_reported = true,
+            ResponseKind::Unsolicited => *unsolicited_reported = true,
         }
     }
 
     /// The master confirmed a response of this kind, which ends the IIN1.0 if such a response
     /// reported it.
     pub(super) fn confirmed(&mut self, kind: ResponseKind) {
-        let reported = self.0.is_some_and(|pending| match kind {
-            ResponseKind::Solicited => pending.solicited_reported,
-            ResponseKind::Unsolicited => pending.unsolicited_reported,
-        });
+        let Some(PendingBroadcast::Mandatory {
+            solicited_reported,
+            unsolicited_reported,
+        }) = self.0
+        else {
+            return;
+        };
+        let reported = match kind {
+            ResponseKind::Solicited => solicited_reported,
+            ResponseKind::Unsolicited => unsolicited_reported,
+        };
         if reported {
             self.0 = None;
         }
