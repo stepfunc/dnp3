@@ -81,7 +81,8 @@ fn is_event(header: &ObjectHeader) -> bool {
         | ObjectHeader::Range(..)
         | ObjectHeader::Count(..)
         | ObjectHeader::FreeFormat(_)
-        | ObjectHeader::HeaderOnly(..) => false,
+        | ObjectHeader::HeaderOnly(..)
+        | ObjectHeader::IndexList(..) => false,
     }
 }
 
@@ -177,7 +178,8 @@ pub(crate) fn extract_header<H: ReadHandler + ?Sized>(
         ObjectHeader::AllObjects(_)
         | ObjectHeader::Count(..)
         | ObjectHeader::FreeFormat(_)
-        | ObjectHeader::HeaderOnly(..) => false,
+        | ObjectHeader::HeaderOnly(..)
+        | ObjectHeader::IndexList(..) => false,
     };
 
     if handled {

@@ -10,6 +10,7 @@ use crate::app::gen::prefixed::PrefixedVariation;
 use crate::app::gen::ranged::RangedVariation;
 use crate::app::parse::bit::BitSequence;
 use crate::app::parse::count::CountSequence;
+use crate::app::parse::index_list::IndexList;
 use crate::app::parse::parser::{ObjectHeader, ReadQualifier};
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::range::RangedSequence;
@@ -353,15 +354,17 @@ pub(crate) enum AssignClassTarget {
 }
 
 /// A header of an ASSIGN_CLASS request
-pub(crate) enum AssignClassHeader {
+pub(crate) enum AssignClassHeader<'a> {
     /// a class object header, which starts an assignment set
     Class(Option<EventClass>),
-    /// the points of a type that the assignment set applies to
+    /// the points of a type that the assignment set applies to: all of them, or a range
     Points(PointType, PointIndices),
+    /// the points of a type that the assignment set applies to, by an index list
+    List(PointType, IndexList<'a>),
 }
 
 impl Target for AssignClassTarget {
-    type Header<'a> = AssignClassHeader;
+    type Header<'a> = AssignClassHeader<'a>;
 
     fn get(variation: Variation) -> Option<Self> {
         let target = match variation {
@@ -382,7 +385,7 @@ impl Target for AssignClassTarget {
         Some(target)
     }
 
-    fn with(self, header: ObjectHeader<'_>) -> Option<AssignClassHeader> {
+    fn with(self, header: ObjectHeader<'_>) -> Option<AssignClassHeader<'_>> {
         match (self, header) {
             (Self::Class(class), ObjectHeader::AllObjects(_)) => {
                 Some(AssignClassHeader::Class(class))
@@ -398,6 +401,9 @@ impl Target for AssignClassTarget {
             ) => {
                 let indices = PointIndices::Range(range.get_start(), range.get_stop());
                 Some(AssignClassHeader::Points(point_type, indices))
+            }
+            (Self::Points(point_type), ObjectHeader::IndexList(_, list)) => {
+                Some(AssignClassHeader::List(point_type, list))
             }
             _ => None,
         }

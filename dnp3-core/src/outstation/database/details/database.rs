@@ -25,7 +25,7 @@ use crate::outstation::database::details::attrs::map::SetMap;
 use crate::outstation::database::details::budget::{OverBudget, Pool, WorkBudget};
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::read_log::ReadLog;
-use crate::outstation::{BufferState, ClassCount};
+use crate::outstation::{BufferState, ClassCount, PointIndices};
 use scursor::WriteCursor;
 
 pub(crate) struct Database {
@@ -133,12 +133,14 @@ impl Database {
         match named {
             Named::Read(ReadHeader::Event(..)) => Pool::Event,
             Named::Read(ReadHeader::Class0 | ReadHeader::Static(..) | ReadHeader::Attr(_))
-            | Named::Points(..) => Pool::Static,
+            | Named::Points(..)
+            | Named::PointList(..) => Pool::Static,
         }
     }
 
-    /// The records `named` names, counting at most `limit` in a range: the points of a type or of
-    /// class 0, the points installed in a range, the event buffer's capacity for events, and the
+    /// The records `named` names, counting at most `limit` in a range or an index list: the points
+    /// of a type or of class 0, the points installed in a range, each index of a list whose point
+    /// is installed, as often as it appears, the event buffer's capacity for events, and the
     /// attribute sets, all of them or one
     ///
     /// A header that selects nothing, such as one for frozen analogs, names nothing.
@@ -153,6 +155,14 @@ impl Database {
             Named::Points(point_type, indices) => {
                 self.static_db.count_points(point_type, indices, limit)
             }
+            Named::PointList(point_type, list) => list
+                .iter()
+                .filter(|index| {
+                    let point = PointIndices::Range(*index, *index);
+                    self.static_db.count_points(point_type, point, 1) > 0
+                })
+                .take(limit)
+                .count(),
         }
     }
 

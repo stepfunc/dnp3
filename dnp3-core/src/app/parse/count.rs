@@ -31,6 +31,11 @@ where
         Ok(Self::new(count, cursor.read_bytes(num_bytes)?))
     }
 
+    /// The number of values
+    pub(crate) fn len(&self) -> usize {
+        self.count
+    }
+
     pub(crate) fn single(&self) -> Option<T> {
         if self.count != 1 {
             return None;

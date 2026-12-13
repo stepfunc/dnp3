@@ -1086,7 +1086,7 @@ fn define_outstation_application(
         .begin_callback("support_assign_class",
                         doc("Controls outstation support for ASSIGN_CLASS requests, which change the class of the events that points generate")
                             .details("Returning false answers them with IIN2.0 NO_FUNC_CODE_SUPPORT.")
-                            .details("The outstation applies an accepted request to its database itself, and only to events generated afterwards: buffered events keep their class. It then reports the request with a single call to {interface:outstation_application.begin_assign_class()}, a call to {interface:outstation_application.assign_class_all()} or {interface:outstation_application.assign_class_range()} for each point header in request order, and a single call to {interface:outstation_application.end_assign_class()}. A request with any error changes nothing and makes none of these calls.")
+                            .details("The outstation applies an accepted request to its database itself, and only to events generated afterwards: buffered events keep their class. It then reports the request with a single call to {interface:outstation_application.begin_assign_class()}, a call to {interface:outstation_application.assign_class_all()} or {interface:outstation_application.assign_class_range()} for each point header in request order (one for each index of an index list), and a single call to {interface:outstation_application.end_assign_class()}. A request with any error changes nothing and makes none of these calls.")
              )?
             .returns_with_default(PrimitiveValue::Bool(false), "True if the outstation should process ASSIGN_CLASS requests")?
             // an implementation that fails refuses the request instead of allowing it
@@ -1105,6 +1105,7 @@ fn define_outstation_application(
             .end_callback()?
         .begin_callback("assign_class_range",
                         doc("Called for a point header of an accepted ASSIGN_CLASS request that names a range of points of a type")
+                            .details("A header that names points by an index list is reported as one call for each index in the list's order, with the range of that one index; an index listed twice is reported twice.")
                             .details("See {interface:outstation_application.assign_class_all()}.")
             )?
             .param("point_type", point_type, "Type of the points")?

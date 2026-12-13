@@ -21,9 +21,12 @@ use crate::app::parse_error::*;
 use crate::app::variations::Variation;
 use crate::app::{FunctionCode, QualifierCode};
 use crate::decode::AppDecodeLevel;
+use crate::outstation::target::{AssignClassTarget, Target};
 
 use crate::app::parse::cost::{Cost, Pricing};
+use crate::app::parse::count::CountSequence;
 use crate::app::parse::free_format::FreeFormatVariation;
+use crate::app::parse::index_list::IndexList;
 use crate::app::parse::options::ParseOptions;
 use scursor::{ReadCursor, ReadError};
 
@@ -293,6 +296,9 @@ pub(crate) enum ObjectHeader<'a> {
     /// qualifier: a READ request's header with one of those qualifiers, and an ASSIGN_CLASS
     /// request's g110v0 range
     HeaderOnly(Variation, ReadQualifier),
+    /// a header that names points by an index list, qualifier 0x17 or 0x28, and carries no
+    /// values: an ASSIGN_CLASS request's point header
+    IndexList(Variation, IndexList<'a>),
 }
 
 impl ObjectHeader<'_> {
@@ -304,7 +310,9 @@ impl ObjectHeader<'_> {
             ObjectHeader::CountAndPrefix8(_, objects) => objects.variation(),
             ObjectHeader::CountAndPrefix16(_, objects) => objects.variation(),
             ObjectHeader::FreeFormat(object) => object.variation(),
-            ObjectHeader::HeaderOnly(variation, _) => *variation,
+            ObjectHeader::HeaderOnly(variation, _) | ObjectHeader::IndexList(variation, _) => {
+                *variation
+            }
         }
     }
 
@@ -317,6 +325,7 @@ impl ObjectHeader<'_> {
             ObjectHeader::CountAndPrefix16(_, _) => QualifierCode::CountAndPrefix16,
             ObjectHeader::FreeFormat(_) => QualifierCode::FreeFormat16,
             ObjectHeader::HeaderOnly(_, qualifier) => qualifier.qualifier(),
+            ObjectHeader::IndexList(_, list) => list.qualifier(),
         }
     }
 
@@ -330,7 +339,9 @@ impl ObjectHeader<'_> {
     /// True if the header carries at least one object
     pub(crate) fn has_objects(&self) -> bool {
         match self {
-            ObjectHeader::AllObjects(_) | ObjectHeader::HeaderOnly(..) => false,
+            ObjectHeader::AllObjects(_)
+            | ObjectHeader::HeaderOnly(..)
+            | ObjectHeader::IndexList(..) => false,
             // a range covers at least one index, and a free-format header holds one object
             ObjectHeader::Range(..) | ObjectHeader::FreeFormat(_) => true,
             ObjectHeader::Count(_, count, _) => *count > 0,
@@ -350,7 +361,8 @@ impl ObjectHeader<'_> {
             | ObjectHeader::Range(..)
             | ObjectHeader::Count(..)
             | ObjectHeader::FreeFormat(_)
-            | ObjectHeader::HeaderOnly(..) => false,
+            | ObjectHeader::HeaderOnly(..)
+            | ObjectHeader::IndexList(..) => false,
         };
         has_relative_time && self.has_objects()
     }
@@ -395,6 +407,7 @@ impl ObjectHeader<'_> {
             ObjectHeader::HeaderOnly(_, ReadQualifier::Count(_, count)) => {
                 write!(f, " - [{count}]")?
             }
+            ObjectHeader::IndexList(_, list) => write!(f, " - [{}]", list.len())?,
         }
 
         if !format_values {
@@ -409,6 +422,9 @@ impl ObjectHeader<'_> {
             ObjectHeader::CountAndPrefix16(_, seq) => seq.format_objects(f),
             ObjectHeader::FreeFormat(var) => var.format_objects(f),
             ObjectHeader::HeaderOnly(..) => Ok(()),
+            ObjectHeader::IndexList(_, list) => list
+                .iter()
+                .try_for_each(|index| write!(f, "\nindex: {index}")),
         }
     }
 }
@@ -615,10 +631,10 @@ impl<'a> ObjectParser<'a> {
             QualifierCode::Count8 => self.parse_count(gv, Width::One),
             QualifierCode::Count16 => self.parse_count(gv, Width::Two),
             QualifierCode::CountAndPrefix8 => {
-                self.parse_count_and_prefix(gv, ObjectHeader::CountAndPrefix8)
+                self.parse_count_and_prefix(gv, ObjectHeader::CountAndPrefix8, IndexList::One)
             }
             QualifierCode::CountAndPrefix16 => {
-                self.parse_count_and_prefix(gv, ObjectHeader::CountAndPrefix16)
+                self.parse_count_and_prefix(gv, ObjectHeader::CountAndPrefix16, IndexList::Two)
             }
             QualifierCode::FreeFormat16 => self.parse_free_format_u16(gv),
         }
@@ -694,17 +710,31 @@ impl<'a> ObjectParser<'a> {
         Ok(ObjectHeader::Range(width, range, data))
     }
 
-    /// the count, whose width is the prefix's, and the prefixed objects, in the header `make` builds
-    fn parse_count_and_prefix<I, F>(
+    /// the count, whose width is the prefix's, and the prefixed objects, in the header `make`
+    /// builds, or the indices of an ASSIGN_CLASS of points, in the index list `list` builds
+    fn parse_count_and_prefix<I, F, L>(
         &mut self,
         v: Variation,
         make: F,
+        list: L,
     ) -> Result<ObjectHeader<'a>, ObjectParseError>
     where
         I: Index,
         F: FnOnce(I, PrefixedVariation<'a, I>) -> ObjectHeader<'a>,
+        L: FnOnce(CountSequence<'a, I>) -> IndexList<'a>,
     {
         let count = I::read(&mut self.cursor)?;
+        // ASSIGN_CLASS names points by an index list without values (IEEE 1815-2012 4.4.14), so
+        // the option to parse zero-length strings doesn't apply to g110v0 here either
+        if self.function == FunctionCode::AssignClass
+            && matches!(
+                AssignClassTarget::get(v),
+                Some(AssignClassTarget::Points(_))
+            )
+        {
+            let indices = CountSequence::parse(count.widen_to_u16(), &mut self.cursor)?;
+            return Ok(ObjectHeader::IndexList(v, list(indices)));
+        }
         let data =
             PrefixedVariation::<I>::parse(v, count.widen_to_u16(), self.options, &mut self.cursor)?;
         Ok(make(count, data))
@@ -1116,6 +1146,121 @@ mod test {
             }
         );
         assert_eq!(values, vec![([0xAA].as_slice(), 2)]);
+    }
+
+    /// the variation, qualifier and indices of an index list header
+    fn index_list(header: ObjectHeader) -> (Variation, QualifierCode, Vec<u16>) {
+        let (variation, qualifier) = (header.variation(), header.qualifier());
+        let indices =
+            assert_matches!(header, ObjectHeader::IndexList(_, list) => list.iter().collect());
+        (variation, qualifier, indices)
+    }
+
+    /// An ASSIGN_CLASS names points by an index list of either width, which carries no values,
+    /// g110v0's too with either parse option, and takes only its own bytes. Catches the list
+    /// parsed as prefixed values, which these variations refuse, its indices read at the other
+    /// width, and the bytes it takes garbling the header after it
+    #[test]
+    fn an_assign_class_index_list_names_points_without_values() {
+        // g1v0 one-byte list of 7, 2, 7; g30v0 two-byte list of 0x0102, 5; g60v2 all objects
+        let objects = [
+            0x01, 0x00, 0x17, 0x03, 0x07, 0x02, 0x07, 0x1E, 0x00, 0x28, 0x02, 0x00, 0x02, 0x01,
+            0x05, 0x00, 0x3C, 0x02, 0x06,
+        ];
+        let mut headers = parse_objects(FunctionCode::AssignClass, &objects);
+        assert_eq!(
+            index_list(headers.next().unwrap()),
+            (
+                Variation::Group1Var0,
+                QualifierCode::CountAndPrefix8,
+                vec![7, 2, 7]
+            )
+        );
+        assert_eq!(
+            index_list(headers.next().unwrap()),
+            (
+                Variation::Group30Var0,
+                QualifierCode::CountAndPrefix16,
+                vec![0x0102, 5]
+            )
+        );
+        let class = headers.next().unwrap();
+        assert_eq!(
+            (class.variation(), class.qualifier()),
+            (Variation::Group60Var2, QualifierCode::AllObjects)
+        );
+        assert_matches!(headers.next(), None);
+
+        // g110v0, one-byte list of 4, then two-byte list of 0x0304
+        let objects = [
+            0x6E, 0x00, 0x17, 0x01, 0x04, 0x6E, 0x00, 0x28, 0x01, 0x00, 0x04, 0x03,
+        ];
+        for options in [ParseOptions::default(), ParseOptions::parse_everything()] {
+            let headers =
+                HeaderCollection::parse(options, FunctionCode::AssignClass, &objects).unwrap();
+            let lists: Vec<_> = headers.iter().map(index_list).collect();
+            assert_eq!(
+                lists,
+                [
+                    (
+                        Variation::Group110(0),
+                        QualifierCode::CountAndPrefix8,
+                        vec![4]
+                    ),
+                    (
+                        Variation::Group110(0),
+                        QualifierCode::CountAndPrefix16,
+                        vec![0x0304]
+                    ),
+                ],
+                "{options:?}"
+            );
+        }
+    }
+
+    /// An index list one byte short of its count is rejected in either width. Catches a list
+    /// that reads fewer indices than its count, or none
+    #[test]
+    fn a_truncated_assign_class_index_list_is_rejected() {
+        // g1v0, one-byte list of 2 with one index; g20v0, two-byte list of 2 with 3 bytes
+        for objects in [
+            [0x01, 0x00, 0x17, 0x02, 0x07].as_slice(),
+            &[0x14, 0x00, 0x28, 0x02, 0x00, 0x01, 0x00, 0x02],
+        ] {
+            test_parse_error(
+                objects,
+                FunctionCode::AssignClass,
+                ObjectParseError::InsufficientBytes,
+            );
+        }
+    }
+
+    /// Only an ASSIGN_CLASS of points parses an index list without values: a READ or WRITE of the
+    /// same header, and an ASSIGN_CLASS of a class with one, are refused as before. Catches the
+    /// index list reaching other functions or variations
+    #[test]
+    fn only_an_assign_class_of_points_parses_an_index_list() {
+        // g1v0, one-byte list of 7
+        let points = [0x01, 0x00, 0x17, 0x01, 0x07];
+        for function in [FunctionCode::Read, FunctionCode::Write] {
+            test_parse_error(
+                &points,
+                function,
+                ObjectParseError::InvalidQualifierForVariation(
+                    Variation::Group1Var0,
+                    QualifierCode::CountAndPrefix8,
+                ),
+            );
+        }
+        // g60v2, two-byte list of 7
+        test_parse_error(
+            &[0x3C, 0x02, 0x28, 0x01, 0x00, 0x07, 0x00],
+            FunctionCode::AssignClass,
+            ObjectParseError::InvalidQualifierForVariation(
+                Variation::Group60Var2,
+                QualifierCode::CountAndPrefix16,
+            ),
+        );
     }
 
     #[test]

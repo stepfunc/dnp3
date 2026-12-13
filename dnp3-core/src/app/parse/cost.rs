@@ -13,6 +13,7 @@
 //! The database counts those records when the outstation admits the request, before anything in
 //! it runs.
 
+use crate::app::parse::index_list::IndexList;
 use crate::app::parse::parser::ObjectHeader;
 use crate::app::FunctionCode;
 use crate::outstation::database::read::{ReadHeader, ReadTarget};
@@ -73,12 +74,14 @@ impl Pricing {
 
 /// Database records an object header names
 #[derive(Copy, Clone)]
-pub(crate) enum Named {
+pub(crate) enum Named<'a> {
     /// what a header of a READ selects
     Read(ReadHeader),
     /// points of one type, all of them or those in a range: the counters a freeze names, or the
     /// points an ASSIGN_CLASS assigns
     Points(PointType, PointIndices),
+    /// points of one type by an index list, which an ASSIGN_CLASS assigns one index at a time
+    PointList(PointType, IndexList<'a>),
 }
 
 /// The records a header of a request with `function` names, if any
@@ -87,8 +90,9 @@ pub(crate) enum Named {
 /// names what READ selects for it, if anything. Outside a READ, a header names records only if
 /// it's an all-objects or dataless range header of a point type the function acts on: counters
 /// for the freezes, and the point types of an ASSIGN_CLASS, including a `g110v0` range, which
-/// names octet strings and is never values. Class headers name no records.
-pub(crate) fn names(function: FunctionCode, header: ObjectHeader<'_>) -> Option<Named> {
+/// names octet strings and is never values, and an ASSIGN_CLASS index list. Class headers name no
+/// records.
+pub(crate) fn names(function: FunctionCode, header: ObjectHeader<'_>) -> Option<Named<'_>> {
     match function {
         FunctionCode::Read => target::<ReadTarget>(header).map(Named::Read),
         FunctionCode::ImmediateFreeze
@@ -102,6 +106,9 @@ pub(crate) fn names(function: FunctionCode, header: ObjectHeader<'_>) -> Option<
         FunctionCode::AssignClass => match target::<AssignClassTarget>(header) {
             Some(AssignClassHeader::Points(point_type, indices)) => {
                 Some(Named::Points(point_type, indices))
+            }
+            Some(AssignClassHeader::List(point_type, list)) => {
+                Some(Named::PointList(point_type, list))
             }
             Some(AssignClassHeader::Class(_)) | None => None,
         },

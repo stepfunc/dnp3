@@ -11,6 +11,7 @@ pub(crate) mod count;
 pub(crate) mod free_format;
 #[cfg(test)]
 pub(crate) mod header_identity_tests;
+pub(crate) mod index_list;
 pub(crate) mod options;
 pub(crate) mod parser;
 pub(crate) mod prefix;

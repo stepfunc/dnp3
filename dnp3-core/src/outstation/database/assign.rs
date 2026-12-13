@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::parse::index_list::IndexListIter;
 use crate::app::parse::parser::{HeaderCollection, HeaderIterator};
 use crate::app::{FunctionCode, Iin2};
 use crate::outstation::database::EventClass;
@@ -24,11 +25,14 @@ pub(crate) struct Assignment {
 ///
 /// A class header starts an assignment set (IEEE 1815-2012 4.4.14). A point header before any
 /// class header assigns its points to no class (TB2021-001), which also removes them from class
-/// 0 and isn't supported: it's an error, IIN2.2.
+/// 0 and isn't supported: it's an error, IIN2.2. An index list is one assignment of a single
+/// point for each of its indices, in order, repeated ones included.
 pub(crate) struct Assignments<'a> {
     headers: HeaderIterator<'a>,
     selector: Selector,
     class: Option<Option<EventClass>>,
+    /// the assignments left in the last index list
+    list: Option<ListAssignments<'a>>,
 }
 
 impl<'a> Assignments<'a> {
@@ -37,6 +41,7 @@ impl<'a> Assignments<'a> {
             headers: headers.iter(),
             selector: Selector::new(FunctionCode::AssignClass),
             class: None,
+            list: None,
         }
     }
 }
@@ -45,7 +50,11 @@ impl Iterator for Assignments<'_> {
     type Item = Result<Assignment, Iin2>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        for header in self.headers.by_ref() {
+        loop {
+            if let Some(assignment) = self.list.as_mut().and_then(Iterator::next) {
+                return Some(Ok(assignment));
+            }
+            let header = self.headers.next()?;
             match (
                 self.selector.select::<AssignClassTarget>(header),
                 self.class,
@@ -58,7 +67,14 @@ impl Iterator for Assignments<'_> {
                         class,
                     }));
                 }
-                (Ok(AssignClassHeader::Points(..)), None) => {
+                (Ok(AssignClassHeader::List(point_type, list)), Some(class)) => {
+                    self.list = Some(ListAssignments {
+                        point_type,
+                        class,
+                        indices: list.iter(),
+                    });
+                }
+                (Ok(AssignClassHeader::Points(..) | AssignClassHeader::List(..)), None) => {
                     warn!(
                         "ASSIGN_CLASS of points to no class, before any class header, isn't supported"
                     );
@@ -70,7 +86,26 @@ impl Iterator for Assignments<'_> {
                 }
             }
         }
-        None
+    }
+}
+
+/// The assignments of an index list's points, one point each
+struct ListAssignments<'a> {
+    point_type: PointType,
+    class: Option<EventClass>,
+    indices: IndexListIter<'a>,
+}
+
+impl Iterator for ListAssignments<'_> {
+    type Item = Assignment;
+
+    fn next(&mut self) -> Option<Assignment> {
+        let index = self.indices.next()?;
+        Some(Assignment {
+            point_type: self.point_type,
+            indices: PointIndices::Range(index, index),
+            class: self.class,
+        })
     }
 }
 
@@ -155,10 +190,54 @@ mod tests {
         );
     }
 
+    /// An index list is one assignment of a single point for each index, in order and repeated
+    /// ones included, and the headers after it are still read, an empty list included. Catches
+    /// the list reported as one assignment, deduplicated or reordered, and the iteration ending
+    /// at an empty list or after a list
+    #[test]
+    fn an_index_list_assigns_each_listed_point_in_order() {
+        // class 2, g1v0 one-byte list of 3, 1, 3, g30v0 empty two-byte list, g30v0 two-byte list
+        // of 258, class 3, all binary inputs
+        let objects = [
+            60, 3, 6, 1, 0, 0x17, 3, 3, 1, 3, 30, 0, 0x28, 0, 0, 30, 0, 0x28, 1, 0, 2, 1, 60, 4, 6,
+            1, 0, 6,
+        ];
+        let binary = |index| {
+            assignment(
+                PointType::BinaryInput,
+                PointIndices::Range(index, index),
+                CLASS_2,
+            )
+        };
+        assert_eq!(
+            assignments(&objects),
+            [
+                binary(3),
+                binary(1),
+                binary(3),
+                assignment(
+                    PointType::AnalogInput,
+                    PointIndices::Range(258, 258),
+                    CLASS_2
+                ),
+                assignment(
+                    PointType::BinaryInput,
+                    PointIndices::All,
+                    Some(EventClass::Class3)
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn points_before_any_class_header_are_an_error() {
         assert_eq!(
             assignments(&[1, 0, 6, 60, 2, 6]),
+            [Err(Iin2::PARAMETER_ERROR)]
+        );
+        // g1v0, one-byte list of index 0
+        assert_eq!(
+            assignments(&[1, 0, 0x17, 1, 0, 60, 2, 6]),
             [Err(Iin2::PARAMETER_ERROR)]
         );
     }
