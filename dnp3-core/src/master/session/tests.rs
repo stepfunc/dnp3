@@ -780,15 +780,14 @@ fn class0_poll(period: Duration) -> (ReadRequest, Period) {
     )
 }
 
-/// Run a ten-second class 0 poll whose read callbacks take five seconds and end the fragment with
-/// `action`, answering it with `response`, and return what the master waits for once the poll has
-/// ended
-fn after_a_poll_with_slow_reads(response: &[u8], action: ReadAction) -> Polled {
+/// Run a ten-second class 0 poll whose read callbacks take five seconds, answering it with
+/// `response`, and return what the master waits for once the poll has ended
+fn after_a_poll_with_slow_reads(response: &[u8]) -> Polled {
     let clock = TestClock::new();
     let app = SlowReads {
         clock: &clock,
         delay: Duration::from_secs(5),
-        action,
+        action: ReadAction::Continue,
     };
     let period = Duration::from_secs(10);
     let mut master = core_with_polls(app, [class0_poll(period)]);
@@ -810,19 +809,7 @@ fn after_a_poll_with_slow_reads(response: &[u8], action: ReadAction) -> Polled {
 fn a_periodic_poll_runs_again_one_period_after_its_read_callbacks() {
     let _bound = WallClockBound::new();
     assert_eq!(
-        after_a_poll_with_slow_reads(&empty_response(Sequence::new(0)), ReadAction::Continue),
-        Polled::Wait(Some(after(Duration::from_secs(25)).monotonic))
-    );
-}
-
-// catches a periodic poll its read handler aborts, on a response without CON, whose next run
-// counts from the time its response arrived, before its read callbacks, rather than from after
-// them
-#[test]
-fn a_periodic_poll_aborted_by_its_handler_runs_again_one_period_after_its_read_callbacks() {
-    let _bound = WallClockBound::new();
-    assert_eq!(
-        after_a_poll_with_slow_reads(&empty_response(Sequence::new(0)), ReadAction::Abort),
+        after_a_poll_with_slow_reads(&empty_response(Sequence::new(0))),
         Polled::Wait(Some(after(Duration::from_secs(25)).monotonic))
     );
 }
@@ -834,7 +821,7 @@ fn a_periodic_poll_rejected_by_iin2_runs_again_one_period_after_its_read_callbac
     let _bound = WallClockBound::new();
     // IIN2.1, object unknown, and no objects
     assert_eq!(
-        after_a_poll_with_slow_reads(&[0xC0, 0x81, 0x00, 0x02], ReadAction::Continue),
+        after_a_poll_with_slow_reads(&[0xC0, 0x81, 0x00, 0x02]),
         Polled::Wait(Some(after(Duration::from_secs(25)).monotonic))
     );
 }

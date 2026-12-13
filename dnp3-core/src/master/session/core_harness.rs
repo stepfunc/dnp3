@@ -65,8 +65,8 @@ use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
 };
 use crate::master::tests::harness::{
-    startup_events, AssocInfoEventQueue, ReadActionSwitch, ReadEvent, ReadEventHandler,
-    ReadEventQueue, TestApp, TestFileReader, TestTime,
+    startup_events, AssocInfoEventQueue, ReadEvent, ReadEventHandler, ReadEventQueue, TestApp,
+    TestFileReader, TestTime,
 };
 use crate::master::{
     AuthKey, BlockNumber, CommandError, CommandHeaders, CommandMode, DeadBandHeader,
@@ -172,8 +172,6 @@ pub(crate) struct TestMaster {
     core: TestCore,
     /// the association's read callbacks
     read_events: ReadEventQueue,
-    /// what the association's read handler returns from `end_fragment`
-    read_action: ReadActionSwitch,
     /// the association's diagnostic callbacks
     assoc_events: AssocInfoEventQueue,
     /// the time on the test clock, which goes on from one session to the next
@@ -188,7 +186,6 @@ impl TestMaster {
     fn new(master: MasterConfig, config: AssociationConfig, app: TestApp) -> Self {
         let bound = WallClockBound::new();
         let read_events = app.read_events();
-        let read_action = app.read_action();
         let assoc_events = app.assoc_events();
         let start = at(Duration::ZERO).monotonic;
         let mut core = stream_master(&master);
@@ -199,7 +196,6 @@ impl TestMaster {
         Self {
             core,
             read_events,
-            read_action,
             assoc_events,
             elapsed: Duration::ZERO,
             _bound: bound,
@@ -214,7 +210,6 @@ impl TestMaster {
         let mut harness = MasterHarness {
             session: Some(session),
             read_events: self.read_events.clone(),
-            read_action: self.read_action.clone(),
             assoc_events: self.assoc_events.clone(),
             address: OUTSTATION,
             seq: TransportSequence::default(),
@@ -250,10 +245,8 @@ impl TestMaster {
 pub(crate) struct MasterHarness<'a> {
     /// the session, until a step ends it
     session: Option<TestSession<'a>>,
-    /// the association's read callbacks
+    /// the association's read callbacks, and the action its read handler ends each fragment with
     pub(crate) read_events: ReadEventQueue,
-    /// what the association's read handler returns from `end_fragment`
-    pub(crate) read_action: ReadActionSwitch,
     /// the association's diagnostic callbacks
     pub(crate) assoc_events: AssocInfoEventQueue,
     /// the association's outstation

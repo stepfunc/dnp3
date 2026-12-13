@@ -20,10 +20,7 @@ use crate::master::{
     ReadType, TaskError, TaskType,
 };
 
-use super::{
-    AssocInfoEvent, AssocInfoEventQueue, ReadActionSwitch, ReadEvent, ReadEventHandler,
-    ReadEventQueue,
-};
+use super::{AssocInfoEvent, AssocInfoEventQueue, ReadEvent, ReadEventHandler, ReadEventQueue};
 
 /// the address of a second outstation, for tests with two associations
 pub(crate) const OTHER: EndpointAddress = EndpointAddress::raw(2048);
@@ -81,11 +78,6 @@ impl TestApp {
 
     pub(crate) fn read_events(&self) -> ReadEventQueue {
         self.read.events()
-    }
-
-    /// The switch that sets what its read handler returns from `end_fragment`
-    pub(crate) fn read_action(&self) -> ReadActionSwitch {
-        self.read.action()
     }
 
     pub(crate) fn assoc_events(&self) -> AssocInfoEventQueue {

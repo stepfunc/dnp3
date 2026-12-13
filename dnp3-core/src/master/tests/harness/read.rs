@@ -26,18 +26,35 @@ pub(crate) enum ReadEvent {
     EndFragment(ReadType),
 }
 
+/// The callbacks of a fragment of a `read_type` response with one analog input
+pub(crate) fn fragment_with_data(read_type: ReadType) -> [ReadEvent; 3] {
+    [
+        ReadEvent::BeginFragment(read_type),
+        ReadEvent::AnalogInput,
+        ReadEvent::EndFragment(read_type),
+    ]
+}
+
+/// What a [`ReadEventHandler`] received, and what it returns from `end_fragment`
+#[derive(Default)]
+struct Recorded {
+    events: Vec<ReadEvent>,
+    action: ReadAction,
+}
+
+/// The callbacks a [`ReadEventHandler`] received, and the action it ends each fragment with, which
+/// a test changes between fragments
 #[derive(Clone)]
-pub(crate) struct ReadEventQueue(Arc<Mutex<Vec<ReadEvent>>>);
+pub(crate) struct ReadEventQueue(Arc<Mutex<Recorded>>);
 
 impl ReadEventQueue {
     pub(crate) fn pop(&mut self) -> Vec<ReadEvent> {
-        let mut guard = self.0.lock().unwrap();
-        core::mem::take(&mut *guard)
+        core::mem::take(&mut self.0.lock().unwrap().events)
     }
 
     /// How many callbacks were received since the last [`Self::pop`]
     pub(crate) fn len(&self) -> usize {
-        self.0.lock().unwrap().len()
+        self.0.lock().unwrap().events.len()
     }
 
     /// How many of the callbacks received since the last [`Self::pop`] are `event`, leaving them
@@ -46,54 +63,39 @@ impl ReadEventQueue {
         self.0
             .lock()
             .unwrap()
+            .events
             .iter()
             .filter(|x| **x == event)
             .count()
     }
-}
 
-/// What a [`ReadEventHandler`] returns from `end_fragment`, which a test changes between fragments
-#[derive(Clone, Default)]
-pub(crate) struct ReadActionSwitch(Arc<Mutex<ReadAction>>);
-
-impl ReadActionSwitch {
-    pub(crate) fn set(&self, action: ReadAction) {
-        *self.0.lock().unwrap() = action;
-    }
-
-    fn get(&self) -> ReadAction {
-        *self.0.lock().unwrap()
+    /// End each fragment from now on with `action`
+    pub(crate) fn set_action(&self, action: ReadAction) {
+        self.0.lock().unwrap().action = action;
     }
 }
 
 /// Records each ReadHandler callback as a [`ReadEvent`], and in its log if it has one, and ends
-/// each fragment with the action its switch is set to, [`ReadAction::Continue`] at first
+/// each fragment with the action its queue is set to, [`ReadAction::Continue`] at first
 pub(crate) struct ReadEventHandler {
-    events: Arc<Mutex<Vec<ReadEvent>>>,
-    action: ReadActionSwitch,
+    recorded: Arc<Mutex<Recorded>>,
     pub(super) log: Option<Log>,
 }
 
 impl ReadEventHandler {
     pub(crate) fn new() -> Self {
         Self {
-            events: Default::default(),
-            action: ReadActionSwitch::default(),
+            recorded: Default::default(),
             log: None,
         }
     }
 
     pub(crate) fn events(&self) -> ReadEventQueue {
-        ReadEventQueue(self.events.clone())
-    }
-
-    /// The switch that sets what `end_fragment` returns
-    pub(crate) fn action(&self) -> ReadActionSwitch {
-        self.action.clone()
+        ReadEventQueue(self.recorded.clone())
     }
 
     fn push(&mut self, event: ReadEvent) {
-        self.events.lock().unwrap().push(event);
+        self.recorded.lock().unwrap().events.push(event);
         if let Some(log) = &self.log {
             log.push(Entry::Read(event));
         }
@@ -107,7 +109,7 @@ impl ReadHandler for ReadEventHandler {
 
     async fn end_fragment(&mut self, read_type: ReadType, _header: ResponseHeader) -> ReadAction {
         self.push(ReadEvent::EndFragment(read_type));
-        self.action.get()
+        self.recorded.lock().unwrap().action
     }
 
     fn handle_binary_input(
