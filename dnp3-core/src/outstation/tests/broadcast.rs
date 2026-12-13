@@ -13,9 +13,10 @@ use crate::app::FreezeInterval;
 use crate::app::{FunctionCode, Timestamp};
 use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::config::OutstationConfig;
+use crate::outstation::database::EventClass;
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};
-use crate::outstation::{FreezeType, PointIndices};
+use crate::outstation::{FreezeType, PointIndices, PointType};
 use crate::util::test_support::named_case;
 
 struct Case {
@@ -50,6 +51,9 @@ const DIRECT_OPERATE_NO_ACK: &[u8] = &[0xC0, 0x06, 41, 2, 0x17, 0x01, 0x07, 0x01
 const DIRECT_OPERATE_NO_ACK_OF_A_CONTROL_AND_A_BINARY_INPUT: &[u8] = &[
     0xC0, 0x06, 41, 2, 0x17, 0x01, 0x07, 0x01, 0x02, 0x00, 1, 1, 0x00, 0, 0, 0x00,
 ];
+
+/// ASSIGN_CLASS of all binary inputs to class 2, with sequence 0
+const ASSIGN_CLASS_2_TO_ALL_BINARY_INPUTS: &[u8] = &[0xC0, 0x16, 60, 3, 0x06, 1, 0, 0x06];
 
 /// a function code the outstation doesn't know, with sequence 0
 const UNKNOWN_FUNCTION: &[u8] = &[0xC0, 0x70];
@@ -259,6 +263,29 @@ const CASES: &[Case] = &[
         )],
         iin1: iin1::RESTART,
     },
+    // the harness installs no points, so a direct copy gets IIN2.1: catches ASSIGN_CLASS left out
+    // of the functions processed in a broadcast, which reports an unsupported function, and the
+    // IIN2 of the assignment dropped, which reports it processed
+    Case {
+        name: "ASSIGN_CLASS of all binary inputs to class 2, with none installed",
+        config: get_default_config,
+        mode: BroadcastConfirmMode::NotRequired,
+        request: ASSIGN_CLASS_2_TO_ALL_BINARY_INPUTS,
+        events: &[refused(FunctionCode::AssignClass)],
+        iin1: iin1::RESTART,
+    },
+    // catches ASSIGN_CLASS processed ahead of the configuration
+    Case {
+        name: "ASSIGN_CLASS of all binary inputs to class 2, with broadcast support disabled",
+        config: broadcast_disabled,
+        mode: BroadcastConfirmMode::NotRequired,
+        request: ASSIGN_CLASS_2_TO_ALL_BINARY_INPUTS,
+        events: &[Event::BroadcastReceived(
+            FunctionCode::AssignClass,
+            BroadcastAction::IgnoredByConfiguration,
+        )],
+        iin1: iin1::RESTART,
+    },
     // catches the IIN2.0 response it gets when sent to the outstation's own address (#991), and a
     // discard that leaves IIN1.0 clear
     Case {
@@ -317,6 +344,39 @@ fn broadcast_record_current_time_with_an_object_header_records_the_time() {
         &solicited(1, false, iin1::RESTART | iin1::BROADCAST, 0),
     );
     harness.check_events(&[Event::WriteAbsoluteTime(Timestamp::new(0x0177_DA0E_24C0))]);
+}
+
+/// A broadcast ASSIGN_CLASS is reported like a direct one, then processed, and changes the class
+/// of the events its points generate afterwards, which the class IIN bits of the next response
+/// show. Catches ASSIGN_CLASS left out of the functions processed in a broadcast, and a broadcast
+/// that reports the assignment without applying it to the database. Not in `CASES`, whose
+/// outstations have no points to assign.
+#[test]
+fn broadcast_assign_class_changes_the_class_of_later_events() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.transaction(|db| add_binaries(db, 1, 0));
+
+    harness.send_broadcast(
+        BroadcastConfirmMode::NotRequired,
+        ASSIGN_CLASS_2_TO_ALL_BINARY_INPUTS,
+    );
+    harness.check_events(&[
+        Event::BeginAssignClass,
+        Event::AssignClass(
+            PointType::BinaryInput,
+            PointIndices::All,
+            Some(EventClass::Class2),
+        ),
+        Event::EndAssignClass,
+        processed(FunctionCode::AssignClass),
+    ]);
+
+    harness.transaction(|db| set_binary(db, 0, true));
+    harness.test_request_response(
+        &read_class_3(1),
+        &solicited(1, false, iin1::RESTART | iin1::BROADCAST | iin1::CLASS_2, 0),
+    );
 }
 
 // ---------- broadcasts the outstation discards ----------
