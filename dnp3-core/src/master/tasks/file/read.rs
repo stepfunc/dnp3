@@ -118,14 +118,7 @@ impl ReadState {
     /// Check that `obj` is the block this state reads, and that the bytes received with it don't
     /// exceed `max_size`, then record it as received
     fn receive(&mut self, obj: &Group70Var5, max_size: usize) -> Result<(), FileErrorDetail> {
-        if obj.file_handle != u32::from(self.handle) {
-            warn!(
-                "File READ response has handle {:#010X}, expected {:#010X}",
-                obj.file_handle,
-                u32::from(self.handle)
-            );
-            return Err(FileErrorDetail::WrongHandle);
-        }
+        self.check_handle(obj.file_handle)?;
 
         let rx_block = BlockNumber::from_raw(obj.block_number);
         if rx_block.number() != self.block.number() {
@@ -147,6 +140,19 @@ impl ReadState {
         }
         self.block = rx_block;
         self.total_rx = total_rx;
+        Ok(())
+    }
+
+    /// Check that a READ response is about the file this state reads
+    fn check_handle(&self, file_handle: u32) -> Result<(), FileErrorDetail> {
+        if file_handle != u32::from(self.handle) {
+            warn!(
+                "File READ response has handle {:#010X}, expected {:#010X}",
+                file_handle,
+                u32::from(self.handle)
+            );
+            return Err(FileErrorDetail::WrongHandle);
+        }
         Ok(())
     }
 
@@ -236,7 +242,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
         mut rs: ReadState,
         header: ObjectHeader<'_>,
     ) -> Result<Option<ReadState>, FileErrorDetail> {
-        let obj = file_block(header)?;
+        let obj = file_block(&rs, header)?;
         rs.receive(&obj, settings.max_size)?;
         if settings
             .reader
@@ -251,10 +257,33 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
     }
 }
 
-/// The block of file data a READ response carries
-fn file_block(header: ObjectHeader<'_>) -> Result<Group70Var5<'_>, FileErrorDetail> {
+/// The block of file data a READ response carries, or the error status the outstation reports
+/// instead for the file `rs` reads
+fn file_block<'a>(
+    rs: &ReadState,
+    header: ObjectHeader<'a>,
+) -> Result<Group70Var5<'a>, FileErrorDetail> {
     match header {
         ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var5(obj)) => Ok(obj),
+        ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var6(obj)) => {
+            if obj.status_code == FileStatus::Success {
+                rs.check_handle(obj.file_handle)?;
+                warn!("File READ response has a status of success instead of a block");
+                return Err(TaskErrorDetail::UnexpectedResponseHeaders.into());
+            }
+            // An error status means the outstation closed the file (IEEE 1815-2012 4.4.17.1.3,
+            // 5.3.8 Rule 13), whatever block number it reports: with BLOCK_SEQ it may report the
+            // block it expected. It may report handle 0, which the standard reserves for an
+            // invalid handle (4.4.17.1.1), as with INVALID_HANDLE
+            if obj.file_handle != 0 {
+                rs.check_handle(obj.file_handle)?;
+            }
+            warn!(
+                "Unable to read file block (status code == {:?})",
+                obj.status_code
+            );
+            Err(FileErrorDetail::BadStatus(obj.status_code))
+        }
         _ => {
             warn!(
                 "File READ response contains unexpected variation: {}",
@@ -331,6 +360,9 @@ impl<F: FileReader, D: Complete<DirectoryResult>> ResponseTask for FileReadTask<
                         self.state = State::Close(rs.handle, None);
                     }
                     Ok(Some(rs)) => self.state = State::Read(rs),
+                    // the outstation reported the error and closed the file, so there's nothing to
+                    // close
+                    Err(err @ FileErrorDetail::BadStatus(_)) => return Err(err),
                     Err(err) => self.end_early(rs.handle, err),
                 }
                 Ok(Step::Next)

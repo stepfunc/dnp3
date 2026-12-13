@@ -16,12 +16,12 @@ use crate::app::EventClasses;
 use crate::app::FileStatus;
 use crate::app::FileType;
 use crate::app::Group70Var2;
-use crate::app::Group70Var6;
 use crate::app::Group70Var7;
 use crate::app::Timestamp;
 use crate::master::request::CommandSupport;
 use crate::master::tests::file::file_status_response;
 use crate::master::tests::file::file_transport_response;
+use crate::master::tests::file::file_transport_status_response;
 use crate::master::tests::file::last_block;
 use crate::master::tests::harness::requests::free_format_response;
 use crate::master::tests::harness::AssocInfoEvent;
@@ -371,15 +371,9 @@ impl Kind {
             ),
             Kind::OpenFile => file_status_response(0, HANDLE, 8, 512, FileStatus::Success),
             Kind::CloseFile => file_status_response(0, HANDLE, 0, 0, FileStatus::Success),
-            Kind::WriteFileBlock => free_format_response(
-                Sequence::new(0),
-                &Group70Var6 {
-                    file_handle: HANDLE,
-                    block_number: 0,
-                    status_code: FileStatus::Success,
-                    text: "",
-                },
-            ),
+            Kind::WriteFileBlock => {
+                file_transport_status_response(0, HANDLE, 0, FileStatus::Success)
+            }
             Kind::GetFileInfo => free_format_response(
                 Sequence::new(0),
                 &Group70Var7 {
