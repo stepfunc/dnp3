@@ -626,6 +626,7 @@ impl From<BroadcastAction> for ffi::BroadcastAction {
             BroadcastAction::BadObjectHeaders => Self::BadObjectHeaders,
             BroadcastAction::UnsupportedFunction(_) => Self::UnsupportedFunction,
             BroadcastAction::OverBudget => Self::OverBudget,
+            BroadcastAction::Refused => Self::Refused,
         }
     }
 }

@@ -85,7 +85,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
     /// Run a request answered with a response header and no objects, returning the header. A
     /// freeze that's never answered runs the same way.
-    async fn handle_header_only(
+    pub(super) async fn handle_header_only(
         &mut self,
         function: FunctionCode,
         seq: Sequence,
@@ -284,7 +284,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     }
 }
 
-fn get_iin2(function: FunctionCode, object_headers: HeaderCollection) -> Iin2 {
+/// PARAMETER_ERROR if a request of a function that takes no objects has object headers
+pub(super) fn get_iin2(function: FunctionCode, object_headers: HeaderCollection) -> Iin2 {
     if function.objects_allowed() {
         return Iin2::default();
     }

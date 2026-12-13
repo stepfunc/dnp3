@@ -1080,7 +1080,8 @@ impl Model {
     /// handled as a new request that isn't answered: it ends the solicited confirm wait, and in
     /// the unsolicited confirm wait it discards a deferred READ and ends the wait for a solicited
     /// confirm. It doesn't change what a repeat matches. Processed, a DISABLE_UNSOLICITED in the
-    /// unsolicited confirm wait ends its retries like any other.
+    /// unsolicited confirm wait ends its retries like any other. It reports what a direct copy
+    /// would be told: ENABLE and DISABLE_UNSOLICITED are unsupported without unsolicited support.
     fn broadcast(&mut self, mode: BroadcastConfirmMode, function: &Function) {
         self.end_solicited_wait_for_a_new_request();
         if let Wait::Unsolicited { solicited, .. } = &mut self.wait {
@@ -1096,16 +1097,18 @@ impl Model {
                 self.callbacks.push(Event::ClearRestartIIN);
                 BroadcastAction::Processed
             }
-            Function::EnableUnsolicited(named) | Function::DisableUnsolicited(named) => {
-                if self.setup.unsolicited {
-                    let enable = matches!(function, Function::EnableUnsolicited(_));
-                    self.enable_unsolicited(enable, *named);
-                }
+            Function::EnableUnsolicited(named) | Function::DisableUnsolicited(named)
+                if self.setup.unsolicited =>
+            {
+                let enable = matches!(function, Function::EnableUnsolicited(_));
+                self.enable_unsolicited(enable, *named);
                 BroadcastAction::Processed
             }
-            Function::Read(_) | Function::DelayMeasure => {
-                BroadcastAction::UnsupportedFunction(function.code())
-            }
+            // as a direct request is answered with IIN2.0 when unsolicited support is off
+            Function::EnableUnsolicited(_)
+            | Function::DisableUnsolicited(_)
+            | Function::Read(_)
+            | Function::DelayMeasure => BroadcastAction::UnsupportedFunction(function.code()),
         };
         self.callbacks
             .push(Event::BroadcastReceived(function.code(), action));

@@ -681,7 +681,9 @@ pub trait OutstationApplication {
 /// enumeration describing how the outstation processed a broadcast request
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum BroadcastAction {
-    /// Outstation processed the broadcast
+    /// Outstation processed the broadcast, and a direct copy of the request would have been
+    /// answered without an error. For DIRECT_OPERATE_NR, the controls ran, even if some of them
+    /// returned a status other than success
     Processed,
     /// Outstation ignored the broadcast message b/c it is disabled by configuration
     IgnoredByConfiguration,
@@ -691,6 +693,10 @@ pub enum BroadcastAction {
     UnsupportedFunction(FunctionCode),
     /// Outstation ignored the broadcast because the request exceeded its work budget
     OverBudget,
+    /// Outstation refused all or part of the request, as a direct copy of it would have been
+    /// answered with IIN2.1 or IIN2.2; the parts it accepted ran, and their callbacks were called.
+    /// For DIRECT_OPERATE_NR, the whole set of controls was rejected before any of them ran
+    Refused,
 }
 
 /// enumeration describing how the master requested the control operation

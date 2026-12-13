@@ -1407,11 +1407,12 @@ fn define_request_header(
 
 fn define_broadcast_action(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
     let broadcast_action = lib.define_enum("broadcast_action")?
-        .push("processed", "Outstation processed the broadcast")?
+        .push("processed", "Outstation processed the broadcast, and a direct copy of the request would have been answered without an error. For DIRECT_OPERATE_NR, the controls ran, even if some of them returned a status other than success")?
         .push("ignored_by_configuration", "Outstation ignored the broadcast message b/c it is disabled by configuration")?
         .push("bad_object_headers", "Outstation was unable to parse the object headers and ignored the request")?
         .push("unsupported_function", "Outstation ignore the broadcast message b/c the function is not supported via Broadcast")?
         .push("over_budget", "Outstation ignored the broadcast because the request exceeded its work budget")?
+        .push("refused", "Outstation refused all or part of the request, as a direct copy of it would have been answered with IIN2.1 or IIN2.2; the parts it accepted ran, and their callbacks were called. For DIRECT_OPERATE_NR, the whole set of controls was rejected before any of them ran")?
         .doc("Enumeration describing how the outstation processed a broadcast request")?
         .build()?;
 

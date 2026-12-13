@@ -6,38 +6,25 @@
 
 use super::admission::{Admitted, Priced};
 use super::context::SessionContext;
-use crate::app::{FunctionCode, ObjectParseError, RequestHeader};
+use super::non_read::get_iin2;
+use crate::app::{FunctionCode, Iin2, ObjectParseError, RequestHeader};
 use crate::outstation::database::DatabaseAccess;
+use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
-use crate::outstation::traits::{BroadcastAction, FreezeType};
 
-/// What a broadcast of a function the outstation processes does
-#[derive(Copy, Clone)]
-enum Broadcast {
-    Write,
-    DirectOperateNoResponse,
-    Freeze(FreezeType),
-    FreezeAtTime,
-    RecordCurrentTime,
-    Unsolicited { enable: bool },
-}
-
-impl Broadcast {
-    /// What a broadcast of `function` does, if the outstation processes it
-    fn get(function: FunctionCode) -> Option<Self> {
-        let broadcast = match function {
-            FunctionCode::Write => Self::Write,
-            FunctionCode::DirectOperateNoResponse => Self::DirectOperateNoResponse,
-            FunctionCode::ImmediateFreezeNoResponse => Self::Freeze(FreezeType::ImmediateFreeze),
-            FunctionCode::FreezeClearNoResponse => Self::Freeze(FreezeType::FreezeAndClear),
-            FunctionCode::FreezeAtTimeNoResponse => Self::FreezeAtTime,
-            FunctionCode::RecordCurrentTime => Self::RecordCurrentTime,
-            FunctionCode::DisableUnsolicited => Self::Unsolicited { enable: false },
-            FunctionCode::EnableUnsolicited => Self::Unsolicited { enable: true },
-            _ => return None,
-        };
-        Some(broadcast)
-    }
+/// Whether the outstation processes a broadcast of `function`
+fn is_broadcast(function: FunctionCode) -> bool {
+    matches!(
+        function,
+        FunctionCode::Write
+            | FunctionCode::DirectOperateNoResponse
+            | FunctionCode::ImmediateFreezeNoResponse
+            | FunctionCode::FreezeClearNoResponse
+            | FunctionCode::FreezeAtTimeNoResponse
+            | FunctionCode::RecordCurrentTime
+            | FunctionCode::DisableUnsolicited
+            | FunctionCode::EnableUnsolicited
+    )
 }
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
@@ -50,45 +37,37 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     ) -> BroadcastAction {
         let action = match self.admit_broadcast(header, objects) {
             Err(action) => action,
-            Ok((broadcast, objects)) => {
+            Ok(objects) => {
                 let objects = objects.headers();
-                let seq = header.control.seq;
-                match broadcast {
-                    Broadcast::Write => {
-                        self.handle_write(seq, objects).await;
+                // the same handlers as a direct copy, so the IIN2 is the one it would get
+                let iin2 = match header.function {
+                    FunctionCode::DirectOperateNoResponse => {
+                        self.handle_direct_operate_no_ack(objects).await
                     }
-                    Broadcast::DirectOperateNoResponse => {
-                        self.handle_direct_operate_no_ack(objects).await;
+                    function => {
+                        let seq = header.control.seq;
+                        get_iin2(function, objects)
+                            | self
+                                .handle_header_only(function, seq, objects)
+                                .await
+                                .iin
+                                .iin2
                     }
-                    Broadcast::Freeze(freeze_type) => {
-                        self.handle_freeze(seq, objects, header.function, freeze_type)
-                            .await;
-                    }
-                    Broadcast::FreezeAtTime => {
-                        self.handle_freeze_at_time(seq, objects, header.function)
-                            .await;
-                    }
-                    Broadcast::RecordCurrentTime => {
-                        self.handle_record_current_time(seq);
-                    }
-                    Broadcast::Unsolicited { enable } => {
-                        self.handle_enable_or_disable_unsolicited(enable, seq, objects);
-                    }
-                }
-                BroadcastAction::Processed
+                };
+                action(iin2, header.function)
             }
         };
         self.application.on_broadcast(header.function, action);
         action
     }
 
-    /// What a broadcast does and its admitted headers, or the action that ignores it, checking
-    /// the configuration, the object headers, the function and the budget in that order
+    /// The admitted headers of a broadcast, or the action that ignores it, checking the
+    /// configuration, the object headers, the function and the budget in that order
     fn admit_broadcast<'a>(
         &mut self,
         header: RequestHeader,
         objects: Result<Priced<'a>, ObjectParseError>,
-    ) -> Result<(Broadcast, Admitted<'a>), BroadcastAction> {
+    ) -> Result<Admitted<'a>, BroadcastAction> {
         if !self.config.broadcast {
             warn!(
                 "ignoring broadcast request (broadcast support disabled): {:?}",
@@ -100,13 +79,22 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             warn!("ignoring broadcast message with bad object headers: {err}");
             BroadcastAction::BadObjectHeaders
         })?;
-        let Some(broadcast) = Broadcast::get(header.function) else {
+        if !is_broadcast(header.function) {
             warn!("unsupported broadcast function: {:?}", header.function);
             return Err(BroadcastAction::UnsupportedFunction(header.function));
-        };
-        let objects = self
-            .admit(objects)
-            .map_err(|_| BroadcastAction::OverBudget)?;
-        Ok((broadcast, objects))
+        }
+        self.admit(objects).map_err(|_| BroadcastAction::OverBudget)
+    }
+}
+
+/// What a processed broadcast reports: what a direct copy of the request would have been told by
+/// the IIN2 bits of its response, of which only the three that refuse a request count
+fn action(iin2: Iin2, function: FunctionCode) -> BroadcastAction {
+    if iin2.no_func_code_support() {
+        BroadcastAction::UnsupportedFunction(function)
+    } else if iin2.object_unknown() || iin2.parameter_error() {
+        BroadcastAction::Refused
+    } else {
+        BroadcastAction::Processed
     }
 }

@@ -411,8 +411,8 @@ fn control_limits_hold_past_65535_controls_in_a_request() {
 // Which requests end or keep a selection is in select_operate_model.rs, apart from a broadcast,
 // which that model doesn't send
 
-// catches a broadcast, which has no response, operating controls whose echo isn't checked. Like a
-// broadcast DIRECT_OPERATE_NO_ACK with an object that isn't a control, it reports it processed
+// catches a broadcast, which has no response, operating controls whose echo isn't checked, and one
+// reported processed although a direct copy would get IIN2.2 and nothing was operated
 #[test]
 fn broadcast_direct_operate_no_ack_whose_echo_would_not_fit_operates_nothing() {
     let mut outstation = TestOutstation::new(config_with_response_buffer(<BufferSize>::MIN));
@@ -428,7 +428,7 @@ fn broadcast_direct_operate_no_ack_whose_echo_would_not_fit_operates_nothing() {
     harness.expect_nothing_sent();
     harness.check_events(&[Event::BroadcastReceived(
         FunctionCode::DirectOperateNoResponse,
-        BroadcastAction::Processed,
+        BroadcastAction::Refused,
     )]);
 }
 
