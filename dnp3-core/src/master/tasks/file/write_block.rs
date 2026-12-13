@@ -7,10 +7,11 @@
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::free_format::FreeFormatVariation;
 use crate::app::parse::parser::{ObjectHeader, Response};
-use crate::app::{FileStatus, FunctionCode, Group70Var5};
+use crate::app::{FunctionCode, Group70Var5};
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
+use crate::master::tasks::file::{check_block, check_transport_status};
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::{BlockNumber, FileHandle, TaskType};
@@ -58,14 +59,9 @@ impl OneShotRequest for WriteBlockRequest {
             }
         };
 
-        if obj.status_code != FileStatus::Success {
-            warn!(
-                "Unable to write file block (status code == {:?})",
-                obj.status_code
-            );
-            return Err(FileErrorDetail::BadStatus(obj.status_code));
-        }
-
+        check_transport_status(self.handle, &obj, "WRITE")?;
+        // an outstation may not echo the last bit
+        check_block(self.block_number, obj.block_number, "WRITE")?;
         Ok(())
     }
 

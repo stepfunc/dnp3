@@ -118,17 +118,9 @@ impl ReadState {
     /// Check that `obj` is the block this state reads, and that the bytes received with it don't
     /// exceed `max_size`, then record it as received
     fn receive(&mut self, obj: &Group70Var5, max_size: usize) -> Result<(), FileErrorDetail> {
-        self.check_handle(obj.file_handle)?;
+        check_handle(self.handle, obj.file_handle, "READ")?;
 
-        let rx_block = BlockNumber::from_raw(obj.block_number);
-        if rx_block.number() != self.block.number() {
-            warn!(
-                "Expected file block {} but received block {}",
-                self.block.number(),
-                rx_block.number()
-            );
-            return Err(FileErrorDetail::BadBlockNum);
-        }
+        let rx_block = check_block(self.block, obj.block_number, "READ")?;
 
         let Some(total_rx) = self.total_rx.checked_add(obj.file_data.len()) else {
             error!("Total rx file data overflow");
@@ -140,19 +132,6 @@ impl ReadState {
         }
         self.block = rx_block;
         self.total_rx = total_rx;
-        Ok(())
-    }
-
-    /// Check that a READ response is about the file this state reads
-    fn check_handle(&self, file_handle: u32) -> Result<(), FileErrorDetail> {
-        if file_handle != u32::from(self.handle) {
-            warn!(
-                "File READ response has handle {:#010X}, expected {:#010X}",
-                file_handle,
-                u32::from(self.handle)
-            );
-            return Err(FileErrorDetail::WrongHandle);
-        }
         Ok(())
     }
 
@@ -266,23 +245,12 @@ fn file_block<'a>(
     match header {
         ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var5(obj)) => Ok(obj),
         ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var6(obj)) => {
-            if obj.status_code == FileStatus::Success {
-                rs.check_handle(obj.file_handle)?;
-                warn!("File READ response has a status of success instead of a block");
-                return Err(TaskErrorDetail::UnexpectedResponseHeaders.into());
-            }
             // An error status means the outstation closed the file (IEEE 1815-2012 4.4.17.1.3,
             // 5.3.8 Rule 13), whatever block number it reports: with BLOCK_SEQ it may report the
-            // block it expected. It may report handle 0, which the standard reserves for an
-            // invalid handle (4.4.17.1.1), as with INVALID_HANDLE
-            if obj.file_handle != 0 {
-                rs.check_handle(obj.file_handle)?;
-            }
-            warn!(
-                "Unable to read file block (status code == {:?})",
-                obj.status_code
-            );
-            Err(FileErrorDetail::BadStatus(obj.status_code))
+            // block it expected
+            check_transport_status(rs.handle, &obj, "READ")?;
+            warn!("File READ response has a status of success instead of a block");
+            Err(TaskErrorDetail::UnexpectedResponseHeaders.into())
         }
         _ => {
             warn!(

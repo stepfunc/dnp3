@@ -4,12 +4,11 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{FileStatus, FunctionCode, Group70Var4, Sequence};
+use crate::app::{FileStatus, FunctionCode};
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::test_fixtures::Slot;
-use crate::master::tests::harness::requests::free_format_response;
 use crate::master::{BlockNumber, FileError, FileHandle, TaskType};
 
 const HANDLE: u32 = 0xDEADCAFE;
@@ -36,12 +35,14 @@ fn write_with_response(
     write
 }
 
-// catches a request that misplaces the handle, the block number or its last bit, or the data
+// catches a request that misplaces the handle, the block number or its last bit, or the data, and
+// a success rejected because it doesn't echo the last bit
 #[test]
 fn write_block_sends_the_block_and_succeeds() {
     let mut master = super::quiet_association();
     let mut harness = master.begin();
-    let write = write_with_response(&mut harness, &block_status_response(FileStatus::Success));
+    let response = super::file_transport_status_response(0, HANDLE, 2, FileStatus::Success);
+    let write = write_with_response(&mut harness, &response);
 
     assert_eq!(write.take(), Some(Ok(())));
     assert_eq!(
@@ -50,29 +51,49 @@ fn write_block_sends_the_block_and_succeeds() {
     );
 }
 
-// catches a write that succeeds with a status other than success, or with a response of another
-// variation
+// catches a write that succeeds with a status other than success, with a success for another
+// file or block, or with a response of another variation; an error status for another file taken
+// for this one's; and an error status rejected for its block number or for handle 0, the handle
+// reserved for an invalid one
 #[test]
 fn write_block_fails_on_a_bad_status_or_an_unexpected_variation() {
+    let last = super::last_block(2);
+    let status =
+        |handle, block, status| super::file_transport_status_response(0, handle, block, status);
     let cases = vec![
         (
-            "bad status",
-            block_status_response(FileStatus::BlockSeq),
+            "bad status for another block",
+            status(HANDLE, 1, FileStatus::BlockSeq),
             FileErrorDetail::BadStatus(FileStatus::BlockSeq).into(),
         ),
         (
+            "bad status for handle 0",
+            status(0, 0, FileStatus::InvalidHandle),
+            FileErrorDetail::BadStatus(FileStatus::InvalidHandle).into(),
+        ),
+        (
+            "bad status for another handle",
+            status(HANDLE + 1, last, FileStatus::Fatal),
+            FileErrorDetail::WrongHandle.into(),
+        ),
+        (
+            "success for another handle and block",
+            status(HANDLE + 1, super::last_block(1), FileStatus::Success),
+            FileErrorDetail::WrongHandle.into(),
+        ),
+        (
+            "success for handle 0",
+            status(0, last, FileStatus::Success),
+            FileErrorDetail::WrongHandle.into(),
+        ),
+        (
+            "success for another block",
+            status(HANDLE, super::last_block(1), FileStatus::Success),
+            FileErrorDetail::BadBlockNum.into(),
+        ),
+        (
             "unexpected variation",
-            free_format_response(
-                Sequence::new(0),
-                &Group70Var4 {
-                    file_handle: HANDLE,
-                    file_size: 0,
-                    max_block_size: 0,
-                    request_id: 0,
-                    status_code: FileStatus::Success,
-                    text: "",
-                },
-            ),
+            super::file_status_response(0, HANDLE, 0, 0, FileStatus::Success),
             TaskErrorDetail::UnexpectedResponseHeaders.into(),
         ),
     ];
@@ -82,9 +103,4 @@ fn write_block_fails_on_a_bad_status_or_an_unexpected_variation() {
         cases,
         write_with_response,
     );
-}
-
-/// The status of the last block, 2, of [`HANDLE`]
-fn block_status_response(status_code: FileStatus) -> Vec<u8> {
-    super::file_transport_status_response(0, HANDLE, super::last_block(2), status_code)
 }

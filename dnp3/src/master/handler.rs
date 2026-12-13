@@ -619,6 +619,12 @@ impl<A: MasterApplication> AssociationHandle<A> {
     }
 
     /// Write a file block to the outstation
+    ///
+    /// If the outstation answers with an error status, [`FileErrorKind::BadStatus`], it has closed
+    /// the file and the file's contents are undefined: don't write more blocks to it or close it.
+    /// After any other failure the file may still be open, and [`Self::close_file`] releases it.
+    ///
+    /// [`FileErrorKind::BadStatus`]: crate::master::FileErrorKind::BadStatus
     pub async fn write_file_block(
         &self,
         handle: FileHandle,

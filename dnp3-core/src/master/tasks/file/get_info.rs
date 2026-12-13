@@ -56,10 +56,16 @@ impl OneShotRequest for GetFileInfoRequest {
 
         match header {
             ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var7(obj)) => Ok(obj.into()),
+            // the outstation answers with a status object only to report an error
             ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var4(obj)) => {
-                if obj.status_code != FileStatus::Success {
-                    warn!("Unable to get file info: {}", obj.text);
+                if obj.status_code == FileStatus::Success {
+                    warn!("File GET_FILE_INFO response has a success status instead of file info");
+                    return Err(TaskErrorDetail::UnexpectedResponseHeaders.into());
                 }
+                warn!(
+                    "Unable to get file info (status code == {:?}): {}",
+                    obj.status_code, obj.text
+                );
                 Err(FileErrorDetail::BadStatus(obj.status_code))
             }
             _ => {

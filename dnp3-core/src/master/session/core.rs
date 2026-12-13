@@ -525,6 +525,12 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
 
     /// Write `block_data` as block `block_number` of the open file `handle` at the outstation at
     /// `address`
+    ///
+    /// If the outstation answers with an error status, [`FileErrorKind::BadStatus`], it has closed
+    /// the file and the file's contents are undefined: don't write more blocks to it or close it.
+    /// After any other failure the file may still be open, and [`Self::close_file`] releases it.
+    ///
+    /// [`FileErrorKind::BadStatus`]: crate::master::FileErrorKind::BadStatus
     pub fn write_file_block(
         &mut self,
         address: EndpointAddress,

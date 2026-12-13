@@ -503,7 +503,10 @@ pub(crate) fn define(
         .param("final_block", Primitive::Bool, "Indicate that this is the final block")?
         .param("block_data", shared.byte_collection.clone(), "Collection of bytes. This must not be larger than the maximum block size returned by the outstation")?
         .fails_with(shared.error_type.clone())?
-        .doc("Asynchronously write a block of file data to the outstation")?
+        .doc(
+            doc("Asynchronously write a block of file data to the outstation")
+                .details("If the outstation answers with an error status, {enum:file_error.bad_status}, it has closed the file and the file's contents are undefined: don't write more blocks to it or close it. After any other failure the file may still be open, and {class:master_channel.close_file()} releases it."),
+        )?
         .build()?;
 
     let close_file_async = lib

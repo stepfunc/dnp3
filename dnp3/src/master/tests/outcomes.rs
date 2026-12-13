@@ -258,7 +258,8 @@ impl Kind {
             Kind::WriteFileBlock => {
                 let mut objects = g70(6, 9).to_vec();
                 objects.extend(HANDLE.to_le_bytes());
-                objects.extend([0; 5]); // block 0 and success
+                objects.extend([2, 0, 0, 0x80]); // block 2, the last
+                objects.push(0); // success
                 objects
             }
             Kind::GetFileInfo => {
