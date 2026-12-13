@@ -142,11 +142,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             }
             FragmentType::MalformedRequest(hash, err) => {
                 // IEEE 1815-2012 clause 6.1: a request whose objects don't parse is still the last
-                // request, answered with IIN2.
-                let header = ResponseHeader::solicited(seq, Iin::default() | Iin2::from(err));
-                let tx = self.publish_solicited(info.addr, sol.empty(header));
-                self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
-                Answer::Respond(tx)
+                // request, answered with IIN2, except that a no-response function is never
+                // answered (TB2016-001 4.5.10 and 4.5.11 notes)
+                Answer::Rejected(self.reject(sol, info.addr, header, hash, err.into()))
             }
             FragmentType::NewNonRead {
                 hash,
@@ -154,7 +152,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 selection,
             } => {
                 let Ok(objects) = self.admit(objects) else {
-                    return Answer::Rejected(self.reject_over_budget(sol, info.addr, header, hash));
+                    let iin2 = Iin2::PARAMETER_ERROR;
+                    return Answer::Rejected(self.reject(sol, info.addr, header, hash, iin2));
                 };
                 let last = LastValidRequest::new(seq, hash);
                 let result = self
@@ -193,21 +192,23 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         objects: Priced<'_>,
     ) -> Answer {
         let Ok(iin2) = self.select_read(objects) else {
-            return Answer::Rejected(self.reject_over_budget(sol, to, header, hash));
+            return Answer::Rejected(self.reject(sol, to, header, hash, Iin2::PARAMETER_ERROR));
         };
         Answer::Respond(self.respond_to_read(sol, to, header.control.seq, hash, iin2))
     }
 
-    /// Answer a request rejected over budget by its function's normal response rule, with nothing
-    /// in it run: a null response with IIN2.2, or silence from a function that's never answered.
-    /// Like any request answered now, it discards a deferred READ and becomes the last request, so
-    /// a repeat of a request other than a READ is answered the same way.
-    pub(super) fn reject_over_budget(
+    /// Reject a request with nothing in it run (over budget, or objects that don't parse), and
+    /// answer it by its function's normal response rule: a null response with `iin2`, or silence
+    /// from a no-response function, which is never answered. Like any request answered now, it
+    /// discards a deferred READ and becomes the last request, so a repeat of a request other than
+    /// a READ is answered the same way.
+    pub(super) fn reject(
         &mut self,
         sol: &mut ResponseSlot,
         to: FragmentAddr,
         header: RequestHeader,
         hash: u64,
+        iin2: Iin2,
     ) -> Option<SolTx> {
         let seq = header.control.seq;
         self.state.deferred_read.clear();
@@ -216,7 +217,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             sol.clear();
             return None;
         }
-        let header = ResponseHeader::solicited(seq, Iin::default() | Iin2::PARAMETER_ERROR);
+        let header = ResponseHeader::solicited(seq, Iin::default() | iin2);
         Some(self.publish_solicited(to, sol.empty(header)))
     }
 
@@ -336,6 +337,10 @@ impl SessionState {
         let object_headers = match request.objects {
             Ok(x) => Priced::new(x),
             Err(err) => {
+                warn!(
+                    "{:?} rejected: its objects don't parse: {err}",
+                    request.header.function
+                );
                 self.selection = Selection::None;
                 return Some(FragmentType::MalformedRequest(this_hash, err));
             }

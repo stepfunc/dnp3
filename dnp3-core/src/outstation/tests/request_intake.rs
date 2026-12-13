@@ -29,6 +29,11 @@ const fn malformed(seq: u8) -> [u8; 3] {
     [0xC0 | seq, 0x01, 60]
 }
 
+/// a DIRECT_OPERATE_NR of g41 without its variation and qualifier, which gets no response
+const fn malformed_no_response(seq: u8) -> [u8; 3] {
+    [0xC0 | seq, 0x06, 41]
+}
+
 /// READ class 1 with sequence 0 and one binary event, whose response waits for a confirm
 fn enter_solicited_confirm_wait(harness: &mut CoreHarness) {
     harness.transaction(add_binary_event);
@@ -80,21 +85,38 @@ fn in_idle_and_the_unsolicited_confirm_wait<F: Fn(&mut CoreHarness)>(test: F) {
 
 // ---------- repeats and malformed requests ----------
 
-/// the malformed request becomes the last request, and its repeat is answered as before, so the
-/// request before it is new again, each time
+/// The malformed request becomes the last request, and its repeat is answered as before (a
+/// no-response one stays silent), so the request before it is new again, each time. Catches a
+/// malformed no-response request dropped before it's recorded as the last request
 #[test]
 fn malformed_request_in_idle_or_the_unsolicited_confirm_wait_replaces_the_repeat_history() {
-    in_idle_and_the_unsolicited_confirm_wait(|harness| {
-        let (direct_operate, direct_operate_response) = direct_operate(3, false, iin1::RESTART);
-        let malformed_response = empty_response(4, iin2::PARAMETER_ERROR);
-        for _ in 0..2 {
-            harness.test_request_response(&direct_operate, &direct_operate_response);
-            harness.check_events(&operated(OperateType::DirectOperate));
+    let malformed_response = empty_response(4, iin2::PARAMETER_ERROR);
+    /// (case, the malformed request, its response if it gets one)
+    type Row<'a> = (&'a str, &'a [u8], Option<&'a [u8]>);
+    let cases: [Row; 2] = [
+        ("READ", &malformed(4), Some(&malformed_response)),
+        ("DIRECT_OPERATE_NR", &malformed_no_response(4), None),
+    ];
 
-            harness.test_request_response(&malformed(4), &malformed_response);
-            harness.test_request_response(&malformed(4), &malformed_response);
-        }
-    });
+    for (case, request, response) in cases {
+        named_case(case, || {
+            in_idle_and_the_unsolicited_confirm_wait(|harness| {
+                let (direct_operate, direct_operate_response) =
+                    direct_operate(3, false, iin1::RESTART);
+                for _ in 0..2 {
+                    harness.test_request_response(&direct_operate, &direct_operate_response);
+                    harness.check_events(&operated(OperateType::DirectOperate));
+
+                    for _ in 0..2 {
+                        match response {
+                            Some(response) => harness.test_request_response(request, response),
+                            None => harness.test_request_no_response(request),
+                        }
+                    }
+                }
+            });
+        });
+    }
 }
 
 /// the unknown function code isn't a valid request, so the DIRECT_OPERATE is still the last
@@ -114,6 +136,146 @@ fn unknown_function_in_idle_or_the_unsolicited_confirm_wait_keeps_the_repeat_his
         harness.test_request_response(&direct_operate, &direct_operate_response);
         harness.check_no_events();
     });
+}
+
+// ---------- malformed no-response requests ----------
+
+/// Each no-response function code gets no response to object headers that don't parse, whether
+/// the error is IIN2.2 or IIN2.1, while its responding counterpart, the control, still gets the
+/// IIN2 response. Catches a malformed request answered with its IIN2 whatever its function
+#[test]
+fn malformed_no_response_request_gets_no_response() {
+    let functions = [
+        (
+            FunctionCode::DirectOperateNoResponse,
+            FunctionCode::DirectOperate,
+        ),
+        (
+            FunctionCode::ImmediateFreezeNoResponse,
+            FunctionCode::ImmediateFreeze,
+        ),
+        (
+            FunctionCode::FreezeClearNoResponse,
+            FunctionCode::FreezeClear,
+        ),
+        (
+            FunctionCode::FreezeAtTimeNoResponse,
+            FunctionCode::FreezeAtTime,
+        ),
+    ];
+    // (case, the object header, the IIN2 of the response to the responding function)
+    let headers: [(&str, &[u8], u8); 2] = [
+        ("truncated header", &[41], iin2::PARAMETER_ERROR),
+        (
+            "unknown group and variation",
+            &[0xAA, 0x55, 0x06],
+            iin2::OBJECT_UNKNOWN,
+        ),
+    ];
+
+    for (no_response, responding) in functions {
+        for (case, header, iin2) in headers {
+            named_case(format!("{no_response:?}, {case}"), || {
+                let mut outstation = TestOutstation::new(get_default_config());
+                let mut harness = outstation.begin();
+
+                harness.test_request_no_response(&app_request(no_response, 0, &[header]));
+
+                harness.test_request_response(
+                    &app_request(responding, 1, &[header]),
+                    &empty_response(1, iin2),
+                );
+            });
+        }
+    }
+}
+
+/// The silent request ends the wait, so the confirm of the READ's response that follows clears
+/// nothing, and the next READ reports the event again. Catches a malformed no-response request
+/// that leaves the wait running
+#[test]
+fn malformed_no_response_request_in_the_solicited_confirm_wait_ends_it_silently() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    enter_solicited_confirm_wait(&mut harness);
+
+    harness.test_request_no_response(&malformed_no_response(1));
+    harness.check_events(&[Event::SolicitedConfirmWaitNewRequest]);
+
+    // idle ignores the confirm
+    harness.send_and_process(&confirm(0));
+    harness.expect_nothing_sent();
+    harness.check_no_events();
+
+    let expected = g2v1_response(2, iin1::RESTART, 0, 0..1);
+    harness.test_request_response(&read_class_1(2), &expected);
+    harness.check_events(&[Event::EnterSolicitedConfirmWait(2)]);
+    harness.confirm_solicited(2, 0..1, empty_buffer_state());
+}
+
+/// Catches a malformed no-response request that leaves the selection active, which the OPERATE
+/// would then use
+#[test]
+fn malformed_no_response_request_between_select_and_operate_ends_the_selection() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+
+    select(&mut harness, 1);
+
+    harness.test_request_no_response(&malformed_no_response(5));
+
+    operate(&mut harness, 2, status::NO_SELECT);
+}
+
+/// The silent request ends the wait for the solicited confirm that a mandatory broadcast asked
+/// for, so the late confirm doesn't clear the broadcast, and the next response still reports it
+/// and asks for a confirm. Catches a malformed no-response request in the unsolicited confirm
+/// wait that leaves the expected solicited confirm in place
+#[test]
+fn malformed_no_response_request_in_the_unsolicited_confirm_wait_ends_the_wait_for_a_solicited_confirm(
+) {
+    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+    let mut harness = outstation.begin();
+    enter_unsolicited_confirm_wait(&mut harness);
+    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
+    harness.check_events(&[BROADCAST_PROCESSED]);
+
+    let iin1 = iin1::RESTART | iin1::BROADCAST;
+    harness.test_request_response(&record_current_time(1), &solicited(1, true, iin1, 0));
+
+    harness.test_request_no_response(&malformed_no_response(2));
+
+    harness.send_and_process(&confirm(1));
+    harness.expect_nothing_sent();
+    harness.check_no_events();
+
+    harness.test_request_response(&record_current_time(3), &solicited(3, true, iin1, 0));
+    harness.send_and_process(&confirm(3));
+    harness.expect_nothing_sent();
+    harness.check_no_events();
+
+    probe(&mut harness, 4, iin1::RESTART);
+}
+
+/// The silent request, and its repeat, discard the READ deferred in the unsolicited confirm wait,
+/// so the confirm that ends the wait answers no READ. Catches a malformed no-response request that
+/// leaves the deferred READ in place
+#[test]
+fn malformed_no_response_request_in_the_unsolicited_confirm_wait_discards_the_deferred_read() {
+    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+    let mut harness = outstation.begin();
+    enter_unsolicited_confirm_wait(&mut harness);
+
+    harness.test_request_no_response(&read_class_0(1));
+    for _ in 0..2 {
+        harness.test_request_no_response(&malformed_no_response(2));
+    }
+
+    harness.send_and_process(&unsolicited_confirm(0));
+    harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+    harness.expect_nothing_sent();
+
+    probe(&mut harness, 3, iin1::RESTART);
 }
 
 /// the stored octets, not the IIN the outstation has now

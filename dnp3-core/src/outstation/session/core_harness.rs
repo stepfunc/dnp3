@@ -418,6 +418,12 @@ impl CoreHarness<'_> {
         self.expect_response(response);
     }
 
+    /// Send `request` and expect the outstation to send nothing
+    pub(crate) fn test_request_no_response(&mut self, request: &[u8]) {
+        self.send_and_process(request);
+        self.expect_nothing_sent();
+    }
+
     /// Feed the core `request` as one fragment from `source` to `destination`, in a single frame,
     /// then run it until it waits
     pub(crate) fn send_from(&mut self, source: u16, destination: u16, request: &[u8]) {
