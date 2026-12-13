@@ -304,6 +304,7 @@ pub enum Variation {
 }
 
 impl Variation {
+    #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn lookup(group: u8, var: u8) -> Option<Variation> {
         match group {
             0 => match var {
@@ -534,6 +535,7 @@ impl Variation {
         }
     }
     
+    #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn to_group_and_var(self) -> (u8, u8) {
         match self {
             Variation::Group0Var254 => (0, 254),
@@ -676,6 +678,7 @@ impl Variation {
         }
     }
     
+    #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn description(self) -> &'static str {
         match self {
             Variation::Group0Var254 => "Device Attributes - All attributes request",

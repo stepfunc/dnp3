@@ -601,6 +601,11 @@ impl Active {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        clippy::excessive_nesting,
+        reason = "to be split, #1029"
+    )]
     async fn unsol_wait_input<A: OutstationApplication, D: DatabaseAccess>(
         mut wait: UnsolConfirmWait,
         slots: &mut Slots,

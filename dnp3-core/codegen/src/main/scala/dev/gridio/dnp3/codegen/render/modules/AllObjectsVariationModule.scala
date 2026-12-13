@@ -38,7 +38,7 @@ object AllObjectsVariationModule extends Module {
     val patterns = variations.map(pattern).toList
 
     bracket("impl AllObjectsVariation") {
-      bracket("pub(crate) fn get(v: Variation) -> Option<AllObjectsVariation>") {
+      oneArmPerVariation ++ bracket("pub(crate) fn get(v: Variation) -> Option<AllObjectsVariation>") {
         bracket("match v") {
           patterns.headOption.iterator ++
           indent {

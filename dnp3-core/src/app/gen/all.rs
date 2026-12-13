@@ -23,6 +23,7 @@ use crate::app::variations::Variation;
 pub(crate) struct AllObjectsVariation(Variation);
 
 impl AllObjectsVariation {
+    #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn get(v: Variation) -> Option<AllObjectsVariation> {
         match v {
             Variation::Group0Var254

@@ -294,6 +294,7 @@ mod header_processing {
 
     impl Layer {
         /// Process a frame's header, passing the reason to `ignore` whenever the frame is ignored
+        #[expect(clippy::too_many_lines, reason = "to be split, #1029")]
         pub(crate) fn process_header<F: FnMut(Ignored)>(
             &mut self,
             header: Header,

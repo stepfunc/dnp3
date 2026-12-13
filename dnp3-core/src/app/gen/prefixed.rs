@@ -153,6 +153,7 @@ pub(crate) enum PrefixedVariation<'a, I> where I : Index {
 }
 
 impl<'a, I> PrefixedVariation<'a, I> where I : Index {
+    #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn parse(v: Variation, count: u16, options: ParseOptions, cursor: &mut ReadCursor<'a>) -> Result<PrefixedVariation<'a, I>, ObjectParseError> {
         match v {
             Variation::Group0(var) => Ok(PrefixedVariation::Group0(crate::app::attr::Attribute::parse_prefixed::<I>(var, count, cursor)?)),
@@ -219,6 +220,7 @@ impl<'a, I> PrefixedVariation<'a, I> where I : Index {
         }
     }
     
+    #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn variation(&self) -> Variation {
         match self {
             PrefixedVariation::Group0(attr) => Variation::Group0(attr.variation),
@@ -289,6 +291,7 @@ impl<'a, I> PrefixedVariation<'a, I> where I : Index {
         matches!(self, PrefixedVariation::Group2Var3(_) | PrefixedVariation::Group4Var3(_))
     }
     
+    #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn format_objects(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         match self {
             PrefixedVariation::Group0(attr) => attr.format(f),

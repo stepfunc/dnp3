@@ -14,6 +14,10 @@ given Conversion[String, RenderString] = new RenderString(_)
 
 def space: Iterator[String] = Iterator("")
 
+/// Marks a function with one match arm per variation, as long as the variations are many
+def oneArmPerVariation: Iterator[String] =
+  """#[expect(clippy::too_many_lines, reason = "one match arm per variation")]""".eol
+
 def commented(s: String): String = s"/// ${s}"
 
 def quoted(s: String): String = s""""${s}""""

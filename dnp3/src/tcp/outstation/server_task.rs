@@ -121,10 +121,18 @@ impl<A: OutstationApplication> SessionAdapter<A> {
             .ok_or(Shutdown::default())?)
     }
 
+    /// Run a session that arrived, if the outstation is enabled, returning the connection that
+    /// replaced it, if one did
     pub(crate) async fn run_new_session(
         &mut self,
         mut session: NewSession,
     ) -> Result<Option<NewSession>, Shutdown> {
+        // the run state is read when a connection arrives, a replacement too: if the outstation
+        // is enabled, this allows the session to run, whatever disables came before it
+        if !self.task.messages().run.begin() {
+            tracing::warn!("Ignoring new connection while disabled: {}", session.id);
+            return Ok(None);
+        }
         let (id, remote) = (session.id, session.remote);
         self.listener.update(ConnectionState::Connected).get().await;
         let result = self
@@ -179,23 +187,10 @@ impl<A: OutstationApplication> SessionAdapter<A> {
             if self.task.messages().run.stop() == Some(StopReason::Shutdown) {
                 return Err(Shutdown::default());
             }
-            match session.take() {
-                None => {
-                    session.replace(self.wait_for_session().await?);
-                }
-                Some(s) => {
-                    // the run state is read when a connection arrives, a replacement too: if the
-                    // outstation is enabled, this allows the session to run, whatever disables
-                    // came before it
-                    if self.task.messages().run.begin() {
-                        if let Some(s) = self.run_new_session(s).await? {
-                            session.replace(s);
-                        }
-                    } else {
-                        tracing::warn!("Ignoring new connection while disabled: {}", s.id);
-                    }
-                }
-            }
+            session = match session {
+                None => Some(self.wait_for_session().await?),
+                Some(s) => self.run_new_session(s).await?,
+            };
         }
     }
 }

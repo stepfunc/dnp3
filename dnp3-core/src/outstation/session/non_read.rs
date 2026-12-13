@@ -23,6 +23,7 @@ use crate::outstation::traits::OutstationApplication;
 use crate::outstation::traits::{FreezeType, RestartDelay};
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
+    #[expect(clippy::too_many_lines, reason = "to be split, #1029")]
     pub(super) async fn handle_non_read<'a>(
         &mut self,
         sol: &'a mut ResponseSlot,

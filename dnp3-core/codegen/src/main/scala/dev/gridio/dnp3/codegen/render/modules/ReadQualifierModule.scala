@@ -43,7 +43,7 @@ object ReadQualifierModule extends Module {
 
     bracket("impl ReadQualifier") {
       "/// true if a READ request can carry the variation with this qualifier".eol ++
-      bracket("pub(crate) fn accepts(self, v: Variation) -> bool") {
+      oneArmPerVariation ++ bracket("pub(crate) fn accepts(self, v: Variation) -> bool") {
         bracket("match self") {
           "// a READ can name the same variations with all objects as any other function".eol ++
           "ReadQualifier::AllObjects => AllObjectsVariation::get(v).is_some(),".eol ++

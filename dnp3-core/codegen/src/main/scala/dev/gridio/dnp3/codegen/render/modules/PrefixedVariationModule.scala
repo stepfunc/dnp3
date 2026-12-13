@@ -87,12 +87,12 @@ object PrefixedVariationModule extends Module {
     }
 
     bracket("impl<'a, I> PrefixedVariation<'a, I> where I : Index") {
-      bracket("pub(crate) fn parse(v: Variation, count: u16, options: ParseOptions, cursor: &mut ReadCursor<'a>) -> Result<PrefixedVariation<'a, I>, ObjectParseError>") {
+      oneArmPerVariation ++ bracket("pub(crate) fn parse(v: Variation, count: u16, options: ParseOptions, cursor: &mut ReadCursor<'a>) -> Result<PrefixedVariation<'a, I>, ObjectParseError>") {
         bracket("match v") {
           variations.flatMap(parseMatcher) ++ "_ => Err(ObjectParseError::InvalidQualifierForVariation(v, I::COUNT_AND_PREFIX_QUALIFIER)),".eol
         }
       } ++ space ++
-        bracket("pub(crate) fn variation(&self) -> Variation") {
+        oneArmPerVariation ++ bracket("pub(crate) fn variation(&self) -> Variation") {
           bracket("match self") {
             variations.flatMap(variationMatcher)
           }
@@ -101,7 +101,7 @@ object PrefixedVariationModule extends Module {
         bracket("pub(crate) fn has_relative_time(&self) -> bool") {
           s"matches!(self, ${relativeTimeVariations.mkString(" | ")})".eol
         } ++ space ++
-        bracket("pub(crate) fn format_objects(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result") {
+        oneArmPerVariation ++ bracket("pub(crate) fn format_objects(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result") {
           bracket("match self") {
             variations.flatMap(fmtMatcher).iterator
           }
@@ -195,12 +195,12 @@ object PrefixedVariationModule extends Module {
     }
 
     bracket("impl<'a, I> PrefixedVariation<'a, I> where I : Index") {
-      bracket("pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, cto: Option<Time>, handler: &mut H) -> bool") {
+      oneArmPerVariation ++ bracket("pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, cto: Option<Time>, handler: &mut H) -> bool") {
         bracket("match self") {
           variations.flatMap(extractMatcher).iterator
         }
       } ++ space ++
-        bracket("pub(crate) fn get_header_info(&self) -> HeaderInfo") {
+        oneArmPerVariation ++ bracket("pub(crate) fn get_header_info(&self) -> HeaderInfo") {
           bracket("match self") {
             variations.flatMap(infoMatcher).iterator
           }

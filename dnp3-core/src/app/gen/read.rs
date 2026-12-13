@@ -22,6 +22,7 @@ use crate::app::variations::Variation;
 
 impl ReadQualifier {
     /// true if a READ request can carry the variation with this qualifier
+    #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn accepts(self, v: Variation) -> bool {
         match self {
             // a READ can name the same variations with all objects as any other function
