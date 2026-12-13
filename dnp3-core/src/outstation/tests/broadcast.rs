@@ -4,9 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! What the functions an outstation accepts in a broadcast request do, and the broadcasts it
-//! discards. A broadcast never gets a response, but a broadcast request sets IIN1.0 in the next
-//! one. When IIN1.0 ends, broadcasts in the confirm waits and broadcast ENABLE and
+//! What the functions an outstation accepts in a broadcast request do, what each reports to the
+//! application (what a direct copy of the request would be told), and the broadcasts it discards.
+//! A broadcast never gets a response, but a broadcast request sets IIN1.0 in the next one. When IIN1.0 ends, broadcasts in the confirm waits and broadcast ENABLE and
 //! DISABLE_UNSOLICITED are checked by the session property in `session_model.rs`.
 
 use crate::app::FreezeInterval;
@@ -34,6 +34,10 @@ const fn processed(function: FunctionCode) -> Event {
     Event::BroadcastReceived(function, BroadcastAction::Processed)
 }
 
+const fn refused(function: FunctionCode) -> Event {
+    Event::BroadcastReceived(function, BroadcastAction::Refused)
+}
+
 /// The harness configuration with broadcast support disabled
 fn broadcast_disabled() -> OutstationConfig {
     get_default_config().process_broadcast(false)
@@ -41,6 +45,14 @@ fn broadcast_disabled() -> OutstationConfig {
 
 /// DIRECT_OPERATE_NO_ACK of g41v2 513 at index 7, with sequence 0
 const DIRECT_OPERATE_NO_ACK: &[u8] = &[0xC0, 0x06, 41, 2, 0x17, 0x01, 0x07, 0x01, 0x02, 0x00];
+
+/// DIRECT_OPERATE_NO_ACK of binary input 0, which isn't a control, with sequence 0
+const DIRECT_OPERATE_NO_ACK_OF_A_BINARY_INPUT: &[u8] = &[0xC0, 0x06, 1, 1, 0x00, 0, 0, 0x00];
+
+/// DIRECT_OPERATE_NO_ACK of g41v2 513 at index 7, then of binary input 0, with sequence 0
+const DIRECT_OPERATE_NO_ACK_OF_A_CONTROL_AND_A_BINARY_INPUT: &[u8] = &[
+    0xC0, 0x06, 41, 2, 0x17, 0x01, 0x07, 0x01, 0x02, 0x00, 1, 1, 0x00, 0, 0, 0x00,
+];
 
 /// a function code the outstation doesn't know, with sequence 0
 const UNKNOWN_FUNCTION: &[u8] = &[0xC0, 0x70];
@@ -65,6 +77,24 @@ const CASES: &[Case] = &[
         mode: BroadcastConfirmMode::NotRequired,
         request: &[0xC0, 0x02, 80, 1, 0x00, 7, 7, 0x00],
         events: &[Event::ClearRestartIIN, processed(FunctionCode::Write)],
+        iin1: 0,
+    },
+    // catches a broadcast reported processed whatever its headers did, and a refused header
+    // that stops the WRITE: the bits of each are cleared or refused independently
+    Case {
+        name: "WRITE of binary input 0, which a WRITE doesn't support",
+        config: get_default_config,
+        mode: BroadcastConfirmMode::NotRequired,
+        request: &[0xC0, 0x02, 1, 1, 0x00, 0, 0, 0x00],
+        events: &[refused(FunctionCode::Write)],
+        iin1: iin1::RESTART,
+    },
+    Case {
+        name: "WRITE of binary input 0, then of IIN1.7 = 0, which clears the restart IIN",
+        config: get_default_config,
+        mode: BroadcastConfirmMode::NotRequired,
+        request: &[0xC0, 0x02, 1, 1, 0x00, 0, 0, 0x00, 80, 1, 0x00, 7, 7, 0x00],
+        events: &[Event::ClearRestartIIN, refused(FunctionCode::Write)],
         iin1: 0,
     },
     Case {
@@ -107,6 +137,15 @@ const CASES: &[Case] = &[
             ),
             processed(FunctionCode::FreezeAtTimeNoResponse),
         ],
+        iin1: iin1::RESTART,
+    },
+    // catches PARAMETER_ERROR left out of the refusing bits: a direct copy gets IIN2.2
+    Case {
+        name: "FREEZE_AT_TIME_NR of all counters, without a g50v2",
+        config: get_default_config,
+        mode: BroadcastConfirmMode::NotRequired,
+        request: &[0xC0, 0x0C, 20, 0, 0x06],
+        events: &[refused(FunctionCode::FreezeAtTimeNoResponse)],
         iin1: iin1::RESTART,
     },
     Case {
@@ -159,6 +198,26 @@ const CASES: &[Case] = &[
         ],
         iin1: iin1::RESTART,
     },
+    // catches OBJECT_UNKNOWN left out of the refusing bits, and the refusal that operates nothing
+    // reported processed: a direct copy gets IIN2.1
+    Case {
+        name: "DIRECT_OPERATE_NO_ACK of a binary input",
+        config: get_default_config,
+        mode: BroadcastConfirmMode::Mandatory,
+        request: DIRECT_OPERATE_NO_ACK_OF_A_BINARY_INPUT,
+        events: &[refused(FunctionCode::DirectOperateNoResponse)],
+        iin1: iin1::RESTART,
+    },
+    // catches a header that isn't a control refusing only itself, which operates the control
+    // before it
+    Case {
+        name: "DIRECT_OPERATE_NO_ACK of a g41v2 and a binary input",
+        config: get_default_config,
+        mode: BroadcastConfirmMode::Mandatory,
+        request: DIRECT_OPERATE_NO_ACK_OF_A_CONTROL_AND_A_BINARY_INPUT,
+        events: &[refused(FunctionCode::DirectOperateNoResponse)],
+        iin1: iin1::RESTART,
+    },
     Case {
         name: "DIRECT_OPERATE_NO_ACK of a g41v2, with the library's default configuration",
         config: get_library_default_config,
@@ -167,6 +226,30 @@ const CASES: &[Case] = &[
         events: &[Event::BroadcastReceived(
             FunctionCode::DirectOperateNoResponse,
             BroadcastAction::IgnoredByConfiguration,
+        )],
+        iin1: iin1::RESTART,
+    },
+    // catches IIN2.0 not reported as an unsupported function, which a direct copy gets when
+    // unsolicited support is disabled by configuration
+    Case {
+        name: "ENABLE_UNSOLICITED of class 1, with unsolicited support disabled",
+        config: get_default_config,
+        mode: BroadcastConfirmMode::NotRequired,
+        request: &[0xC0, 0x14, 60, 2, 0x06],
+        events: &[Event::BroadcastReceived(
+            FunctionCode::EnableUnsolicited,
+            BroadcastAction::UnsupportedFunction(FunctionCode::EnableUnsolicited),
+        )],
+        iin1: iin1::RESTART,
+    },
+    Case {
+        name: "DISABLE_UNSOLICITED of class 1, with unsolicited support disabled",
+        config: get_default_config,
+        mode: BroadcastConfirmMode::NotRequired,
+        request: &[0xC0, 0x15, 60, 2, 0x06],
+        events: &[Event::BroadcastReceived(
+            FunctionCode::DisableUnsolicited,
+            BroadcastAction::UnsupportedFunction(FunctionCode::DisableUnsolicited),
         )],
         iin1: iin1::RESTART,
     },

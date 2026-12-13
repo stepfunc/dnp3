@@ -6,7 +6,7 @@
 
 use super::admission::{Admitted, Priced};
 use super::context::SessionContext;
-use crate::app::{FunctionCode, ObjectParseError, RequestHeader};
+use crate::app::{FunctionCode, Iin2, ObjectParseError, RequestHeader};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::traits::{BroadcastAction, FreezeType};
@@ -53,29 +53,31 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             Ok((broadcast, objects)) => {
                 let objects = objects.headers();
                 let seq = header.control.seq;
-                match broadcast {
-                    Broadcast::Write => {
-                        self.handle_write(seq, objects).await;
-                    }
+                let iin2 = match broadcast {
+                    Broadcast::Write => self.handle_write(seq, objects).await.iin.iin2,
                     Broadcast::DirectOperateNoResponse => {
-                        self.handle_direct_operate_no_ack(objects).await;
+                        self.handle_direct_operate_no_ack(objects).await
                     }
                     Broadcast::Freeze(freeze_type) => {
                         self.handle_freeze(seq, objects, header.function, freeze_type)
-                            .await;
+                            .await
+                            .iin
+                            .iin2
                     }
                     Broadcast::FreezeAtTime => {
                         self.handle_freeze_at_time(seq, objects, header.function)
-                            .await;
+                            .await
+                            .iin
+                            .iin2
                     }
-                    Broadcast::RecordCurrentTime => {
-                        self.handle_record_current_time(seq);
-                    }
+                    Broadcast::RecordCurrentTime => self.handle_record_current_time(seq).iin.iin2,
                     Broadcast::Unsolicited { enable } => {
-                        self.handle_enable_or_disable_unsolicited(enable, seq, objects);
+                        self.handle_enable_or_disable_unsolicited(enable, seq, objects)
+                            .iin
+                            .iin2
                     }
-                }
-                BroadcastAction::Processed
+                };
+                action(iin2, header.function)
             }
         };
         self.application.on_broadcast(header.function, action);
@@ -108,5 +110,17 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             .admit(objects)
             .map_err(|_| BroadcastAction::OverBudget)?;
         Ok((broadcast, objects))
+    }
+}
+
+/// What a processed broadcast reports: what a direct copy of the request would have been told by
+/// the IIN2 bits of its response, of which only the three that refuse a request count
+fn action(iin2: Iin2, function: FunctionCode) -> BroadcastAction {
+    if iin2.no_func_code_support() {
+        BroadcastAction::UnsupportedFunction(function)
+    } else if iin2.object_unknown() || iin2.parameter_error() {
+        BroadcastAction::Refused
+    } else {
+        BroadcastAction::Processed
     }
 }

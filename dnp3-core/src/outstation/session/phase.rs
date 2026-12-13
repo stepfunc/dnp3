@@ -706,13 +706,14 @@ impl Active {
 
         let answer = ctx.accept_request(&mut slots.sol, received).await;
 
-        // TB2015-002a rule 15: a direct or processed broadcast DISABLE_UNSOLICITED stops
-        // retries for the active unsolicited wait; a rejected one doesn't.
+        // TB2015-002a rule 15: a direct DISABLE_UNSOLICITED, or a broadcast one the outstation
+        // handled (processed or refused), stops retries for the active unsolicited wait whichever
+        // object headers it has. A broadcast one it ignored or rejected over budget doesn't.
         let stop_retries = function == FunctionCode::DisableUnsolicited
             && match answer {
                 Answer::Respond(_) | Answer::Silent => direct,
-                Answer::Broadcast(action) => action == BroadcastAction::Processed,
-                Answer::Rejected(_) => false,
+                Answer::Broadcast(BroadcastAction::Processed | BroadcastAction::Refused) => true,
+                Answer::Broadcast(_) | Answer::Rejected(_) => false,
             };
         if stop_retries {
             wait.kind.stop_retries();

@@ -78,17 +78,21 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         control_response(seq, result, staged)
     }
 
+    /// Operate the controls of a request that gets no response, returning the bit that refused
+    /// them all, or none once they run: their own statuses go nowhere
     pub(super) async fn handle_direct_operate_no_ack(
         &mut self,
         object_headers: HeaderCollection<'_>,
-    ) {
-        let Ok(controls) = self.controls(object_headers) else {
-            return;
+    ) -> Iin2 {
+        let controls = match self.controls(object_headers) {
+            Ok(controls) => controls,
+            Err(iin2) => return iin2,
         };
         let limit = ControlLimit::new(self.config.max_controls_per_request);
         let mut tx = ControlTransaction::new(&mut self.application, &mut self.db);
         controls.operate_no_ack(&mut tx, limit).await;
         tx.finish().await;
+        Iin2::default()
     }
 
     /// The controls of a request, or the bit refusing them, logged: a header that isn't a control

@@ -260,14 +260,15 @@ fn each_outstation_judges_a_broadcast_by_its_own_settings() {
     );
     harness.check_events_of(A, &[]);
 
-    // WRITE g110v0, an octet string of zero length, which only B parses
+    // WRITE g110v0, an octet string of zero length, which only B parses, and then refuses as a
+    // WRITE doesn't support it
     harness.send_broadcast(
         BroadcastConfirmMode::NotRequired,
         &[0xC1, 0x02, 110, 0, 0x00, 0, 0],
     );
     let received = |action| [Event::BroadcastReceived(FunctionCode::Write, action)];
     harness.check_events_of(A, &received(BroadcastAction::BadObjectHeaders));
-    harness.check_events_of(B, &received(BroadcastAction::Processed));
+    harness.check_events_of(B, &received(BroadcastAction::Refused));
 }
 
 // catches the self address given to the lowest address instead of the first added, segments

@@ -302,3 +302,29 @@ fn broadcast_disable_unsolicited_with_bad_object_headers_leaves_the_retries() {
     harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, true)]);
     assert_eq!(harness.elapsed(), CONFIRM_TIMEOUT);
 }
+
+/// TB2015-002a rule 15 stops the retries whichever object headers a DISABLE_UNSOLICITED has, so a
+/// broadcast one that refused a header but disabled class 1 stops them. Catches retries stopped only
+/// by a broadcast reported processed
+#[test]
+fn broadcast_disable_unsolicited_with_a_refused_object_header_stops_the_retries() {
+    let mut outstation =
+        TestOutstation::with_database(get_default_unsolicited_config(), default_database());
+    let mut harness = outstation.begin_unsolicited();
+    harness.send_unsolicited_event();
+
+    // all binary inputs, which a DISABLE_UNSOLICITED doesn't support, then class 1
+    harness.send_broadcast(
+        BroadcastConfirmMode::NotRequired,
+        &[0xC0, 0x15, 1, 0, 0x06, 60, 2, 0x06],
+    );
+    harness.check_events(&[Event::BroadcastReceived(
+        FunctionCode::DisableUnsolicited,
+        BroadcastAction::Refused,
+    )]);
+
+    harness.advance_to_next_deadline();
+    harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, false)]);
+    harness.expect_nothing_sent();
+    assert_eq!(harness.elapsed(), CONFIRM_TIMEOUT);
+}
