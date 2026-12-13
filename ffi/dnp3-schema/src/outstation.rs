@@ -624,7 +624,7 @@ fn define_outstation_config(
         doc("Set the most object headers a request other than a READ may carry (default: 128)")
             .details("A request with more is rejected whole: none of it is processed. It's answered with IIN2.2 (PARAMETER_ERROR), unless it's a broadcast or its function has no response."),
     )?;
-    let set_parse_zero_length_strings = setter(lib, "set_parse_zero_length_strings", Primitive::Bool.into(), "Whether zero-length strings are parsed", doc("Parse empty octet strings encoded as g110v0 or g111v0 (default: false)").details("The specification doesn't permit this encoding, but some legacy devices read or write empty strings with it. Leave this off unless a device needs it: a g110v0 range carries no value bytes, so a header of a few bytes names up to 65,536 empty values. An ASSIGN_CLASS of octet strings by range doesn't depend on this setting."))?;
+    let set_parse_zero_length_strings = setter(lib, "set_parse_zero_length_strings", Primitive::Bool.into(), "Whether zero-length strings are parsed", doc("Parse empty octet strings encoded as g110v0 or g111v0 (default: false)").details("The specification doesn't permit this encoding for values, but some legacy devices report or write empty strings with it. Leave this off unless a device needs it: a g110v0 range carries no value bytes, so a header of a few bytes names up to 65,536 empty values. An ASSIGN_CLASS of octet strings by range doesn't depend on this setting."))?;
 
     let config = lib
         .define_class(&config)?

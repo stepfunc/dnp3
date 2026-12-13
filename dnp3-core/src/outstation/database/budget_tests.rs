@@ -380,3 +380,16 @@ fn an_assignment_of_a_g110v0_range_names_its_octet_strings() {
         Ok(())
     );
 }
+
+/// Catches charging a `g110v0` range of an ASSIGN_CLASS by its width rather than by the octet
+/// strings installed in it: the widest range names the one string here, well within the budget
+#[test]
+fn an_assignment_of_a_wide_g110v0_range_names_only_the_strings_installed() {
+    let mut db = handle(EventBufferConfig::no_events());
+    db.with_database(|db| {
+        db.add(0, None, OctetStringConfig::default());
+    });
+    // g110v0, 16-bit start/stop, 0 to 65535
+    let objects = [ASSIGN_CLASS_2, &[110, 0, 1, 0, 0, 0xFF, 0xFF]].concat();
+    assert_eq!(admit(&mut db, FunctionCode::AssignClass, &objects), Ok(()));
+}

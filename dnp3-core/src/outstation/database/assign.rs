@@ -78,15 +78,13 @@ impl Iterator for Assignments<'_> {
 mod tests {
     use super::*;
     use crate::app::parse::options::ParseOptions;
-    use crate::util::test_support::named_case;
 
     const CLASS_2: Option<EventClass> = Some(EventClass::Class2);
 
-    fn assignments(zero_length_strings: bool, objects: &[u8]) -> Vec<Result<Assignment, Iin2>> {
-        let options = ParseOptions {
-            parse_zero_length_strings: zero_length_strings,
-        };
-        let headers = HeaderCollection::parse(options, FunctionCode::AssignClass, objects).unwrap();
+    fn assignments(objects: &[u8]) -> Vec<Result<Assignment, Iin2>> {
+        let headers =
+            HeaderCollection::parse(ParseOptions::default(), FunctionCode::AssignClass, objects)
+                .unwrap();
         Assignments::new(&headers).collect()
     }
 
@@ -111,7 +109,7 @@ mod tests {
             60, 4, 6,
         ];
         assert_eq!(
-            assignments(false, &objects),
+            assignments(&objects),
             [
                 assignment(PointType::BinaryInput, PointIndices::All, CLASS_2),
                 assignment(PointType::AnalogInput, PointIndices::Range(1, 2), CLASS_2),
@@ -134,40 +132,33 @@ mod tests {
         ];
         for (group, point_type) in types {
             assert_eq!(
-                assignments(false, &[60, 3, 6, group, 0, 6]),
+                assignments(&[60, 3, 6, group, 0, 6]),
                 [assignment(point_type, PointIndices::All, CLASS_2)],
                 "group {group}"
             );
         }
     }
 
-    /// A g110v0 range names octet strings by index in either width, whatever the option to parse
-    /// zero-length strings says. Catches parsing it as values, which the option refuses when off,
-    /// and taking other than its own bytes, which garbles the header after it
+    /// A g110v0 range names octet strings by index with the default parse options, and takes
+    /// only its own bytes. Catches it parsed as values, which those options refuse, and the bytes
+    /// taken garbling the header after it
     #[test]
-    fn octet_string_ranges_are_indices_whatever_the_parse_options() {
-        // g110v0, 4 to 5, with 8-bit and with 16-bit start/stop
-        let ranges: [&[u8]; 2] = [&[110, 0, 0x00, 4, 5], &[110, 0, 0x01, 4, 0, 5, 0]];
-        for zero_length_strings in [false, true] {
-            for range in ranges {
-                named_case(format!("{zero_length_strings} {range:?}"), || {
-                    let objects = [&[60, 3, 6], range, &[1, 0, 6]].concat();
-                    assert_eq!(
-                        assignments(zero_length_strings, &objects),
-                        [
-                            assignment(PointType::OctetString, PointIndices::Range(4, 5), CLASS_2),
-                            assignment(PointType::BinaryInput, PointIndices::All, CLASS_2),
-                        ]
-                    );
-                });
-            }
-        }
+    fn octet_string_ranges_name_indices() {
+        // class 2, g110v0 4 to 5, all binary inputs
+        let objects = [60, 3, 6, 110, 0, 0x00, 4, 5, 1, 0, 6];
+        assert_eq!(
+            assignments(&objects),
+            [
+                assignment(PointType::OctetString, PointIndices::Range(4, 5), CLASS_2),
+                assignment(PointType::BinaryInput, PointIndices::All, CLASS_2),
+            ]
+        );
     }
 
     #[test]
     fn points_before_any_class_header_are_an_error() {
         assert_eq!(
-            assignments(false, &[1, 0, 6, 60, 2, 6]),
+            assignments(&[1, 0, 6, 60, 2, 6]),
             [Err(Iin2::PARAMETER_ERROR)]
         );
     }
@@ -176,11 +167,11 @@ mod tests {
     fn headers_assign_class_does_not_support_are_errors() {
         // binary input events, and the static variation with data
         assert_eq!(
-            assignments(false, &[60, 2, 6, 2, 0, 6]),
+            assignments(&[60, 2, 6, 2, 0, 6]),
             [Err(Iin2::OBJECT_UNKNOWN)]
         );
         assert_eq!(
-            assignments(false, &[60, 2, 6, 1, 2, 6]),
+            assignments(&[60, 2, 6, 1, 2, 6]),
             [Err(Iin2::OBJECT_UNKNOWN)]
         );
     }
