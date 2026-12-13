@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
-use tokio::time::Instant;
 use tracing::Instrument;
 
 use crate::app::{Period, Shutdown};
@@ -25,7 +24,7 @@ use crate::session::wait_for_enabled;
 use crate::tcp::accept::{Acceptor, Listen};
 use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::{ServerHandle, TcpServer};
-use crate::util::deadline::deadline;
+use crate::util::deadline;
 use crate::util::lifecycle::RunError;
 use crate::util::shutdown::ShutdownListener;
 use dnp3_core::driver::LinkIdentity;
@@ -631,8 +630,7 @@ async fn identify_or_timeout(
     decode_level: PhysDecodeLevel,
     timeout: Duration,
 ) -> std::io::Result<LinkIdentity> {
-    let at = deadline(Instant::now(), timeout);
-    match tokio::time::timeout_at(at, read_link_identity(layer, decode_level)).await {
+    match deadline::timeout(timeout, read_link_identity(layer, decode_level)).await {
         Ok(Ok(id)) => Ok(id),
         Ok(Err(err)) => Err(std::io::Error::other(err)),
         Err(_) => Err(std::io::Error::other("No link header within timeout")),

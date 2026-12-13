@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use tokio::net::UdpSocket;
 
-use crate::app::RetryStrategy;
+use crate::app::{Period, RetryStrategy};
 use crate::link::EndpointAddress;
 use crate::master::{
     AssociationHandle, Classes, MasterChannelConfig, MasterConfig, ReadRequest, UdpMasterBuilder,
@@ -86,7 +86,10 @@ async fn settle() {
 /// A disabled master with no associations, bound to `address` and retrying a failed bind every
 /// 2 seconds
 fn spawn_master(address: SocketAddr) -> UdpMasterChannel<NullHandler> {
-    spawn_master_with(address, RetryStrategy::new(secs(2), secs(2)))
+    spawn_master_with(
+        address,
+        RetryStrategy::new(Period::from_secs(2), Period::from_secs(2)),
+    )
 }
 
 fn spawn_master_with(address: SocketAddr, retry: RetryStrategy) -> UdpMasterChannel<NullHandler> {
@@ -204,7 +207,10 @@ async fn master_shutdown_during_a_retry_wait_ends_the_task_at_once() {
 fn spawn_outstation(local: SocketAddr, remote: SocketAddr) -> OutstationChannel {
     let udp_config = OutstationUdpConfig::new(local, remote)
         .socket_mode(UdpSocketMode::OneToMany)
-        .retry(RetryStrategy::new(secs(2), secs(3)));
+        .retry(RetryStrategy::new(
+            Period::from_secs(2),
+            Period::from_secs(3),
+        ));
     spawn_outstation_with(outstation_config(1024, 1), udp_config)
 }
 
@@ -460,7 +466,10 @@ async fn master_backs_off_failed_binds_and_starts_over_after_one_succeeds() {
     watchdog(async {
         let (address, _guard) = reserve();
         let blocker = hold(address);
-        let channel = spawn_master_with(address, RetryStrategy::new(secs(1), secs(4)));
+        let channel = spawn_master_with(
+            address,
+            RetryStrategy::new(Period::from_secs(1), Period::from_secs(4)),
+        );
         channel.enable();
         let enabled = tokio::time::Instant::now();
         settle().await;

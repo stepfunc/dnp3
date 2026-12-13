@@ -553,7 +553,10 @@ fn a_time_sync_that_fails_to_start_retries_from_after_the_callbacks() {
     let retry = Duration::from_secs(1);
     let config = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
-        .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
+        .auto_tasks_retry_strategy(RetryStrategy::new(
+            Period::saturating(retry),
+            Period::saturating(retry),
+        ));
     let mut master: Master<_, TestCompletions> = core_with(app, config);
     let mut session = master.begin_session(None);
     let Ok(association) = session.associations().get_mut(OUTSTATION) else {
@@ -970,7 +973,10 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
     let retry = Duration::from_secs(1);
     let time_sync = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
-        .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
+        .auto_tasks_retry_strategy(RetryStrategy::new(
+            Period::saturating(retry),
+            Period::saturating(retry),
+        ));
     let mut master: Master<_, TestCompletions> = stream_master(&master_config());
     let mut session = master.begin_session(None);
     for address in [1, 2] {
@@ -1044,7 +1050,10 @@ fn an_automatic_time_sync_that_fails_on_a_response_retries_from_after_the_callba
     let retry = Duration::from_secs(1);
     let config = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::NonLan))
-        .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
+        .auto_tasks_retry_strategy(RetryStrategy::new(
+            Period::saturating(retry),
+            Period::saturating(retry),
+        ));
     let mut master: Master<_, TestCompletions> = core_with(app, config);
     let mut session = master.begin_session(None);
     let Ok(association) = session.associations().get_mut(OUTSTATION) else {

@@ -11,7 +11,7 @@
 use core::time::Duration;
 
 use crate::app::EventClasses;
-use crate::app::{FunctionCode, Iin, Iin1, Iin2, RetryStrategy, Sequence};
+use crate::app::{FunctionCode, Iin, Iin1, Iin2, Period, RetryStrategy, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::request::Classes;
@@ -327,10 +327,7 @@ fn ignore_unsolicited_response_with_data_before_first_integrity_poll() {
 #[test]
 fn master_startup_retry_procedure() {
     let config = AssociationConfig {
-        auto_tasks_retry_strategy: RetryStrategy::new(
-            Duration::from_secs(1),
-            Duration::from_secs(3),
-        ),
+        auto_tasks_retry_strategy: RetryStrategy::new(Period::from_secs(1), Period::from_secs(3)),
         ..Default::default()
     };
     let mut seq = Sequence::default();

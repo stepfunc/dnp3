@@ -1089,7 +1089,10 @@ mod retry_tests {
     #[test]
     fn retry_delays_too_long_to_represent_saturate() {
         let config = AssociationConfig {
-            auto_tasks_retry_strategy: RetryStrategy::new(Duration::MAX, Duration::MAX),
+            auto_tasks_retry_strategy: RetryStrategy::new(
+                Period::saturating(Duration::MAX),
+                Period::saturating(Duration::MAX),
+            ),
             ..AssociationConfig::default()
         };
 

@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::RetryStrategy;
+use crate::app::{Period, RetryStrategy};
 use crate::link::EndpointAddress;
 use crate::session::SessionSettings;
 use crate::tcp::EndpointList;
@@ -58,7 +58,7 @@ impl From<String> for Endpoint {
 #[derive(Clone, Debug)]
 pub struct ConnectionInfo {
     pub(crate) endpoint: Endpoint,
-    pub(crate) timeout: Option<Duration>,
+    pub(crate) timeout: Option<Period>,
     pub(crate) local_endpoint: Option<SocketAddr>,
     pub(crate) settings: SessionSettings,
 }
@@ -78,7 +78,7 @@ impl ConnectionInfo {
     /// Sets a user-level connection timeout. Without one, the OS's default timeout mechanism is
     /// used.
     #[must_use]
-    pub fn timeout(self, timeout: Duration) -> Self {
+    pub fn timeout(self, timeout: Period) -> Self {
         Self {
             timeout: Some(timeout),
             ..self
@@ -185,9 +185,9 @@ pub(crate) struct SimpleConnectHandler {
     next: usize,
     endpoints: Vec<Endpoint>,
     local_endpoint: Option<SocketAddr>,
-    timeout: Option<Duration>,
+    timeout: Option<Period>,
     backoff: ExponentialBackOff,
-    reconnect_delay: Duration,
+    reconnect_delay: Period,
 }
 
 impl SimpleConnectHandler {
@@ -219,7 +219,7 @@ impl ClientConnectionHandler for SimpleConnectHandler {
     }
 
     fn disconnected(&mut self, _: SocketAddr, _: Option<&str>) -> Duration {
-        self.reconnect_delay
+        self.reconnect_delay.into()
     }
 
     fn next(&mut self) -> Result<ConnectionInfo, Duration> {
@@ -250,10 +250,6 @@ mod tests {
     use super::*;
     use crate::app::ConnectStrategy;
 
-    const fn secs(x: u64) -> Duration {
-        Duration::from_secs(x)
-    }
-
     /// What a connection attempt targets: an address, or a hostname to resolve
     #[derive(Clone, Debug, PartialEq)]
     enum Target {
@@ -265,7 +261,7 @@ mod tests {
     #[derive(Clone, Debug, PartialEq)]
     struct Attempt {
         target: Target,
-        timeout: Option<Duration>,
+        timeout: Option<Period>,
         local_endpoint: Option<SocketAddr>,
     }
 
@@ -292,8 +288,9 @@ mod tests {
     /// reconnect delay.
     ///
     /// The oracle is an independent model of what the handler documents. It takes the minimum
-    /// and maximum of the two configured delays, with the 1 ms floor of `RetryStrategy`, and
-    /// doubles with its own saturating arithmetic, so it also checks `ExponentialBackOff`.
+    /// and maximum of the two configured delays, raises them and the reconnect delay to the
+    /// 1 ms floor of `Period`, and doubles with its own saturating arithmetic, so it also checks
+    /// `ExponentialBackOff`.
     ///
     /// The generator draws 1 to 4 endpoints, each an address or a hostname; delays of up to 5 s,
     /// zero, any number of seconds or `Duration::MAX`, in either order and both zero more often;
@@ -410,13 +407,17 @@ mod tests {
                     .map(|(position, hostname)| target(position, *hostname))
                     .collect();
                 let mut list = EndpointList::new(endpoint_string(&targets[0])).connect_strategy(
-                    ConnectStrategy::new(first_delay, second_delay, reconnect_delay),
+                    ConnectStrategy::new(
+                        Period::saturating(first_delay),
+                        Period::saturating(second_delay),
+                        Period::saturating(reconnect_delay),
+                    ),
                 );
                 for target in &targets[1..] {
                     list = list.add_endpoint(endpoint_string(target));
                 }
                 if let Some(timeout) = timeout {
-                    list = list.connect_timeout(secs(timeout));
+                    list = list.connect_timeout(Period::from_secs(timeout));
                 }
                 let local_endpoint = local_endpoint.then(|| addr("192.0.2.100:0"));
                 if let Some(local_endpoint) = local_endpoint {
@@ -430,7 +431,7 @@ mod tests {
                         .into_iter()
                         .map(|target| Attempt {
                             target,
-                            timeout: timeout.map(secs),
+                            timeout: timeout.map(Period::from_secs),
                             local_endpoint,
                         })
                         .collect(),
@@ -450,7 +451,7 @@ mod tests {
                         }
                         Op::Disconnected => prop_assert_eq!(
                             handler.disconnected(connected_to, None),
-                            reconnect_delay
+                            reconnect_delay.max(one_millisecond)
                         ),
                     }
                 }

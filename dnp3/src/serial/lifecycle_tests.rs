@@ -15,7 +15,7 @@
 
 use std::time::Duration;
 
-use crate::app::RetryStrategy;
+use crate::app::{Period, RetryStrategy};
 use crate::link::EndpointAddress;
 use crate::master::{MasterBuilder, MasterChannel, MasterChannelConfig, MasterConfig};
 use crate::outstation::OutstationChannel;
@@ -58,7 +58,10 @@ fn spawn_master(
         EndpointAddress::try_new(1).unwrap(),
     )));
     let port = SerialPort::new(path, SerialSettings::default())
-        .retry(RetryStrategy::new(retry_delay, retry_delay))
+        .retry(RetryStrategy::new(
+            Period::saturating(retry_delay),
+            Period::saturating(retry_delay),
+        ))
         .listener(listener);
     tokio::spawn(builder.serial(port).run());
     (channel, timeline)
@@ -67,8 +70,11 @@ fn spawn_master(
 #[tokio::test(start_paused = true)]
 async fn outstation_retries_failed_opens_with_growing_delays_kept_across_a_disable() {
     watchdog(async {
-        let (handle, mut timeline) =
-            spawn_outstation(MISSING_PORT, RetryStrategy::new(secs(1), secs(4))).await;
+        let (handle, mut timeline) = spawn_outstation(
+            MISSING_PORT,
+            RetryStrategy::new(Period::from_secs(1), Period::from_secs(4)),
+        )
+        .await;
         timeline.expect(secs(0), PortState::Wait(secs(1))).await;
         timeline.expect(secs(1), PortState::Wait(secs(2))).await;
         timeline.expect(secs(3), PortState::Wait(secs(4))).await;
@@ -92,7 +98,10 @@ async fn outstation_starts_disabled_and_opens_its_port_only_once_enabled() {
     watchdog(async {
         let (listener, mut timeline) = Timeline::new();
         let port = SerialPort::new(MISSING_PORT, SerialSettings::default())
-            .retry(RetryStrategy::new(secs(1), secs(1)))
+            .retry(RetryStrategy::new(
+                Period::from_secs(1),
+                Period::from_secs(1),
+            ))
             .listener(listener);
         let (builder, handle, _) = outstation_builder(outstation_config(1024, 1));
         let task = builder.serial(port);
@@ -214,7 +223,10 @@ mod pty {
             let mut controller = link.connect();
             let (listener, mut timeline) = Timeline::new();
             let port = SerialPort::new(link.path(), SerialSettings::default())
-                .retry(RetryStrategy::new(secs(1), secs(1)))
+                .retry(RetryStrategy::new(
+                    Period::from_secs(1),
+                    Period::from_secs(1),
+                ))
                 .listener(listener)
                 .open()
                 .unwrap();
@@ -241,8 +253,11 @@ mod pty {
     async fn outstation_session_resets_the_back_off() {
         watchdog(async {
             let link = Link::new("outstation-back-off");
-            let (handle, mut timeline) =
-                spawn_outstation(link.path(), RetryStrategy::new(secs(1), secs(4))).await;
+            let (handle, mut timeline) = spawn_outstation(
+                link.path(),
+                RetryStrategy::new(Period::from_secs(1), Period::from_secs(4)),
+            )
+            .await;
             timeline.expect(secs(0), PortState::Wait(secs(1))).await;
             timeline.expect(secs(1), PortState::Wait(secs(2))).await;
             timeline.expect(secs(3), PortState::Wait(secs(4))).await;
@@ -360,7 +375,10 @@ mod pty {
         listener: Box<dyn Listener<PortState>>,
     ) -> (MasterTask<NullHandler>, MasterChannel<NullHandler>) {
         let port = SerialPort::new(path, SerialSettings::default())
-            .retry(RetryStrategy::new(secs(1), secs(1)))
+            .retry(RetryStrategy::new(
+                Period::from_secs(1),
+                Period::from_secs(1),
+            ))
             .listener(listener)
             .open()
             .unwrap();

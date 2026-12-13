@@ -1100,7 +1100,10 @@ impl From<Utf8Error> for ffi::ParamError {
 
 impl From<ffi::RetryStrategy> for RetryStrategy {
     fn from(x: ffi::RetryStrategy) -> Self {
-        RetryStrategy::new(x.min_delay(), x.max_delay())
+        RetryStrategy::new(
+            Period::saturating(x.min_delay()),
+            Period::saturating(x.max_delay()),
+        )
     }
 }
 
@@ -1239,9 +1242,9 @@ impl From<ffi::MinTlsVersion> for MinTlsVersion {
 impl From<ffi::ConnectStrategy> for ConnectStrategy {
     fn from(value: ffi::ConnectStrategy) -> Self {
         ConnectStrategy::new(
-            value.min_connect_delay(),
-            value.max_connect_delay(),
-            value.reconnect_delay(),
+            Period::saturating(value.min_connect_delay()),
+            Period::saturating(value.max_connect_delay()),
+            Period::saturating(value.reconnect_delay()),
         )
     }
 }
