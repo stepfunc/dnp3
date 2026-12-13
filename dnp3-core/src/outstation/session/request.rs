@@ -141,7 +141,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 self.accept_read(sol, info.addr, header, hash, objects)
             }
             FragmentType::MalformedRequest(hash, err) => {
-                Answer::Rejected(self.reject_malformed(sol, info.addr, header, hash, err))
+                // IEEE 1815-2012 clause 6.1: a request whose objects don't parse is still the last
+                // request, answered with IIN2, except that a no-response function is never
+                // answered (TB2016-001 4.5.10 and 4.5.11 notes)
+                Answer::Rejected(self.reject(sol, info.addr, header, hash, err.into()))
             }
             FragmentType::NewNonRead {
                 hash,
@@ -192,26 +195,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             return Answer::Rejected(self.reject(sol, to, header, hash, Iin2::PARAMETER_ERROR));
         };
         Answer::Respond(self.respond_to_read(sol, to, header.control.seq, hash, iin2))
-    }
-
-    /// Reject a request whose objects don't parse. IEEE 1815-2012 clause 6.1: it's still the last
-    /// request, answered with IIN2, except that a no-response function is never answered
-    /// (TB2016-001 4.5.10 and 4.5.11 notes), so the log is the only trace of the error.
-    fn reject_malformed(
-        &mut self,
-        sol: &mut ResponseSlot,
-        to: FragmentAddr,
-        header: RequestHeader,
-        hash: u64,
-        err: ObjectParseError,
-    ) -> Option<SolTx> {
-        if header.function.is_no_response() {
-            warn!(
-                "ignoring {:?} whose objects don't parse: {err}",
-                header.function
-            );
-        }
-        self.reject(sol, to, header, hash, Iin2::from(err))
     }
 
     /// Reject a request with nothing in it run (over budget, or objects that don't parse), and
@@ -354,6 +337,10 @@ impl SessionState {
         let object_headers = match request.objects {
             Ok(x) => Priced::new(x),
             Err(err) => {
+                warn!(
+                    "{:?} rejected: its objects don't parse: {err}",
+                    request.header.function
+                );
                 self.selection = Selection::None;
                 return Some(FragmentType::MalformedRequest(this_hash, err));
             }
