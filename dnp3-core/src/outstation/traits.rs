@@ -695,7 +695,7 @@ pub enum BroadcastAction {
     OverBudget,
     /// Outstation refused all or part of the request, as a direct copy of it would have been
     /// answered with IIN2.1 or IIN2.2; the parts it accepted ran, and their callbacks were called.
-    /// For DIRECT_OPERATE_NR, the whole set of controls was rejected before any of them ran
+    /// For DIRECT_OPERATE_NR and ASSIGN_CLASS, the whole request was rejected before any of it ran
     Refused,
 }
 

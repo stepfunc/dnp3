@@ -19,8 +19,8 @@ use crate::outstation::database::{
     Add, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass, Update,
     UpdateOptions,
 };
-use crate::outstation::tests::harness::{ChannelOfOne, Remaining, TestOutstation};
-use crate::outstation::{ClassCount, PointType};
+use crate::outstation::tests::harness::{ChannelOfOne, Event, Remaining, TestOutstation};
+use crate::outstation::{ClassCount, PointIndices, PointType};
 
 /// The library's default configuration of the harness outstation
 pub(crate) fn get_library_default_config() -> OutstationConfig {
@@ -114,6 +114,15 @@ pub(crate) fn add_binaries(db: &mut Database, count: u16, events: u16) {
     for index in 0..events {
         set_binary(db, index, true);
     }
+}
+
+/// the callbacks of an accepted ASSIGN_CLASS that assigns every binary input to `class`
+pub(crate) fn assigned_all_binary_inputs(class: Option<EventClass>) -> [Event; 3] {
+    [
+        Event::BeginAssignClass,
+        Event::AssignClass(PointType::BinaryInput, PointIndices::All, class),
+        Event::EndAssignClass,
+    ]
 }
 
 /// a buffer with no events

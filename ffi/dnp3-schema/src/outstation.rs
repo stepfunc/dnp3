@@ -1412,7 +1412,7 @@ fn define_broadcast_action(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
         .push("bad_object_headers", "Outstation was unable to parse the object headers and ignored the request")?
         .push("unsupported_function", "Outstation ignore the broadcast message b/c the function is not supported via Broadcast")?
         .push("over_budget", "Outstation ignored the broadcast because the request exceeded its work budget")?
-        .push("refused", "Outstation refused all or part of the request, as a direct copy of it would have been answered with IIN2.1 or IIN2.2; the parts it accepted ran, and their callbacks were called. For DIRECT_OPERATE_NR, the whole set of controls was rejected before any of them ran")?
+        .push("refused", "Outstation refused all or part of the request, as a direct copy of it would have been answered with IIN2.1 or IIN2.2; the parts it accepted ran, and their callbacks were called. For DIRECT_OPERATE_NR and ASSIGN_CLASS, the whole request was rejected before any of it ran")?
         .doc("Enumeration describing how the outstation processed a broadcast request")?
         .build()?;
 

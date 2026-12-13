@@ -28,15 +28,6 @@ fn assign_class(seq: u8, headers: &[&[u8]]) -> Vec<u8> {
     app_request(FunctionCode::AssignClass, seq, headers)
 }
 
-/// the callbacks of a request that assigns every binary input to `class`
-fn assigned_all_binary_inputs(class: Option<EventClass>) -> [Event; 3] {
-    [
-        Event::BeginAssignClass,
-        Event::AssignClass(PointType::BinaryInput, PointIndices::All, class),
-        Event::EndAssignClass,
-    ]
-}
-
 /// `count` binary inputs in class 1
 fn binary_inputs(count: u16) -> impl FnMut(&mut Database) {
     move |db| {
