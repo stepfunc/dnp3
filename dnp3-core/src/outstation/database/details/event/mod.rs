@@ -8,6 +8,7 @@
 pub(crate) mod buffer;
 /// custom list type for use with event buffer
 pub(crate) mod list;
+mod records;
 /// module level traits and impls
 pub(crate) mod traits;
 /// low-level types and functions for event writing
