@@ -46,6 +46,18 @@ fn g50v2(count: &[u8], objects: usize) -> Vec<u8> {
     bytes
 }
 
+/// a g50v2 header with one object of `time` and `interval`, and the freeze type it schedules
+fn schedule(time: u64, interval: u32) -> (Vec<u8>, FreezeType) {
+    let mut header = vec![50, 2, 0x07, 1];
+    header.extend_from_slice(&time.to_le_bytes()[..6]);
+    header.extend(interval.to_le_bytes());
+    let freeze = FreezeType::FreezeAtTime(FreezeInterval::PeriodicallyFreeze(
+        Timestamp::new(time),
+        interval,
+    ));
+    (header, freeze)
+}
+
 /// a request of `function` with sequence number 0 and the object headers
 fn request(function: FunctionCode, headers: &[&[u8]]) -> Vec<u8> {
     app_request(function, 0, headers)
@@ -174,6 +186,40 @@ fn freeze_at_time_without_one_time_and_interval_sets_parameter_error() {
             );
         });
     }
+}
+
+/// Counters are frozen with the schedule before them: those after an invalid schedule aren't
+/// frozen, with an earlier schedule or at all, and each valid schedule replaces the one before it
+#[test]
+fn freeze_at_time_freezes_each_schedules_counters_with_its_own_schedule() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    let (first, at_first) = schedule(0x11, 1000);
+    let invalid = g50v2(&[0x07, 2], 2);
+    let (third, at_third) = schedule(0x33, 3000);
+
+    harness.test_request_response(
+        &request(
+            FunctionCode::FreezeAtTime,
+            &[
+                &first,
+                &counters(0, 1),
+                &invalid,
+                &counters(2, 3),
+                &third,
+                &counters(4, 5),
+                &first,
+                &counters(6, 7),
+            ],
+        ),
+        &empty_response(0, iin2::PARAMETER_ERROR),
+    );
+
+    harness.check_events(&[
+        Event::Freeze(PointIndices::Range(0, 1), at_first),
+        Event::Freeze(PointIndices::Range(4, 5), at_third),
+        Event::Freeze(PointIndices::Range(6, 7), at_first),
+    ]);
 }
 
 /// A header of an object that can't be frozen sets OBJECT_UNKNOWN, and the counters of the next
