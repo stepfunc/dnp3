@@ -46,22 +46,25 @@ impl Iterator for Assignments<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         for header in self.headers.by_ref() {
-            match self.selector.select::<AssignClassTarget>(header) {
-                Ok(AssignClassHeader::Class(class)) => self.class = Some(class),
-                Ok(AssignClassHeader::Points(point_type, indices)) => {
-                    let Some(class) = self.class else {
-                        warn!(
-                            "ASSIGN_CLASS of points to no class, before any class header, isn't supported"
-                        );
-                        return Some(Err(Iin2::PARAMETER_ERROR));
-                    };
+            match (
+                self.selector.select::<AssignClassTarget>(header),
+                self.class,
+            ) {
+                (Ok(AssignClassHeader::Class(class)), _) => self.class = Some(class),
+                (Ok(AssignClassHeader::Points(point_type, indices)), Some(class)) => {
                     return Some(Ok(Assignment {
                         point_type,
                         indices,
                         class,
                     }));
                 }
-                Err(err) => {
+                (Ok(AssignClassHeader::Points(..)), None) => {
+                    warn!(
+                        "ASSIGN_CLASS of points to no class, before any class header, isn't supported"
+                    );
+                    return Some(Err(Iin2::PARAMETER_ERROR));
+                }
+                (Err(err), _) => {
                     self.selector.log();
                     return Some(Err(err));
                 }
