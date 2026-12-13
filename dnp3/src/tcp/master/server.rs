@@ -303,6 +303,11 @@ pub trait ConnectionHandler {
     type Application: MasterApplication;
 
     /// Filter the connection solely based on the remote address
+    ///
+    /// The server calls it for every connection before any other work, so rejecting here is the
+    /// cheapest way to refuse one. On an untrusted network, reject addresses you don't expect:
+    /// each connection that [`AcceptAction::GetLinkIdentity`] asks to identify holds one of
+    /// [`LinkIdConfig::max_tasks`] places until its first frame arrives or it times out.
     fn accept(&mut self, addr: SocketAddr) -> impl Future<Output = Result<AcceptAction, Reject>>;
 
     /// Start a session accepted using only the socket address

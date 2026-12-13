@@ -78,9 +78,18 @@ pub(crate) fn define(
         .define_method("set_tls", outstation_server.clone())?
         .param("config", tls_server_config, "TLS configuration")?
         .fails_with(shared_def.error_type.clone())?
-        .doc(doc("Accept TLS connections instead of plain TCP").details(
-            "Fails with {enum:param_error.no_support} if the library was built without TLS.",
-        ))?
+        .doc(doc("Accept TLS connections instead of plain TCP")
+            .details("The server runs the handshake of each connection a channel's filter matches in a task of its own, so a peer that stalls its handshake doesn't hold up the others. It closes a handshake that takes longer than 5 seconds, and runs at most {class:outstation_server.set_max_handshakes()} at once.")
+            .details("Fails with {enum:param_error.no_support} if the library was built without TLS."))?
+        .build()?;
+
+    let set_max_handshakes = lib
+        .define_method("set_max_handshakes", outstation_server.clone())?
+        .param("value", Primitive::U16, "Number of handshakes (0 is treated as 1)")?
+        .fails_with(shared_def.error_type.clone())?
+        .doc(doc("Set how many TLS handshakes the server runs at once (default: 16)")
+            .details("When the limit is reached, the server keeps accepting connections, and closes each new one that needs a handshake until a handshake finishes; the master retries. The limit applies to this server alone, across its channels, so peers that stall their handshakes can still refuse legitimate masters while they hold every place: on an untrusted network, give each channel a restrictive {class:address_filter}.")
+            .details("Fails with {enum:param_error.no_support} if the library was built without TLS."))?
         .build()?;
 
     let add_channel = lib.define_method("add_channel", outstation_server.clone())?
@@ -91,6 +100,7 @@ pub(crate) fn define(
         .fails_with(shared_def.error_type.clone())?
         .doc(doc("Start an outstation channel on the server")
             .details("The channel starts disabled. Once the server is bound with {class:outstation_server.bind()}, it serves the connections its filter matches from when {class:outstation_channel.enable()} is called, and closes them until then. The server routes each connection by its filter alone, so the link addresses of the outstations need only be unique on their own channel.")
+            .details("The server closes a connection that no filter matches before any other work, such as a TLS handshake. On an untrusted network, prefer a filter naming the masters' addresses to {class:address_filter.any()}.")
             .details("Fails with {enum:param_error.address_filter_conflict} if the filter overlaps the filter of a channel already on the server. A call that fails for the filter, the server or the builder leaves the builder as it was, so it can be added again. If the server's runtime was already shut down, the call still succeeds and consumes the builder, releasing its callbacks, but the channel never runs.")
             .warning("Code that runs during this call, such as a logging callback, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
@@ -119,6 +129,7 @@ pub(crate) fn define(
         .static_method(create)?
         .destructor(destructor)?
         .method(set_tls)?
+        .method(set_max_handshakes)?
         .method(add_channel)?
         .method(bind)?
         .method(shutdown)?

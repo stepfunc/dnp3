@@ -174,6 +174,25 @@ pub unsafe fn outstation_server_set_tls(
     Ok(())
 }
 
+#[cfg(not(feature = "enable-tls"))]
+pub unsafe fn outstation_server_set_max_handshakes(
+    _server: *mut OutstationServer,
+    _value: u16,
+) -> Result<(), ffi::ParamError> {
+    Err(ffi::ParamError::NoSupport)
+}
+
+#[cfg(feature = "enable-tls")]
+pub unsafe fn outstation_server_set_max_handshakes(
+    server: *mut OutstationServer,
+    value: u16,
+) -> Result<(), ffi::ParamError> {
+    let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let value = std::num::NonZeroUsize::new(value.into()).unwrap_or(std::num::NonZeroUsize::MIN);
+    server.state().configuring()?.max_handshakes(value);
+    Ok(())
+}
+
 #[cfg(feature = "enable-tls")]
 fn tls_server_config(config: ffi::TlsServerConfig) -> Result<TlsServerConfig, ffi::ParamError> {
     use std::path::Path;
