@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::Period;
-use ::core::time::Duration;
 
 use super::state::SessionState;
 use crate::app::parse::options::ParseOptions;
@@ -68,11 +67,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) fn enter(&mut self, now: MonotonicTime) {
         self.now = now;
         self.state.selection.start(now);
-    }
-
-    /// The time `delay` from now
-    pub(super) fn deadline(&self, delay: Duration) -> MonotonicTime {
-        self.now.saturating_add(delay)
     }
 
     /// True once now has reached `target`

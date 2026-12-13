@@ -24,8 +24,8 @@ const RETRY_DELAY: Duration = Duration::from_secs(11);
 
 /// the configuration with a different duration for each timer
 fn with_distinct_timeouts(mut config: OutstationConfig) -> OutstationConfig {
-    config.confirm_timeout = Period::from_secs(CONFIRM_TIMEOUT.as_secs());
-    config.select_timeout = Period::from_secs(SELECT_TIMEOUT.as_secs());
+    config.confirm_timeout = Period::saturating(CONFIRM_TIMEOUT);
+    config.select_timeout = Period::saturating(SELECT_TIMEOUT);
     config.unsolicited_retry_delay = Period::saturating(RETRY_DELAY);
     config
 }

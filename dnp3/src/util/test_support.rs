@@ -345,6 +345,34 @@ pub(crate) fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
 }
 
+/// The longest delay that can be added to `now`, found by binary search since the latest instant
+/// depends on the platform and on when the clock started
+pub(crate) fn longest_delay_from(now: Instant) -> Duration {
+    let secs = largest_fitting(u64::MAX, |s| {
+        now.checked_add(Duration::from_secs(s)).is_some()
+    });
+    let whole = Duration::from_secs(secs);
+    let nanos = largest_fitting(1_000_000_000, |n| {
+        now.checked_add(whole.saturating_add(Duration::from_nanos(n)))
+            .is_some()
+    });
+    whole.saturating_add(Duration::from_nanos(nanos))
+}
+
+/// The largest value below `limit` that `fits`, given that 0 fits and `limit` doesn't
+fn largest_fitting<F: Fn(u64) -> bool>(limit: u64, fits: F) -> u64 {
+    let (mut low, mut high) = (0, limit);
+    while high.saturating_sub(low) > 1 {
+        let mid = low.midpoint(high);
+        if fits(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
 /// Run a test body, failing it if it takes longer than [`WATCHDOG`] of wall-clock time
 ///
 /// A paused clock can't bound a test: it only advances to pending timers, so a test waiting for

@@ -36,9 +36,7 @@ impl AssociationConfig {
         }
     }
 
-    const fn default_keep_alive() -> Option<Period> {
-        Some(Period::from_secs(60))
-    }
+    const DEFAULT_KEEP_ALIVE: Option<Period> = Some(Period::from_secs(60));
 
     const DEFAULT_RESPONSE_TIMEOUT: Period = Period::from_secs(5);
 
@@ -174,7 +172,7 @@ impl Default for AssociationConfig {
             startup_integrity_classes: Classes::all(),
             auto_time_sync: None,
             auto_tasks_retry_strategy: RetryStrategy::default(),
-            keep_alive: Self::default_keep_alive(),
+            keep_alive: Self::DEFAULT_KEEP_ALIVE,
             auto_integrity_scan_on_buffer_overflow: true,
             event_scan_on_events_available: EventClasses::none(),
             max_queued_user_requests: Self::default_max_queued_user_requests(),

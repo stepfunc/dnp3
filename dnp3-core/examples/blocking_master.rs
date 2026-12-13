@@ -131,7 +131,8 @@ fn run_until_ended(
             // nothing else asks anything of this master, so only bytes and the deadline end the
             // wait. A loop that takes requests, or can be asked to stop, looks for them here too
             Action::Wait { read, deadline, .. } => {
-                let until = deadline.map(|deadline| clock.at(deadline));
+                // a deadline too far off to represent is no deadline
+                let until = deadline.and_then(|deadline| clock.at(deadline));
                 read_until(stream, read, until)?;
             }
             Action::Close { fault, .. } => return Err(EndReason::Link(fault)),
@@ -352,8 +353,8 @@ impl Clock {
         Now::new(self.monotonic(), wall)
     }
 
-    /// The instant of a deadline the master returned
-    fn at(&self, time: MonotonicTime) -> Instant {
-        self.start + time.to_elapsed()
+    /// The instant of a deadline the master returned, or `None` if it's too far off to represent
+    fn at(&self, time: MonotonicTime) -> Option<Instant> {
+        self.start.checked_add(time.to_elapsed())
     }
 }

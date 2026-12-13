@@ -695,6 +695,11 @@ impl<'a> MasterHarness<'a> {
         self.advance(due.to_elapsed().saturating_sub(self.elapsed()));
     }
 
+    /// The deadline the core returned when it last waited
+    pub(crate) fn deadline(&self) -> Option<MonotonicTime> {
+        self.deadline
+    }
+
     /// How far the test clock has moved since the harness started
     pub(crate) fn elapsed(&self) -> Duration {
         *self.elapsed

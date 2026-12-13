@@ -919,7 +919,7 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
         .add_poll(
             OUTSTATION,
             too_large_to_format(),
-            Period::saturating(Duration::from_secs(1)),
+            Period::from_secs(1),
             START.monotonic,
         )
         .unwrap();
@@ -1558,7 +1558,7 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
 #[test]
 fn a_new_session_keeps_the_keep_alive_deadline() {
     let _bound = WallClockBound::new();
-    let period = Period::saturating(Duration::from_secs(10));
+    let period = Period::from_secs(10);
     let config = AssociationConfig::quiet().keep_alive(Some(period));
     let mut master = core_with::<_, TestCompletions>(null(), config);
     let session = master.begin_session(None);
@@ -1881,7 +1881,7 @@ fn a_staged_poll_run_offered_again_after_its_poll_is_removed_sends_the_same_requ
         .add_poll(
             OUTSTATION,
             two_headers(),
-            Period::saturating(Duration::from_secs(10)),
+            Period::from_secs(10),
             START.monotonic,
         )
         .unwrap();
@@ -2167,7 +2167,7 @@ fn the_timer_of_a_poll_added_to_a_setup_starts_at_the_time_of_its_add() {
         .unwrap()
         .add_poll(
             class0(),
-            Period::saturating(Duration::from_secs(10)),
+            Period::from_secs(10),
             after(Duration::from_secs(8)).monotonic,
         );
     let mut master: Master<_, TestCompletions> =
@@ -2437,8 +2437,7 @@ fn a_response_read_before_its_deadline_completes_its_read_at_a_poll_that_comes_a
     let mut session = master.begin_session(None);
     let rx = queue_read(&mut session, class0());
     send(&mut session, START);
-    let timeout: Duration = RESPONSE_TIMEOUT;
-    let in_time = after(timeout.saturating_sub(Duration::from_millis(1)));
+    let in_time = after(RESPONSE_TIMEOUT.saturating_sub(Duration::from_millis(1)));
     let frames = response_frames(
         OUTSTATION,
         &mut TransportSequence::default(),
@@ -2449,7 +2448,7 @@ fn a_response_read_before_its_deadline_completes_its_read_at_a_poll_that_comes_a
     };
     assert_eq!(fill(read, &frames, PhysAddr::NONE), frames.len());
 
-    let late = after(timeout);
+    let late = after(RESPONSE_TIMEOUT);
     let Action::Input { input, .. } = session.poll(late) else {
         panic!("expected the response");
     };

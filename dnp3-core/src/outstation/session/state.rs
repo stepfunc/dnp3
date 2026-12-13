@@ -422,7 +422,7 @@ mod tests {
     #[test]
     fn keep_alive_enabled_transitions() {
         let t0 = MonotonicTime::from_elapsed(Duration::from_secs(5));
-        let period = Period::saturating(Duration::from_secs(60));
+        let period = Period::from_secs(60);
 
         let mut ka = KeepAlive::new(Some(period), Some(STATION), t0);
         let expected_first = MonotonicTime::from_elapsed(Duration::from_secs(65));

@@ -39,7 +39,7 @@ fn response_from_another_outstation_during_any_task_refreshes_its_own_keep_alive
         named_case(format!("{kind:?}"), || {
             // the harness outstation, which sends every response, has a 10 second keep-alive
             let config = AssociationConfig {
-                keep_alive: Some(Period::saturating(Duration::from_secs(10))),
+                keep_alive: Some(Period::from_secs(10)),
                 ..AssociationConfig::quiet()
             };
             let mut master = create_association(config);

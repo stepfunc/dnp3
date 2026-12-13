@@ -125,7 +125,7 @@ fn a_late_response_for_a_removed_association_puts_off_its_replacements_keep_aliv
     let read = harness.read(class_0());
     let read_seq = seq.increment();
     harness.expect_write(&class_0_request(read_seq));
-    let keep_alive = Period::saturating(Duration::from_secs(1));
+    let keep_alive = Period::from_secs(1);
     replaced(
         &mut harness,
         AssociationConfig::quiet().keep_alive(Some(keep_alive)),

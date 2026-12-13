@@ -1922,7 +1922,7 @@ fn config(setup: Setup) -> ChannelOfOne {
     config.support_unsolicited = setup.unsolicited;
     config.process_broadcast = setup.broadcast;
     config.confirm_timeout = Period::from_millis(setup.confirm_ms);
-    config.unsolicited_retry_delay = Period::saturating(Duration::from_millis(setup.retry_ms));
+    config.unsolicited_retry_delay = Period::from_millis(setup.retry_ms);
     config.max_unsolicited_retries = setup.max_retries;
     config.unsolicited_hold = setup
         .hold_ms

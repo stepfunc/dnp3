@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::shared::SharedDefinitions;
+use crate::shared::{SharedDefinitions, TIMEOUT_VALUE};
 use crate::transport::TransportDefinitions;
 use oo_bindgen::model::*;
 
@@ -85,11 +85,7 @@ fn define_link_id_config(
 
     let set_timeout = lib
         .define_method("set_timeout", config.clone())?
-        .param(
-            "value",
-            DurationType::Milliseconds,
-            "Timeout; a value below 1 ms is raised to 1 ms (0 doesn't turn it off)",
-        )?
+        .param("value", DurationType::Milliseconds, TIMEOUT_VALUE)?
         .fails_with(shared.error_type.clone())?
         .doc("Set how long to wait for the outstation's first link frame (default: 5 seconds)")?
         .build()?;

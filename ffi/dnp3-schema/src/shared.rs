@@ -66,6 +66,10 @@ pub(crate) struct SharedDefinitions {
     pub link_read_mode: EnumHandle,
 }
 
+/// The value doc of each timeout setter
+pub(crate) const TIMEOUT_VALUE: &str =
+    "Timeout; a value below 1 ms is raised to 1 ms (0 doesn't turn it off)";
+
 pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> {
     let error_type = lib
         .define_error_type(

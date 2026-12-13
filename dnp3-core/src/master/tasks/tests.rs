@@ -21,12 +21,7 @@ fn active_poll() -> ActivePoll {
     let now = MonotonicTime::from_elapsed(Duration::ZERO);
     let mut polls = PollMap::new();
     let request = ReadRequest::new().add_classes(Classes::class123());
-    polls.add(
-        0,
-        request.into(),
-        Period::saturating(Duration::from_secs(1)),
-        now,
-    );
+    polls.add(0, request.into(), Period::from_secs(1), now);
     polls.demand(0);
     let Next::Now(poll) = polls.next(now) else {
         panic!("the poll isn't due");

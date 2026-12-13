@@ -285,7 +285,7 @@ impl StagedState {
         ctx: &mut SessionContext<A, D>,
         keep_alive: &mut KeepAlive,
     ) -> Waiting {
-        let confirm_deadline = ctx.deadline(ctx.config.confirm_timeout.into());
+        let confirm_deadline = ctx.config.confirm_timeout.deadline(ctx.now);
         match self {
             Self::Idle(IdleTx::Solicited(SolTx {
                 awaits: Some(series),
