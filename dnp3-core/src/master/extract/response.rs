@@ -6,7 +6,6 @@
 
 use crate::app::gen::count::CountVariation;
 use crate::app::measurement::*;
-use crate::app::parse::count::CountSequence;
 use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::variations::*;
 use crate::app::{ObjectParseError, ResponseHeader};
@@ -157,31 +156,20 @@ pub(crate) fn extract_header<H: ReadHandler + ?Sized>(
     cto: Option<Time>,
     handler: &mut H,
 ) -> Extracted {
-    fn extract_g50v1<H: ReadHandler + ?Sized>(
-        seq: &CountSequence<Group50Var1>,
-        header: &ObjectHeader,
-        handler: &mut H,
-    ) -> bool {
-        if let Some(item) = seq.single() {
-            handler.handle_abs_time(
-                HeaderInfo::new(header.variation(), header.qualifier(), false, false),
-                item.time,
-            );
-            true
-        } else {
-            false
-        }
-    }
-
     if let Some(cto) = header.next_cto(cto) {
         return Extracted::Cto(cto);
     }
 
     let handled = match &header {
         // handle g50v1 - absolute time (only count == 1 is valid)
-        ObjectHeader::Count(_, 1, CountVariation::Group50Var1(seq)) => {
-            extract_g50v1(seq, header, handler)
-        }
+        ObjectHeader::Count(_, 1, CountVariation::Group50Var1(seq)) => match seq.single() {
+            Some(item) => {
+                let info = HeaderInfo::new(header.variation(), header.qualifier(), false, false);
+                handler.handle_abs_time(info, item.time);
+                true
+            }
+            None => false,
+        },
         // everything else
         ObjectHeader::Range(_, _, var) => var.extract_measurements_to(header.qualifier(), handler),
         ObjectHeader::CountAndPrefix8(_, var) => var.extract_measurements_to(cto, handler),

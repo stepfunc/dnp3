@@ -56,16 +56,11 @@ impl AutoTaskState {
         !self.is_idle()
     }
 
-    /// True if the task failed and is waiting to retry
-    fn has_failed(&self) -> bool {
-        matches!(self, Self::Failed(..))
-    }
-
     /// Create a `Next<Scheduled>`, given the time it is `now`
-    fn create_next_task(
+    fn create_next_task<B: FnOnce() -> Scheduled>(
         &self,
         now: MonotonicTime,
-        builder: impl FnOnce() -> Scheduled,
+        builder: B,
     ) -> Next<Scheduled> {
         match self {
             Self::Idle => Next::None,
@@ -200,93 +195,60 @@ impl TaskStates {
         config: &AssociationConfig,
         events_to_scan: EventClasses,
     ) -> (Next<Scheduled>, Option<MonotonicTime>) {
-        if self.clear_restart_iin.is_active() {
-            return (
-                self.clear_restart_iin
-                    .create_next_task(now, || Scheduled::Auto(AutoTask::ClearRestartBit)),
-                None,
-            );
-        }
-
-        if config.disable_unsol_classes.any() && self.disable_unsolicited.is_active() {
-            return (
-                self.disable_unsolicited.create_next_task(now, || {
-                    Scheduled::Auto(AutoTask::DisableUnsolicited(config.disable_unsol_classes))
-                }),
-                None,
-            );
-        }
-
-        // the time sync goes before the integrity scan (IEEE 1815-2012 5.1.1.1.2 and 5.1.1.2),
-        // unless it failed: then it retries after the scan once its backoff ends, and doesn't
-        // hold up anything while it waits
-        if !self.time_sync.has_failed() {
-            if let Some(task) = self.time_sync_if_due(now, config) {
-                return (Next::Now(task), None);
-            }
-        }
-
-        if config.startup_integrity_classes.any() && self.integrity_scan.is_active() {
-            return (
-                self.integrity_scan.create_next_task(now, || {
-                    Scheduled::StartupIntegrity(config.startup_integrity_classes)
-                }),
-                None,
-            );
-        }
-
-        if let Some(task) = self.time_sync_if_due(now, config) {
-            return (Next::Now(task), None);
-        }
-        let retry = self.time_sync_retry(now, config);
-
-        if config.enable_unsol_classes.any() && self.enabled_unsolicited.is_active() {
-            return (
-                self.enabled_unsolicited.create_next_task(now, || {
-                    Scheduled::Auto(AutoTask::EnableUnsolicited(config.enable_unsol_classes))
-                }),
-                retry,
-            );
-        }
-
-        if events_to_scan.any() {
-            return (
-                self.event_scan
-                    .create_next_task(now, || Scheduled::EventScan(events_to_scan)),
-                retry,
-            );
-        }
-
-        (Next::None, retry)
-    }
-
-    /// The automatic time sync, if it's enabled and due now
-    fn time_sync_if_due(
-        &self,
-        now: MonotonicTime,
-        config: &AssociationConfig,
-    ) -> Option<Scheduled> {
-        let procedure = config.auto_time_sync?;
-        match self
-            .time_sync
-            .create_next_task(now, || Scheduled::TimeSync(procedure))
+        // up to the integrity scan, a task that has to run holds up everything after it, a failed
+        // time sync's retry included
+        let next = if self.clear_restart_iin.is_active() {
+            self.clear_restart_iin
+                .create_next_task(now, || Scheduled::Auto(AutoTask::ClearRestartBit))
+        } else if config.disable_unsol_classes.any() && self.disable_unsolicited.is_active() {
+            self.disable_unsolicited.create_next_task(now, || {
+                Scheduled::Auto(AutoTask::DisableUnsolicited(config.disable_unsol_classes))
+            })
+        } else if let (AutoTaskState::Pending, Some(procedure)) =
+            (&self.time_sync, config.auto_time_sync)
         {
-            Next::Now(task) => Some(task),
-            Next::NotBefore(_) | Next::None => None,
-        }
+            // the time sync goes before the integrity scan (IEEE 1815-2012 5.1.1.1.2 and
+            // 5.1.1.2), unless it failed: then it retries after the scan
+            Next::Now(Scheduled::TimeSync(procedure))
+        } else if config.startup_integrity_classes.any() && self.integrity_scan.is_active() {
+            self.integrity_scan.create_next_task(now, || {
+                Scheduled::StartupIntegrity(config.startup_integrity_classes)
+            })
+        } else {
+            return self.after_integrity_scan(now, config, events_to_scan);
+        };
+        (next, None)
     }
 
-    /// When the automatic time sync retries, if it failed and is waiting for its backoff to end
-    fn time_sync_retry(
+    /// The tasks after the integrity scan, and when a failed time sync retries: it goes first
+    /// once its backoff ends, and doesn't hold up anything while it waits
+    fn after_integrity_scan(
         &self,
         now: MonotonicTime,
         config: &AssociationConfig,
-    ) -> Option<MonotonicTime> {
-        config.auto_time_sync?;
-        match self.time_sync {
-            AutoTaskState::Failed(_, next) if now < next => Some(next),
-            AutoTaskState::Idle | AutoTaskState::Pending | AutoTaskState::Failed(..) => None,
-        }
+        events_to_scan: EventClasses,
+    ) -> (Next<Scheduled>, Option<MonotonicTime>) {
+        let time_sync = config.auto_time_sync.map(|procedure| {
+            self.time_sync
+                .create_next_task(now, || Scheduled::TimeSync(procedure))
+        });
+        let retry = match time_sync {
+            Some(Next::Now(task)) => return (Next::Now(task), None),
+            Some(Next::NotBefore(retry)) => Some(retry),
+            Some(Next::None) | None => None,
+        };
+
+        let next = if config.enable_unsol_classes.any() && self.enabled_unsolicited.is_active() {
+            self.enabled_unsolicited.create_next_task(now, || {
+                Scheduled::Auto(AutoTask::EnableUnsolicited(config.enable_unsol_classes))
+            })
+        } else if events_to_scan.any() {
+            self.event_scan
+                .create_next_task(now, || Scheduled::EventScan(events_to_scan))
+        } else {
+            Next::None
+        };
+        (next, retry)
     }
 }
 
@@ -551,47 +513,44 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         // the unsolicited confirm times out then send the deferred read response. This might elapse the
         // master timeout and here we go, we're now in the same situation as a video call with a 3 seconds
         // lag, each waiting for the other to talk, but end up talking at the same time.
-        if self.is_integrity_complete() || response.raw_objects.is_empty() {
-            let new_frag = LastUnsolFragment::new(response);
-
-            // Ignore repeat
-            if self.last_unsol_frag == Some(new_frag) {
-                warn!("ignoring duplicate unsolicited response");
-                self.app
-                    .on_unsolicited_response(true, new_frag.header.control.seq);
-                return true; // still want to send confirmation if requested
-            }
-
-            // An invalid response isn't confirmed or remembered, so the outstation's retry isn't
-            // taken for a duplicate
-            let objects = match ProcessableResponse::new(response.objects) {
-                Ok(objects) => objects,
-                Err(err) => {
-                    warn!("discarding unsolicited response: {err}");
-                    return false;
-                }
-            };
-
-            extract_measurements(
-                ReadType::Unsolicited,
-                response.header,
-                objects,
-                &mut self.app,
-            )
-            .await;
-
-            // remembered only once delivered, so if delivery stops part way, the outstation's retry
-            // is delivered again rather than taken for a duplicate
-            self.last_unsol_frag = Some(new_frag);
-
-            self.app
-                .on_unsolicited_response(false, new_frag.header.control.seq);
-
-            true
-        } else {
+        if !self.is_integrity_complete() && !response.raw_objects.is_empty() {
             warn!("ignoring unsolicited response received before the end of the startup procedure");
-            false
+            return false;
         }
+
+        let new_frag = LastUnsolFragment::new(response);
+        let seq = new_frag.header.control.seq;
+
+        // Ignore repeat
+        if self.last_unsol_frag == Some(new_frag) {
+            warn!("ignoring duplicate unsolicited response");
+            self.app.on_unsolicited_response(true, seq);
+            return true; // still want to send confirmation if requested
+        }
+
+        // An invalid response isn't confirmed or remembered, so the outstation's retry isn't
+        // taken for a duplicate
+        let objects = match ProcessableResponse::new(response.objects) {
+            Ok(objects) => objects,
+            Err(err) => {
+                warn!("discarding unsolicited response: {err}");
+                return false;
+            }
+        };
+
+        extract_measurements(
+            ReadType::Unsolicited,
+            response.header,
+            objects,
+            &mut self.app,
+        )
+        .await;
+
+        // remembered only once delivered, so if delivery stops part way, the outstation's retry
+        // is delivered again rather than taken for a duplicate
+        self.last_unsol_frag = Some(new_frag);
+        self.app.on_unsolicited_response(false, seq);
+        true
     }
 
     pub(crate) async fn handle_read_response(
@@ -1051,51 +1010,55 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// application's callbacks that reported it; the next scan, at the next entry, goes on from
     /// there.
     pub(crate) fn next_task(&mut self) -> Result<Next<AssociationTask<A, S>>, StartFailed> {
-        let now = self.now;
+        if let Some(task) = self.start_next_request()? {
+            return Ok(Next::Now(task));
+        }
+        self.start_next_scheduled()
+    }
 
-        // user requests first
+    /// Start the oldest request of the first association in line with one, and move that
+    /// association to the back of the line if it starts
+    fn start_next_request(&mut self) -> Result<Option<AssociationTask<A, S>>, StartFailed> {
         for (index, address) in self.priority.iter().enumerate() {
             if let Some(association) = self.map.get_mut(address) {
                 if let Some(task) = association.next_request() {
-                    let task = start_task(association, now, task, &mut self.deferred)?;
-                    // just before returning, move this session to last priority
-                    if let Some(x) = self.priority.remove(index) {
-                        self.priority.push_back(x);
-                    }
-                    return Ok(Next::Now(AssociationTask::new(association.dest(), task)));
+                    let task = start_task(association, self.now, task, &mut self.deferred)?;
+                    move_to_back(&mut self.priority, index);
+                    return Ok(Some(task));
                 }
             }
         }
+        Ok(None)
+    }
 
-        // then each association's schedule
-        let mut earliest: Option<MonotonicTime> = None;
-
+    /// Start the task the schedule of the first association in line has due, or return when the
+    /// earliest one is
+    fn start_next_scheduled(&mut self) -> Result<Next<AssociationTask<A, S>>, StartFailed> {
+        let mut next = Next::None;
         for (index, address) in self.priority.iter().enumerate() {
             if let Some(association) = self.map.get_mut(address) {
-                match association.next_scheduled(now) {
+                match association.next_scheduled(self.now) {
                     Next::Now(task) => {
-                        let started = start_task(association, now, task, &mut self.deferred);
+                        let started = start_task(association, self.now, task, &mut self.deferred);
                         // move this session to last priority, even if its time sync failed to
                         // start: the next scan then starts after it, so associations whose time
                         // syncs keep failing can't hold up the others
-                        if let Some(x) = self.priority.remove(index) {
-                            self.priority.push_back(x);
-                        }
-                        return Ok(Next::Now(AssociationTask::new(
-                            association.dest(),
-                            started?,
-                        )));
+                        move_to_back(&mut self.priority, index);
+                        return started.map(Next::Now);
                     }
-                    Next::NotBefore(x) => earliest = Some(earliest.map_or(x, |e| e.min(x))),
+                    Next::NotBefore(time) => next = next.or_not_before(time),
                     Next::None => {}
                 }
             }
         }
+        Ok(next)
+    }
+}
 
-        Ok(match earliest {
-            Some(x) => Next::NotBefore(x),
-            None => Next::None,
-        })
+/// Move the association at `index` in line to the back of the line
+fn move_to_back(priority: &mut VecDeque<EndpointAddress>, index: usize) {
+    if let Some(address) = priority.remove(index) {
+        priority.push_back(address);
     }
 }
 
@@ -1106,11 +1069,14 @@ fn start_task<A: MasterApplication, S: Completions>(
     now: Now,
     task: QueuedTask<A, S>,
     deferred: &mut Option<Deferred<TimeSyncSink<S>>>,
-) -> Result<Task<A, S>, StartFailed> {
-    association.start_task(now, task).map_err(|failed| {
-        *deferred = Some(Deferred::TimeSyncStart(association.address.link, failed));
-        StartFailed
-    })
+) -> Result<AssociationTask<A, S>, StartFailed> {
+    match association.start_task(now, task) {
+        Ok(task) => Ok(AssociationTask::new(association.dest(), task)),
+        Err(failed) => {
+            *deferred = Some(Deferred::TimeSyncStart(association.address.link, failed));
+            Err(StartFailed)
+        }
+    }
 }
 
 #[cfg(test)]

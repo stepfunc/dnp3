@@ -114,6 +114,52 @@ impl ReadState {
             total_rx: 0,
         }
     }
+
+    /// Check that `obj` is the block this state reads, and that the bytes received with it don't
+    /// exceed `max_size`, then record it as received
+    fn receive(&mut self, obj: &Group70Var5, max_size: usize) -> Result<(), FileErrorDetail> {
+        if obj.file_handle != u32::from(self.handle) {
+            warn!(
+                "File READ response has handle {:#010X}, expected {:#010X}",
+                obj.file_handle,
+                u32::from(self.handle)
+            );
+            return Err(FileErrorDetail::WrongHandle);
+        }
+
+        let rx_block = BlockNumber::from_raw(obj.block_number);
+        if rx_block.number() != self.block.number() {
+            warn!(
+                "Expected file block {} but received block {}",
+                self.block.number(),
+                rx_block.number()
+            );
+            return Err(FileErrorDetail::BadBlockNum);
+        }
+
+        let Some(total_rx) = self.total_rx.checked_add(obj.file_data.len()) else {
+            error!("Total rx file data overflow");
+            return Err(FileErrorDetail::MaxLengthExceeded);
+        };
+        if total_rx > max_size {
+            warn!("Received bytes ({total_rx}) exceeds configured maximum {max_size}");
+            return Err(FileErrorDetail::MaxLengthExceeded);
+        }
+        self.block = rx_block;
+        self.total_rx = total_rx;
+        Ok(())
+    }
+
+    /// The state that reads the block after the one received, or `None` if it was the last
+    fn next(mut self) -> Result<Option<Self>, FileErrorDetail> {
+        if self.block.is_last() {
+            return Ok(None);
+        }
+        self.block
+            .increment()
+            .map_err(|_| FileErrorDetail::BadBlockNum)?;
+        Ok(Some(self))
+    }
 }
 
 /// States of the file transfer
@@ -187,80 +233,35 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
     /// The state that reads the next block, or `None` if this block was the last
     async fn handle_read_response(
         settings: &mut Settings<F, D>,
-        rs: ReadState,
+        mut rs: ReadState,
         header: ObjectHeader<'_>,
     ) -> Result<Option<ReadState>, FileErrorDetail> {
-        let obj = match header {
-            ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var5(obj)) => obj,
-            _ => {
-                warn!(
-                    "File READ response contains unexpected variation: {}",
-                    header.variation()
-                );
-                return Err(TaskErrorDetail::UnexpectedResponseHeaders.into());
-            }
-        };
-
-        if obj.file_handle != u32::from(rs.handle) {
-            warn!(
-                "File READ response has handle {:#010X}, expected {:#010X}",
-                obj.file_handle,
-                u32::from(rs.handle)
-            );
-            return Err(FileErrorDetail::WrongHandle);
-        }
-
-        let rx_block = BlockNumber::from_raw(obj.block_number);
-
-        if rx_block.number() != rs.block.number() {
-            warn!(
-                "Expected file block {} but received block {}",
-                rs.block.number(),
-                rx_block.number()
-            );
-            return Err(FileErrorDetail::BadBlockNum);
-        }
-
-        let new_total = match rs.total_rx.checked_add(obj.file_data.len()) {
-            None => {
-                error!("Total rx file data overflow");
-                return Err(FileErrorDetail::MaxLengthExceeded);
-            }
-            Some(x) => x,
-        };
-
-        if new_total > settings.max_size {
-            warn!(
-                "Received bytes ({new_total}) exceeds configured maximum {}",
-                settings.max_size
-            );
-            return Err(FileErrorDetail::MaxLengthExceeded);
-        }
-
+        let obj = file_block(header)?;
+        rs.receive(&obj, settings.max_size)?;
         if settings
             .reader
-            .block_received(rx_block.number(), obj.file_data)
+            .block_received(rs.block.number(), obj.file_data)
             .await
             .is_abort()
         {
             warn!("File transfer aborted by user");
             return Err(FileErrorDetail::AbortByUser);
         }
+        rs.next()
+    }
+}
 
-        Ok(if rx_block.is_last() {
-            None
-        } else {
-            let mut block = BlockNumber::from_raw(obj.block_number);
-            block
-                .increment()
-                .map_err(|_| FileErrorDetail::BadBlockNum)?;
-
-            Some(ReadState {
-                handle: rs.handle,
-                block,
-                total_rx: new_total,
-            })
-        })
+/// The block of file data a READ response carries
+fn file_block(header: ObjectHeader<'_>) -> Result<Group70Var5<'_>, FileErrorDetail> {
+    match header {
+        ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var5(obj)) => Ok(obj),
+        _ => {
+            warn!(
+                "File READ response contains unexpected variation: {}",
+                header.variation()
+            );
+            Err(TaskErrorDetail::UnexpectedResponseHeaders.into())
+        }
     }
 }
 
