@@ -23,7 +23,6 @@ use crate::outstation::traits::OutstationApplication;
 use crate::outstation::traits::{FreezeType, RestartDelay};
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
-    #[expect(clippy::too_many_lines, reason = "to be split, #1029")]
     pub(super) async fn handle_non_read<'a>(
         &mut self,
         sol: &'a mut ResponseSlot,
@@ -36,20 +35,12 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         let extra_iin2 = get_iin2(function, object_headers);
 
         let mut response = match function {
-            FunctionCode::Write => {
-                let header = self.handle_write(seq, object_headers).await;
-                sol.empty(header)
-            }
             // These functions don't process objects.
             FunctionCode::DelayMeasure => {
                 let g52v2 = Group52Var2 {
                     time: self.application.processing_delay_ms(),
                 };
                 single_object_response(sol, seq, g52v2)
-            }
-            FunctionCode::RecordCurrentTime => {
-                let header = self.handle_record_current_time(seq);
-                sol.empty(header)
             }
             FunctionCode::ColdRestart => {
                 let delay = self.application.cold_restart().await;
@@ -61,22 +52,14 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             }
             // Controls
             FunctionCode::Select => {
-                self.handle_controls(
-                    sol,
-                    ControlRequest::Select { request_hash },
-                    seq,
-                    object_headers,
-                )
-                .await
+                let request = ControlRequest::Select { request_hash };
+                self.handle_controls(sol, request, seq, object_headers)
+                    .await
             }
             FunctionCode::Operate => {
-                self.handle_controls(
-                    sol,
-                    ControlRequest::Operate { selection },
-                    seq,
-                    object_headers,
-                )
-                .await
+                let request = ControlRequest::Operate { selection };
+                self.handle_controls(sol, request, seq, object_headers)
+                    .await
             }
             FunctionCode::DirectOperate => {
                 self.handle_controls(sol, ControlRequest::DirectOperate, seq, object_headers)
@@ -86,62 +69,57 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 self.handle_direct_operate_no_ack(object_headers).await;
                 return None;
             }
-            FunctionCode::ImmediateFreeze => {
-                let header = self
-                    .handle_freeze(seq, object_headers, function, FreezeType::ImmediateFreeze)
-                    .await;
-                sol.empty(header)
-            }
-            FunctionCode::ImmediateFreezeNoResponse => {
-                self.handle_freeze(seq, object_headers, function, FreezeType::ImmediateFreeze)
-                    .await;
-                return None;
-            }
-            FunctionCode::FreezeClear => {
-                let header = self
-                    .handle_freeze(seq, object_headers, function, FreezeType::FreezeAndClear)
-                    .await;
-                sol.empty(header)
-            }
-            FunctionCode::FreezeClearNoResponse => {
-                self.handle_freeze(seq, object_headers, function, FreezeType::FreezeAndClear)
-                    .await;
-                return None;
-            }
-            FunctionCode::FreezeAtTime => {
-                let header = self
-                    .handle_freeze_at_time(seq, object_headers, function)
-                    .await;
-                sol.empty(header)
-            }
-            FunctionCode::FreezeAtTimeNoResponse => {
-                self.handle_freeze_at_time(seq, object_headers, function)
-                    .await;
-                return None;
-            }
-            FunctionCode::EnableUnsolicited => {
-                let header = self.handle_enable_or_disable_unsolicited(true, seq, object_headers);
-                sol.empty(header)
-            }
-            FunctionCode::DisableUnsolicited => {
-                let header = self.handle_enable_or_disable_unsolicited(false, seq, object_headers);
-                sol.empty(header)
-            }
-            FunctionCode::AssignClass => {
-                let header = self.handle_assign_class(seq, object_headers).await;
-                sol.empty(header)
-            }
             _ => {
-                warn!("unsupported function code: {:?}", function);
-                sol.empty(ResponseHeader::solicited(
-                    seq,
-                    Iin::default() | Iin2::NO_FUNC_CODE_SUPPORT,
-                ))
+                let header = self.handle_header_only(function, seq, object_headers).await;
+                // the freezes that aren't answered
+                if function.is_no_response() {
+                    return None;
+                }
+                sol.empty(header)
             }
         };
 
         response.header_mut().iin |= extra_iin2;
         Some(response)
+    }
+
+    /// Run a request answered with a response header and no objects, returning the header. A
+    /// freeze that's never answered runs the same way.
+    async fn handle_header_only(
+        &mut self,
+        function: FunctionCode,
+        seq: Sequence,
+        object_headers: HeaderCollection<'_>,
+    ) -> ResponseHeader {
+        match function {
+            FunctionCode::Write => self.handle_write(seq, object_headers).await,
+            FunctionCode::RecordCurrentTime => self.handle_record_current_time(seq),
+            FunctionCode::ImmediateFreeze | FunctionCode::ImmediateFreezeNoResponse => {
+                let freeze_type = FreezeType::ImmediateFreeze;
+                self.handle_freeze(seq, object_headers, function, freeze_type)
+                    .await
+            }
+            FunctionCode::FreezeClear | FunctionCode::FreezeClearNoResponse => {
+                let freeze_type = FreezeType::FreezeAndClear;
+                self.handle_freeze(seq, object_headers, function, freeze_type)
+                    .await
+            }
+            FunctionCode::FreezeAtTime | FunctionCode::FreezeAtTimeNoResponse => {
+                self.handle_freeze_at_time(seq, object_headers, function)
+                    .await
+            }
+            FunctionCode::EnableUnsolicited => {
+                self.handle_enable_or_disable_unsolicited(true, seq, object_headers)
+            }
+            FunctionCode::DisableUnsolicited => {
+                self.handle_enable_or_disable_unsolicited(false, seq, object_headers)
+            }
+            FunctionCode::AssignClass => self.handle_assign_class(seq, object_headers).await,
+            _ => {
+                warn!("unsupported function code: {:?}", function);
+                ResponseHeader::solicited(seq, Iin::default() | Iin2::NO_FUNC_CODE_SUPPORT)
+            }
+        }
     }
 
     pub(super) fn handle_record_current_time(&mut self, seq: Sequence) -> ResponseHeader {

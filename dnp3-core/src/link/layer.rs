@@ -278,207 +278,213 @@ impl Layer {
     }
 }
 
-mod header_processing {
-    use super::*;
+/// Where a frame goes: an entry of the table, or a broadcast address
+enum Target<'a> {
+    Entry(&'a mut Entry),
+    /// with the only entry of a table that has one, whose secondary state a confirmed
+    /// broadcast uses
+    Broadcast {
+        mode: BroadcastConfirmMode,
+        only: Option<&'a mut Entry>,
+    },
+}
 
-    /// Where a frame goes: an entry of the table, or a broadcast address
-    enum Target<'a> {
-        Entry(&'a mut Entry),
-        /// with the only entry of a table that has one, whose secondary state a confirmed
-        /// broadcast uses
-        Broadcast {
-            mode: BroadcastConfirmMode,
-            only: Option<&'a mut Entry>,
-        },
+impl Target<'_> {
+    fn destination(&self) -> Destination {
+        match self {
+            Self::Entry(entry) => Destination::Station(entry.local.address),
+            Self::Broadcast { mode, .. } => Destination::Broadcast(*mode),
+        }
     }
 
-    impl Layer {
-        /// Process a frame's header, passing the reason to `ignore` whenever the frame is ignored
-        #[expect(clippy::too_many_lines, reason = "to be split, #1029")]
-        pub(crate) fn process_header<F: FnMut(Ignored)>(
-            &mut self,
-            header: Header,
-            addr: PhysAddr,
-            mut ignore: F,
-        ) -> (Option<FrameInfo>, Option<Reply>) {
-            // ignore frames sent from the same endpoint type
-            if header.control.master == self.role.dir_bit() {
-                // we don't log this
-                return (None, None);
+    /// Process a frame sent here from `source` with `control`, received from `addr`
+    fn process<F: FnMut(Ignored)>(
+        self,
+        control: ControlField,
+        source: EndpointAddress,
+        addr: PhysAddr,
+        ignore: &mut F,
+    ) -> (Option<FrameInfo>, Option<Reply>) {
+        let destination = self.destination();
+        let info = |frame_type| FrameInfo::new(source, destination, frame_type, addr);
+        match (control.func, self) {
+            (Function::PriUnconfirmedUserData, _) if control.fcv => {
+                ignored(ignore, Ignored::UnconfirmedWithFcv(destination))
             }
-
-            let (source, target) = match self.validate_addresses(header) {
-                Ok(addresses) => addresses,
-                Err(reason) => {
-                    ignore(reason);
-                    return (None, None);
-                }
-            };
-            let destination = match &target {
-                Target::Entry(entry) => Destination::Station(entry.local.address),
-                Target::Broadcast { mode, .. } => Destination::Broadcast(*mode),
-            };
-
-            let info = |frame_type| FrameInfo::new(source, destination, frame_type, addr);
-            match (header.control.func, target) {
-                (Function::PriUnconfirmedUserData, _) => {
-                    if header.control.fcv {
-                        ignore(Ignored::UnconfirmedWithFcv(destination));
-                        return (None, None);
-                    }
-
-                    (Some(info(FrameType::Data)), None)
-                }
-                (Function::PriConfirmedUserData, target) => {
-                    if !header.control.fcv {
-                        ignore(Ignored::ConfirmedWithoutFcv(destination));
-                        return (None, None);
-                    }
-                    let entry = match target {
-                        Target::Entry(entry)
-                        | Target::Broadcast {
-                            only: Some(entry), ..
-                        } => entry,
-                        Target::Broadcast { only: None, .. } => {
-                            ignore(Ignored::ConfirmedBroadcast);
-                            return (None, None);
-                        }
-                    };
-                    entry.process_confirmed_data(header.control, info(FrameType::Data), &mut ignore)
-                }
-                // broadcasts may only carry user data
-                (function, Target::Broadcast { .. }) => {
-                    ignore(Ignored::BroadcastFunction(function));
-                    (None, None)
-                }
-                (Function::PriResetLinkStates, Target::Entry(entry)) => {
-                    if header.control.fcv {
-                        ignore(Ignored::ResetWithFcv(destination));
-                        return (None, None);
-                    }
-                    entry.state = SecondaryState::Reset {
-                        source,
-                        expected_fcb: true,
-                    };
-                    let reply = Reply::new(entry.local.address, source, Function::SecAck);
-                    (None, Some(reply))
-                }
-                (Function::PriRequestLinkStatus, Target::Entry(entry)) => {
-                    if header.control.fcv {
-                        ignore(Ignored::LinkStatusWithFcv(destination));
-                        return (None, None);
-                    }
-                    let reply = Reply::new(entry.local.address, source, Function::SecLinkStatus);
-                    (Some(info(FrameType::LinkStatusRequest)), Some(reply))
-                }
-                (Function::SecLinkStatus, Target::Entry(_)) => {
-                    (Some(info(FrameType::LinkStatusResponse)), None)
-                }
-                (
-                    function @ (Function::PriTestLinkStates
-                    | Function::SecAck
-                    | Function::SecNack
-                    | Function::SecNotSupported
-                    | Function::Unknown(_)),
-                    Target::Entry(_),
-                ) => {
-                    ignore(Ignored::Function(function));
-                    (None, None)
-                }
+            (Function::PriUnconfirmedUserData, _) => (Some(info(FrameType::Data)), None),
+            (Function::PriConfirmedUserData, _) if !control.fcv => {
+                ignored(ignore, Ignored::ConfirmedWithoutFcv(destination))
             }
+            (
+                Function::PriConfirmedUserData,
+                Self::Entry(entry)
+                | Self::Broadcast {
+                    only: Some(entry), ..
+                },
+            ) => entry.process_confirmed_data(control, info(FrameType::Data), ignore),
+            (Function::PriConfirmedUserData, Self::Broadcast { only: None, .. }) => {
+                ignored(ignore, Ignored::ConfirmedBroadcast)
+            }
+            // broadcasts may only carry user data
+            (function, Self::Broadcast { .. }) => {
+                ignored(ignore, Ignored::BroadcastFunction(function))
+            }
+            (Function::PriResetLinkStates, Self::Entry(_)) if control.fcv => {
+                ignored(ignore, Ignored::ResetWithFcv(destination))
+            }
+            (Function::PriResetLinkStates, Self::Entry(entry)) => {
+                (None, Some(entry.reset_link_states(source)))
+            }
+            (Function::PriRequestLinkStatus, Self::Entry(_)) if control.fcv => {
+                ignored(ignore, Ignored::LinkStatusWithFcv(destination))
+            }
+            (Function::PriRequestLinkStatus, Self::Entry(entry)) => {
+                let reply = Reply::new(entry.local.address, source, Function::SecLinkStatus);
+                (Some(info(FrameType::LinkStatusRequest)), Some(reply))
+            }
+            (Function::SecLinkStatus, Self::Entry(_)) => {
+                (Some(info(FrameType::LinkStatusResponse)), None)
+            }
+            (
+                function @ (Function::PriTestLinkStates
+                | Function::SecAck
+                | Function::SecNack
+                | Function::SecNotSupported
+                | Function::Unknown(_)),
+                Self::Entry(_),
+            ) => ignored(ignore, Ignored::Function(function)),
+        }
+    }
+}
+
+/// Pass `reason` to `ignore`, ignoring the frame
+fn ignored<F: FnMut(Ignored)>(
+    ignore: &mut F,
+    reason: Ignored,
+) -> (Option<FrameInfo>, Option<Reply>) {
+    ignore(reason);
+    (None, None)
+}
+
+impl Layer {
+    /// Process a frame's header, passing the reason to `ignore` whenever the frame is ignored
+    pub(crate) fn process_header<F: FnMut(Ignored)>(
+        &mut self,
+        header: Header,
+        addr: PhysAddr,
+        mut ignore: F,
+    ) -> (Option<FrameInfo>, Option<Reply>) {
+        // ignore frames sent from the same endpoint type
+        if header.control.master == self.role.dir_bit() {
+            // we don't log this
+            return (None, None);
         }
 
-        fn validate_addresses(
-            &mut self,
-            header: Header,
-        ) -> Result<(EndpointAddress, Target<'_>), Ignored> {
-            let source = match header.source {
-                AnyAddress::Endpoint(source) => source,
-                AnyAddress::Reserved(_) | AnyAddress::Broadcast(_) | AnyAddress::SelfAddress => {
-                    return Err(Ignored::UnknownSource(header.source));
-                }
-            };
+        match self.validate_addresses(header) {
+            Ok((source, target)) => target.process(header.control, source, addr, &mut ignore),
+            Err(reason) => ignored(&mut ignore, reason),
+        }
+    }
 
-            let target = match header.destination {
-                AnyAddress::Endpoint(destination) => Target::Entry(
-                    self.table
-                        .iter_mut()
-                        .find(|x| x.local.address == destination)
-                        .ok_or(Ignored::OtherDestination(destination))?,
-                ),
-                AnyAddress::SelfAddress => Target::Entry(
-                    self.table
-                        .iter_mut()
-                        .find(|x| x.local.self_address)
-                        .ok_or(Ignored::SelfAddress)?,
-                ),
-                AnyAddress::Reserved(destination) => {
-                    return Err(Ignored::ReservedDestination(destination));
-                }
-                AnyAddress::Broadcast(mode) => match self.role {
-                    LinkRole::Master => return Err(Ignored::BroadcastToMaster),
-                    LinkRole::Outstation => Target::Broadcast {
-                        mode,
-                        only: match &mut *self.table {
-                            [only] => Some(only),
-                            _ => None,
-                        },
+    fn validate_addresses(
+        &mut self,
+        header: Header,
+    ) -> Result<(EndpointAddress, Target<'_>), Ignored> {
+        let source = match header.source {
+            AnyAddress::Endpoint(source) => source,
+            AnyAddress::Reserved(_) | AnyAddress::Broadcast(_) | AnyAddress::SelfAddress => {
+                return Err(Ignored::UnknownSource(header.source));
+            }
+        };
+
+        let target = match header.destination {
+            AnyAddress::Endpoint(destination) => Target::Entry(
+                self.table
+                    .iter_mut()
+                    .find(|x| x.local.address == destination)
+                    .ok_or(Ignored::OtherDestination(destination))?,
+            ),
+            AnyAddress::SelfAddress => Target::Entry(
+                self.table
+                    .iter_mut()
+                    .find(|x| x.local.self_address)
+                    .ok_or(Ignored::SelfAddress)?,
+            ),
+            AnyAddress::Reserved(destination) => {
+                return Err(Ignored::ReservedDestination(destination));
+            }
+            AnyAddress::Broadcast(mode) => match self.role {
+                LinkRole::Master => return Err(Ignored::BroadcastToMaster),
+                LinkRole::Outstation => Target::Broadcast {
+                    mode,
+                    only: match &mut *self.table {
+                        [only] => Some(only),
+                        _ => None,
                     },
                 },
-            };
+            },
+        };
 
-            Ok((source, target))
-        }
+        Ok((source, target))
+    }
+}
+
+impl Entry {
+    /// Reset the secondary state for `source`, returning the acknowledgement
+    fn reset_link_states(&mut self, source: EndpointAddress) -> Reply {
+        self.state = SecondaryState::Reset {
+            source,
+            expected_fcb: true,
+        };
+        Reply::new(self.local.address, source, Function::SecAck)
     }
 
-    impl Entry {
-        fn process_confirmed_data<F: FnMut(Ignored)>(
-            &mut self,
-            control: ControlField,
-            info: FrameInfo,
-            ignore: &mut F,
-        ) -> (Option<FrameInfo>, Option<Reply>) {
-            let expected = match self.state {
-                SecondaryState::Reset {
-                    source,
-                    expected_fcb,
-                } if source == info.source => expected_fcb,
-                SecondaryState::NotReset | SecondaryState::Reset { .. } => {
-                    ignore(Ignored::NotReset(info.destination));
-                    return (None, None);
-                }
-            };
-
-            // a broadcast is never acknowledged
-            let reply = match info.destination {
-                Destination::Station(_) => Some(Reply::new(
-                    self.local.address,
-                    info.source,
-                    Function::SecAck,
-                )),
-                Destination::Broadcast(_) => None,
-            };
-
-            if control.fcb != expected {
-                ignore(Ignored::RepeatedFcb(info.destination));
-                return (None, reply);
-            }
-
-            self.state = SecondaryState::Reset {
-                source: info.source,
-                expected_fcb: !expected,
-            };
-            (Some(info), reply)
-        }
-    }
-
-    impl Reply {
-        fn new(source: EndpointAddress, address: EndpointAddress, function: Function) -> Self {
-            Self {
+    fn process_confirmed_data<F: FnMut(Ignored)>(
+        &mut self,
+        control: ControlField,
+        info: FrameInfo,
+        ignore: &mut F,
+    ) -> (Option<FrameInfo>, Option<Reply>) {
+        let expected = match self.state {
+            SecondaryState::Reset {
                 source,
-                address,
-                function,
+                expected_fcb,
+            } if source == info.source => expected_fcb,
+            SecondaryState::NotReset | SecondaryState::Reset { .. } => {
+                ignore(Ignored::NotReset(info.destination));
+                return (None, None);
             }
+        };
+
+        // a broadcast is never acknowledged
+        let reply = match info.destination {
+            Destination::Station(_) => Some(Reply::new(
+                self.local.address,
+                info.source,
+                Function::SecAck,
+            )),
+            Destination::Broadcast(_) => None,
+        };
+
+        if control.fcb != expected {
+            ignore(Ignored::RepeatedFcb(info.destination));
+            return (None, reply);
+        }
+
+        self.state = SecondaryState::Reset {
+            source: info.source,
+            expected_fcb: !expected,
+        };
+        (Some(info), reply)
+    }
+}
+
+impl Reply {
+    fn new(source: EndpointAddress, address: EndpointAddress, function: Function) -> Self {
+        Self {
+            source,
+            address,
+            function,
         }
     }
 }
@@ -574,6 +580,36 @@ mod test {
         );
         assert_eq!(processed.info, None);
         assert_eq!(processed.reply.as_deref(), Some(&ACK_FROM_OUTSTATION[..]));
+    }
+
+    // catches the FCV check and the check that a confirmed broadcast has one entry to act on
+    // swapped, which reports the other reason (the property accepts either): to an outstation
+    // with two addresses, a confirmed broadcast without FCV breaks both rules
+    #[test]
+    fn confirmed_broadcast_without_fcv_reports_the_missing_fcv() {
+        let mut layer = Layer::new(
+            LinkConfig::test(),
+            2048,
+            LinkRole::Outstation,
+            &[
+                Local::new(OUTSTATION),
+                Local::new(EndpointAddress::raw(1025)),
+            ],
+        );
+        let mode = BroadcastConfirmMode::Optional;
+        let header = header(
+            true,
+            Function::PriConfirmedUserData,
+            AnyAddress::Broadcast(mode),
+        );
+        let mut reasons = Vec::new();
+        let (info, reply) = layer.process_header(header, PhysAddr::NONE, |x| reasons.push(x));
+        assert_eq!(info, None);
+        assert!(reply.is_none());
+        assert_eq!(
+            reasons,
+            [Ignored::ConfirmedWithoutFcv(Destination::Broadcast(mode))]
+        );
     }
 
     #[test]

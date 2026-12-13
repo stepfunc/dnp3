@@ -9,10 +9,10 @@ use core::future::Future;
 use super::context::SessionContext;
 use super::response::Slots;
 use super::state::{
-    ConfirmWaitInfo, ExpectedConfirm, FragmentType, Intake, KeepAlive, ResponseKind,
+    ConfirmWaitInfo, ExpectedConfirm, FragmentType, Intake, KeepAlive, Received, ResponseKind,
     ResponseSeries, SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
 };
-use crate::app::{FunctionCode, ResponseHeader, Sequence};
+use crate::app::{FunctionCode, RequestHeader, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
 use crate::fmt::{Instrument, Span};
@@ -434,7 +434,17 @@ impl Active {
                 }
             }
             Waiting::UnsolConfirmWait(wait) => {
-                return Self::unsol_wait_input(wait, slots, ctx, intake).await;
+                return match intake {
+                    Intake::UnknownFunction(from, seq) => {
+                        Self::unsol_wait_unknown_function(wait, slots, ctx, from, seq)
+                    }
+                    Intake::Confirm(_, header) => {
+                        Self::unsol_wait_confirm(wait, slots, ctx, header).await
+                    }
+                    Intake::Request(received) => {
+                        Self::unsol_wait_request(wait, slots, ctx, received).await
+                    }
+                };
             }
         };
         Self::idle_input(slots, ctx, intake).await
@@ -601,118 +611,120 @@ impl Active {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        clippy::excessive_nesting,
-        reason = "to be split, #1029"
-    )]
-    async fn unsol_wait_input<A: OutstationApplication, D: DatabaseAccess>(
+    /// A request with an unknown function code in the unsolicited confirm wait `wait`. Like a new
+    /// request, it ends the wait for a solicited confirm. Its IIN2.0 answer isn't the response to
+    /// a valid request, so the outstation doesn't wait for its confirm.
+    fn unsol_wait_unknown_function<A: OutstationApplication, D: DatabaseAccess>(
         mut wait: UnsolConfirmWait,
         slots: &mut Slots,
         ctx: &mut SessionContext<A, D>,
-        intake: Intake<'_>,
+        from: FragmentAddr,
+        seq: Sequence,
     ) -> Self {
-        match intake {
-            Intake::UnknownFunction(from, seq) => {
-                // Like a new request, it ends the wait for a solicited confirm. Its IIN2.0 answer
-                // isn't the response to a valid request, so the outstation doesn't wait for its
-                // confirm.
-                wait.solicited = None;
-                ctx.stage_unknown_function(&mut slots.transient, seq);
-                Self::stage_unsol(wait, UnsolTx::Transient(from))
+        wait.solicited = None;
+        ctx.stage_unknown_function(&mut slots.transient, seq);
+        Self::stage_unsol(wait, UnsolTx::Transient(from))
+    }
+
+    /// Process a confirm received in the unsolicited confirm wait `wait`
+    async fn unsol_wait_confirm<A: OutstationApplication, D: DatabaseAccess>(
+        mut wait: UnsolConfirmWait,
+        slots: &mut Slots,
+        ctx: &mut SessionContext<A, D>,
+        header: RequestHeader,
+    ) -> Self {
+        let seq = header.control.seq;
+        if !header.control.uns {
+            // IEEE 1815-2012 Table 6-1 rows 20, 21 and 30: only the expected confirm,
+            // before its timeout.
+            wait.solicited
+                .take_if(|expected| ctx.has_reached(expected.deadline));
+            if wait
+                .solicited
+                .take_if(|expected| expected.ecsn == seq)
+                .is_some()
+            {
+                ctx.state.broadcast.confirmed(ResponseKind::Solicited);
+            } else {
+                warn!("ignoring solicited confirm with seq: {}", seq.value());
             }
-            Intake::Confirm(_, header) => {
-                let seq = header.control.seq;
-                if header.control.uns {
-                    if seq == wait.seq {
-                        ctx.state.broadcast.confirmed(ResponseKind::Unsolicited);
-                        ctx.application.on_unsolicited_confirmed(seq);
-                        match wait.kind {
-                            // the state the response left: the leftovers of its batch keep the
-                            // batch's deadline
-                            UnsolicitedWaitKind::Events { .. } => {
-                                ctx.clear_written_events().await;
-                            }
-                            UnsolicitedWaitKind::Null => {
-                                ctx.state.unsolicited = UnsolicitedState::Ready;
-                            }
-                        }
-                        // IEEE 1815-2012 Table 6-1 row 2: a READ deferred during the wait is
-                        // answered on entry to idle, so it's staged here, before a request read
-                        // with the confirm is processed, which would take its place
-                        return match ctx.stage_deferred_read(&mut slots.sol) {
-                            Some(sol) => Self::stage_idle(IdleTx::Solicited(sol)),
-                            None => Self::idle(),
-                        };
-                    }
-                    warn!(
-                        "ignoring unsolicited confirm with wrong sequence number ({})",
-                        seq.value()
-                    );
-                } else {
-                    // IEEE 1815-2012 Table 6-1 rows 20, 21 and 30: only the expected confirm,
-                    // before its timeout.
-                    wait.solicited
-                        .take_if(|expected| ctx.has_reached(expected.deadline));
-                    if wait
-                        .solicited
-                        .take_if(|expected| expected.ecsn == seq)
-                        .is_some()
-                    {
-                        ctx.state.broadcast.confirmed(ResponseKind::Solicited);
-                    } else {
-                        warn!("ignoring solicited confirm with seq: {}", seq.value());
-                    }
+            return Self::unsol_wait(wait);
+        }
+        if seq != wait.seq {
+            warn!(
+                "ignoring unsolicited confirm with wrong sequence number ({})",
+                seq.value()
+            );
+            return Self::unsol_wait(wait);
+        }
+
+        ctx.state.broadcast.confirmed(ResponseKind::Unsolicited);
+        ctx.application.on_unsolicited_confirmed(seq);
+        match wait.kind {
+            // the state the response left: the leftovers of its batch keep the batch's deadline
+            UnsolicitedWaitKind::Events { .. } => ctx.clear_written_events().await,
+            UnsolicitedWaitKind::Null => ctx.state.unsolicited = UnsolicitedState::Ready,
+        }
+        // IEEE 1815-2012 Table 6-1 row 2: a READ deferred during the wait is answered on entry
+        // to idle, so it's staged here, before a request read with the confirm is processed,
+        // which would take its place
+        match ctx.stage_deferred_read(&mut slots.sol) {
+            Some(sol) => Self::stage_idle(IdleTx::Solicited(sol)),
+            None => Self::idle(),
+        }
+    }
+
+    /// Process a request received in the unsolicited confirm wait `wait`
+    async fn unsol_wait_request<A: OutstationApplication, D: DatabaseAccess>(
+        mut wait: UnsolConfirmWait,
+        slots: &mut Slots,
+        ctx: &mut SessionContext<A, D>,
+        received: Received<'_>,
+    ) -> Self {
+        let function = received.header.function;
+        let direct = matches!(received.fragment, FragmentType::NewNonRead { .. });
+
+        // Table 6-1 rows 24-29: a request ends the wait for a solicited confirm; if the
+        // answer asks for one, `on_sent` arms it again.
+        wait.solicited = None;
+
+        // a READ is admitted when it's deferred, and one that isn't is answered now
+        if let FragmentType::NewRead(hash, objects) | FragmentType::RepeatRead(hash, objects) =
+            received.fragment
+        {
+            let (to, header) = (received.info.addr, received.header);
+            return match ctx.admit(objects) {
+                Ok(objects) => {
+                    ctx.defer_read(hash, header.control.seq, received.info, objects);
+                    Self::unsol_wait(wait)
                 }
+                Err(_) => match ctx.reject_over_budget(&mut slots.sol, to, header, hash) {
+                    Some(sol) => Self::stage_unsol(wait, UnsolTx::Solicited(sol)),
+                    None => Self::unsol_wait(wait),
+                },
+            };
+        }
+
+        let answer = ctx.accept_request(&mut slots.sol, received).await;
+
+        // TB2015-002a rule 15: a direct or processed broadcast DISABLE_UNSOLICITED stops
+        // retries for the active unsolicited wait; one rejected over budget doesn't.
+        let stop_retries = function == FunctionCode::DisableUnsolicited
+            && match answer {
+                Answer::Respond(_) | Answer::Silent => direct,
+                Answer::Broadcast(action) => action == BroadcastAction::Processed,
+                Answer::Rejected(_) => false,
+            };
+        if stop_retries {
+            wait.kind.stop_retries();
+        }
+
+        match answer {
+            Answer::Respond(sol) | Answer::Rejected(Some(sol)) => {
+                Self::stage_unsol(wait, UnsolTx::Solicited(sol))
+            }
+            Answer::Silent | Answer::Broadcast(_) | Answer::Rejected(None) => {
                 Self::unsol_wait(wait)
-            }
-            Intake::Request(received) => {
-                let function = received.header.function;
-                let direct = matches!(received.fragment, FragmentType::NewNonRead { .. });
-
-                // Table 6-1 rows 24-29: a request ends the wait for a solicited confirm; if the
-                // answer asks for one, `on_sent` arms it again.
-                wait.solicited = None;
-
-                // a READ is admitted when it's deferred, and one that isn't is answered now
-                if let FragmentType::NewRead(hash, objects)
-                | FragmentType::RepeatRead(hash, objects) = received.fragment
-                {
-                    let (to, header) = (received.info.addr, received.header);
-                    return match ctx.admit(objects) {
-                        Ok(objects) => {
-                            ctx.defer_read(hash, header.control.seq, received.info, objects);
-                            Self::unsol_wait(wait)
-                        }
-                        Err(_) => match ctx.reject_over_budget(&mut slots.sol, to, header, hash) {
-                            Some(sol) => Self::stage_unsol(wait, UnsolTx::Solicited(sol)),
-                            None => Self::unsol_wait(wait),
-                        },
-                    };
-                }
-
-                let answer = ctx.accept_request(&mut slots.sol, received).await;
-
-                // TB2015-002a rule 15: a direct or processed broadcast DISABLE_UNSOLICITED stops
-                // retries for the active unsolicited wait; one rejected over budget doesn't.
-                let stop_retries = function == FunctionCode::DisableUnsolicited
-                    && match answer {
-                        Answer::Respond(_) | Answer::Silent => direct,
-                        Answer::Broadcast(action) => action == BroadcastAction::Processed,
-                        Answer::Rejected(_) => false,
-                    };
-                if stop_retries {
-                    wait.kind.stop_retries();
-                }
-
-                match answer {
-                    Answer::Respond(sol) | Answer::Rejected(Some(sol)) => {
-                        Self::stage_unsol(wait, UnsolTx::Solicited(sol))
-                    }
-                    Answer::Silent | Answer::Broadcast(_) | Answer::Rejected(None) => {
-                        Self::unsol_wait(wait)
-                    }
-                }
             }
         }
     }
