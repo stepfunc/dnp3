@@ -63,8 +63,9 @@ impl OneShotRequest for GetFileInfoRequest {
                     return Err(TaskErrorDetail::UnexpectedResponseHeaders.into());
                 }
                 warn!(
-                    "Unable to get file info (status code == {:?}): {}",
-                    obj.status_code, obj.text
+                    "Unable to get file info (status code == {:?}): {:?}",
+                    obj.status_code,
+                    OptionalText(obj.text)
                 );
                 Err(FileErrorDetail::BadStatus(obj.status_code))
             }

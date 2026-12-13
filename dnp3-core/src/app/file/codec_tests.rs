@@ -7,7 +7,8 @@
 //! Property tests of the group 70 free-format codecs, one per variation: an object written in a
 //! free-format header parses back unchanged; changing a field that must agree with the layout
 //! (the g70v2 offsets and user name length, the g70v3 and g70v7 file name offset) by a nonzero
-//! amount, or replacing a byte of a string with 0xFF, makes the whole header a bad encoding.
+//! amount, or replacing a byte of a string with 0xFF, makes the whole header a bad encoding. The
+//! optional text of the g70v4 and g70v6 status objects is octets, any of which parse.
 //!
 //! The oracle is the round trip. It catches a reader and a writer that disagree, but not a layout
 //! mistake made in both, such as two fields swapped in both directions: each object's
@@ -17,8 +18,9 @@
 //! The amount a field changes by is one less a quarter of the time and one more a quarter of the
 //! time, so a check made from one side only (`>` for `!=`) fails quickly. Strings are printable
 //! ASCII of up to 63 bytes or up to 15 arbitrary characters, so empty and non-ASCII strings are
-//! common; other fields are any value, so the g70v7 file type is rarely `Directory` or `File`
-//! (their wire values are pinned in `tests.rs`). g70v5 has no field to corrupt. The properties
+//! common; the optional text is up to 63 arbitrary octets, so it usually isn't UTF-8; other fields
+//! are any value, so the g70v7 file type is rarely `Directory` or `File` (their wire values are
+//! pinned in `tests.rs`). g70v4, g70v5 and g70v6 have no field to corrupt. The properties
 //! don't produce bytes left over inside the declared length or a truncated object, and the user
 //! name never overflows the g70v2 password offset; `parser.rs` and the example below cover those.
 
@@ -49,6 +51,11 @@ fn string() -> impl Strategy<Value = String> {
             .prop_map(|x| x.into_iter().map(char::from).collect()),
         prop::collection::vec(any::<char>(), 0..16).prop_map(String::from_iter),
     ]
+}
+
+/// Up to 63 arbitrary octets
+fn octets() -> impl Strategy<Value = Vec<u8>> {
+    prop::collection::vec(any::<u8>(), 0..64)
 }
 
 fn timestamp() -> impl Strategy<Value = Timestamp> {
@@ -191,14 +198,13 @@ proptest! {
     }
 
     #[test]
-    fn g70v4_round_trips_and_rejects_bad_encodings(
+    fn g70v4_round_trips(
         file_handle in any::<u32>(),
         file_size in any::<u32>(),
         max_block_size in any::<u16>(),
         request_id in any::<u16>(),
         status_code in status(),
-        text in string(),
-        corrupt in any::<Index>(),
+        text in octets(),
     ) {
         let object = Group70Var4 {
             file_handle,
@@ -212,16 +218,13 @@ proptest! {
         prop_assert!(
             matches!(parse(&bytes), Ok(Some(FreeFormatVariation::Group70Var4(x))) if x == object)
         );
-        if let Some(bad) = with_invalid_utf8(&bytes, 13, &text, corrupt) {
-            prop_assert!(is_bad_encoding(&bad));
-        }
     }
 
     #[test]
     fn g70v5_round_trips(
         file_handle in any::<u32>(),
         block_number in any::<u32>(),
-        file_data in prop::collection::vec(any::<u8>(), 0..64),
+        file_data in octets(),
     ) {
         let object = Group70Var5 {
             file_handle,
@@ -235,12 +238,11 @@ proptest! {
     }
 
     #[test]
-    fn g70v6_round_trips_and_rejects_bad_encodings(
+    fn g70v6_round_trips(
         file_handle in any::<u32>(),
         block_number in any::<u32>(),
         status_code in status(),
-        text in string(),
-        corrupt in any::<Index>(),
+        text in octets(),
     ) {
         let object = Group70Var6 {
             file_handle,
@@ -252,9 +254,6 @@ proptest! {
         prop_assert!(
             matches!(parse(&bytes), Ok(Some(FreeFormatVariation::Group70Var6(x))) if x == object)
         );
-        if let Some(bad) = with_invalid_utf8(&bytes, 9, &text, corrupt) {
-            prop_assert!(is_bad_encoding(&bad));
-        }
     }
 
     #[test]

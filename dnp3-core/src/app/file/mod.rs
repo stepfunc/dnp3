@@ -32,6 +32,7 @@ pub(crate) use g70v7::*;
 pub(crate) use g70v8::*;
 
 pub(crate) use error::*;
+pub(crate) use fields::OptionalText;
 use fields::{byte_length, format_auth_key};
 pub use file_type::*;
 pub use permissions::*;

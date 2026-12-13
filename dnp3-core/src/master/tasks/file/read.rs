@@ -409,7 +409,7 @@ mod tests {
             max_block_size: 1024,
             request_id: 0,
             status_code: FileStatus::Success,
-            text: "",
+            text: b"",
         })
     }
 
