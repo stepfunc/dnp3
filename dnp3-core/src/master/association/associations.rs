@@ -1021,11 +1021,12 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// fails to start
     fn start_next_request(&mut self) -> Result<Option<AssociationTask<A, S>>, StartFailed> {
         for (index, address) in self.priority.iter().enumerate() {
-            if let Some(association) = self.map.get_mut(address) {
-                if let Some(task) = association.next_request() {
-                    move_to_back(&mut self.priority, index);
-                    return start_task(association, self.now, task, &mut self.deferred).map(Some);
-                }
+            let Some(association) = self.map.get_mut(address) else {
+                continue;
+            };
+            if let Some(task) = association.next_request() {
+                move_to_back(&mut self.priority, index);
+                return start_task(association, self.now, task, &mut self.deferred).map(Some);
             }
         }
         Ok(None)
@@ -1036,19 +1037,20 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     fn start_next_scheduled(&mut self) -> Result<Next<AssociationTask<A, S>>, StartFailed> {
         let mut next = Next::None;
         for (index, address) in self.priority.iter().enumerate() {
-            if let Some(association) = self.map.get_mut(address) {
-                match association.next_scheduled(self.now) {
-                    Next::Now(task) => {
-                        // to the back of the line, even if its time sync fails to start: the next
-                        // scan then starts after it, so associations whose time syncs keep failing
-                        // can't hold up the others
-                        move_to_back(&mut self.priority, index);
-                        return start_task(association, self.now, task, &mut self.deferred)
-                            .map(Next::Now);
-                    }
-                    Next::NotBefore(time) => next = next.or_not_before(time),
-                    Next::None => {}
+            let Some(association) = self.map.get_mut(address) else {
+                continue;
+            };
+            match association.next_scheduled(self.now) {
+                Next::Now(task) => {
+                    // to the back of the line, even if its time sync fails to start: the next
+                    // scan then starts after it, so associations whose time syncs keep failing
+                    // can't hold up the others
+                    move_to_back(&mut self.priority, index);
+                    return start_task(association, self.now, task, &mut self.deferred)
+                        .map(Next::Now);
                 }
+                Next::NotBefore(time) => next = next.or_not_before(time),
+                Next::None => {}
             }
         }
         Ok(next)

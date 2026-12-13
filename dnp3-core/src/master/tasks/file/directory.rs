@@ -43,39 +43,37 @@ impl<D: Complete<DirectoryResult>> DirectoryReader<D> {
 
     /// The read completed: parse the entries collected
     pub(crate) fn completed(self) {
-        /// Read every entry in `data`, passing each one to `each`
-        fn read_entries<'a>(
-            data: &'a [u8],
-            mut each: impl FnMut(Group70Var7<'a>),
-        ) -> Result<(), FileErrorDetail> {
-            let mut cursor = ReadCursor::new(data);
-            while !cursor.is_empty() {
-                match Group70Var7::read(&mut cursor) {
-                    Ok(x) => each(x),
-                    Err(err) => {
-                        warn!("Error reading directory information: {err}");
-                        return Err(ObjectParseError::from(err).into());
-                    }
-                }
-            }
-            Ok(())
-        }
-
-        fn parse(data: &[u8]) -> Result<Vec<FileInfo>, FileErrorDetail> {
-            // every entry is read before any is converted, so a rejected directory allocates
-            // nothing
-            let mut count: usize = 0;
-            read_entries(data, |_| count = count.saturating_add(1))?;
-            let mut items = Vec::with_capacity(count);
-            read_entries(data, |x| items.push(x.into()))?;
-            Ok(items)
-        }
-
-        // parse the accumulated data
-
-        let res = parse(self.data.as_slice()).map_err(FileError::from);
+        let res = parse_directory(&self.data).map_err(FileError::from);
         self.done.complete(res);
     }
+}
+
+/// Parse the entries of a directory
+fn parse_directory(data: &[u8]) -> Result<Vec<FileInfo>, FileErrorDetail> {
+    // every entry is read before any is converted, so a rejected directory allocates nothing
+    let mut count: usize = 0;
+    read_entries(data, |_| count = count.saturating_add(1))?;
+    let mut items = Vec::with_capacity(count);
+    read_entries(data, |x| items.push(x.into()))?;
+    Ok(items)
+}
+
+/// Read every entry in `data`, passing each one to `each`
+fn read_entries<'a, F: FnMut(Group70Var7<'a>)>(
+    data: &'a [u8],
+    mut each: F,
+) -> Result<(), FileErrorDetail> {
+    let mut cursor = ReadCursor::new(data);
+    while !cursor.is_empty() {
+        match Group70Var7::read(&mut cursor) {
+            Ok(x) => each(x),
+            Err(err) => {
+                warn!("Error reading directory information: {err}");
+                return Err(ObjectParseError::from(err).into());
+            }
+        }
+    }
+    Ok(())
 }
 
 impl<'a> From<Group70Var7<'a>> for FileInfo {

@@ -553,58 +553,52 @@ impl StaticDatabase {
     where
         T: Family,
     {
-        match self.get_mut_map::<T>().get_mut(index) {
-            None => (false, None),
-            Some(x) => {
-                if options.update_static {
-                    x.current = value.clone();
+        let Some(x) = self.get_mut_map::<T>().get_mut(index) else {
+            return (false, None);
+        };
+        if options.update_static {
+            x.current = value.clone();
+        }
+
+        // event detection
+        let event = match options.event_mode {
+            EventMode::Suppress => None,
+            EventMode::Detect if !x.config.detector.is_event(&x.last_event, value) => None,
+            EventMode::Force | EventMode::Detect => {
+                x.last_event = value.clone();
+                x.config.class.map(|ec| (x.config.e_var, ec))
+            }
+        };
+
+        (true, event)
+    }
+
+    pub(crate) fn write(&mut self, cursor: &mut WriteCursor) -> WriteProgress {
+        match self.write_selected(cursor) {
+            Ok(()) => WriteProgress::Complete,
+            // ran out of space, possibly after writing some of the range, so what's left of it
+            // stays selected
+            Err(rest) => {
+                if let Some(front) = self.selected.front_mut() {
+                    *front = rest;
                 }
-
-                // event detection
-                let event = match options.event_mode {
-                    EventMode::Suppress => None,
-                    EventMode::Force => {
-                        x.last_event = value.clone();
-                        x.config.class.map(|ec| (x.config.e_var, ec))
-                    }
-                    EventMode::Detect => {
-                        if x.config.detector.is_event(&x.last_event, value) {
-                            x.last_event = value.clone();
-                            x.config.class.map(|ec| (x.config.e_var, ec))
-                        } else {
-                            None
-                        }
-                    }
-                };
-
-                (true, event)
+                WriteProgress::Partial
             }
         }
     }
 
-    pub(crate) fn write(&mut self, cursor: &mut WriteCursor) -> WriteProgress {
+    /// Write the selected ranges in order, removing each one written whole, until one doesn't
+    /// fit, returning what's left of it
+    fn write_selected(&mut self, cursor: &mut WriteCursor) -> Result<(), VariationRange> {
         while let Some(range) = self.selected.front().copied() {
-            match self.write_range(cursor, range) {
-                // done with this header
-                Ok(()) => {
-                    self.selected.pop_front();
-                }
-                // ran out of space
-                Err(s) => {
-                    // possibly wrote some data though, so update the selection
-                    if let Some(front) = self.selected.front_mut() {
-                        *front = s;
-                    }
-                    return WriteProgress::Partial;
-                }
-            };
+            self.write_range(cursor, range)?;
+            self.selected.pop_front();
         }
-
-        WriteProgress::Complete
+        Ok(())
     }
 
     fn write_range(
-        &mut self,
+        &self,
         cursor: &mut WriteCursor,
         range: VariationRange,
     ) -> Result<(), VariationRange> {
@@ -640,7 +634,7 @@ impl StaticDatabase {
     }
 
     fn write_typed_range<T>(
-        &mut self,
+        &self,
         cursor: &mut WriteCursor,
         range: IndexRange,
         variation: Option<T::StaticVariation>,
@@ -656,7 +650,7 @@ impl StaticDatabase {
     }
 
     fn write_analog_dead_bands(
-        &mut self,
+        &self,
         cursor: &mut WriteCursor,
         range: IndexRange,
         variation: Option<AnalogInputDeadBandVariation>,

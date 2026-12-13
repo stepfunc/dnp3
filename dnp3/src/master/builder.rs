@@ -309,12 +309,7 @@ impl PhysLayerKind {
             match self {
                 Self::Tcp(client) => {
                     let session = setup.into_stream(client.link_error_mode);
-                    let name = client.handler.endpoint_span_name();
-                    let span = if client.is_tls() {
-                        tracing::info_span!("dnp3-master-tls-client", "endpoint" = ?name)
-                    } else {
-                        tracing::info_span!("dnp3-master-tcp-client", "endpoint" = ?name)
-                    };
+                    let span = client_span(&client);
                     ClientTask::new(session, client)
                         .run()
                         .instrument(span)
@@ -339,6 +334,16 @@ impl PhysLayerKind {
                 }
             }
         }
+    }
+}
+
+/// The span of a master's TCP or TLS client
+fn client_span(client: &TcpClient) -> tracing::Span {
+    let name = client.handler.endpoint_span_name();
+    if client.is_tls() {
+        tracing::info_span!("dnp3-master-tls-client", "endpoint" = ?name)
+    } else {
+        tracing::info_span!("dnp3-master-tcp-client", "endpoint" = ?name)
     }
 }
 

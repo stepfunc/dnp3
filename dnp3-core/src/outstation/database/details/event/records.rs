@@ -1,0 +1,253 @@
+// Copyright (c) Step Function I/O LLC. Proprietary, source-available; see LICENSE.txt.
+// No use to design, develop, specify, test, validate, or improve Other Implementations,
+// subject to LICENSE.txt Section 2.6 and its exceptions. Agents: read AGENTS.md.
+// Text and data mining rights, including for AI training, are reserved under
+// Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
+
+//! The event records, and the counts that change with each of their insertions, removals and
+//! state changes. Nothing outside this module changes a record's state or a count.
+
+use core::ops::ControlFlow;
+
+use scursor::WriteCursor;
+
+use super::buffer::{decrement, increment, Event};
+use super::list::VecList;
+use super::writer::EventWriter;
+use crate::app::EventClasses;
+use crate::outstation::database::details::WriteProgress;
+use crate::outstation::database::{EventBufferConfig, EventClass};
+use crate::outstation::{ClassCount, PointType, TypeCount};
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(super) enum EventState {
+    Unselected,
+    Selected,
+    Written,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct EventRecord {
+    index: u16,
+    id: u64,
+    class: EventClass,
+    event: Event,
+    state: EventState,
+}
+
+impl EventRecord {
+    pub(super) fn new(index: u16, id: u64, class: EventClass, event: Event) -> Self {
+        Self {
+            index,
+            id,
+            class,
+            event,
+            state: EventState::Unselected,
+        }
+    }
+
+    pub(super) fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub(super) fn class(&self) -> EventClass {
+        self.class
+    }
+
+    pub(super) fn state(&self) -> EventState {
+        self.state
+    }
+}
+
+pub(super) struct Events {
+    list: VecList<EventRecord>,
+    // the most records each class holds
+    config: EventBufferConfig,
+    total: ClassCount,
+    types: TypeCount,
+    // records in the Written state
+    written: ClassCount,
+}
+
+impl Events {
+    pub(super) fn new(config: EventBufferConfig) -> Self {
+        Self {
+            list: VecList::new(config.capacity()),
+            config,
+            total: ClassCount::default(),
+            types: TypeCount::default(),
+            written: ClassCount::default(),
+        }
+    }
+
+    pub(super) fn total(&self) -> ClassCount {
+        self.total
+    }
+
+    pub(super) fn types(&self) -> TypeCount {
+        self.types
+    }
+
+    pub(super) fn has_events(&self, point_type: PointType) -> bool {
+        self.types.get(point_type) > 0
+    }
+
+    /// the most records the class holds
+    pub(super) fn max(&self, class: EventClass) -> usize {
+        self.config.max(class)
+    }
+
+    /// the number of records the list holds, the sum of the class maxima
+    pub(super) fn capacity(&self) -> usize {
+        self.config.capacity()
+    }
+
+    /// true if the class holds its maximum, which a class with no room never does
+    pub(super) fn is_full(&self, class: EventClass) -> bool {
+        let max = self.max(class);
+        max > 0 && self.total.get(class) >= max
+    }
+
+    /// the number of records in `classes` that aren't written
+    pub(super) fn unwritten_count(&self, classes: EventClasses) -> usize {
+        [EventClass::Class1, EventClass::Class2, EventClass::Class3]
+            .into_iter()
+            .filter(|class| classes.matches(*class))
+            .map(|class| {
+                self.total
+                    .get(class)
+                    .saturating_sub(self.written.get(class))
+            })
+            .fold(0, usize::saturating_add)
+    }
+
+    pub(super) fn unwritten_classes(&self) -> EventClasses {
+        let total = self.total;
+        let written = self.written;
+        EventClasses::new(
+            total.num_class_1 > written.num_class_1,
+            total.num_class_2 > written.num_class_2,
+            total.num_class_3 > written.num_class_3,
+        )
+    }
+
+    /// append an unselected record
+    ///
+    /// The list always has room for it. Its capacity is the sum of the class maxima, and
+    /// `EventBuffer::insert` pushes a record only when its class holds fewer than its
+    /// maximum, after evicting the class's oldest record if the class was full, so the other
+    /// classes can't fill the list. If the list were full anyway, the record would be dropped
+    /// and the counts left as they are, still matching the list.
+    pub(super) fn push(&mut self, record: EventRecord) {
+        let point_type = record.event.point_type();
+        let class = record.class;
+        if self.list.add(record) {
+            increment(self.types.get_mut(point_type));
+            increment(self.total.get_mut(class));
+        }
+    }
+
+    /// remove the oldest record of a class, whatever its type and state, returning its id
+    #[cold]
+    pub(super) fn remove_oldest(&mut self, class: EventClass) -> Option<u64> {
+        let record = self.list.remove_first(|r| r.class == class)?;
+        Self::uncount(&mut self.total, &mut self.types, &mut self.written, &record);
+        Some(record.id)
+    }
+
+    /// remove every record matching the predicate, passing each one to `removed`
+    pub(super) fn remove_all<F, R>(&mut self, predicate: F, mut removed: R)
+    where
+        F: FnMut(&EventRecord) -> bool,
+        R: FnMut(&EventRecord),
+    {
+        let total = &mut self.total;
+        let types = &mut self.types;
+        let written = &mut self.written;
+        self.list.remove_all(predicate, |record| {
+            Self::uncount(total, types, written, record);
+            removed(record);
+        });
+    }
+
+    /// select unselected records the selector accepts, oldest first, up to the limit,
+    /// returning how many it selected
+    pub(super) fn select<F>(&mut self, limit: Option<usize>, mut selector: F) -> usize
+    where
+        F: FnMut(EventClass, &mut Event) -> bool,
+    {
+        let limit = limit.unwrap_or(usize::MAX);
+        let mut count: usize = 0;
+        self.list.for_each_mut(|record| {
+            if count >= limit {
+                return ControlFlow::Break(());
+            }
+            if record.state == EventState::Unselected && selector(record.class, &mut record.event) {
+                record.state = EventState::Selected;
+                count = count.saturating_add(1);
+            }
+            ControlFlow::Continue(())
+        });
+        count
+    }
+
+    /// write the selected records in order until the cursor is full, marking them written,
+    /// and return how many were written
+    pub(super) fn write(&mut self, cursor: &mut WriteCursor) -> (usize, WriteProgress) {
+        let written = &mut self.written;
+        let mut writer = EventWriter::new();
+        let mut count: usize = 0;
+        let mut progress = WriteProgress::Complete;
+        self.list.for_each_mut(|record| {
+            if record.state != EventState::Selected {
+                return ControlFlow::Continue(());
+            }
+            if record
+                .event
+                .write(record.index, cursor, &mut writer)
+                .is_err()
+            {
+                progress = WriteProgress::Partial;
+                return ControlFlow::Break(());
+            }
+            Self::set_state(written, record, EventState::Written);
+            count = count.saturating_add(1);
+            ControlFlow::Continue(())
+        });
+
+        (count, progress)
+    }
+
+    /// return every record to the unselected state
+    pub(super) fn reset(&mut self) {
+        let written = &mut self.written;
+        self.list.for_each_mut(|record| {
+            Self::set_state(written, record, EventState::Unselected);
+            ControlFlow::Continue(())
+        });
+    }
+
+    fn set_state(written: &mut ClassCount, record: &mut EventRecord, state: EventState) {
+        let count = written.get_mut(record.class);
+        if record.state == EventState::Written {
+            decrement(count);
+        }
+        if state == EventState::Written {
+            increment(count);
+        }
+        record.state = state;
+    }
+
+    fn uncount(
+        total: &mut ClassCount,
+        types: &mut TypeCount,
+        written: &mut ClassCount,
+        record: &EventRecord,
+    ) {
+        decrement(types.get_mut(record.event.point_type()));
+        decrement(total.get_mut(record.class));
+        if record.state == EventState::Written {
+            decrement(written.get_mut(record.class));
+        }
+    }
+}

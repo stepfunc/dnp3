@@ -108,17 +108,17 @@ object RangedVariationModule extends Module {
     }
 
     bracket("impl<'a> RangedVariation<'a>") {
-      bracket("pub(crate) fn parse_non_read(v: Variation, qualifier: QualifierCode, range: Range, options: ParseOptions, cursor: &mut ReadCursor<'a>) -> Result<RangedVariation<'a>, ObjectParseError>") {
+      oneArmPerVariation ++ bracket("pub(crate) fn parse_non_read(v: Variation, qualifier: QualifierCode, range: Range, options: ParseOptions, cursor: &mut ReadCursor<'a>) -> Result<RangedVariation<'a>, ObjectParseError>") {
         bracket("match v") {
           variations.flatMap(getNonReadMatcher).iterator ++ "_ => Err(ObjectParseError::InvalidQualifierForVariation(v, qualifier)),".eol
         }
       } ++ space ++
-        bracket("pub(crate) fn variation(&self) -> Variation") {
+        oneArmPerVariation ++ bracket("pub(crate) fn variation(&self) -> Variation") {
           bracket("match self") {
             variations.flatMap(getVariationMatcher).iterator
           }
         } ++ space ++
-        bracket("pub(crate) fn format_objects(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result") {
+        oneArmPerVariation ++ bracket("pub(crate) fn format_objects(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result") {
           bracket("match self") {
             variations.flatMap(getFmtMatcher).iterator
           }

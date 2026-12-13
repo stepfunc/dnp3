@@ -126,35 +126,37 @@ impl ClientLink {
         &mut self,
         info: ConnectionInfo,
     ) -> Option<(PhysLayer, SocketAddr, Option<Arc<String>>)> {
-        match info.endpoint.inner {
-            EndpointInner::Address(addr) => self
-                .connect_to_addr(addr, info.timeout, info.local_endpoint, None)
-                .await
-                .map(|x| (x, addr, None)),
-            EndpointInner::Hostname(hostname) => match lookup_host(hostname.as_str()).await {
-                Ok(addrs) => {
-                    for addr in addrs {
-                        if let Some(x) = self
-                            .connect_to_addr(
-                                addr,
-                                info.timeout,
-                                info.local_endpoint,
-                                Some(hostname.as_str()),
-                            )
-                            .await
-                        {
-                            return Some((x, addr, Some(hostname.clone())));
-                        }
-                    }
-                    None
-                }
-                Err(err) => {
-                    tracing::warn!("Unable to resolve: '{hostname}', err: {err}");
-                    self.connect_handler.resolution_failed(hostname.as_str());
-                    None
-                }
-            },
+        let hostname = match info.endpoint.inner {
+            EndpointInner::Address(addr) => {
+                return self
+                    .connect_to_addr(addr, info.timeout, info.local_endpoint, None)
+                    .await
+                    .map(|x| (x, addr, None))
+            }
+            EndpointInner::Hostname(hostname) => hostname,
+        };
+        let addrs = match lookup_host(hostname.as_str()).await {
+            Ok(addrs) => addrs,
+            Err(err) => {
+                tracing::warn!("Unable to resolve: '{hostname}', err: {err}");
+                self.connect_handler.resolution_failed(hostname.as_str());
+                return None;
+            }
+        };
+        for addr in addrs {
+            let connected = self
+                .connect_to_addr(
+                    addr,
+                    info.timeout,
+                    info.local_endpoint,
+                    Some(hostname.as_str()),
+                )
+                .await;
+            if let Some(x) = connected {
+                return Some((x, addr, Some(hostname.clone())));
+            }
         }
+        None
     }
 
     async fn connect_to_addr(

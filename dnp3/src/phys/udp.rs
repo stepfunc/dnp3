@@ -116,23 +116,19 @@ impl UdpLayer {
                 {
                     tracing::debug!("Discarded UDP datagram from port 0 of {}", source.ip())
                 }
-                Ok((count, source)) => {
-                    if count == buffer.len() {
-                        tracing::error!("UDP under-read w/ buffer size == {count}");
-                    }
+                Ok((count, source)) if count == buffer.len() => {
+                    tracing::error!("UDP under-read w/ buffer size == {count}");
                     return Ok((count, source));
                 }
+                Ok(read) => return Ok(read),
                 Err(err) if is_oversized_datagram(&err) => tracing::warn!(
                     "Discarded UDP datagram larger than the read buffer of {} bytes",
                     buffer.len()
                 ),
-                Err(err) => {
-                    if self.inner.is_icmp_read_error(&err) {
-                        tracing::warn!("Trapped ICMP error on UDP read: {}", err);
-                    } else {
-                        return Err(err);
-                    }
+                Err(err) if self.inner.is_icmp_read_error(&err) => {
+                    tracing::warn!("Trapped ICMP error on UDP read: {}", err)
                 }
+                Err(err) => return Err(err),
             }
         }
     }
@@ -773,6 +769,8 @@ mod tests {
         );
     }
 
+    /// The datagrams fill the buffer, so this also catches checking for a full buffer before
+    /// the port, which returns the datagram from port 0
     #[tokio::test]
     async fn read_skips_a_datagram_from_port_0() {
         let (mut layer, remote) = UdpLayer::scripted(None, &[]);
@@ -780,7 +778,7 @@ mod tests {
         remote.received.send(Ok((vec![1], port_0))).unwrap();
         remote.received.send(Ok((vec![2], peer()))).unwrap();
 
-        let mut buffer = [0; 16];
+        let mut buffer = [0; 1];
         let (count, source) = tokio::time::timeout(Duration::from_secs(1), layer.read(&mut buffer))
             .await
             .unwrap()
