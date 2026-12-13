@@ -892,14 +892,22 @@ fn define_master_channel_config(
 
     let set_tx_buffer_size = lib
         .define_method("set_tx_buffer_size", config.clone())?
-        .param("value", Primitive::U16, "Size in bytes, at least 249")?
+        .param(
+            "value",
+            Primitive::U16,
+            "Size in bytes (a size below 249 is raised to 249)",
+        )?
         .fails_with(shared.error_type.clone())?
         .doc("Set the size of the buffer of transmitted requests (default: 2048)")?
         .build()?;
 
     let set_rx_buffer_size = lib
         .define_method("set_rx_buffer_size", config.clone())?
-        .param("value", Primitive::U16, "Size in bytes, at least 2048")?
+        .param(
+            "value",
+            Primitive::U16,
+            "Size in bytes (a size below 2048 is raised to 2048)",
+        )?
         .fails_with(shared.error_type.clone())?
         .doc("Set the size of the buffer of received responses (default: 2048)")?
         .build()?;

@@ -178,7 +178,7 @@ pub(crate) unsafe fn master_channel_config_set_tx_buffer_size(
     instance: *mut crate::MasterChannelConfig,
     value: u16,
 ) -> Result<(), ParamError> {
-    let size = BufferSize::new(value.into())?;
+    let size = BufferSize::saturating(value.into());
     Config::update(instance, |x| ChannelSettings {
         master: x.master.tx_buffer_size(size),
         ..x
@@ -189,7 +189,7 @@ pub(crate) unsafe fn master_channel_config_set_rx_buffer_size(
     instance: *mut crate::MasterChannelConfig,
     value: u16,
 ) -> Result<(), ParamError> {
-    let size = BufferSize::new(value.into())?;
+    let size = BufferSize::saturating(value.into());
     Config::update(instance, |x| ChannelSettings {
         master: x.master.rx_buffer_size(size),
         ..x

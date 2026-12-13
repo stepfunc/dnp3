@@ -116,7 +116,7 @@ impl<'a> Prepared<'a> {
 }
 
 impl ResponseSlot {
-    pub(super) fn new(size: BufferSize<249, 2048>) -> Self {
+    pub(super) fn new(size: BufferSize) -> Self {
         Self {
             bytes: vec![0; size.value()].into_boxed_slice(),
             len: ResponseHeader::LENGTH,

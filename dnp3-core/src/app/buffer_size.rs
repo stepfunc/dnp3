@@ -6,35 +6,26 @@
 
 use crate::util::buffer::Buffer;
 
-/// Validated buffer size for use in configuration structs
+/// Size used by [`BufferSize::default`] unless the minimum is larger
+const DEFAULT_SIZE: usize = 2048;
+
+/// Size of a buffer in a configuration, at least `MIN` bytes
+///
+/// Smaller sizes are raised to `MIN`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct BufferSize<const MIN_SIZE: usize = 249, const DEFAULT_SIZE: usize = 2048>(usize);
+pub struct BufferSize<const MIN: usize = 249>(usize);
 
-impl<const MIN_SIZE: usize, const DEFAULT_SIZE: usize> TryFrom<usize>
-    for BufferSize<MIN_SIZE, DEFAULT_SIZE>
-{
-    type Error = BufferSizeError;
+impl<const MIN: usize> BufferSize<MIN> {
+    /// The smallest size, which smaller ones are raised to
+    pub const MIN: usize = MIN;
 
-    fn try_from(value: usize) -> Result<Self, Self::Error> {
-        Self::new(value)
+    /// construct from a size in bytes, raising it to [`Self::MIN`] if it is smaller
+    pub const fn saturating(size: usize) -> Self {
+        if size < MIN {
+            return Self(MIN);
+        }
+        Self(size)
     }
-}
-
-/// Error type returned for invalid buffer sizes
-#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("provided size {provided} is less than the minimum allowed size of {min}")]
-pub struct BufferSizeError {
-    provided: usize,
-    min: usize,
-}
-
-impl<const MIN_SIZE: usize, const DEFAULT_SIZE: usize> BufferSize<MIN_SIZE, DEFAULT_SIZE> {
-    /// minimum allowed buffer size
-    pub const MIN: usize = MIN_SIZE;
-    /// default buffer size
-    ///
-    /// [`BufferSize::default`] uses the larger of this value and [`Self::MIN`]
-    pub const DEFAULT: usize = DEFAULT_SIZE;
 
     pub(crate) fn create_buffer(&self) -> Buffer {
         Buffer::new(self.0)
@@ -49,25 +40,12 @@ impl<const MIN_SIZE: usize, const DEFAULT_SIZE: usize> BufferSize<MIN_SIZE, DEFA
     pub fn min() -> Self {
         Self(Self::MIN)
     }
-
-    /// attempt to construct a [`BufferSize`]
-    pub fn new(size: usize) -> Result<Self, BufferSizeError> {
-        if size < Self::MIN {
-            return Err(BufferSizeError {
-                provided: size,
-                min: Self::MIN,
-            });
-        }
-        Ok(Self(size))
-    }
 }
 
-impl<const MIN_SIZE: usize, const DEFAULT_SIZE: usize> Default
-    for BufferSize<MIN_SIZE, DEFAULT_SIZE>
-{
-    /// Uses [`BufferSize::DEFAULT`], raised to [`BufferSize::MIN`] if it is smaller
+impl<const MIN: usize> Default for BufferSize<MIN> {
+    /// 2048 bytes, or [`BufferSize::MIN`] if it is larger
     fn default() -> Self {
-        Self(Self::DEFAULT.max(Self::MIN))
+        Self::saturating(DEFAULT_SIZE)
     }
 }
 
@@ -75,10 +53,27 @@ impl<const MIN_SIZE: usize, const DEFAULT_SIZE: usize> Default
 mod test {
     use super::BufferSize;
 
+    // catches a size below the minimum kept as is, or a size at or above it changed
     #[test]
-    fn default_is_never_below_min() {
-        assert_eq!(BufferSize::<500, 100>::default().value(), 500);
-        assert_eq!(BufferSize::<100, 500>::default().value(), 500);
-        assert_eq!(BufferSize::<249, 2048>::default().value(), 2048);
+    fn saturating_raises_only_sizes_below_249() {
+        assert_eq!(BufferSize::<249>::saturating(248).value(), 249);
+        assert_eq!(BufferSize::<249>::saturating(249).value(), 249);
+        assert_eq!(BufferSize::<249>::saturating(250).value(), 250);
+    }
+
+    // catches the same with the master's receive minimum, e.g. a minimum fixed at 249
+    #[test]
+    fn saturating_raises_only_sizes_below_2048() {
+        assert_eq!(BufferSize::<2048>::saturating(2047).value(), 2048);
+        assert_eq!(BufferSize::<2048>::saturating(2048).value(), 2048);
+        assert_eq!(BufferSize::<2048>::saturating(2049).value(), 2049);
+    }
+
+    // catches a default of the minimum instead of 2048, or one below a larger minimum
+    #[test]
+    fn default_is_2048_or_a_larger_minimum() {
+        assert_eq!(BufferSize::<249>::default().value(), 2048);
+        assert_eq!(BufferSize::<2048>::default().value(), 2048);
+        assert_eq!(BufferSize::<4096>::default().value(), 4096);
     }
 }
