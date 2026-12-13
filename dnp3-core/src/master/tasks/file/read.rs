@@ -266,14 +266,18 @@ fn file_block<'a>(
     match header {
         ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var5(obj)) => Ok(obj),
         ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var6(obj)) => {
-            rs.check_handle(obj.file_handle)?;
             if obj.status_code == FileStatus::Success {
+                rs.check_handle(obj.file_handle)?;
                 warn!("File READ response has a status of success instead of a block");
                 return Err(TaskErrorDetail::UnexpectedResponseHeaders.into());
             }
             // An error status means the outstation closed the file (IEEE 1815-2012 4.4.17.1.3,
             // 5.3.8 Rule 13), whatever block number it reports: with BLOCK_SEQ it may report the
-            // block it expected
+            // block it expected. It may report handle 0, which the standard reserves for an
+            // invalid handle (4.4.17.1.1), as with INVALID_HANDLE
+            if obj.file_handle != 0 {
+                rs.check_handle(obj.file_handle)?;
+            }
             warn!(
                 "Unable to read file block (status code == {:?})",
                 obj.status_code

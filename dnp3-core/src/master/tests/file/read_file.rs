@@ -310,8 +310,10 @@ enum Ending {
     BlockNumber,
     /// READ returns the last block of a file handle other than the one opened
     Handle,
-    /// READ is answered with a status for a file handle other than the one opened
+    /// READ is answered with a success status for handle 0
     StatusHandle,
+    /// READ is answered with an error status for a file handle other than the one opened or 0
+    ErrorStatusHandle,
     /// READ is answered with a success status, which isn't an answer to a READ
     StatusSuccess,
     /// READ is answered without an object header
@@ -328,11 +330,12 @@ enum Ending {
     ReaderAbortOnLastBlock,
 }
 
-const ENDINGS: [Ending; 11] = [
+const ENDINGS: [Ending; 12] = [
     Ending::BlockVariation,
     Ending::BlockNumber,
     Ending::Handle,
     Ending::StatusHandle,
+    Ending::ErrorStatusHandle,
     Ending::StatusSuccess,
     Ending::NoObjectHeader,
     Ending::Unparseable,
@@ -356,6 +359,7 @@ impl Ending {
             | Self::BlockNumber
             | Self::Handle
             | Self::StatusHandle
+            | Self::ErrorStatusHandle
             | Self::StatusSuccess
             | Self::NoObjectHeader
             | Self::Unparseable
@@ -371,6 +375,7 @@ impl Ending {
             | Self::BlockNumber
             | Self::Handle
             | Self::StatusHandle
+            | Self::ErrorStatusHandle
             | Self::StatusSuccess
             | Self::NoObjectHeader
             | Self::Unparseable
@@ -391,6 +396,7 @@ impl Ending {
             | Self::BlockNumber
             | Self::Handle
             | Self::StatusHandle
+            | Self::ErrorStatusHandle
             | Self::StatusSuccess
             | Self::NoObjectHeader => unexpected(),
             Self::Unparseable => unparseable(),
@@ -405,7 +411,10 @@ impl Ending {
                 super::file_transport_response(1, HANDLE + 1, super::last_block(0), b"data")
             }
             Self::StatusHandle => {
-                super::file_transport_status_response(1, HANDLE + 1, 0, FileStatus::Success)
+                super::file_transport_status_response(1, 0, 0, FileStatus::Success)
+            }
+            Self::ErrorStatusHandle => {
+                super::file_transport_status_response(1, HANDLE + 1, 0, FileStatus::Fatal)
             }
             Self::StatusSuccess => {
                 super::file_transport_status_response(1, HANDLE, 0, FileStatus::Success)
@@ -428,7 +437,9 @@ impl Ending {
                 TaskErrorDetail::UnexpectedResponseHeaders.into()
             }
             Self::BlockNumber => FileErrorDetail::BadBlockNum.into(),
-            Self::Handle | Self::StatusHandle => FileErrorDetail::WrongHandle.into(),
+            Self::Handle | Self::StatusHandle | Self::ErrorStatusHandle => {
+                FileErrorDetail::WrongHandle.into()
+            }
             Self::Unparseable => UNPARSEABLE.into(),
             Self::MaxFileSize | Self::MaxFileSizeOnLastBlock => {
                 FileErrorDetail::MaxLengthExceeded.into()
@@ -562,24 +573,27 @@ fn close_after_the_last_block_decides_the_task_and_never_reaches_the_reader() {
     }
 }
 
-/// Error statuses an outstation answers a READ of block 0 with, and the block number each reports
-const STATUS_ERRORS: [(FileStatus, u32); 3] = [
+/// Error statuses an outstation answers a READ of block 0 with, and the handle and block number
+/// each reports
+const STATUS_ERRORS: [(FileStatus, u32, u32); 4] = [
     // the block the outstation expected
-    (FileStatus::BlockSeq, 1),
+    (FileStatus::BlockSeq, HANDLE, 1),
     // not a status the standard lists for READ
-    (FileStatus::HandleExpired, 0),
+    (FileStatus::HandleExpired, HANDLE, 0),
     // unassigned, with a block number unrelated to the request
-    (FileStatus::Other(10), 7),
+    (FileStatus::Other(10), HANDLE, 7),
+    // the handle reserved for an invalid one
+    (FileStatus::InvalidHandle, 0, 0),
 ];
 
 // catches an error status lost behind a generic error, a CLOSE of the file the outstation already
-// closed, a status rejected for its block number, or one reported only if the standard lists it for
-// READ
+// closed, a status rejected for its block number or for handle 0, or one reported only if the
+// standard lists it for READ
 #[test]
 fn error_status_ends_the_read_with_the_status_without_a_close() {
-    for (status, block) in STATUS_ERRORS {
+    for (status, handle, block) in STATUS_ERRORS {
         named_case(format!("{status:?}"), || {
-            let response = super::file_transport_status_response(1, HANDLE, block, status);
+            let response = super::file_transport_status_response(1, handle, block, status);
             let error: FileError = FileErrorDetail::BadStatus(status).into();
 
             let mut master = super::quiet_association();
