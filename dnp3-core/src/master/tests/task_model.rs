@@ -794,7 +794,6 @@ impl Model {
         }
 
         let fails_without_data = self.task.fails_without_data();
-        let next = self.next_seq;
         let now = self.now;
         let State::Read {
             first,
@@ -822,11 +821,11 @@ impl Model {
             };
             self.end(end);
         } else {
-            // the next fragment has the next sequence number, and its own response timeout
+            // the next fragment has the next sequence number, and its own response timeout; it
+            // isn't a request, so the next request still follows this read's (rule 14)
             *first = false;
-            *expected = next;
+            *expected = next_seq(*expected);
             *deadline = now.saturating_add(TIMEOUT);
-            self.next_seq = next_seq(next);
         }
     }
 
@@ -1337,11 +1336,11 @@ fn the_model_accepts_the_master_and_rejects_known_wrong_outcomes() {
     assert_eq!(
         run.probe,
         StepObs {
-            writes: vec![Write::Request(FunctionCode::Read, 2)],
+            writes: vec![Write::Request(FunctionCode::Read, 1)],
             info: vec![AssocInfoEvent::TaskStart(
                 TaskType::UserRead,
                 FunctionCode::Read,
-                Sequence::new(2)
+                Sequence::new(1)
             )],
             ..StepObs::default()
         }
@@ -1353,9 +1352,9 @@ fn the_model_accepts_the_master_and_rejects_known_wrong_outcomes() {
     run.check().unwrap_err();
     run.observed = observed;
 
-    // continuing the sequence numbers from the request rather than the last fragment
+    // continuing the request sequence numbers from the last fragment rather than the request
     let probe = run.probe.clone();
-    run.probe.writes = vec![Write::Request(FunctionCode::Read, 1)];
+    run.probe.writes = vec![Write::Request(FunctionCode::Read, 2)];
     run.check().unwrap_err();
     run.probe = probe;
 

@@ -1193,18 +1193,23 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
         Ok(())
     }
 
-    /// Wait for the next fragment, with the next sequence
+    /// Wait for the next fragment, with the next sequence. The fragment isn't a request, so the
+    /// association's request sequence stays as it is: the next request follows this one's
+    /// (IEEE 1815-2012 4.3 rule 14).
     fn await_next(mut self, associations: &mut AssociationMap<A, S>) -> Next<A, S> {
-        match next_request(associations, self.read.meta.dest().link) {
-            Ok((seq, timeout)) => {
-                self.seq = seq;
+        let timeout = associations
+            .get_mut(self.read.meta.dest().link)
+            .map(|association| association.response_timeout());
+        match timeout {
+            Ok(timeout) => {
+                self.seq.increment();
                 Next::Waiting(Waiting::Assembly {
                     read: self,
                     deadline: Deadline::after_write(timeout, associations.now()),
                 })
             }
             Err(err) => {
-                self.read.fail(associations, err);
+                self.read.fail(associations, err.into());
                 Next::Idle
             }
         }
