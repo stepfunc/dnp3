@@ -23,6 +23,12 @@ fn binary_range(start: u8, stop: u8) -> Vec<u8> {
     vec![1, 0, 0, start, stop]
 }
 
+/// g1v0, a one-byte index list of `indices`
+fn binary_list(indices: &[u8]) -> Vec<u8> {
+    let count = u8::try_from(indices.len()).unwrap();
+    [&[1, 0, 0x17, count], indices].concat()
+}
+
 /// an ASSIGN_CLASS request with sequence number `seq` and these object headers
 fn assign_class(seq: u8, headers: &[&[u8]]) -> Vec<u8> {
     app_request(FunctionCode::AssignClass, seq, headers)
@@ -274,6 +280,80 @@ fn a_range_of_octet_strings_is_assigned_with_the_default_parse_options() {
     ]);
 }
 
+/// An index list assigns exactly its points, reported one call per index in its order, repeated
+/// ones included: the points it names report their events in the new class and the others keep
+/// theirs, and a later list to no class turns off the events of a point an earlier list named.
+/// Catches the list applied to a range spanning its indices, reported once or deduplicated,
+/// refused, or skipped when it assigns no class
+#[test]
+fn an_index_list_assigns_exactly_its_points() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.transaction(binary_inputs(4));
+    let request = assign_class(
+        0,
+        &[
+            header::CLASS_2,
+            &binary_list(&[3, 1, 3, 0]),
+            header::CLASS_0,
+            &binary_list(&[0, 0]),
+        ],
+    );
+    harness.test_request_response(&request, &empty_response(0, 0));
+    let assigned = |index, class| {
+        Event::AssignClass(
+            PointType::BinaryInput,
+            PointIndices::Range(index, index),
+            class,
+        )
+    };
+    let class_2 = |index| assigned(index, Some(EventClass::Class2));
+    harness.check_events(&[
+        Event::BeginAssignClass,
+        class_2(3),
+        class_2(1),
+        class_2(3),
+        class_2(0),
+        assigned(0, None),
+        assigned(0, None),
+        Event::EndAssignClass,
+    ]);
+
+    harness.transaction(|db| {
+        for index in 0..4 {
+            set_binary(db, index, true);
+        }
+    });
+    let read_class_2 = app_request(FunctionCode::Read, 1, &[header::CLASS_2]);
+    harness.test_request_response(
+        &read_class_2,
+        &with_objects(
+            solicited(1, true, iin1::RESTART | iin1::CLASS_1, 0),
+            &g2v1_of(&[(1, true), (3, true)]),
+        ),
+    );
+    harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
+}
+
+/// An index list with an index that has no point rejects the request: nothing changes and
+/// nothing is reported. Catches the installed indices assigned anyway, or the missing one ignored
+#[test]
+fn an_index_list_with_a_missing_point_changes_nothing() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.transaction(binary_inputs(4));
+    let request = assign_class(0, &[header::CLASS_2, &binary_list(&[0, 9])]);
+    harness.test_request_response(&request, &empty_response(0, iin2::PARAMETER_ERROR));
+    harness.check_no_events();
+
+    // binary input 0 is still in class 1
+    harness.transaction(|db| set_binary(db, 0, true));
+    harness.test_request_response(
+        &read_class_3(1),
+        &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
+    );
+}
+
 #[test]
 fn a_rejected_request_changes_nothing_and_is_not_reported() {
     let mut outstation = TestOutstation::new(get_default_config());
@@ -299,7 +379,7 @@ fn request_errors_are_reported_with_iin2() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
     harness.transaction(binary_inputs(1));
-    let cases: [(&str, &[&[u8]], u8); 4] = [
+    let cases: [(&str, &[&[u8]], u8); 5] = [
         ("no object headers", &[], iin2::PARAMETER_ERROR),
         (
             "points before any class header: no class, which isn't supported",
@@ -309,6 +389,11 @@ fn request_errors_are_reported_with_iin2() {
         (
             "a type without points",
             &[header::CLASS_1, &[20, 0, 6]],
+            iin2::OBJECT_UNKNOWN,
+        ),
+        (
+            "an index list of a type without points",
+            &[header::CLASS_1, &[20, 0, 0x17, 1, 0]],
             iin2::OBJECT_UNKNOWN,
         ),
         (

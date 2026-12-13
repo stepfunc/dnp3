@@ -56,7 +56,7 @@
 //! selection (class 0 and static headers, including snapshot copying, class 0 configuration and
 //! the push of each selected range), `StaticDatabase::write`'s walk and its loop over the
 //! selected ranges, attribute selection and the attribute writer's loop over the selection, and
-//! the count of the points installed in a range that admission makes. Also not checked:
+//! the count of the points installed in a range or named by an index list that admission makes. Also not checked:
 //! `Database::admit`, `select_read`, `write_response_headers` and `DeferredRead::select` as
 //! wholes, since they reach those maps, and `Database::update`, which finds the point in its map
 //! before inserting the event; allocating an octet string event's bytes; the database mutex and

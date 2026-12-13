@@ -8,8 +8,9 @@
 //! and outside one, the variation and qualifier of each parsed header, and the error for each
 //! header the parser rejects or that is truncated
 //!
-//! Outside a READ, every function parses headers alike except one: an ASSIGN_CLASS g110v0 range
-//! names indices and carries no values, which `parser.rs` pins.
+//! Outside a READ, every function parses headers alike except one: an ASSIGN_CLASS g110v0 range,
+//! and its index list of a point variation, name indices and carry no values, which `parser.rs`
+//! pins.
 //!
 //! Each header names one object (a range of index 0, or a count of 1) and its payload is found by
 //! trying zero-filled payloads of increasing length, so the probe needs no table of object sizes.
@@ -42,7 +43,7 @@ const QUALIFIERS: [QualifierCode; 8] = [
 ];
 
 /// A response and requests other than READ, which all parse headers alike (unlike ASSIGN_CLASS,
-/// whose g110v0 range carries no values)
+/// whose g110v0 range and index lists carry no values)
 const FUNCTIONS: [FunctionCode; 3] = [
     FunctionCode::Response,
     FunctionCode::Write,

@@ -251,6 +251,10 @@ where
     fn count(&self, range: Option<IndexRange>, limit: usize) -> usize {
         match range {
             None => self.inner.len(),
+            // an index list prices each of its indices this way, so look the point up
+            Some(range) if range.start == range.stop => {
+                usize::from(limit != 0 && self.inner.contains_key(&range.start))
+            }
             Some(range) => range.entries(&self.inner).take(limit).count(),
         }
     }

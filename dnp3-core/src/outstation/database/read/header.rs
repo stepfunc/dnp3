@@ -174,7 +174,8 @@ impl Target for ReadTarget {
             | ObjectHeader::Count(_, _, _)
             | ObjectHeader::CountAndPrefix8(_, _)
             | ObjectHeader::CountAndPrefix16(_, _)
-            | ObjectHeader::FreeFormat(_) => return None,
+            | ObjectHeader::FreeFormat(_)
+            | ObjectHeader::IndexList(..) => return None,
         };
         match (self, qualifier) {
             (Self::Class0, ReadQualifier::AllObjects) => Some(ReadHeader::Class0),

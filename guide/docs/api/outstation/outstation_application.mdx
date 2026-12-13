@@ -171,7 +171,7 @@ that doesn't save them returns to its configured values when it restarts.
 | Setting | Callbacks | Notes |
 |---------|-----------|-------|
 | Analog input deadbands | `beginWriteAnalogDeadBands`, one call per deadband, `endWriteAnalogDeadBands` | Rejected unless `supportWriteAnalogDeadBands` returns true |
-| Event classes | `beginAssignClass`, one call per point header, `endAssignClass` | Rejected unless `supportAssignClass` returns true |
+| Event classes | `beginAssignClass`, one call per point header (per index of an index list), `endAssignClass` | Rejected unless `supportAssignClass` returns true |
 | Device attributes | One call per attribute written | Rejected unless the callback returns true |
 
 Save each batch in its end callback. A new event class applies only to events created afterwards.

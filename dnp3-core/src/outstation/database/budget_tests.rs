@@ -393,3 +393,38 @@ fn an_assignment_of_a_wide_g110v0_range_names_only_the_strings_installed() {
     let objects = [ASSIGN_CLASS_2, &[110, 0, 1, 0, 0, 0xFF, 0xFF]].concat();
     assert_eq!(admit(&mut db, FunctionCode::AssignClass, &objects), Ok(()));
 }
+
+/// g1v0, a two-byte index list of `indices`
+fn binary_list(indices: &[u16]) -> Vec<u8> {
+    let mut header = vec![1, 0, 0x28];
+    header.extend(u16::try_from(indices.len()).unwrap().to_le_bytes());
+    for index in indices {
+        header.extend(index.to_le_bytes());
+    }
+    header
+}
+
+/// Catches an index list of an ASSIGN_CLASS charged once for the header, once for each distinct
+/// index, by its length whatever is installed, or not at all, and its count stopped at the limit
+/// before the indices without a point are left out: each listed index whose point is installed is
+/// charged every time it appears, and one without a point names nothing (the check before
+/// applying the request rejects it)
+#[test]
+fn an_assignment_by_index_list_names_each_listed_point_installed() {
+    // one binary input allows the minimum of 4096 records
+    let mut db = binary_inputs(0..1);
+    let request = |indices: &[u16]| [ASSIGN_CLASS_2, &binary_list(indices)].concat();
+    let assign = FunctionCode::AssignClass;
+    assert_eq!(admit(&mut db, assign, &request(&[0; 4096])), Ok(()));
+    assert_eq!(
+        admit(&mut db, assign, &request(&[0; 4097])),
+        over_static(4096)
+    );
+    let uninstalled = [[0; 4096].as_slice(), &[1; 100]].concat();
+    assert_eq!(admit(&mut db, assign, &request(&uninstalled)), Ok(()));
+    let uninstalled_first = [[1].as_slice(), &[0; 4097]].concat();
+    assert_eq!(
+        admit(&mut db, assign, &request(&uninstalled_first)),
+        over_static(4096)
+    );
+}
