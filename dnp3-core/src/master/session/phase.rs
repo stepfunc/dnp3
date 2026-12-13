@@ -587,23 +587,26 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
         response: Response<'_>,
     ) -> Next<A, S> {
         match self {
+            // A fragment without FIR can't begin the response, whatever its sequence: it's a late
+            // continuation of an earlier one, such as a read its handler aborted. It's discarded
+            // without a confirm, and the wait keeps its deadline (IEEE 1815-2012 Table 6-2 row 3).
+            // It's solicited: an unsolicited one without FIR is malformed and never gets here
+            waiting @ (Self::AwaitFirst { .. } | Self::AwaitLinkStatus { .. })
+                if !response.header.control.fir =>
+            {
+                warn!(
+                    "ignoring a response fragment without FIR from {} with seq: {} while awaiting a response",
+                    source.link,
+                    response.header.control.seq.value()
+                );
+                Next::Waiting(waiting)
+            }
             Self::AwaitLinkStatus { check, deadline } => {
                 Self::on_link_check_fragment(check, deadline, associations, source, response).await
             }
             waiting if response.header.function.is_unsolicited() => {
                 let confirm = handle_unsolicited(associations, source, response).await;
                 Next::confirm_then(confirm, source, Then::Wait(waiting), associations)
-            }
-            // A solicited fragment without FIR can't begin the response, whatever its sequence: it's
-            // a late continuation of an earlier one. It's discarded without a confirm, and the wait
-            // keeps its deadline (IEEE 1815-2012 Table 6-2 row 3).
-            waiting @ Self::AwaitFirst { .. } if !response.header.control.fir => {
-                warn!(
-                    "ignoring a response fragment without FIR from {} with seq: {} while awaiting the first fragment",
-                    source.link,
-                    response.header.control.seq.value()
-                );
-                Next::Waiting(waiting)
             }
             Self::AwaitFirst {
                 task,
@@ -629,8 +632,8 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
     }
 
     /// Any fragment from the outstation a link status request checks fails the check, once it's
-    /// processed and any confirm it needs is written. One from another outstation leaves the wait
-    /// as it was
+    /// processed and any confirm it needs is written, except one without FIR, which
+    /// [`Self::on_response`] discards. One from another outstation leaves the wait as it was
     async fn on_link_check_fragment(
         check: LinkCheck<TaskSink<S>>,
         deadline: Deadline,
@@ -1053,7 +1056,8 @@ enum Then<A: MasterApplication, S: Completions> {
 }
 
 impl<A: MasterApplication, S: Completions> Then<A, S> {
-    /// Go on, completing a periodic poll's read with its next run counted from `next_run`
+    /// Go on, ending a read with a periodic poll's next run or an automatic scan's retry counted
+    /// from `next_run`
     fn proceed(self, associations: &mut AssociationMap<A, S>, next_run: NextRun) -> Next<A, S> {
         match self {
             Self::Idle => Next::Idle,

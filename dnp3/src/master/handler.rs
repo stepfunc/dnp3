@@ -306,10 +306,10 @@ impl<A: MasterApplication> MasterChannel<A> {
     /// Ends whatever the master is doing when this is called: a session, a connection attempt, or
     /// the wait before the next one. The task observes it at its next wait, after any application
     /// callback that is running, closes the connection, and fails the requests in progress, except
-    /// one whose final response was processed and only awaits its confirm, which keeps that
-    /// response's outcome. It
-    /// then waits to be enabled, so `disable()` followed by `enable()` always reconnects, while
-    /// `enable()` followed by `disable()` before the task has seen either starts nothing.
+    /// one whose final response, or the fragment its read handler aborted a read on, was
+    /// processed and only awaits its confirm, which keeps that response's outcome. It then waits
+    /// to be enabled, so `disable()` followed by `enable()` always reconnects, while `enable()`
+    /// followed by `disable()` before the task has seen either starts nothing.
     ///
     /// The channel of a connection that a master server accepted is the exception: it has that
     /// one connection, so a disable that stops its session ends it for good, and its later calls

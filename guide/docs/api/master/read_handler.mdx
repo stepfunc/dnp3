@@ -76,8 +76,8 @@ The `ReadHandler` also receives [device attributes](./attributes.mdx#receiving-a
 
 `end_fragment` returns what the master does with a read after the fragment: continue, or abort. Aborting ends the
 read after this fragment. The master still confirms the fragment if the outstation asked for a confirmation, then fails
-the read with a `ReadAborted` error and ignores the rest of the response. The values already delivered stay delivered.
-The choice is ignored for unsolicited responses.
+the read with a `ReadAborted` error. The values already delivered stay delivered. The choice is ignored for unsolicited
+responses.
 
 The response timeout applies to each fragment, not to the whole response, so an outstation that keeps sending
 fragments can hold a read, and every other task on the channel, indefinitely. A handler that limits how many fragments

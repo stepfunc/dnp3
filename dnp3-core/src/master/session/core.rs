@@ -175,9 +175,9 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     }
 
     /// End the session for `reason`: fail the task in progress, unless only the confirm of its
-    /// final response is unsent, then each association's queued requests in the order they were
-    /// queued, and start each association over for the next session. The associations and their
-    /// polls stay
+    /// final response, or of the fragment its read handler aborted a read on, is unsent, then
+    /// each association's queued requests in the order they were queued, and start each
+    /// association over for the next session. The associations and their polls stay
     fn end_session(&mut self, reason: EndReason) {
         let reason = reason.into();
         {
@@ -368,16 +368,17 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
     /// requests in the order they were queued, and start each association over for the next
     /// session. Returns the master, whose associations and polls stay.
     ///
-    /// A task whose final response was processed, with only the confirm that response asked for
-    /// unsent, isn't failed: it completes with what that response established, so its requester
-    /// isn't led to repeat what the outstation already did.
+    /// A task whose final response, or the fragment its read handler aborted a read on, was
+    /// processed, with only the confirm that response asked for unsent, isn't failed: it ends with
+    /// what that response established, so its requester isn't led to repeat what the outstation
+    /// already did.
     ///
     /// The end takes no time: the work it settles is scheduled from the time of the session's last
     /// poll, written frame or handled input. A periodic poll whose read the end interrupts runs
     /// again one period after that time, unless it was demanded meanwhile, which leaves it due.
-    /// So does one whose read completed in input handled just before the end, though its
-    /// callbacks took time the master never saw: a period after the response arrived, rather than
-    /// after the callbacks
+    /// So does one whose read completed, or whose read handler aborted it, in input handled just
+    /// before the end, though its callbacks took time the master never saw: a period after the
+    /// response arrived, rather than after the callbacks
     pub fn end(self, reason: EndReason) -> &'a mut Master<A, S> {
         let master = DropGuard::dismiss(self.guard);
         master.end_session(reason);
@@ -669,7 +670,8 @@ impl<A: MasterApplication, S: Completions> CoreOps for Master<A, S> {
     }
 
     /// Take the time, and do what the last task left for this entry: tell the requester of a
-    /// time sync that failed to start, or count a periodic poll's next run
+    /// time sync that failed to start, or count a periodic poll's next run or an automatic scan's
+    /// retry
     fn enter(&mut self, now: Now) {
         self.associations.enter(now);
     }

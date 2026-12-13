@@ -107,7 +107,7 @@ pub(crate) fn define(
         .begin_callback(
             "end_fragment",
             doc("Called when all the data from a response fragment has been processed")
-                .details("Returning {enum:read_action.abort} ends the read after this fragment: the master still confirms the fragment if the outstation asked for a confirmation, then fails the read with {enum:read_error.read_aborted}, and discards any further fragments of the response. The values already passed to the handler stay delivered. The returned value is ignored for an unsolicited response."),
+                .details("Returning {enum:read_action.abort} ends the read after this fragment: the master still confirms the fragment if the outstation asked for a confirmation, then fails the read with {enum:read_error.read_aborted}. The values already passed to the handler stay delivered. The returned value is ignored for an unsolicited response."),
         )?
         .param(
             "read_type",

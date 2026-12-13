@@ -261,9 +261,9 @@
 //!
 //! **Ending a master's session.** Call [`Session::end`] with the [`EndReason`] the connection is
 //! gone for. It fails the task in progress and then the queued requests with that reason, and
-//! hands the master back for the next session. A task whose final response was processed, with
-//! only the confirm that response asked for unsent, completes with what that response established
-//! instead. The reasons:
+//! hands the master back for the next session. A task whose final response, or the fragment its
+//! read handler aborted a read on, was processed, with only the confirm that response asked for
+//! unsent, ends with what that response established instead. The reasons:
 //!
 //! - [`EndReason::Disconnected`]: the peer went away without an error, as when a read returns
 //!   no bytes.

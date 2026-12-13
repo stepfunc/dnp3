@@ -58,9 +58,9 @@ pub trait ReadHandler {
     /// The returned [`ReadAction`] decides whether the master goes on with the read.
     /// [`ReadAction::Abort`] ends it after this fragment: the master still confirms the fragment
     /// if the outstation asked for a confirmation, then fails the read with
-    /// [`TaskErrorKind::ReadAborted`](crate::master::TaskErrorKind::ReadAborted), and discards
-    /// any further fragments of the response. The values already passed to the handler stay
-    /// delivered. The action is ignored for an unsolicited response.
+    /// [`TaskErrorKind::ReadAborted`](crate::master::TaskErrorKind::ReadAborted). The values
+    /// already passed to the handler stay delivered. The action is ignored for an unsolicited
+    /// response.
     fn end_fragment(
         &mut self,
         read_type: ReadType,

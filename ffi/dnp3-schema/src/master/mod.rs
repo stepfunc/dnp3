@@ -128,7 +128,7 @@ pub(crate) fn define(
         .define_method("disable", master_channel_class.clone())?
         .doc(
             doc("Disable communications")
-                .details("Ends whatever the master is doing: a session, a connection attempt, or the wait before the next one. A callback that is running completes first, and requests in progress fail, except one whose final response arrived and only awaits its confirm, which keeps that response's outcome. The call never waits, and does nothing if the master is disabled already or was shut down.")
+                .details("Ends whatever the master is doing: a session, a connection attempt, or the wait before the next one. A callback that is running completes first, and requests in progress fail, except one whose final response, or the fragment its read handler aborted a read on, arrived and only awaits its confirm, which keeps that response's outcome. The call never waits, and does nothing if the master is disabled already or was shut down.")
                 .details("Disabling and then enabling always reconnects. Enabling and then disabling before the master has started anything starts nothing.")
                 .details("A channel that a {class:master_server} started is the exception: it has one connection, so a disable that stops its session ends it for good, and its later calls fail with {enum:param_error.already_shutdown}."),
         )?
@@ -1028,16 +1028,16 @@ fn define_master_application(
 
     let task_error = lib
         .define_enum("task_error")?
-        // first, so an error added to the task errors can't change its value
+        // first, so an error added to the task errors can't change their values
         .push(
             "read_aborted",
             "the read handler ended the read by returning {enum:read_action.abort} from {interface:read_handler.end_fragment()}",
         )?
-        .add_task_errors()?
         .push(
             "system_time_not_available",
             "the master had no system time to synchronize the outstation with, because {interface:master_application.get_current_time()} returned an invalid timestamp",
         )?
+        .add_task_errors()?
         .doc("Task error used in {interface:master_application}")?
         .build()?;
 
