@@ -162,20 +162,28 @@ fn a_read_resent_in_the_solicited_confirm_wait_is_not_priced_again() {
 }
 
 /// Catches answering or running a broadcast over budget, and pricing a broadcast the
-/// configuration ignores, which would report it over budget instead of ignored
+/// configuration ignores or whose function isn't broadcast, which would report it over budget
+/// instead of ignored or unsupported
 #[test]
 fn a_broadcast_over_budget_is_ignored() {
-    let function = FunctionCode::ImmediateFreezeNoResponse;
-    // (case, whether the outstation processes broadcasts, the action it reports)
+    let freeze = FunctionCode::ImmediateFreezeNoResponse;
+    // (case, whether the outstation processes broadcasts, the function, the action it reports)
     let cases = [
-        ("processed", true, BroadcastAction::OverBudget),
+        ("processed", true, freeze, BroadcastAction::OverBudget),
         (
             "ignored by configuration",
             false,
+            freeze,
             BroadcastAction::IgnoredByConfiguration,
         ),
+        (
+            "unsupported function",
+            true,
+            FunctionCode::ImmediateFreeze,
+            BroadcastAction::UnsupportedFunction(FunctionCode::ImmediateFreeze),
+        ),
     ];
-    for (case, process, action) in cases {
+    for (case, process, function, action) in cases {
         named_case(case, || {
             let mut outstation =
                 TestOutstation::new(get_default_config().process_broadcast(process));

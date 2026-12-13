@@ -278,39 +278,45 @@ impl Target for WriteTarget {
                 }
                 _ => return None,
             },
-            Self::DeadBand => match header {
-                ObjectHeader::Range(_, _, RangedVariation::Group34Var1(seq)) => {
-                    WriteHeader::DeadBands16(DeadBands::Range(seq))
-                }
-                ObjectHeader::Range(_, _, RangedVariation::Group34Var2(seq)) => {
-                    WriteHeader::DeadBands32(DeadBands::Range(seq))
-                }
-                ObjectHeader::Range(_, _, RangedVariation::Group34Var3(seq)) => {
-                    WriteHeader::DeadBandsFloat(DeadBands::Range(seq))
-                }
-                ObjectHeader::CountAndPrefix8(_, PrefixedVariation::Group34Var1(seq)) => {
-                    WriteHeader::DeadBands16(DeadBands::OneBytePrefix(seq))
-                }
-                ObjectHeader::CountAndPrefix8(_, PrefixedVariation::Group34Var2(seq)) => {
-                    WriteHeader::DeadBands32(DeadBands::OneBytePrefix(seq))
-                }
-                ObjectHeader::CountAndPrefix8(_, PrefixedVariation::Group34Var3(seq)) => {
-                    WriteHeader::DeadBandsFloat(DeadBands::OneBytePrefix(seq))
-                }
-                ObjectHeader::CountAndPrefix16(_, PrefixedVariation::Group34Var1(seq)) => {
-                    WriteHeader::DeadBands16(DeadBands::TwoBytePrefix(seq))
-                }
-                ObjectHeader::CountAndPrefix16(_, PrefixedVariation::Group34Var2(seq)) => {
-                    WriteHeader::DeadBands32(DeadBands::TwoBytePrefix(seq))
-                }
-                ObjectHeader::CountAndPrefix16(_, PrefixedVariation::Group34Var3(seq)) => {
-                    WriteHeader::DeadBandsFloat(DeadBands::TwoBytePrefix(seq))
-                }
-                _ => return None,
-            },
+            Self::DeadBand => dead_bands(header)?,
         };
         Some(header)
     }
+}
+
+/// The dead bands a WRITE header of g34v1, g34v2 or g34v3 carries, if its qualifier is supported
+fn dead_bands(header: ObjectHeader<'_>) -> Option<WriteHeader<'_>> {
+    let header = match header {
+        ObjectHeader::Range(_, _, RangedVariation::Group34Var1(seq)) => {
+            WriteHeader::DeadBands16(DeadBands::Range(seq))
+        }
+        ObjectHeader::Range(_, _, RangedVariation::Group34Var2(seq)) => {
+            WriteHeader::DeadBands32(DeadBands::Range(seq))
+        }
+        ObjectHeader::Range(_, _, RangedVariation::Group34Var3(seq)) => {
+            WriteHeader::DeadBandsFloat(DeadBands::Range(seq))
+        }
+        ObjectHeader::CountAndPrefix8(_, PrefixedVariation::Group34Var1(seq)) => {
+            WriteHeader::DeadBands16(DeadBands::OneBytePrefix(seq))
+        }
+        ObjectHeader::CountAndPrefix8(_, PrefixedVariation::Group34Var2(seq)) => {
+            WriteHeader::DeadBands32(DeadBands::OneBytePrefix(seq))
+        }
+        ObjectHeader::CountAndPrefix8(_, PrefixedVariation::Group34Var3(seq)) => {
+            WriteHeader::DeadBandsFloat(DeadBands::OneBytePrefix(seq))
+        }
+        ObjectHeader::CountAndPrefix16(_, PrefixedVariation::Group34Var1(seq)) => {
+            WriteHeader::DeadBands16(DeadBands::TwoBytePrefix(seq))
+        }
+        ObjectHeader::CountAndPrefix16(_, PrefixedVariation::Group34Var2(seq)) => {
+            WriteHeader::DeadBands32(DeadBands::TwoBytePrefix(seq))
+        }
+        ObjectHeader::CountAndPrefix16(_, PrefixedVariation::Group34Var3(seq)) => {
+            WriteHeader::DeadBandsFloat(DeadBands::TwoBytePrefix(seq))
+        }
+        _ => return None,
+    };
+    Some(header)
 }
 
 /// The counters that IMMEDIATE_FREEZE, FREEZE_AND_CLEAR and FREEZE_AT_TIME freeze, named by g20v0

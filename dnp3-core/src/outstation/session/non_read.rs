@@ -228,38 +228,37 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
         for header in object_headers.iter() {
             match header {
-                ObjectHeader::Count(_, _, CountVariation::Group50Var2(seq)) => {
-                    // Every g50v2 replaces the schedule, an invalid one too: the headers after a
-                    // schedule belong to it (IEEE 1815-2012 4.4.8), so an earlier schedule must
-                    // not apply to the points of an invalid one.
-                    timing = seq.single().map(FreezeInterval::from);
-                    if timing.is_none() {
+                // Every g50v2 replaces the schedule, an invalid one too: the headers after a
+                // schedule belong to it (IEEE 1815-2012 4.4.8), so an earlier schedule must not
+                // apply to the points of an invalid one.
+                ObjectHeader::Count(_, _, CountVariation::Group50Var2(seq)) => match seq.single() {
+                    Some(x) => timing = Some(x.into()),
+                    None => {
+                        timing = None;
                         iin.iin2 |= selector.refuse(Refusal::NotOneTime(Variation::Group50Var2));
                     }
-                }
+                },
+                // Other variations require that there be a preceding g50v2.
                 ObjectHeader::AllObjects(_)
                 | ObjectHeader::Range(..)
                 | ObjectHeader::Count(..)
                 | ObjectHeader::CountAndPrefix8(..)
                 | ObjectHeader::CountAndPrefix16(..)
                 | ObjectHeader::FreeFormat(_)
-                | ObjectHeader::Read(..) => {
-                    // Other variations require that there be a preceding g50v2.
-                    match timing {
-                        None => {
-                            iin.iin2 |= selector.refuse(Refusal::NoFreezeTime(header.variation()));
-                        }
-                        Some(x) => {
-                            iin |= self
-                                .handle_freeze_header(
-                                    &mut selector,
-                                    FreezeType::FreezeAtTime(x),
-                                    header,
-                                )
-                                .await;
-                        }
+                | ObjectHeader::Read(..) => match timing {
+                    None => {
+                        iin.iin2 |= selector.refuse(Refusal::NoFreezeTime(header.variation()));
                     }
-                }
+                    Some(x) => {
+                        iin |= self
+                            .handle_freeze_header(
+                                &mut selector,
+                                FreezeType::FreezeAtTime(x),
+                                header,
+                            )
+                            .await;
+                    }
+                },
             }
         }
 
