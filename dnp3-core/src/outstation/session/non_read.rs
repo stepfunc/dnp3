@@ -237,29 +237,27 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                         iin.iin2 |= selector.refuse(Refusal::NotOneTime(Variation::Group50Var2));
                     }
                 }
+                // Other variations require that there be a preceding g50v2.
                 ObjectHeader::AllObjects(_)
                 | ObjectHeader::Range(..)
                 | ObjectHeader::Count(..)
                 | ObjectHeader::CountAndPrefix8(..)
                 | ObjectHeader::CountAndPrefix16(..)
                 | ObjectHeader::FreeFormat(_)
-                | ObjectHeader::Read(..) => {
-                    // Other variations require that there be a preceding g50v2.
-                    match timing {
-                        None => {
-                            iin.iin2 |= selector.refuse(Refusal::NoFreezeTime(header.variation()));
-                        }
-                        Some(x) => {
-                            iin |= self
-                                .handle_freeze_header(
-                                    &mut selector,
-                                    FreezeType::FreezeAtTime(x),
-                                    header,
-                                )
-                                .await;
-                        }
+                | ObjectHeader::Read(..) => match timing {
+                    None => {
+                        iin.iin2 |= selector.refuse(Refusal::NoFreezeTime(header.variation()));
                     }
-                }
+                    Some(x) => {
+                        iin |= self
+                            .handle_freeze_header(
+                                &mut selector,
+                                FreezeType::FreezeAtTime(x),
+                                header,
+                            )
+                            .await;
+                    }
+                },
             }
         }
 

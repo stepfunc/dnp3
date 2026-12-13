@@ -60,31 +60,32 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         &mut self,
         unsol: &mut ResponseSlot,
     ) -> Option<(Sequence, UnsolicitedWaitKind)> {
-        match self.state.unsolicited {
-            UnsolicitedState::Disabled => return None,
+        let due = match self.state.unsolicited {
+            UnsolicitedState::Disabled => false,
             UnsolicitedState::NullRequired => return Some(self.stage_null_unsolicited(unsol)),
             // the series after a failed one isn't held
-            UnsolicitedState::RetryDelay(deadline) => {
-                if !self.has_reached(deadline) {
-                    return None;
-                }
-            }
-            UnsolicitedState::Ready | UnsolicitedState::Holding(_) => {
-                if let Some(hold) = self.config.unsolicited_hold {
-                    let unwritten = self.track_unsolicited_hold();
-                    let due = match self.state.unsolicited {
-                        UnsolicitedState::Holding(deadline) => {
-                            self.has_reached(deadline) || hold.is_count_reached(unwritten)
-                        }
-                        _ => false,
-                    };
-                    if !due {
-                        return None;
-                    }
-                }
-            }
+            UnsolicitedState::RetryDelay(deadline) => self.has_reached(deadline),
+            UnsolicitedState::Ready | UnsolicitedState::Holding(_) => self.is_hold_released(),
+        };
+        if !due {
+            return None;
         }
         self.stage_unsolicited_events(unsol)
+    }
+
+    /// Whether the events may go: no hold is configured, or the hold has expired or reached its
+    /// count. The state is read after tracking the hold, which can start or end it.
+    fn is_hold_released(&mut self) -> bool {
+        let Some(hold) = self.config.unsolicited_hold else {
+            return true;
+        };
+        let unwritten = self.track_unsolicited_hold();
+        match self.state.unsolicited {
+            UnsolicitedState::Holding(deadline) => {
+                self.has_reached(deadline) || hold.is_count_reached(unwritten)
+            }
+            _ => false,
+        }
     }
 
     fn next_unsolicited_header(&mut self) -> ResponseHeader {
