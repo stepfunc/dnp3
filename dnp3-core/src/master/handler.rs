@@ -15,8 +15,8 @@ use crate::master::{FileReader, ReadHandler};
 #[derive(Copy, Clone, Debug)]
 pub struct MasterConfig {
     pub(crate) master_address: EndpointAddress,
-    pub(crate) tx_buffer_size: BufferSize<249, 2048>,
-    pub(crate) rx_buffer_size: BufferSize<2048, 2048>,
+    pub(crate) tx_buffer_size: BufferSize,
+    pub(crate) rx_buffer_size: BufferSize<2048>,
     pub(crate) parse_zero_length_strings: bool,
 }
 
@@ -33,7 +33,7 @@ impl MasterConfig {
 
     /// Size of the buffer requests are written to (default: 2048)
     #[must_use]
-    pub fn tx_buffer_size(self, value: BufferSize<249, 2048>) -> Self {
+    pub fn tx_buffer_size(self, value: BufferSize) -> Self {
         Self {
             tx_buffer_size: value,
             ..self
@@ -41,8 +41,11 @@ impl MasterConfig {
     }
 
     /// Size of the buffer responses are assembled in (default: 2048)
+    ///
+    /// A master must accept fragments of 2048 bytes, so [`BufferSize::saturating`] raises a smaller
+    /// size to 2048.
     #[must_use]
-    pub fn rx_buffer_size(self, value: BufferSize<2048, 2048>) -> Self {
+    pub fn rx_buffer_size(self, value: BufferSize<2048>) -> Self {
         Self {
             rx_buffer_size: value,
             ..self
@@ -196,4 +199,21 @@ pub trait MasterApplication: ReadHandler {
     /// unsolicited response that the master discards without confirming, because it's invalid or
     /// arrives before the startup procedure completes, isn't reported.
     fn on_unsolicited_response(&mut self, is_duplicate: bool, seq: Sequence) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // catches a setter that ignores its argument, or a master receive buffer that takes the
+    // 249-byte minimum of the other buffers
+    #[test]
+    fn rx_buffer_size_below_2048_is_2048() {
+        let config =
+            MasterConfig::new(EndpointAddress::raw(1)).rx_buffer_size(BufferSize::saturating(4096));
+        assert_eq!(config.rx_buffer_size.value(), 4096);
+
+        let config = config.rx_buffer_size(BufferSize::saturating(2047));
+        assert_eq!(config.rx_buffer_size.value(), 2048);
+    }
 }

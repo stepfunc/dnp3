@@ -1876,7 +1876,7 @@ fn setup() -> impl Strategy<Value = Setup> {
             3 => Just(100u16),
         ]
     };
-    let size = || prop_oneof![Just(BufferSize::<249, 2048>::MIN), Just(2048)];
+    let size = || prop_oneof![Just(<BufferSize>::MIN), Just(2048)];
     (
         prop::bool::weighted(0.75),
         prop::bool::weighted(0.9),
@@ -1930,8 +1930,8 @@ fn config(setup: Setup) -> ChannelOfOne {
     config.unsolicited_hold = setup
         .hold_ms
         .map(|hold_ms| unsolicited_hold(Duration::from_millis(hold_ms), setup.count));
-    config.solicited_buffer_size = BufferSize::new(setup.solicited_size).unwrap();
-    config.unsolicited_buffer_size = BufferSize::new(setup.unsolicited_size).unwrap();
+    config.solicited_buffer_size = BufferSize::saturating(setup.solicited_size);
+    config.unsolicited_buffer_size = BufferSize::saturating(setup.unsolicited_size);
     without_keep_alive(config)
 }
 
@@ -2130,8 +2130,8 @@ fn solicited_only() -> Setup {
         hold_ms: None,
         count: None,
         max_events: [100, 1, 1],
-        solicited_size: BufferSize::<249, 2048>::MIN,
-        unsolicited_size: BufferSize::<249, 2048>::MIN,
+        solicited_size: <BufferSize>::MIN,
+        unsolicited_size: <BufferSize>::MIN,
     }
 }
 
@@ -2216,8 +2216,8 @@ fn unsolicited_with_retries(max_retries: Option<usize>) -> Setup {
         hold_ms: None,
         count: None,
         max_events: [100, 1, 1],
-        solicited_size: BufferSize::<249, 2048>::MIN,
-        unsolicited_size: BufferSize::<249, 2048>::MIN,
+        solicited_size: <BufferSize>::MIN,
+        unsolicited_size: <BufferSize>::MIN,
     }
 }
 

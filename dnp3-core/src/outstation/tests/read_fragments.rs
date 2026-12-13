@@ -32,7 +32,7 @@ const BINARY_TRUE: u8 = 0x81;
 /// an outstation whose solicited fragments are `size` bytes, buffering 100 events of each class
 fn outstation_with_buffer(size: usize) -> TestOutstation {
     let mut config = get_default_config();
-    config.solicited_buffer_size = BufferSize::new(size).unwrap();
+    config.solicited_buffer_size = BufferSize::saturating(size);
     TestOutstation::with_database(
         config,
         DatabaseConfig::new(EventBufferConfig::all_classes(100)),
@@ -649,7 +649,7 @@ fn unsynchronized_g4v2_event_whose_cto_does_not_fit_starts_the_next_fragment() {
 /// [`TestOutstation::begin_unsolicited`] enables for every class
 fn unsolicited_outstation(size: usize) -> TestOutstation {
     let mut config = get_default_unsolicited_config();
-    config.unsolicited_buffer_size = BufferSize::new(size).unwrap();
+    config.unsolicited_buffer_size = BufferSize::saturating(size);
     TestOutstation::with_database(
         config,
         DatabaseConfig::new(EventBufferConfig::all_classes(100)),

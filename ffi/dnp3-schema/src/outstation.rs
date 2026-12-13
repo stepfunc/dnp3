@@ -265,7 +265,7 @@ fn define_outstation_builder(
 
     let set_rx_buffer_size = lib
         .define_method("set_rx_buffer_size", builder.clone())?
-        .param("value", Primitive::U16, "Size in bytes, at least 249")?
+        .param("value", Primitive::U16, "Size in bytes (a size below 249 is raised to 249)")?
         .fails_with(shared.error_type.clone())?
         .doc("Set the size of the buffer of received requests, which the channel's outstations share (default: 2048)")?
         .build()?;
@@ -556,14 +556,14 @@ fn define_outstation_config(
         lib,
         "set_solicited_buffer_size",
         Primitive::U16.into(),
-        "Size in bytes, at least 249",
+        "Size in bytes (a size below 249 is raised to 249)",
         doc("Set the size of the buffer of solicited responses (default: 2048)"),
     )?;
     let set_unsolicited_buffer_size = setter(
         lib,
         "set_unsolicited_buffer_size",
         Primitive::U16.into(),
-        "Size in bytes, at least 249",
+        "Size in bytes (a size below 249 is raised to 249)",
         doc("Set the size of the buffer of unsolicited responses (default: 2048)"),
     )?;
     let set_confirm_timeout = setter(lib, "set_confirm_timeout", DurationType::Milliseconds.into(), TIMEOUT_VALUE, doc("Set the timeout for confirmations of solicited and unsolicited responses (default: 5 seconds)"))?;

@@ -93,7 +93,6 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
         )?
         .add_error("invalid_socket_address", "Invalid socket address")?
         .add_error("invalid_dnp3_address", "Invalid link-layer DNP3 address")?
-        .add_error("invalid_buffer_size", "Invalid buffer size")?
         .add_error(
             "address_filter_conflict",
             "Conflict in the address filter specification",

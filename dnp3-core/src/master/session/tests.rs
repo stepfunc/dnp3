@@ -2125,7 +2125,7 @@ fn a_command_completed_by_its_write_is_followed_by_a_wait_before_the_next_task()
 fn a_request_in_more_frames_than_the_default_buffer_holds_is_collected_whole() {
     let _bound = WallClockBound::new();
     let master =
-        MasterConfig::new(EndpointAddress::raw(1)).tx_buffer_size(BufferSize::new(4096).unwrap());
+        MasterConfig::new(EndpointAddress::raw(1)).tx_buffer_size(BufferSize::saturating(4096));
     let mut master: Master<_, TestCompletions> =
         core_configured(&master, null(), AssociationConfig::quiet());
     let mut session = master.begin_session(None);

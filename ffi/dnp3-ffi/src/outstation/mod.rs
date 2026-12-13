@@ -9,7 +9,7 @@ use std::net::AddrParseError;
 use std::num::NonZeroU16;
 use std::time::Duration;
 
-use dnp3::app::{BufferSize, BufferSizeError, Listener, MaybeAsync, Period};
+use dnp3::app::{BufferSize, Listener, MaybeAsync, Period};
 use dnp3::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use dnp3::outstation::database::{ClassZeroConfig, DatabaseConfig, EventBufferConfig};
 use dnp3::outstation::{
@@ -358,12 +358,8 @@ pub(crate) unsafe fn outstation_builder_set_rx_buffer_size(
     instance: *mut crate::OutstationBuilder,
     value: u16,
 ) -> Result<(), ffi::ParamError> {
-    // a consumed builder reports that before a bad value does
-    Slot::with(instance, |x| {
-        let size = BufferSize::new(value.into())?;
-        x.update_config(|c| c.rx_buffer_size(size));
-        Ok(())
-    })?
+    let size = BufferSize::saturating(value.into());
+    Slot::with(instance, |x| x.update_config(|c| c.rx_buffer_size(size)))
 }
 
 pub(crate) unsafe fn outstation_builder_set_keep_alive(
@@ -500,7 +496,7 @@ pub(crate) unsafe fn outstation_config_set_solicited_buffer_size(
     instance: *mut crate::OutstationConfig,
     value: u16,
 ) -> Result<(), ffi::ParamError> {
-    let size = BufferSize::new(value.into())?;
+    let size = BufferSize::saturating(value.into());
     Config::update(instance, |x| x.solicited_buffer_size(size))
 }
 
@@ -508,7 +504,7 @@ pub(crate) unsafe fn outstation_config_set_unsolicited_buffer_size(
     instance: *mut crate::OutstationConfig,
     value: u16,
 ) -> Result<(), ffi::ParamError> {
-    let size = BufferSize::new(value.into())?;
+    let size = BufferSize::saturating(value.into());
     Config::update(instance, |x| x.unsolicited_buffer_size(size))
 }
 
@@ -708,12 +704,6 @@ impl From<ffi::LinkReadMode> for LinkReadMode {
 impl From<AddrParseError> for ffi::ParamError {
     fn from(_: AddrParseError) -> Self {
         ffi::ParamError::InvalidSocketAddress
-    }
-}
-
-impl From<BufferSizeError> for ffi::ParamError {
-    fn from(_: BufferSizeError) -> Self {
-        ffi::ParamError::InvalidBufferSize
     }
 }
 
