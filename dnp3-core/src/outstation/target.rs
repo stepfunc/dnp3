@@ -163,7 +163,7 @@ pub(crate) enum Refusal {
     ClockRollback,
     /// a WRITE of a last recorded time that overflows once the time since then is added
     TimeOverflow,
-    /// a FREEZE_AT_TIME header without a time and interval (g50v2) before it
+    /// a FREEZE_AT_TIME header without a valid time and interval (g50v2) before it
     NoFreezeTime(Variation),
 }
 
