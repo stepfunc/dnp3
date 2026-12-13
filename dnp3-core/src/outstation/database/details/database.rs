@@ -195,11 +195,10 @@ impl Database {
         Ok(())
     }
 
-    /// Start the selection of the events in `classes` for an unsolicited response from a reset,
-    /// returning how many it selected
-    pub(crate) fn select_unsolicited(&mut self, classes: EventClasses) -> usize {
+    /// Start the selection of the events in `classes` for an unsolicited response from a reset
+    pub(crate) fn select_unsolicited(&mut self, classes: EventClasses) {
         self.reset();
-        self.event_buffer.select_by_class(classes, None)
+        self.event_buffer.select_by_class(classes, None);
     }
 
     /// Select what a header asks for

@@ -65,7 +65,10 @@ pub(super) struct Events {
     config: EventBufferConfig,
     total: ClassCount,
     types: TypeCount,
-    // records in the Written state
+    // The records in the Selected state, and per class the records in the Written state. Both
+    // stay exact at every state change and removal, so `write` and `reset` can return at once
+    // when they say there's nothing to do.
+    selected: usize,
     written: ClassCount,
 }
 
@@ -76,6 +79,7 @@ impl Events {
             config,
             total: ClassCount::default(),
             types: TypeCount::default(),
+            selected: 0,
             written: ClassCount::default(),
         }
     }
@@ -151,7 +155,13 @@ impl Events {
     #[cold]
     pub(super) fn remove_oldest(&mut self, class: EventClass) -> Option<u64> {
         let record = self.list.remove_first(|r| r.class == class)?;
-        Self::uncount(&mut self.total, &mut self.types, &mut self.written, &record);
+        Self::uncount(
+            &mut self.total,
+            &mut self.types,
+            &mut self.selected,
+            &mut self.written,
+            &record,
+        );
         Some(record.id)
     }
 
@@ -163,11 +173,20 @@ impl Events {
     {
         let total = &mut self.total;
         let types = &mut self.types;
+        let selected = &mut self.selected;
         let written = &mut self.written;
         self.list.remove_all(predicate, |record| {
-            Self::uncount(total, types, written, record);
+            Self::uncount(total, types, selected, written, record);
             removed(record);
         });
+    }
+
+    /// remove the written records, passing each one to `removed`
+    pub(super) fn remove_written<R: FnMut(&EventRecord)>(&mut self, removed: R) {
+        if self.written.is_empty() {
+            return;
+        }
+        self.remove_all(|record| record.state == EventState::Written, removed);
     }
 
     /// select unselected records the selector accepts, oldest first, up to the limit,
@@ -188,12 +207,16 @@ impl Events {
             }
             ControlFlow::Continue(())
         });
+        self.selected = self.selected.saturating_add(count);
         count
     }
 
     /// write the selected records in order until the cursor is full, marking them written,
     /// and return how many were written
     pub(super) fn write(&mut self, cursor: &mut WriteCursor) -> (usize, WriteProgress) {
+        if self.selected == 0 {
+            return (0, WriteProgress::Complete);
+        }
         let written = &mut self.written;
         let mut writer = EventWriter::new();
         let mut count: usize = 0;
@@ -210,44 +233,42 @@ impl Events {
                 progress = WriteProgress::Partial;
                 return ControlFlow::Break(());
             }
-            Self::set_state(written, record, EventState::Written);
+            record.state = EventState::Written;
+            increment(written.get_mut(record.class));
             count = count.saturating_add(1);
             ControlFlow::Continue(())
         });
+        self.selected = self.selected.saturating_sub(count);
 
         (count, progress)
     }
 
     /// return every record to the unselected state
     pub(super) fn reset(&mut self) {
-        let written = &mut self.written;
+        if self.selected == 0 && self.written.is_empty() {
+            return;
+        }
         self.list.for_each_mut(|record| {
-            Self::set_state(written, record, EventState::Unselected);
+            record.state = EventState::Unselected;
             ControlFlow::Continue(())
         });
-    }
-
-    fn set_state(written: &mut ClassCount, record: &mut EventRecord, state: EventState) {
-        let count = written.get_mut(record.class);
-        if record.state == EventState::Written {
-            decrement(count);
-        }
-        if state == EventState::Written {
-            increment(count);
-        }
-        record.state = state;
+        self.selected = 0;
+        self.written = ClassCount::default();
     }
 
     fn uncount(
         total: &mut ClassCount,
         types: &mut TypeCount,
+        selected: &mut usize,
         written: &mut ClassCount,
         record: &EventRecord,
     ) {
         decrement(types.get_mut(record.event.point_type()));
         decrement(total.get_mut(record.class));
-        if record.state == EventState::Written {
-            decrement(written.get_mut(record.class));
+        match record.state {
+            EventState::Unselected => {}
+            EventState::Selected => decrement(selected),
+            EventState::Written => decrement(written.get_mut(record.class)),
         }
     }
 }

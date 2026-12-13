@@ -99,10 +99,7 @@ impl Database {
         classes: EventClasses,
         cursor: &mut WriteCursor,
     ) -> (usize, WriteProgress) {
-        let count = self.inner.select_unsolicited(classes);
-        if count == 0 {
-            return (0, WriteProgress::Complete);
-        }
+        self.inner.select_unsolicited(classes);
         self.inner.write_events(cursor)
     }
 
