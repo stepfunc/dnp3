@@ -41,53 +41,45 @@ impl Broadcast {
 }
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
+    /// Process a broadcast, which is admitted only once the configuration and its function
+    /// say it's processed, so a broadcast the outstation ignores costs nothing
     pub(super) async fn process_broadcast(
         &mut self,
         header: RequestHeader,
         objects: Result<Priced<'_>, ObjectParseError>,
     ) -> BroadcastAction {
-        let action = self.process_broadcast_get_action(header, objects).await;
+        let action = match self.admit_broadcast(header, objects) {
+            Err(action) => action,
+            Ok((broadcast, objects)) => {
+                let objects = objects.headers();
+                let seq = header.control.seq;
+                match broadcast {
+                    Broadcast::Write => {
+                        self.handle_write(seq, objects).await;
+                    }
+                    Broadcast::DirectOperateNoResponse => {
+                        self.handle_direct_operate_no_ack(objects).await;
+                    }
+                    Broadcast::Freeze(freeze_type) => {
+                        self.handle_freeze(seq, objects, header.function, freeze_type)
+                            .await;
+                    }
+                    Broadcast::FreezeAtTime => {
+                        self.handle_freeze_at_time(seq, objects, header.function)
+                            .await;
+                    }
+                    Broadcast::RecordCurrentTime => {
+                        self.handle_record_current_time(seq);
+                    }
+                    Broadcast::Unsolicited { enable } => {
+                        self.handle_enable_or_disable_unsolicited(enable, seq, objects);
+                    }
+                }
+                BroadcastAction::Processed
+            }
+        };
         self.application.on_broadcast(header.function, action);
         action
-    }
-
-    /// Process a broadcast, which is admitted only once the configuration and its function
-    /// say it's processed, so a broadcast the outstation ignores costs nothing
-    async fn process_broadcast_get_action(
-        &mut self,
-        header: RequestHeader,
-        objects: Result<Priced<'_>, ObjectParseError>,
-    ) -> BroadcastAction {
-        let (broadcast, objects) = match self.admit_broadcast(header, objects) {
-            Ok(admitted) => admitted,
-            Err(action) => return action,
-        };
-        let objects = objects.headers();
-        let seq = header.control.seq;
-
-        match broadcast {
-            Broadcast::Write => {
-                self.handle_write(seq, objects).await;
-            }
-            Broadcast::DirectOperateNoResponse => {
-                self.handle_direct_operate_no_ack(objects).await;
-            }
-            Broadcast::Freeze(freeze_type) => {
-                self.handle_freeze(seq, objects, header.function, freeze_type)
-                    .await;
-            }
-            Broadcast::FreezeAtTime => {
-                self.handle_freeze_at_time(seq, objects, header.function)
-                    .await;
-            }
-            Broadcast::RecordCurrentTime => {
-                self.handle_record_current_time(seq);
-            }
-            Broadcast::Unsolicited { enable } => {
-                self.handle_enable_or_disable_unsolicited(enable, seq, objects);
-            }
-        }
-        BroadcastAction::Processed
     }
 
     /// What a broadcast does and its admitted headers, or the action that ignores it, checking
