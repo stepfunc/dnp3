@@ -17,7 +17,13 @@ use tokio::task::{JoinError, JoinSet};
 /// task, so connections that need none are still served. Dropping the pool aborts its tasks.
 pub(crate) struct TaskPool<T> {
     tasks: JoinSet<T>,
-    limit: NonZeroUsize,
+    limit: Limit,
+}
+
+/// How many tasks a pool runs, and the log of the connections it refuses, which doesn't depend
+/// on what the tasks return
+struct Limit {
+    max: NonZeroUsize,
     /// the name of the setting that raises the limit, for the log
     setting: &'static str,
     /// whether the pool refused a connection since a task last finished, so that a burst of
@@ -26,13 +32,15 @@ pub(crate) struct TaskPool<T> {
 }
 
 impl<T: Send + 'static> TaskPool<T> {
-    /// An empty pool of at most `limit` tasks, which `setting` configures
-    pub(crate) fn new(limit: NonZeroUsize, setting: &'static str) -> Self {
+    /// An empty pool of at most `max` tasks, which `setting` configures
+    pub(crate) fn new(max: NonZeroUsize, setting: &'static str) -> Self {
         Self {
             tasks: JoinSet::new(),
-            limit,
-            setting,
-            refusing: false,
+            limit: Limit {
+                max,
+                setting,
+                refusing: false,
+            },
         }
     }
 
@@ -43,20 +51,10 @@ impl<T: Send + 'static> TaskPool<T> {
         peer: SocketAddr,
         task: F,
     ) {
-        if self.tasks.len() < self.limit.get() {
+        if self.tasks.len() < self.limit.max.get() {
             self.tasks.spawn(task);
-            return;
-        }
-        let limit = self.limit;
-        let setting = self.setting;
-        if self.refusing {
-            tracing::debug!("{limit} tasks running ({setting}), closing connection from {peer}");
         } else {
-            tracing::warn!(
-                "{limit} tasks running ({setting}), closing connection from {peer}; further \
-                 connections refused before a task finishes are logged at debug level"
-            );
-            self.refusing = true;
+            self.limit.refuse(peer);
         }
     }
 
@@ -66,7 +64,27 @@ impl<T: Send + 'static> TaskPool<T> {
         let Some(result) = self.tasks.join_next().await else {
             return std::future::pending().await;
         };
-        self.refusing = false;
+        self.limit.refusing = false;
         result
+    }
+}
+
+impl Limit {
+    /// Log the connection from `peer`, refused: the first refusal since a task finished warns
+    fn refuse(&mut self, peer: SocketAddr) {
+        let Self {
+            max,
+            setting,
+            refusing,
+        } = *self;
+        if refusing {
+            tracing::debug!("{max} tasks running ({setting}), closing connection from {peer}");
+        } else {
+            tracing::warn!(
+                "{max} tasks running ({setting}), closing connection from {peer}; further \
+                 connections refused before a task finishes are logged at debug level"
+            );
+            self.refusing = true;
+        }
     }
 }
