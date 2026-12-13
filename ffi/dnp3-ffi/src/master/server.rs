@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use dnp3::app::Timeout;
+use dnp3::app::Period;
 use dnp3::master::MasterChannel;
 use dnp3::tcp::{AcceptAction, AcceptConfig, AcceptedSession, LinkIdConfig, Reject, ServerHandle};
 
@@ -83,7 +83,7 @@ pub(crate) unsafe fn link_id_config_set_timeout(
     instance: *mut crate::LinkIdConfig,
     value: Duration,
 ) -> Result<(), ParamError> {
-    let value = Timeout::saturating(value);
+    let value = Period::saturating(value);
     Config::update(instance, |x| x.timeout(value))
 }
 

@@ -190,14 +190,6 @@ void run(State &state)
     dnp3::OutstationConfig outstation_config(outstation_address, master_address);
     dnp3::DatabaseConfig database_config(dnp3::EventBufferConfig::no_events());
     dnp3::OutstationBuilder builder;
-    // a write timeout is from 1 millisecond to 1 hour
-    try {
-        builder.set_write_timeout(std::chrono::milliseconds(0));
-        check(false, "a write timeout of zero is refused");
-    }
-    catch (const dnp3::ParamException &ex) {
-        check(ex.error == dnp3::ParamError::invalid_timeout, "a write timeout of zero is refused");
-    }
     builder.set_write_timeout(std::chrono::seconds(10));
     auto add_points = dnp3::functional::database_transaction([](dnp3::Database &db) {
         const dnp3::Flags online(dnp3::flag::online);

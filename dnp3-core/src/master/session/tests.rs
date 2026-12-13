@@ -32,7 +32,7 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::app::{
     BufferSize, FileStatus, FunctionCode, Group70Var4, Group70Var5, Period, ResponseHeader,
-    RetryStrategy, Sequence, Timeout, Timestamp, Variation,
+    RetryStrategy, Sequence, Timestamp, Variation,
 };
 use crate::driver::token::Action;
 use crate::driver::PhysAddr;
@@ -70,6 +70,9 @@ const HANDLE: u32 = 7;
 
 /// The time the tests start at
 const START: Now = Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None);
+
+/// The default response timeout of an association
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The time `delay` after [`START`]
 fn after(delay: Duration) -> Now {
@@ -657,7 +660,7 @@ fn an_expired_response_deadline_fails_its_task_and_leaves_the_next_to_another_po
         ReadRequest::new().add_classes(Classes::class0()),
     );
     let written = after(Duration::from_secs(1));
-    let deadline = after(Duration::from_secs(1).saturating_add(Timeout::default().into()));
+    let deadline = after(Duration::from_secs(1).saturating_add(RESPONSE_TIMEOUT));
 
     let Action::Transmit { tx, .. } = session.poll(START) else {
         panic!("nothing to transmit");
@@ -916,7 +919,7 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
         .add_poll(
             OUTSTATION,
             too_large_to_format(),
-            Period::saturating(Duration::from_secs(1)),
+            Period::from_secs(1),
             START.monotonic,
         )
         .unwrap();
@@ -1240,7 +1243,7 @@ fn a_read_that_times_out_completes_before_its_failure_is_reported() {
     queue_logged_read(&mut session, &log, "read");
 
     send(&mut session, START);
-    let deadline = after(Timeout::default().into());
+    let deadline = after(RESPONSE_TIMEOUT);
     assert_eq!(poll(&mut session, deadline), due(deadline));
     assert_eq!(
         log.take(),
@@ -1292,7 +1295,7 @@ fn a_restart_that_times_out_completes_before_its_failure_is_reported() {
         .unwrap();
 
     send(&mut session, START);
-    let deadline = after(Timeout::default().into());
+    let deadline = after(RESPONSE_TIMEOUT);
     assert_eq!(poll(&mut session, deadline), due(deadline));
     assert_eq!(
         log.take(),
@@ -1555,7 +1558,7 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
 #[test]
 fn a_new_session_keeps_the_keep_alive_deadline() {
     let _bound = WallClockBound::new();
-    let period = Period::saturating(Duration::from_secs(10));
+    let period = Period::from_secs(10);
     let config = AssociationConfig::quiet().keep_alive(Some(period));
     let mut master = core_with::<_, TestCompletions>(null(), config);
     let session = master.begin_session(None);
@@ -1878,7 +1881,7 @@ fn a_staged_poll_run_offered_again_after_its_poll_is_removed_sends_the_same_requ
         .add_poll(
             OUTSTATION,
             two_headers(),
-            Period::saturating(Duration::from_secs(10)),
+            Period::from_secs(10),
             START.monotonic,
         )
         .unwrap();
@@ -1984,7 +1987,7 @@ fn written_hands_out_each_frame_of_a_request_and_nothing_after_the_last() {
     assert_eq!(headers, [0x40, 0x01, 0x82]);
     assert_eq!(
         poll(&mut session, START),
-        Polled::Wait(Some(after(Timeout::default().into()).monotonic))
+        Polled::Wait(Some(after(RESPONSE_TIMEOUT).monotonic))
     );
 }
 
@@ -2058,7 +2061,7 @@ fn a_dropped_middle_frame_is_offered_again_and_the_response_timer_starts_after_t
         [first, middle, last].map(|frame| transport_header(&frame)),
         [0x40, 0x01, 0x82]
     );
-    let deadline = written.monotonic.saturating_add(Timeout::default().into());
+    let deadline = written.monotonic.saturating_add(RESPONSE_TIMEOUT);
     assert_eq!(poll(&mut session, written), Polled::Wait(Some(deadline)));
 }
 
@@ -2164,7 +2167,7 @@ fn the_timer_of_a_poll_added_to_a_setup_starts_at_the_time_of_its_add() {
         .unwrap()
         .add_poll(
             class0(),
-            Period::saturating(Duration::from_secs(10)),
+            Period::from_secs(10),
             after(Duration::from_secs(8)).monotonic,
         );
     let mut master: Master<_, TestCompletions> =
@@ -2331,7 +2334,7 @@ fn an_owed_reply_goes_before_the_scheduler_and_its_input_before_a_request_queued
     );
     assert_eq!(
         poll(&mut session, START),
-        Polled::Wait(Some(after(Timeout::default().into()).monotonic))
+        Polled::Wait(Some(after(RESPONSE_TIMEOUT).monotonic))
     );
 }
 
@@ -2395,7 +2398,7 @@ fn a_response_held_behind_its_acks_completes_its_read_though_its_deadline_passed
         send(&mut session, START),
         Sent::Fragment(vec![0xC0, 0x01, 0x3C, 0x01, 0x06])
     );
-    let response_deadline = Some(after(Timeout::default().into()).monotonic);
+    let response_deadline = Some(after(RESPONSE_TIMEOUT).monotonic);
     let bytes = reset_then_confirmed(&empty_response(Sequence::default()));
     {
         let Action::Wait { read, deadline, .. } = session.poll(START) else {
@@ -2434,8 +2437,7 @@ fn a_response_read_before_its_deadline_completes_its_read_at_a_poll_that_comes_a
     let mut session = master.begin_session(None);
     let rx = queue_read(&mut session, class0());
     send(&mut session, START);
-    let timeout: Duration = Timeout::default().into();
-    let in_time = after(timeout.saturating_sub(Duration::from_millis(1)));
+    let in_time = after(RESPONSE_TIMEOUT.saturating_sub(Duration::from_millis(1)));
     let frames = response_frames(
         OUTSTATION,
         &mut TransportSequence::default(),
@@ -2446,7 +2448,7 @@ fn a_response_read_before_its_deadline_completes_its_read_at_a_poll_that_comes_a
     };
     assert_eq!(fill(read, &frames, PhysAddr::NONE), frames.len());
 
-    let late = after(timeout);
+    let late = after(RESPONSE_TIMEOUT);
     let Action::Input { input, .. } = session.poll(late) else {
         panic!("expected the response");
     };

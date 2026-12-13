@@ -150,9 +150,6 @@ namespace dnp3_tests
                 var server = OutstationServer.Create(runtime, new TcpServer(Endpoint), LinkErrorMode.Close);
                 var application = new OutstationApplication();
                 var builder = new OutstationBuilder();
-                // a write timeout is from 1 millisecond to 1 hour
-                var refused = Assert.ThrowsException<ParamException>(() => builder.SetWriteTimeout(TimeSpan.Zero));
-                Assert.AreEqual(ParamError.InvalidTimeout, refused.error);
                 builder.SetWriteTimeout(TimeSpan.FromSeconds(10));
                 AddOutstation(builder, OutstationAddress, application, true, 42.0);
                 var outstationChannel = server.AddChannel(

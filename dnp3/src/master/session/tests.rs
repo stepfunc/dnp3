@@ -22,7 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::task::JoinHandle;
 
 use super::task::MasterTask;
-use crate::app::{FunctionCode, ResponseHeader, Timeout};
+use crate::app::{FunctionCode, Period, ResponseHeader};
 use crate::decode::DecodeLevel;
 use crate::link::LinkErrorMode;
 use crate::master::messages::{MasterMsg, Message};
@@ -221,29 +221,42 @@ async fn a_disable_stops_a_stalled_write_while_the_handle_queue_is_full() {
 // with no timeout, which a peer that stops reading stalls for as long as the connection lasts
 #[tokio::test(start_paused = true)]
 async fn a_write_stalled_past_the_configured_write_timeout_ends_the_run_as_an_io_error() {
-    watchdog(async {
-        let limit = Duration::from_secs(2);
-        let config = config().write_timeout(Timeout::from_duration(limit).unwrap());
-        let (channel, mut task) = master_with::<NullHandler>(config);
-        // smaller than a link status request, so the write stalls on a peer that reads nothing
-        let (mut io, _peer) = connection(4);
-        let driver = tokio::spawn(async move { task.run(&mut io, None).await });
-        let association = channel
-            .add_association(endpoint(OUTSTATION), quiet(), null())
-            .await
-            .unwrap();
-        let started = tokio::time::Instant::now();
-        let check = tokio::spawn(async move { association.check_link_status().await });
+    let limit = Duration::from_secs(2);
+    let config = config().write_timeout(Period::saturating(limit));
+    watchdog(expect_a_stalled_write_to_end_the_run_after(config, limit)).await;
+}
 
-        let timed_out = IoFault::from(std::io::ErrorKind::TimedOut);
-        assert_eq!(driver.await.unwrap(), RunError::Io(timed_out));
-        assert_eq!(started.elapsed(), limit);
-        assert_eq!(
-            check.await.unwrap().map_err(|err| err.kind()),
-            Err(TaskErrorKind::NoConnection)
-        );
-    })
+/// Catches a change to the default write timeout of 30 seconds
+#[tokio::test(start_paused = true)]
+async fn the_default_write_timeout_is_thirty_seconds() {
+    watchdog(expect_a_stalled_write_to_end_the_run_after(
+        config(),
+        Duration::from_secs(30),
+    ))
     .await;
+}
+
+/// Run a master with `config` whose first write stalls, and expect the run to end with a timed
+/// out write `limit` after it began
+async fn expect_a_stalled_write_to_end_the_run_after(config: MasterChannelConfig, limit: Duration) {
+    let (channel, mut task) = master_with::<NullHandler>(config);
+    // smaller than a link status request, so the write stalls on a peer that reads nothing
+    let (mut io, _peer) = connection(4);
+    let driver = tokio::spawn(async move { task.run(&mut io, None).await });
+    let association = channel
+        .add_association(endpoint(OUTSTATION), quiet(), null())
+        .await
+        .unwrap();
+    let started = tokio::time::Instant::now();
+    let check = tokio::spawn(async move { association.check_link_status().await });
+
+    let timed_out = IoFault::from(std::io::ErrorKind::TimedOut);
+    assert_eq!(driver.await.unwrap(), RunError::Io(timed_out));
+    assert_eq!(started.elapsed(), limit);
+    assert_eq!(
+        check.await.unwrap().map_err(|err| err.kind()),
+        Err(TaskErrorKind::NoConnection)
+    );
 }
 
 // catches a write timeout that covers a whole transmission instead of each write: here the three
@@ -251,7 +264,7 @@ async fn a_write_stalled_past_the_configured_write_timeout_ends_the_run_as_an_io
 #[tokio::test(start_paused = true)]
 async fn each_frame_of_a_transmission_has_the_write_timeout_to_itself() {
     watchdog(async {
-        let limit = Timeout::from_secs(5).unwrap();
+        let limit = Period::from_secs(5);
         let (channel, mut task) = master_with::<NullHandler>(config().write_timeout(limit));
         // smaller than any of the frames, so each write completes only once the peer reads it
         let (mut io, mut peer) = connection(16);
@@ -371,7 +384,7 @@ async fn a_response_readable_at_its_deadline_is_read() {
         let (channel, mut task) = master::<NullHandler>();
         let (mut io, mut peer) = connection(1024);
         let peer_side = async {
-            let config = quiet().response_timeout(Timeout::from_duration(timeout).unwrap());
+            let config = quiet().response_timeout(Period::saturating(timeout));
             let association = channel
                 .add_association(endpoint(OUTSTATION), config, null())
                 .await

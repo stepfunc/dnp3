@@ -60,7 +60,7 @@ type Core = Master<Application, NoRequests>;
 const OUTSTATION: &str = "127.0.0.1:20000";
 
 /// How long after one run of the poll ends the next is due
-const POLL_PERIOD: Duration = Duration::from_secs(10);
+const POLL_PERIOD: Period = Period::from_secs(10);
 
 /// How long the master waits before it connects again
 const RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -81,7 +81,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         )?
         .add_poll(
             ReadRequest::new().add_classes(Classes::all()),
-            Period::saturating(POLL_PERIOD),
+            POLL_PERIOD,
             clock.monotonic(),
         );
 
@@ -131,7 +131,8 @@ fn run_until_ended(
             // nothing else asks anything of this master, so only bytes and the deadline end the
             // wait. A loop that takes requests, or can be asked to stop, looks for them here too
             Action::Wait { read, deadline, .. } => {
-                let until = deadline.map(|deadline| clock.at(deadline));
+                // a deadline too far off to represent is no deadline
+                let until = deadline.and_then(|deadline| clock.at(deadline));
                 read_until(stream, read, until)?;
             }
             Action::Close { fault, .. } => return Err(EndReason::Link(fault)),
@@ -352,8 +353,8 @@ impl Clock {
         Now::new(self.monotonic(), wall)
     }
 
-    /// The instant of a deadline the master returned
-    fn at(&self, time: MonotonicTime) -> Instant {
-        self.start + time.to_elapsed()
+    /// The instant of a deadline the master returned, or `None` if it's too far off to represent
+    fn at(&self, time: MonotonicTime) -> Option<Instant> {
+        self.start.checked_add(time.to_elapsed())
     }
 }

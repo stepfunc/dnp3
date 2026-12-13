@@ -19,7 +19,7 @@ use crate::app::EventClasses;
 use crate::app::Timestamp;
 use crate::app::{ExponentialBackOff, FunctionCode, RetryStrategy};
 use crate::app::{Iin, ResponseHeader};
-use crate::app::{Period, Sequence, Timeout};
+use crate::app::{Period, Sequence};
 use crate::link::EndpointAddress;
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{
@@ -381,7 +381,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
     }
 
     /// How long to wait for a response to a request
-    pub(crate) fn response_timeout(&self) -> Timeout {
+    pub(crate) fn response_timeout(&self) -> Period {
         self.config.response_timeout
     }
 

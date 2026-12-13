@@ -26,7 +26,7 @@ use super::task::{ChannelSetup, OutstationTask};
 use crate::app::attr::{AttrProp, AttrSet, Attribute, OwnedAttrValue, OwnedAttribute, StringAttr};
 use crate::app::control::{CommandStatus, Group12Var1};
 use crate::app::measurement::{BinaryInput, Flags, Time};
-use crate::app::{BufferSize, FunctionCode, RequestHeader, Sequence, Timeout, Timestamp};
+use crate::app::{BufferSize, FunctionCode, Period, RequestHeader, Sequence, Timestamp};
 use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use crate::outstation::database::{
@@ -359,7 +359,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
         .master_address(address(MASTER))
         .support_unsolicited(true)
         .process_broadcast(true)
-        .confirm_timeout(Timeout::from_secs(2).unwrap());
+        .confirm_timeout(Period::from_secs(2));
 
     let mut owner = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(10)));
     owner.with_database(|db| {

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
-use crate::app::{BufferSize, Timeout};
+use crate::app::{BufferSize, Period};
 use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::master::session::task::MasterTask;
@@ -101,7 +101,7 @@ pub(crate) fn master_config() -> MasterConfig {
 
 /// An association that runs no automatic tasks, and waits a second for each response
 pub(crate) fn association_config() -> AssociationConfig {
-    quiet().response_timeout(Timeout::from_secs(1).unwrap())
+    quiet().response_timeout(Period::from_secs(1))
 }
 
 /// The master task, which keeps its associations from one connection to the next

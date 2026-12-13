@@ -8,8 +8,8 @@
 pub use dnp3_core::app::{
     attr, control, measurement, BufferSize, BufferSizeError, ControlField, FileStatus, FileType,
     FunctionCode, Iin, Iin1, Iin2, Period, PermissionSet, Permissions, QualifierCode,
-    RequestHeader, ResponseFunction, ResponseHeader, RetryStrategy, Sequence, Shutdown, Timeout,
-    TimeoutRangeError, Timestamp, Variation,
+    RequestHeader, ResponseFunction, ResponseHeader, RetryStrategy, Sequence, Shutdown, Timestamp,
+    Variation,
 };
 pub use listener::*;
 pub use maybe_async::*;

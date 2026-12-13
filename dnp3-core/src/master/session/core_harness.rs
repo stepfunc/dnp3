@@ -49,7 +49,7 @@ use core::pin::pin;
 use core::time::Duration;
 
 use super::core::{Master, Session};
-use crate::app::{BufferSize, Period, Permissions, Sequence, Timeout, Timestamp};
+use crate::app::{BufferSize, Period, Permissions, Sequence, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::driver::token::{Action, Input, Transmit};
 use crate::driver::PhysAddr;
@@ -118,7 +118,7 @@ pub(crate) fn create_association_with_time(
     time: TestTime,
 ) -> TestMaster {
     let config = AssociationConfig {
-        response_timeout: Timeout::from_secs(1).unwrap(),
+        response_timeout: Period::from_secs(1),
         ..config
     };
     create_association_as_configured(config, time)
@@ -140,7 +140,7 @@ pub(crate) fn create_association_with_master(
     config: AssociationConfig,
 ) -> TestMaster {
     let config = AssociationConfig {
-        response_timeout: Timeout::from_secs(1).unwrap(),
+        response_timeout: Period::from_secs(1),
         ..config
     };
     TestMaster::new(master, config, TestApp::new())
@@ -693,6 +693,11 @@ impl<'a> MasterHarness<'a> {
     pub(crate) fn advance_to_next_deadline(&mut self) {
         let due = self.deadline.expect("the master waits without a deadline");
         self.advance(due.to_elapsed().saturating_sub(self.elapsed()));
+    }
+
+    /// The deadline the core returned when it last waited
+    pub(crate) fn deadline(&self) -> Option<MonotonicTime> {
+        self.deadline
     }
 
     /// How far the test clock has moved since the harness started

@@ -114,10 +114,6 @@ class SmokeTest {
             }
           };
       OutstationBuilder builder = new OutstationBuilder();
-      // a write timeout is from 1 millisecond to 1 hour
-      ParamException badTimeout =
-          assertThrows(ParamException.class, () -> builder.setWriteTimeout(Duration.ZERO));
-      assertEquals(ParamError.INVALID_TIMEOUT, badTimeout.error);
       builder.setWriteTimeout(Duration.ofSeconds(10));
       addOutstation(builder, OUTSTATION_ADDRESS, application, true, 42.0);
       OutstationChannel outstationChannel =

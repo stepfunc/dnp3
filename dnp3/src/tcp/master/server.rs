@@ -12,9 +12,10 @@ use std::time::Duration;
 
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 use tracing::Instrument;
 
-use crate::app::{Shutdown, Timeout};
+use crate::app::{Period, Shutdown};
 use crate::decode::PhysDecodeLevel;
 use crate::link::LinkErrorMode;
 use crate::master::session::task::MasterTask;
@@ -24,6 +25,7 @@ use crate::session::wait_for_enabled;
 use crate::tcp::accept::{Acceptor, Listen};
 use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::{ServerHandle, TcpServer};
+use crate::util::deadline::deadline;
 use crate::util::lifecycle::RunError;
 use crate::util::shutdown::ShutdownListener;
 use dnp3_core::driver::LinkIdentity;
@@ -32,13 +34,15 @@ use dnp3_core::driver::LinkIdentity;
 #[derive(Copy, Clone, Debug)]
 pub struct LinkIdConfig {
     max_tasks: NonZeroUsize,
-    timeout: Timeout,
+    timeout: Period,
     decode_level: PhysDecodeLevel,
 }
 
 const DEFAULT_MAX_LINK_ID_TASKS: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 
 impl LinkIdConfig {
+    const DEFAULT_TIMEOUT: Period = Period::from_secs(5);
+
     /// Initialize with default values:
     ///
     /// * max_tasks = 16
@@ -47,7 +51,7 @@ impl LinkIdConfig {
     pub fn new() -> Self {
         Self {
             max_tasks: DEFAULT_MAX_LINK_ID_TASKS,
-            timeout: Timeout::default(),
+            timeout: Self::DEFAULT_TIMEOUT,
             decode_level: PhysDecodeLevel::Nothing,
         }
     }
@@ -62,7 +66,7 @@ impl LinkIdConfig {
 
     /// Set the maximum number of time period to wait before receiving a link frame from the outstation
     #[must_use]
-    pub fn timeout(self, timeout: Timeout) -> Self {
+    pub fn timeout(self, timeout: Period) -> Self {
         Self { timeout, ..self }
     }
 
@@ -627,7 +631,8 @@ async fn identify_or_timeout(
     decode_level: PhysDecodeLevel,
     timeout: Duration,
 ) -> std::io::Result<LinkIdentity> {
-    match tokio::time::timeout(timeout, read_link_identity(layer, decode_level)).await {
+    let at = deadline(Instant::now(), timeout);
+    match tokio::time::timeout_at(at, read_link_identity(layer, decode_level)).await {
         Ok(Ok(id)) => Ok(id),
         Ok(Err(err)) => Err(std::io::Error::other(err)),
         Err(_) => Err(std::io::Error::other("No link header within timeout")),
@@ -663,6 +668,8 @@ async fn read_link_identity(
 
 #[cfg(test)]
 mod tests {
+    use std::pin::pin;
+
     use super::*;
     use crate::app::Shutdown;
     use crate::link::EndpointAddress;
@@ -673,8 +680,8 @@ mod tests {
     };
     use crate::tcp::accept::ACCEPT_ERROR_DELAY;
     use crate::util::test_support::{
-        link_frame, null, quiet, watchdog, NullHandler, MASTER_REPLY, NULL_UNSOLICITED_HEADER,
-        OUTSTATION_REQUEST,
+        link_frame, longest_delay_from, null, poll_once, quiet, watchdog, NullHandler,
+        MASTER_REPLY, NULL_UNSOLICITED_HEADER, OUTSTATION_REQUEST,
     };
 
     /// a frame without data from outstation 1024 to master 1, or the other way, with `control`
@@ -1369,7 +1376,41 @@ mod tests {
     fn one_link_id_task() -> LinkIdConfig {
         LinkIdConfig::new()
             .max_tasks(NonZeroUsize::MIN)
-            .timeout(Timeout::from_duration(LINK_ID_TIMEOUT).unwrap())
+            .timeout(Period::saturating(LINK_ID_TIMEOUT))
+    }
+
+    /// Catches a change to the default link identification timeout of 5 seconds
+    #[tokio::test(start_paused = true)]
+    async fn by_default_a_silent_peer_is_closed_after_five_seconds() {
+        watchdog(async {
+            let start = Instant::now();
+            let (listener, mut peers) = FaultyListener::new(&[]);
+            let (mut silent, silent_addr) = peers.connect(LOOPBACK);
+            let mut server = FaultyServer::spawn(listener, true);
+            assert_eq!(server.events.recv().await, Some(Event::Accept));
+            assert_eq!(peers.accepts(silent_addr).await, start);
+
+            assert_closed(&mut silent).await;
+            assert_eq!(start.elapsed(), Duration::from_secs(5));
+        })
+        .await;
+    }
+
+    /// Catches a link identification timeout added to the clock without the clamp the session's
+    /// sleeps use: Tokio rounds a deadline up to its next millisecond without checking for
+    /// overflow, so one within a millisecond of the latest instant panics when the timer starts.
+    #[tokio::test(start_paused = true)]
+    async fn a_link_id_timeout_ending_just_before_the_latest_instant_does_not_panic() {
+        watchdog(async {
+            let (stream, _peer) = tokio::io::duplex(LINK_HEADER_LENGTH);
+            let mut phys = PhysLayer::duplex(stream);
+            let timeout =
+                longest_delay_from(Instant::now()).saturating_sub(Duration::from_micros(500));
+
+            let identify = identify_or_timeout(&mut phys, PhysDecodeLevel::Nothing, timeout);
+            assert!(poll_once(pin!(identify)).is_pending());
+        })
+        .await;
     }
 
     /// the session on `peer` answers a link status request

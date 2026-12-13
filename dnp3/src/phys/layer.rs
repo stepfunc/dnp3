@@ -10,22 +10,24 @@ use std::time::Duration;
 #[cfg(feature = "enable-tls")]
 use tokio::io::AsyncWrite;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::time::Instant;
 
-use crate::app::Timeout;
+use crate::app::Period;
 use crate::decode::PhysDecodeLevel;
 use crate::phys::display::PhysDisplay;
 use crate::phys::udp::UdpLayer;
 use crate::phys::PhysAddr;
+use crate::util::deadline::deadline;
 
 /// How long a write may take unless configured otherwise
-pub(crate) const DEFAULT_WRITE_TIMEOUT: Timeout = Timeout::saturating(Duration::from_secs(30));
+pub(crate) const DEFAULT_WRITE_TIMEOUT: Period = Period::from_secs(30);
 
 /// How a session uses its physical layer: what it logs of the bytes it reads and writes, and how
 /// long one write may take
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct PhysSettings {
     pub(crate) level: PhysDecodeLevel,
-    pub(crate) write_timeout: Timeout,
+    pub(crate) write_timeout: Period,
 }
 
 /// A physical layer: one of those a session can run over
@@ -170,7 +172,8 @@ impl PhysLayer {
         // a peer that stops reading would otherwise hold the session in this write for as long
         // as the connection lasts: nothing else is done while a write is underway
         let limit = Duration::from(settings.write_timeout);
-        match tokio::time::timeout(limit, self.write(frame, addr)).await {
+        let at = deadline(Instant::now(), limit);
+        match tokio::time::timeout_at(at, self.write(frame, addr)).await {
             Ok(result) => result,
             Err(_) => {
                 tracing::warn!("write didn't complete within the write timeout of {limit:?}");
@@ -210,8 +213,10 @@ async fn write_flushed<S: AsyncWrite + Unpin>(
 
 #[cfg(test)]
 mod tests {
+    use std::pin::pin;
+
     use super::*;
-    use crate::util::test_support::{watchdog, MASTER_REQUEST};
+    use crate::util::test_support::{longest_delay_from, poll_once, watchdog, MASTER_REQUEST};
 
     // catches a write with no timeout, which a peer that stops reading stalls for good, and a
     // timeout reported as another kind of error
@@ -223,7 +228,7 @@ mod tests {
             let mut phys = PhysLayer::duplex(stream);
             let settings = PhysSettings {
                 level: PhysDecodeLevel::Nothing,
-                write_timeout: Timeout::from_secs(2).unwrap(),
+                write_timeout: Period::from_secs(2),
             };
 
             let started = tokio::time::Instant::now();
@@ -232,6 +237,27 @@ mod tests {
                 .await;
             assert_eq!(result.map_err(|err| err.kind()), Err(ErrorKind::TimedOut));
             assert_eq!(started.elapsed(), Duration::from_secs(2));
+        })
+        .await;
+    }
+
+    /// Catches a write timeout added to the clock without the clamp the session's sleeps use:
+    /// Tokio rounds a deadline up to its next millisecond without checking for overflow, so one
+    /// within a millisecond of the latest instant panics when the timer starts.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_timeout_ending_just_before_the_latest_instant_does_not_panic() {
+        watchdog(async {
+            let (stream, _peer) = tokio::io::duplex(4);
+            let mut phys = PhysLayer::duplex(stream);
+            let limit =
+                longest_delay_from(Instant::now()).saturating_sub(Duration::from_micros(500));
+            let settings = PhysSettings {
+                level: PhysDecodeLevel::Nothing,
+                write_timeout: Period::saturating(limit),
+            };
+
+            let write = phys.write_frame(&MASTER_REQUEST, PhysAddr::NONE, settings);
+            assert!(poll_once(pin!(write)).is_pending());
         })
         .await;
     }

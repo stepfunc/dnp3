@@ -244,7 +244,7 @@ mod tests {
 
     use super::*;
     use crate::app::measurement::{BinaryInput, Flags, Time};
-    use crate::app::Timeout;
+    use crate::app::Period;
     use crate::link::LinkErrorMode;
     use crate::outstation::database::{
         Add, BinaryInputConfig, DatabaseConfig, EventBufferConfig, Update, UpdateInfo,
@@ -321,8 +321,8 @@ mod tests {
     async fn the_write_timeout_set_on_the_builder_ends_a_write_that_outlasts_it() {
         watchdog(async {
             let limit = Duration::from_secs(2);
-            let config = OutstationChannelConfig::default()
-                .write_timeout(Timeout::from_duration(limit).unwrap());
+            let config =
+                OutstationChannelConfig::default().write_timeout(Period::saturating(limit));
             let (mut builder, channel) = OutstationBuilder::new(config);
             builder
                 .add_outstation(

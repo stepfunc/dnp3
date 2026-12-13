@@ -199,7 +199,7 @@ fn the_leftovers_of_a_batch_the_count_released_go_after_the_confirm() {
 fn the_series_after_a_retry_delay_goes_when_the_delay_ends() {
     let config = holding(Some(3))
         .max_unsolicited_retries(Some(0))
-        .unsolicited_retry_delay(Period::saturating(Duration::from_secs(7)));
+        .unsolicited_retry_delay(Period::from_secs(7));
     let mut outstation = outstation(config, default_database());
     let mut harness = outstation.begin_unsolicited();
 

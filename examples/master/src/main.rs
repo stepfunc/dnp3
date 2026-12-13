@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! Example master application
-use std::time::Duration;
 
 use tokio_stream::StreamExt;
 use tokio_util::codec::{FramedRead, LinesCodec};
@@ -343,7 +342,7 @@ fn add_event_poll(
     // ANCHOR: add_poll
     association.add_poll(
         ReadRequest::new().add_classes(Classes::class123()),
-        Duration::from_secs(5),
+        Period::from_secs(5),
     )
     // ANCHOR_END: add_poll
 }
@@ -695,7 +694,7 @@ fn get_association_config() -> AssociationConfig {
         // don't automatically scan Class 1/2/3 when the corresponding IIN bit is asserted
         .event_scan_on_events_available(EventClasses::none())
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
-        .keep_alive(Some(Period::saturating(Duration::from_secs(60))))
+        .keep_alive(Some(Period::from_secs(60)))
 }
 // ANCHOR_END: association_config
 

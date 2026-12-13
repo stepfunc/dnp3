@@ -9,7 +9,7 @@ use std::net::AddrParseError;
 use std::num::NonZeroU16;
 use std::time::Duration;
 
-use dnp3::app::{BufferSize, BufferSizeError, Listener, MaybeAsync, Period, Timeout};
+use dnp3::app::{BufferSize, BufferSizeError, Listener, MaybeAsync, Period};
 use dnp3::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use dnp3::outstation::database::{ClassZeroConfig, DatabaseConfig, EventBufferConfig};
 use dnp3::outstation::{
@@ -350,12 +350,8 @@ pub(crate) unsafe fn outstation_builder_set_write_timeout(
     instance: *mut crate::OutstationBuilder,
     value: Duration,
 ) -> Result<(), ffi::ParamError> {
-    // a consumed builder reports that before a bad value does
-    Slot::with(instance, |x| {
-        let timeout = Timeout::from_duration(value)?;
-        x.update_config(|c| c.write_timeout(timeout));
-        Ok(())
-    })?
+    let timeout = Period::saturating(value);
+    Slot::with(instance, |x| x.update_config(|c| c.write_timeout(timeout)))
 }
 
 pub(crate) unsafe fn outstation_builder_set_rx_buffer_size(
@@ -520,7 +516,7 @@ pub(crate) unsafe fn outstation_config_set_confirm_timeout(
     instance: *mut crate::OutstationConfig,
     value: Duration,
 ) -> Result<(), ffi::ParamError> {
-    let timeout = Timeout::from_duration(value)?;
+    let timeout = Period::saturating(value);
     Config::update(instance, |x| x.confirm_timeout(timeout))
 }
 
@@ -528,7 +524,7 @@ pub(crate) unsafe fn outstation_config_set_select_timeout(
     instance: *mut crate::OutstationConfig,
     value: Duration,
 ) -> Result<(), ffi::ParamError> {
-    let timeout = Timeout::from_duration(value)?;
+    let timeout = Period::saturating(value);
     Config::update(instance, |x| x.select_timeout(timeout))
 }
 

@@ -103,10 +103,11 @@ fn run_session(
             // never cut short: it runs the application's callbacks
             Action::Input { input, .. } => block_on(input.handle(clock.now())),
             Action::Wait { read, deadline, .. } => {
-                // wait no longer than the deadline, nor than the next database update
-                let until = deadline.map_or(updates.next, |deadline| {
-                    clock.at(deadline).min(updates.next)
-                });
+                // wait no longer than the deadline, nor than the next database update. A deadline
+                // too far off to represent is no deadline
+                let until = deadline
+                    .and_then(|deadline| clock.at(deadline))
+                    .map_or(updates.next, |at| at.min(updates.next));
                 if read_until(&mut stream, read, until)?.is_break() {
                     return Ok(());
                 }
@@ -231,9 +232,10 @@ impl Clock {
         Now::new(self.monotonic(), None)
     }
 
-    /// The instant of a deadline the outstation returned
-    fn at(&self, time: MonotonicTime) -> Instant {
-        self.start + time.to_elapsed()
+    /// The instant of a deadline the outstation returned, or `None` if it's too far off to
+    /// represent
+    fn at(&self, time: MonotonicTime) -> Option<Instant> {
+        self.start.checked_add(time.to_elapsed())
     }
 }
 

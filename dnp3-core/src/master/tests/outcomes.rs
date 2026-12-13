@@ -53,6 +53,7 @@ use crate::master::TaskError;
 use crate::master::TaskType;
 use crate::master::TimeSyncError;
 use crate::master::TimeSyncProcedure;
+use crate::util::clock::MonotonicTime;
 use crate::util::test_support::named_case;
 use crate::util::test_support::Sent;
 use core::time::Duration;
@@ -60,8 +61,8 @@ use core::time::Duration;
 use crate::app::attr::{var, AttrSet, BadAttribute, OwnedAttrValue, OwnedAttribute};
 use crate::app::control::{CommandStatus, Group12Var1, OpType};
 use crate::app::{
-    ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, PermissionSet, Permissions,
-    Sequence, Variation,
+    ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Period, PermissionSet,
+    Permissions, Sequence, Variation,
 };
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
@@ -69,7 +70,8 @@ use crate::master::error::{
     AssociationErrorDetail, BadEncoding, CommandResponseError, PollErrorDetail, TaskErrorDetail,
 };
 use crate::master::session::core_harness::{
-    create_association, create_association_with_time, MasterHarness, TestMaster, Transmission,
+    create_association, create_association_as_configured, create_association_with_time,
+    MasterHarness, TestMaster, Transmission,
 };
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};
@@ -570,6 +572,37 @@ fn every_task_times_out_one_response_timeout_after_its_request() {
         started.harness.advance(Duration::from_millis(1));
         started.expect_failure(TaskErrorDetail::ResponseTimeout);
     });
+}
+
+/// Catches a response timeout capped at one hour, as the old maximum was: a response timeout of
+/// two hours fires at two hours, not at one.
+#[test]
+fn a_response_timeout_longer_than_an_hour_is_used_as_set() {
+    let config = AssociationConfig::quiet().response_timeout(Period::from_secs(7200));
+    let mut owner = create_association_as_configured(config, TestTime::Fixed);
+    let mut started = start(&mut owner, Kind::Read);
+    started.harness.advance(Duration::from_secs(3600));
+    started.expect_waiting();
+    started.harness.advance(Duration::from_millis(3_599_999));
+    started.expect_waiting();
+    started.harness.advance(Duration::from_millis(1));
+    started.expect_failure(TaskErrorDetail::ResponseTimeout);
+}
+
+/// Catches a response deadline that doesn't saturate when the timeout added to the time of the
+/// request's write overflows, and so falls due at once instead of never
+#[test]
+fn a_response_timeout_too_long_for_the_clock_saturates_its_deadline() {
+    let config = AssociationConfig::quiet().response_timeout(Period::saturating(Duration::MAX));
+    let mut owner = create_association_as_configured(config, TestTime::Fixed);
+    let mut harness = owner.begin();
+    harness.advance(Duration::from_secs(1));
+    let reply = Kind::Read.request(&mut harness);
+    next_request(&mut harness, 0, FunctionCode::Read);
+
+    let end_of_time = MonotonicTime::from_elapsed(Duration::MAX);
+    assert_eq!(harness.deadline(), Some(end_of_time));
+    assert_eq!(reply.take(), None);
 }
 
 // catches a response with IIN2 errors that a task accepts, fails with another error, or doesn't

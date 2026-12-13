@@ -5,11 +5,10 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use core::num::NonZeroUsize;
-use core::time::Duration;
 
 use crate::app::EventClasses;
+use crate::app::Period;
 use crate::app::RetryStrategy;
-use crate::app::{Period, Timeout};
 use crate::master::request::{Classes, TimeSyncProcedure};
 
 /// Configuration for a master association
@@ -17,7 +16,7 @@ use crate::master::request::{Classes, TimeSyncProcedure};
 /// Start from [`AssociationConfig::default`] and change it with the setters.
 #[derive(Debug, Copy, Clone)]
 pub struct AssociationConfig {
-    pub(crate) response_timeout: Timeout,
+    pub(crate) response_timeout: Period,
     pub(crate) disable_unsol_classes: EventClasses,
     pub(crate) enable_unsol_classes: EventClasses,
     pub(crate) startup_integrity_classes: Classes,
@@ -37,16 +36,16 @@ impl AssociationConfig {
         }
     }
 
-    const fn default_keep_alive() -> Option<Period> {
-        Some(Period::saturating(Duration::from_secs(60)))
-    }
+    const DEFAULT_KEEP_ALIVE: Option<Period> = Some(Period::from_secs(60));
+
+    const DEFAULT_RESPONSE_TIMEOUT: Period = Period::from_secs(5);
 
     /// A configuration with no startup integrity poll, no unsolicited setup and no automatic
     /// scans, so tests see only the requests they make
     #[cfg(test)]
     pub(crate) fn quiet() -> Self {
         Self {
-            response_timeout: Timeout::default(),
+            response_timeout: Self::DEFAULT_RESPONSE_TIMEOUT,
             disable_unsol_classes: EventClasses::none(),
             enable_unsol_classes: EventClasses::none(),
             startup_integrity_classes: Classes::none(),
@@ -59,7 +58,7 @@ impl AssociationConfig {
         }
     }
 
-    /// Timeout for responses on this association (default: [`Timeout::default`])
+    /// Timeout for responses on this association (default: 5 seconds)
     ///
     /// An outstation waiting for the confirm of an unsolicited response holds a READ until the
     /// confirm arrives or its confirm timeout passes, and the master confirms no unsolicited
@@ -67,7 +66,7 @@ impl AssociationConfig {
     /// unsolicited confirm timeout, or that poll may time out once and be retried when the
     /// outstation has events to report as the master connects.
     #[must_use]
-    pub fn response_timeout(self, value: Timeout) -> Self {
+    pub fn response_timeout(self, value: Period) -> Self {
         Self {
             response_timeout: value,
             ..self
@@ -167,13 +166,13 @@ impl AssociationConfig {
 impl Default for AssociationConfig {
     fn default() -> Self {
         Self {
-            response_timeout: Timeout::default(),
+            response_timeout: Self::DEFAULT_RESPONSE_TIMEOUT,
             disable_unsol_classes: EventClasses::all(),
             enable_unsol_classes: EventClasses::all(),
             startup_integrity_classes: Classes::all(),
             auto_time_sync: None,
             auto_tasks_retry_strategy: RetryStrategy::default(),
-            keep_alive: Self::default_keep_alive(),
+            keep_alive: Self::DEFAULT_KEEP_ALIVE,
             auto_integrity_scan_on_buffer_overflow: true,
             event_scan_on_events_available: EventClasses::none(),
             max_queued_user_requests: Self::default_max_queued_user_requests(),

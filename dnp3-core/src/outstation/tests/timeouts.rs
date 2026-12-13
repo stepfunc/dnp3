@@ -12,7 +12,7 @@
 use crate::app::Period;
 use core::time::Duration;
 
-use crate::app::{FunctionCode, Timeout};
+use crate::app::FunctionCode;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::traits::OperateType;
 
@@ -24,8 +24,8 @@ const RETRY_DELAY: Duration = Duration::from_secs(11);
 
 /// the configuration with a different duration for each timer
 fn with_distinct_timeouts(mut config: OutstationConfig) -> OutstationConfig {
-    config.confirm_timeout = Timeout::from_secs(CONFIRM_TIMEOUT.as_secs()).unwrap();
-    config.select_timeout = Timeout::from_secs(SELECT_TIMEOUT.as_secs()).unwrap();
+    config.confirm_timeout = Period::saturating(CONFIRM_TIMEOUT);
+    config.select_timeout = Period::saturating(SELECT_TIMEOUT);
     config.unsolicited_retry_delay = Period::saturating(RETRY_DELAY);
     config
 }

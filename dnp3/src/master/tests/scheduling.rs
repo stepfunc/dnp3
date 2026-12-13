@@ -64,7 +64,7 @@ fn read(destination: u16, classes: Classes) -> Sent {
 /// An association with a response timeout of `response_timeout` seconds, nothing to do on
 /// startup, and a keep-alive timeout
 fn keep_alive(response_timeout: u64, keep_alive: Duration) -> AssociationConfig {
-    let timeout = crate::app::Timeout::from_secs(response_timeout).unwrap();
+    let timeout = Period::from_secs(response_timeout);
     association_config()
         .response_timeout(timeout)
         .keep_alive(Some(Period::saturating(keep_alive)))
@@ -156,7 +156,7 @@ async fn polls_are_added_demanded_and_removed_through_their_handles() {
         let request = ReadRequest::new().add_classes(class(1));
         let poll = harness
             .association
-            .add_poll(request, secs(10))
+            .add_poll(request, Period::from_secs(10))
             .await
             .unwrap();
         assert_eq!(

@@ -134,7 +134,7 @@ use core::time::Duration;
 use proptest::prelude::*;
 
 use crate::app::measurement::{AnalogInput, Counter, Flags, Time};
-use crate::app::{BufferSize, FunctionCode, Timeout};
+use crate::app::{BufferSize, FunctionCode};
 use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::database::{
     Add, AnalogInputConfig, CounterConfig, Database, DatabaseConfig, EventBufferConfig, EventClass,
@@ -1924,8 +1924,8 @@ fn config(setup: Setup) -> ChannelOfOne {
     let mut config = get_default_unsolicited_config();
     config.support_unsolicited = setup.unsolicited;
     config.process_broadcast = setup.broadcast;
-    config.confirm_timeout = Timeout::from_millis(setup.confirm_ms).unwrap();
-    config.unsolicited_retry_delay = Period::saturating(Duration::from_millis(setup.retry_ms));
+    config.confirm_timeout = Period::from_millis(setup.confirm_ms);
+    config.unsolicited_retry_delay = Period::from_millis(setup.retry_ms);
     config.max_unsolicited_retries = setup.max_retries;
     config.unsolicited_hold = setup
         .hold_ms

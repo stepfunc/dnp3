@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tokio::net::TcpListener;
 
-use crate::app::ConnectStrategy;
+use crate::app::{ConnectStrategy, Period};
 use crate::decode::PhysDecodeLevel;
 use crate::link::EndpointAddress;
 use crate::master::{
@@ -1108,8 +1108,10 @@ mod lifecycle {
                 channel.inner().clone(),
             );
             drop(channel);
-            let add_poll =
-                association.add_poll(ReadRequest::new().add_classes(Classes::class0()), secs(10));
+            let add_poll = association.add_poll(
+                ReadRequest::new().add_classes(Classes::class0()),
+                Period::from_secs(10),
+            );
             // queued, then cancelled while the master is still connecting
             tokio::time::timeout(Duration::ZERO, add_poll)
                 .await

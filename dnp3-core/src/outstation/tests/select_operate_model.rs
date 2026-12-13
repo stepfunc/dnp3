@@ -55,7 +55,7 @@ use proptest::prelude::*;
 use crate::app::control::{
     CommandStatus, ControlCode, Group12Var1, Group41Var2, OpType, TripCloseCode,
 };
-use crate::app::{FunctionCode, Timeout};
+use crate::app::{FunctionCode, Period};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::OperateType;
 
@@ -830,7 +830,7 @@ fn select_timeout_ms() -> impl Strategy<Value = u64> {
 
 fn config(select_timeout_ms: u64) -> ChannelOfOne {
     let mut config = get_default_config();
-    config.select_timeout = Timeout::from_millis(select_timeout_ms).unwrap();
+    config.select_timeout = Period::from_millis(select_timeout_ms);
     without_keep_alive(config)
 }
 
