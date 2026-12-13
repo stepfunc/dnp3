@@ -6,7 +6,7 @@
 
 pub(crate) use request::*;
 use response::{
-    check_close_response, check_handle, check_transport_status, parse_auth_response,
+    check_block, check_close_response, check_handle, check_transport_status, parse_auth_response,
     parse_open_response,
 };
 

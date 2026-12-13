@@ -9,7 +9,7 @@ use crate::app::parse::parser::ObjectHeader;
 use crate::app::{FileStatus, Group70Var4, Group70Var6};
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
-use crate::master::{AuthKey, FileHandle, OpenFile};
+use crate::master::{AuthKey, BlockNumber, FileHandle, OpenFile};
 
 pub(super) fn parse_auth_response(header: ObjectHeader) -> Result<AuthKey, FileErrorDetail> {
     let obj = match header {
@@ -91,17 +91,36 @@ pub(super) fn check_transport_status(
     obj: &Group70Var6,
     function: &str,
 ) -> Result<(), FileErrorDetail> {
-    if obj.status_code == FileStatus::Success || obj.file_handle != 0 {
-        check_handle(handle, obj.file_handle, function)?;
-    }
     if obj.status_code != FileStatus::Success {
+        if obj.file_handle != 0 {
+            check_handle(handle, obj.file_handle, function)?;
+        }
         warn!(
             "File {function} failed (status code == {:?})",
             obj.status_code
         );
         return Err(FileErrorDetail::BadStatus(obj.status_code));
     }
-    Ok(())
+    check_handle(handle, obj.file_handle, function)
+}
+
+/// Check that a response's `block_number` is `block`, the block of the request, ignoring the last
+/// bit, and return it
+pub(super) fn check_block(
+    block: BlockNumber,
+    block_number: u32,
+    function: &str,
+) -> Result<BlockNumber, FileErrorDetail> {
+    let received = BlockNumber::from_raw(block_number);
+    if received.number() != block.number() {
+        warn!(
+            "File {function} response is for block {}, expected {}",
+            received.number(),
+            block.number()
+        );
+        return Err(FileErrorDetail::BadBlockNum);
+    }
+    Ok(received)
 }
 
 /// Check that a response's `file_handle` is `handle`, the file of the request

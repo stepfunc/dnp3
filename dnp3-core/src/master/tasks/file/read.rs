@@ -120,15 +120,7 @@ impl ReadState {
     fn receive(&mut self, obj: &Group70Var5, max_size: usize) -> Result<(), FileErrorDetail> {
         check_handle(self.handle, obj.file_handle, "READ")?;
 
-        let rx_block = BlockNumber::from_raw(obj.block_number);
-        if rx_block.number() != self.block.number() {
-            warn!(
-                "Expected file block {} but received block {}",
-                self.block.number(),
-                rx_block.number()
-            );
-            return Err(FileErrorDetail::BadBlockNum);
-        }
+        let rx_block = check_block(self.block, obj.block_number, "READ")?;
 
         let Some(total_rx) = self.total_rx.checked_add(obj.file_data.len()) else {
             error!("Total rx file data overflow");

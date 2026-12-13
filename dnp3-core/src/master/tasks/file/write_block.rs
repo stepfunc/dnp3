@@ -11,7 +11,7 @@ use crate::app::{FunctionCode, Group70Var5};
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
-use crate::master::tasks::file::check_transport_status;
+use crate::master::tasks::file::{check_block, check_transport_status};
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::{BlockNumber, FileHandle, TaskType};
@@ -60,18 +60,8 @@ impl OneShotRequest for WriteBlockRequest {
         };
 
         check_transport_status(self.handle, &obj, "WRITE")?;
-
-        // the block number without the last bit, which an outstation may not echo
-        let block = BlockNumber::from_raw(obj.block_number);
-        if block.number() != self.block_number.number() {
-            warn!(
-                "File WRITE response is for block {}, expected {}",
-                block.number(),
-                self.block_number.number()
-            );
-            return Err(FileErrorDetail::BadBlockNum);
-        }
-
+        // an outstation may not echo the last bit
+        check_block(self.block_number, obj.block_number, "WRITE")?;
         Ok(())
     }
 
