@@ -133,11 +133,13 @@ const CASES: &[Case] = &[
         )],
         iin1: iin1::RESTART,
     },
+    // catches checking the object headers before the configuration, which reports bad headers
     Case {
-        name: "IMMEDIATE_FREEZE_NR of all counters, with broadcast support disabled",
+        name:
+            "IMMEDIATE_FREEZE_NR whose object header is cut short, with broadcast support disabled",
         config: broadcast_disabled,
         mode: BroadcastConfirmMode::NotRequired,
-        request: &[0xC0, 0x08, 20, 0, 0x06],
+        request: &[0xC0, 0x08, 20, 0],
         events: &[Event::BroadcastReceived(
             FunctionCode::ImmediateFreezeNoResponse,
             BroadcastAction::IgnoredByConfiguration,
