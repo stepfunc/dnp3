@@ -246,6 +246,7 @@ impl From<FileError> for ffi::FileError {
             FileErrorKind::BadStatus(_) => ffi::FileError::BadStatus,
             FileErrorKind::NoPermission => ffi::FileError::NoPermission,
             FileErrorKind::BadBlockNum => ffi::FileError::BadBlockNum,
+            FileErrorKind::BadBlockSize => ffi::FileError::BadBlockSize,
             FileErrorKind::AbortByUser => ffi::FileError::AbortByUser,
             FileErrorKind::MaxLengthExceeded => ffi::FileError::MaxLengthExceeded,
             FileErrorKind::Task(x) => x.into(),

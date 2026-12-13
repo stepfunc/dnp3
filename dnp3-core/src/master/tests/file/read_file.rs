@@ -116,21 +116,18 @@ fn open_file(harness: &mut MasterHarness, reader: &RecordingReader) {
     assert_eq!(reader.pop(), [ReaderEvent::Opened(8)]);
 }
 
-/// Open without credentials, read a single last block, and expect the CLOSE
-fn read_to_close(harness: &mut MasterHarness, reader: &RecordingReader) {
+/// Open without credentials, read a single last block holding `data`, and expect the CLOSE
+fn read_to_close(harness: &mut MasterHarness, reader: &RecordingReader, data: &[u8]) {
     open_file(harness, reader);
     harness.process_response(&super::file_transport_response(
         1,
         HANDLE,
         super::last_block(0),
-        b"data",
+        data,
     ));
     assert_eq!(
         reader.pop(),
-        [
-            ReaderEvent::Block(0, b"data".to_vec()),
-            ReaderEvent::Completed
-        ]
+        [ReaderEvent::Block(0, data.to_vec()), ReaderEvent::Completed]
     );
     harness.expect_write(&close_request_bytes_for(0xC2, HANDLE));
 }
@@ -158,7 +155,8 @@ fn unparseable() -> Outcome {
 }
 
 // catches a transfer that drops or reorders the AUTHENTICATE, OPEN, READ and CLOSE requests or
-// their sequence numbers, or tells the reader anything after the CLOSE
+// their sequence numbers, or tells the reader anything after the CLOSE; and a one-byte block that
+// isn't the last rejected as if it were empty
 #[test]
 fn full_transfer_with_credentials() {
     let mut master = super::quiet_association();
@@ -172,18 +170,18 @@ fn full_transfer_with_credentials() {
 
     harness.expect_write_and_respond(
         &read_request(2, 0),
-        &super::file_transport_response(2, HANDLE, 0, b"abcd"),
+        &super::file_transport_response(2, HANDLE, 0, b"a"),
     );
-    assert_eq!(reader.pop(), [ReaderEvent::Block(0, b"abcd".to_vec())]);
+    assert_eq!(reader.pop(), [ReaderEvent::Block(0, b"a".to_vec())]);
 
     harness.expect_write_and_respond(
         &read_request(3, 1),
-        &super::file_transport_response(3, HANDLE, super::last_block(1), b"efgh"),
+        &super::file_transport_response(3, HANDLE, super::last_block(1), b"bcdefgh"),
     );
     assert_eq!(
         reader.pop(),
         [
-            ReaderEvent::Block(1, b"efgh".to_vec()),
+            ReaderEvent::Block(1, b"bcdefgh".to_vec()),
             ReaderEvent::Completed
         ]
     );
@@ -306,9 +304,15 @@ fn open_failures_abort_the_reader_and_fail_the_task_without_a_close() {
 enum Ending {
     /// READ is answered with a g70v4
     BlockVariation,
-    /// READ returns a block other than the one requested
+    /// READ returns a block other than the one requested, which is also empty and not the last, so
+    /// that it breaks the size rule too
     BlockNumber,
-    /// READ returns the last block of a file handle other than the one opened
+    /// READ returns a last block longer than the block size requested at OPEN
+    BlockTooLong,
+    /// READ returns an empty block that isn't the last
+    EmptyBlock,
+    /// READ returns the requested block of a file handle other than the one opened, which is also
+    /// empty and not the last, so that it breaks the size rule too
     Handle,
     /// READ is answered with this status for this handle, which isn't the one opened, and for an
     /// error status isn't 0 either
@@ -329,9 +333,11 @@ enum Ending {
     ReaderAbortOnLastBlock,
 }
 
-const ENDINGS: [Ending; 13] = [
+const ENDINGS: [Ending; 15] = [
     Ending::BlockVariation,
     Ending::BlockNumber,
+    Ending::BlockTooLong,
+    Ending::EmptyBlock,
     Ending::Handle,
     Ending::StatusHandle(FileStatus::Success, 0),
     Ending::StatusHandle(FileStatus::Success, HANDLE + 1),
@@ -357,6 +363,8 @@ impl Ending {
             },
             Self::BlockVariation
             | Self::BlockNumber
+            | Self::BlockTooLong
+            | Self::EmptyBlock
             | Self::Handle
             | Self::StatusHandle(..)
             | Self::StatusSuccess
@@ -372,6 +380,8 @@ impl Ending {
             Self::ReaderAbort | Self::ReaderAbortOnLastBlock => true,
             Self::BlockVariation
             | Self::BlockNumber
+            | Self::BlockTooLong
+            | Self::EmptyBlock
             | Self::Handle
             | Self::StatusHandle(..)
             | Self::StatusSuccess
@@ -392,6 +402,8 @@ impl Ending {
             | Self::ReaderAbortOnLastBlock => closed,
             Self::BlockVariation
             | Self::BlockNumber
+            | Self::BlockTooLong
+            | Self::EmptyBlock
             | Self::Handle
             | Self::StatusHandle(..)
             | Self::StatusSuccess
@@ -403,10 +415,12 @@ impl Ending {
     fn response(self) -> Vec<u8> {
         match self {
             Self::BlockVariation => open_response(1, FileStatus::Success),
-            Self::BlockNumber => super::file_transport_response(1, HANDLE, 1, b"data"),
-            Self::Handle => {
-                super::file_transport_response(1, HANDLE + 1, super::last_block(0), b"data")
+            Self::BlockNumber => super::file_transport_response(1, HANDLE, 1, b""),
+            Self::BlockTooLong => {
+                super::file_transport_response(1, HANDLE, super::last_block(0), &[0; 257])
             }
+            Self::EmptyBlock => super::file_transport_response(1, HANDLE, 0, b""),
+            Self::Handle => super::file_transport_response(1, HANDLE + 1, 0, b""),
             Self::StatusHandle(status, handle) => {
                 super::file_transport_status_response(1, handle, 0, status)
             }
@@ -431,6 +445,7 @@ impl Ending {
                 TaskErrorDetail::UnexpectedResponseHeaders.into()
             }
             Self::BlockNumber => FileErrorDetail::BadBlockNum.into(),
+            Self::BlockTooLong | Self::EmptyBlock => FileErrorDetail::BadBlockSize.into(),
             Self::Handle | Self::StatusHandle(..) => FileErrorDetail::WrongHandle.into(),
             Self::Unparseable => UNPARSEABLE.into(),
             Self::MaxFileSize | Self::MaxFileSizeOnLastBlock => {
@@ -503,7 +518,9 @@ fn end_file_read(harness: &mut MasterHarness, ending: Ending) -> RecordingReader
 }
 
 // catches a transfer ended early that doesn't close the file, tells the reader again once the CLOSE
-// is answered, or lets the CLOSE decide a task the outstation already failed
+// is answered, or lets the CLOSE decide a task the outstation already failed; a block too long or
+// empty that's accepted, given to the reader before it's checked, or left to the CLOSE to decide;
+// and a block's size checked before its handle or its number
 #[test]
 fn early_end_closes_the_file_without_another_callback() {
     for ending in ENDINGS {
@@ -557,12 +574,52 @@ fn close_after_the_last_block_decides_the_task_and_never_reaches_the_reader() {
             let mut master = super::quiet_association();
             let mut harness = master.begin();
             let reader = start_read(&mut harness, read_config(), None);
-            read_to_close(&mut harness, &reader);
+            read_to_close(&mut harness, &reader, b"data");
             harness.process_response(&close);
             expect_outcome(&mut harness, FunctionCode::OpenFile, closed);
             assert_eq!(reader.pop(), []);
         });
     }
+}
+
+// catches an empty block rejected even when it's the last, as the only block of an empty file, or
+// the last-block bit taken from the block the master requested instead of the one received
+#[test]
+fn an_empty_last_block_completes_the_read() {
+    let mut master = super::quiet_association();
+    let mut harness = master.begin();
+    let reader = start_read(&mut harness, read_config(), None);
+    read_to_close(&mut harness, &reader, b"");
+}
+
+// catches a block of exactly the requested size rejected, the smaller block size the outstation
+// returned at OPEN enforced, or a block's size checked only for the first block or only once it
+// exceeds the file size limit
+#[test]
+fn a_block_longer_than_requested_after_a_full_block_ends_the_transfer() {
+    let mut master = super::quiet_association();
+    let mut harness = master.begin();
+    let config = FileReadConfig {
+        max_block_size: 256,
+        max_file_size: None,
+    };
+    let reader = start_read(&mut harness, config, None);
+    // the OPEN response returns a block size of 128
+    open_file(&mut harness, &reader);
+
+    harness.process_response(&super::file_transport_response(1, HANDLE, 0, &[1; 256]));
+    assert_eq!(reader.pop(), [ReaderEvent::Block(0, vec![1; 256])]);
+    harness.expect_write(&read_request(2, 1));
+
+    harness.process_response(&super::file_transport_response(2, HANDLE, 1, &[2; 257]));
+    assert_eq!(
+        reader.pop(),
+        [ReaderEvent::Aborted(FileErrorDetail::BadBlockSize.into())]
+    );
+    harness.expect_write_and_respond(&close_request_bytes_for(0xC3, HANDLE), &close_success(3));
+    expect_outcome(&mut harness, FunctionCode::OpenFile, unexpected());
+    assert_eq!(reader.pop(), []);
+    harness.expect_nothing_sent();
 }
 
 /// Error statuses an outstation answers a READ of block 0 with, and the handle and block number
@@ -706,7 +763,8 @@ fn end_directory_read(harness: &mut MasterHarness, ending: Ending) {
 }
 
 // catches a directory read that returns something other than the error that ended its transfer,
-// or that sends a CLOSE for a file never opened
+// such as a block too long or empty that it accepts, or a block's size checked before its handle or
+// its number, or that sends a CLOSE for a file never opened
 #[test]
 fn directory_read_fails_with_the_error_that_ended_the_transfer() {
     for failure in OPEN_FAILURES {

@@ -233,7 +233,7 @@ pub(crate) fn empty_response_custom_iin(seq: Sequence, iin: Iin) -> Vec<u8> {
 
 /// A response with sequence `seq` that carries one free-format object
 pub(crate) fn free_format_response<T: FreeFormat>(seq: Sequence, object: &T) -> Vec<u8> {
-    let mut buffer = [0; 64];
+    let mut buffer = [0; 512];
     let mut cursor = WriteCursor::new(&mut buffer);
     HeaderWriter::new(&mut cursor)
         .write_free_format(object)

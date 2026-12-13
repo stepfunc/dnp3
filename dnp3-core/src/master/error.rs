@@ -683,6 +683,7 @@ mod test {
             (FileErrorDetail::WrongHandle, FileErrorKind::WrongHandle),
             (FileErrorDetail::NoPermission, FileErrorKind::NoPermission),
             (FileErrorDetail::BadBlockNum, FileErrorKind::BadBlockNum),
+            (FileErrorDetail::BadBlockSize, FileErrorKind::BadBlockSize),
             (FileErrorDetail::AbortByUser, FileErrorKind::AbortByUser),
             (
                 FileErrorDetail::MaxLengthExceeded,
