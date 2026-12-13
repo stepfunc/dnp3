@@ -184,7 +184,7 @@ pub(crate) fn read_file_block_request(seq: u8, handle: u32, block: u32) -> Vec<u
 }
 
 /// One object of `group` and `variation` with a one-byte count of one and its two-byte size
-fn free_format(group: u8, variation: u8, object: &[u8]) -> Vec<u8> {
+pub(crate) fn free_format(group: u8, variation: u8, object: &[u8]) -> Vec<u8> {
     let size = u16::try_from(object.len()).unwrap();
     let mut header = vec![group, variation, 0x5B, 1];
     header.extend_from_slice(&size.to_le_bytes());

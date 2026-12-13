@@ -5,8 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::{
-    FileStatus, FileType, FunctionCode, Group70Var2, Group70Var7, PermissionSet, Permissions,
-    Sequence, Timestamp,
+    FileStatus, FileType, FunctionCode, Group70Var7, PermissionSet, Permissions, Sequence,
+    Timestamp,
 };
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
@@ -86,14 +86,7 @@ fn get_info_fails_on_a_response_without_the_information() {
         ),
         (
             "unexpected variation",
-            free_format_response(
-                Sequence::new(0),
-                &Group70Var2 {
-                    auth_key: 1,
-                    user_name: "",
-                    password: "",
-                },
-            ),
+            super::auth_response(0, 1),
             TaskErrorDetail::UnexpectedResponseHeaders.into(),
         ),
     ];

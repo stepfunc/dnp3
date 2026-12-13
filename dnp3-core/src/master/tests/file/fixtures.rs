@@ -9,7 +9,7 @@ use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::session::core_harness::{create_association, MasterHarness, TestMaster};
 use crate::master::test_fixtures::Slot;
-use crate::master::tests::harness::requests::free_format_response;
+use crate::master::tests::harness::requests::{empty_response, free_format, free_format_response};
 use crate::master::tests::harness::AssocInfoEvent;
 use crate::master::{FileError, TaskError, TaskType};
 use crate::util::test_support::named_case;
@@ -123,4 +123,14 @@ pub(crate) fn file_transport_status_response(
             text: "",
         },
     )
+}
+
+/// The response to AUTHENTICATE_FILE with `auth_key`, as the standard gives it: no strings, and
+/// zeros in their offsets and sizes
+pub(crate) fn auth_response(seq: u8, auth_key: u32) -> Vec<u8> {
+    let mut object = vec![0; 8];
+    object.extend(auth_key.to_le_bytes());
+    let mut response = empty_response(Sequence::new(seq));
+    response.extend(free_format(70, 2, &object));
+    response
 }

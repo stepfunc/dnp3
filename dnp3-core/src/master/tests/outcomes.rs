@@ -15,10 +15,10 @@
 use crate::app::EventClasses;
 use crate::app::FileStatus;
 use crate::app::FileType;
-use crate::app::Group70Var2;
 use crate::app::Group70Var7;
 use crate::app::Timestamp;
 use crate::master::request::CommandSupport;
+use crate::master::tests::file::auth_response;
 use crate::master::tests::file::file_status_response;
 use crate::master::tests::file::file_transport_response;
 use crate::master::tests::file::file_transport_status_response;
@@ -361,14 +361,7 @@ impl Kind {
             }
             Kind::DirectOperate | Kind::SelectBeforeOperate => echo(request),
             Kind::ColdRestart => vec![0xC0, 0x81, 0x00, 0x00, 52, 1, 0x07, 1, 0x02, 0x00],
-            Kind::AuthFile => free_format_response(
-                Sequence::new(0),
-                &Group70Var2 {
-                    auth_key: 42,
-                    user_name: "",
-                    password: "",
-                },
-            ),
+            Kind::AuthFile => auth_response(0, 42),
             Kind::OpenFile => file_status_response(0, HANDLE, 8, 512, FileStatus::Success),
             Kind::CloseFile => file_status_response(0, HANDLE, 0, 0, FileStatus::Success),
             Kind::WriteFileBlock => {

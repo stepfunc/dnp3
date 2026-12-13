@@ -23,7 +23,7 @@ use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::test_fixtures::Slot;
-use crate::master::tests::file::auth_file::{auth_response, AUTH_REQUEST};
+use crate::master::tests::file::auth_file::AUTH_REQUEST;
 use crate::master::tests::file::close_file::close_request_bytes_for;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};
 use crate::master::tests::harness::requests::{
@@ -165,7 +165,7 @@ fn full_transfer_with_credentials() {
     let mut harness = master.begin();
     let reader = start_read(&mut harness, read_config(), Some(credentials()));
 
-    harness.expect_write_and_respond(AUTH_REQUEST, &auth_response(0, 7));
+    harness.expect_write_and_respond(AUTH_REQUEST, &super::auth_response(0, 7));
 
     harness.expect_write_and_respond(&open_request(1, 7), &open_response(1, FileStatus::Success));
     assert_eq!(reader.pop(), [ReaderEvent::Opened(8)]);
@@ -270,13 +270,13 @@ impl OpenFailure {
     /// Expect the first request, and answer it so that the read fails
     fn answer(self, harness: &mut MasterHarness) {
         let (request, response) = match self {
-            Self::NoPermission => (AUTH_REQUEST.to_vec(), auth_response(0, 0)),
+            Self::NoPermission => (AUTH_REQUEST.to_vec(), super::auth_response(0, 0)),
             Self::AuthVariation => (AUTH_REQUEST.to_vec(), open_response(0, FileStatus::Success)),
             Self::OpenStatus => (
                 open_request(0, 0),
                 open_response(0, FileStatus::FileNotFound),
             ),
-            Self::OpenVariation => (open_request(0, 0), auth_response(0, 7)),
+            Self::OpenVariation => (open_request(0, 0), super::auth_response(0, 7)),
             Self::NoObjectHeader => (open_request(0, 0), empty_response(Sequence::new(0))),
             Self::AuthUnparseable => (AUTH_REQUEST.to_vec(), unparseable_response(0)),
             Self::OpenUnparseable => (open_request(0, 0), unparseable_response(0)),

@@ -237,7 +237,8 @@ impl Kind {
             Kind::ColdRestart => vec![52, 1, 0x07, 1, 0x02, 0x00],
             Kind::AuthFile => {
                 let mut objects = g70(2, 12).to_vec();
-                objects.extend([12, 0, 0, 0, 12, 0, 0, 0]); // empty strings
+                // no strings: zeros in their offsets and sizes
+                objects.extend([0; 8]);
                 objects.extend(42u32.to_le_bytes());
                 objects
             }
