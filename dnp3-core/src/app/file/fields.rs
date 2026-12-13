@@ -9,6 +9,8 @@ pub(super) fn byte_length(s: &str) -> Result<u16, crate::app::format::Overflow> 
     crate::app::format::to_u16(s.len())
 }
 
+use core::fmt::Write;
+
 /// a key of zero means no key, so only a nonzero key is a secret
 pub(super) fn format_auth_key(f: &mut core::fmt::Formatter, key: u32) -> core::fmt::Result {
     if key == 0 {
@@ -27,11 +29,30 @@ impl core::fmt::Debug for OptionalText<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("\"")?;
         for chunk in self.0.utf8_chunks() {
-            write!(f, "{}", chunk.valid().escape_debug())?;
+            for c in chunk.valid().chars() {
+                // a string's Debug leaves an apostrophe as it is, but escape_debug escapes it
+                match c {
+                    '\'' => f.write_char(c)?,
+                    _ => write!(f, "{}", c.escape_debug())?,
+                }
+            }
             for byte in chunk.invalid() {
                 write!(f, "\\x{byte:02X}")?;
             }
         }
         f.write_str("\"")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OptionalText;
+
+    // catches text shown other than as a string's Debug shows it, such as an escaped apostrophe, or
+    // an octet that isn't UTF-8 dropped, replaced or shown other than in hex
+    #[test]
+    fn optional_text_is_shown_as_a_string_with_its_other_octets_in_hex() {
+        let text = OptionalText(b"can't \"open\"\n\xFFdone\xC3");
+        assert_eq!(format!("{text:?}"), r#""can't \"open\"\n\xFFdone\xC3""#);
     }
 }

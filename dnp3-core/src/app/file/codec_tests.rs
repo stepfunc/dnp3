@@ -53,6 +53,11 @@ fn string() -> impl Strategy<Value = String> {
     ]
 }
 
+/// Up to 63 arbitrary octets
+fn octets() -> impl Strategy<Value = Vec<u8>> {
+    prop::collection::vec(any::<u8>(), 0..64)
+}
+
 fn timestamp() -> impl Strategy<Value = Timestamp> {
     (0..=Timestamp::MAX_VALUE).prop_map(Timestamp::new)
 }
@@ -199,7 +204,7 @@ proptest! {
         max_block_size in any::<u16>(),
         request_id in any::<u16>(),
         status_code in status(),
-        text in prop::collection::vec(any::<u8>(), 0..64),
+        text in octets(),
     ) {
         let object = Group70Var4 {
             file_handle,
@@ -219,7 +224,7 @@ proptest! {
     fn g70v5_round_trips(
         file_handle in any::<u32>(),
         block_number in any::<u32>(),
-        file_data in prop::collection::vec(any::<u8>(), 0..64),
+        file_data in octets(),
     ) {
         let object = Group70Var5 {
             file_handle,
@@ -237,7 +242,7 @@ proptest! {
         file_handle in any::<u32>(),
         block_number in any::<u32>(),
         status_code in status(),
-        text in prop::collection::vec(any::<u8>(), 0..64),
+        text in octets(),
     ) {
         let object = Group70Var6 {
             file_handle,
