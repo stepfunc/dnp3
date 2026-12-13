@@ -724,11 +724,12 @@ fn define_read_callback(
             "read_exception",
             ExceptionType::CheckedException,
         )?
-        .add_task_errors()?
+        // first, so an error added to the task errors can't change its value
         .add_error(
             "read_aborted",
             "the read handler ended the read by returning {enum:read_action.abort} from {interface:read_handler.end_fragment()}",
         )?
+        .add_task_errors()?
         .doc("Errors that can occur during a read operation")?
         .build()?;
 
@@ -1027,14 +1028,15 @@ fn define_master_application(
 
     let task_error = lib
         .define_enum("task_error")?
+        // first, so an error added to the task errors can't change its value
+        .push(
+            "read_aborted",
+            "the read handler ended the read by returning {enum:read_action.abort} from {interface:read_handler.end_fragment()}",
+        )?
         .add_task_errors()?
         .push(
             "system_time_not_available",
             "the master had no system time to synchronize the outstation with, because {interface:master_application.get_current_time()} returned an invalid timestamp",
-        )?
-        .push(
-            "read_aborted",
-            "the read handler ended the read by returning {enum:read_action.abort} from {interface:read_handler.end_fragment()}",
         )?
         .doc("Task error used in {interface:master_application}")?
         .build()?;
@@ -1189,7 +1191,8 @@ const TASK_ERRORS: &[(&str, &str)] = &[
     ("shutdown", "master was shutdown"),
     ("association_removed", "association was removed mid-task"),
     ("bad_encoding", "request data could not be encoded"),
-    // appended rather than placed next to bad_response so that existing values keep their numbers
+    // appended rather than placed next to bad_response so that the values before them keep their
+    // numbers in the enums these errors start
     (
         "unsupported_response",
         "response contained objects that the library doesn't support, which may be valid DNP3 (e.g. an unknown group and variation)",
