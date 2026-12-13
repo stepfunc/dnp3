@@ -17,8 +17,8 @@ use crate::phys::PhysLayer;
 use crate::tcp::session_slot::{session_slot, SessionInbox, SessionOffer};
 use crate::util::lifecycle::{RunError, StopReason};
 
-/// message that gets sent to OutstationTaskAdapter when
-/// it needs to switch to a new session
+/// A connection the server hands to an outstation's [`SessionAdapter`], which ends the session it
+/// runs and starts one on this connection
 #[derive(Debug)]
 pub(crate) struct NewSession {
     pub(crate) id: u64,
