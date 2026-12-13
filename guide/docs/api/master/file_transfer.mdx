@@ -16,6 +16,9 @@ such as configuration. The master API supports these operations:
 * Read directory listing - Read the contents of a directory from the outstation
 * Write file - Write a file to the outstation, one block at a time
 
+The outstation must answer each file request in its response to that request. The master doesn't support outstations that
+first send an empty response and report the outcome of a file request later as an event.
+
 ## Get file info
 
 Information about a single file or directory may be retrieved from outstation using a single method invocation.
