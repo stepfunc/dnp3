@@ -11,6 +11,7 @@ use crate::master::session::core_harness::MasterHarness;
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::free_format_response;
 use crate::master::{BlockNumber, FileError, FileHandle, TaskType};
+use crate::util::test_support::named_case;
 
 const HANDLE: u32 = 0xDEADCAFE;
 
@@ -36,29 +37,63 @@ fn write_with_response(
     write
 }
 
-// catches a request that misplaces the handle, the block number or its last bit, or the data
+// catches a request that misplaces the handle, the block number or its last bit, or the data, and
+// a success rejected because it doesn't echo the last bit
 #[test]
 fn write_block_sends_the_block_and_succeeds() {
-    let mut master = super::quiet_association();
-    let mut harness = master.begin();
-    let write = write_with_response(&mut harness, &block_status_response(FileStatus::Success));
+    for block in [super::last_block(2), 2] {
+        named_case(format!("{block:#010X}"), || {
+            let mut master = super::quiet_association();
+            let mut harness = master.begin();
+            let response = block_status_response(HANDLE, block, FileStatus::Success);
+            let write = write_with_response(&mut harness, &response);
 
-    assert_eq!(write.take(), Some(Ok(())));
-    assert_eq!(
-        harness.assoc_events.pop(),
-        super::task_events(TaskType::FileWriteBlock, FunctionCode::Write, Ok(0))
-    );
+            assert_eq!(write.take(), Some(Ok(())));
+            assert_eq!(
+                harness.assoc_events.pop(),
+                super::task_events(TaskType::FileWriteBlock, FunctionCode::Write, Ok(0))
+            );
+        });
+    }
 }
 
-// catches a write that succeeds with a status other than success, or with a response of another
-// variation
+// catches a write that succeeds with a status other than success, with a success for another
+// file or block, or with a response of another variation; an error status for another file taken
+// for this one's; and an error status rejected for its block number or for handle 0, the handle
+// reserved for an invalid one
 #[test]
 fn write_block_fails_on_a_bad_status_or_an_unexpected_variation() {
+    let last = super::last_block(2);
     let cases = vec![
         (
-            "bad status",
-            block_status_response(FileStatus::BlockSeq),
+            "bad status for another block",
+            block_status_response(HANDLE, 1, FileStatus::BlockSeq),
             FileErrorDetail::BadStatus(FileStatus::BlockSeq).into(),
+        ),
+        (
+            "bad status for handle 0",
+            block_status_response(0, 0, FileStatus::InvalidHandle),
+            FileErrorDetail::BadStatus(FileStatus::InvalidHandle).into(),
+        ),
+        (
+            "bad status for another handle",
+            block_status_response(HANDLE + 1, last, FileStatus::Fatal),
+            FileErrorDetail::WrongHandle.into(),
+        ),
+        (
+            "success for another handle",
+            block_status_response(HANDLE + 1, last, FileStatus::Success),
+            FileErrorDetail::WrongHandle.into(),
+        ),
+        (
+            "success for handle 0",
+            block_status_response(0, last, FileStatus::Success),
+            FileErrorDetail::WrongHandle.into(),
+        ),
+        (
+            "success for another block",
+            block_status_response(HANDLE, super::last_block(1), FileStatus::Success),
+            FileErrorDetail::BadBlockNum.into(),
         ),
         (
             "unexpected variation",
@@ -84,7 +119,7 @@ fn write_block_fails_on_a_bad_status_or_an_unexpected_variation() {
     );
 }
 
-/// The status of the last block, 2, of [`HANDLE`]
-fn block_status_response(status_code: FileStatus) -> Vec<u8> {
-    super::file_transport_status_response(0, HANDLE, super::last_block(2), status_code)
+/// The status a WRITE is answered with, for this handle and block number
+fn block_status_response(handle: u32, block: u32, status_code: FileStatus) -> Vec<u8> {
+    super::file_transport_status_response(0, handle, block, status_code)
 }

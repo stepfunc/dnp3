@@ -168,9 +168,10 @@ awaits it before it requests the next block. A directory read needs no reader, s
 </Tabs>
 
 :::note
-The master closes the file when a read completes, or when your `FileReader` aborts the transfer in `opened`. If the
-transfer stops for any other reason, such as an abort in `block_received`, a timeout or an error, the file is left for the
-outstation to clean up.
+The master closes the file when a read completes, and when it ends the transfer early: your `FileReader` aborts it, the
+file exceeds the maximum size, or the outstation sends a response the master doesn't expect. It doesn't close the file
+when the outstation reports an error, because the outstation has already closed it, or when the read times out or the
+connection is lost. The outstation then closes the file itself once it has been idle for a while.
 :::
 
 ## Read a directory

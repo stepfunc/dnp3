@@ -5,7 +5,10 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 pub(crate) use request::*;
-use response::{check_close_response, parse_auth_response, parse_open_response};
+use response::{
+    check_close_response, check_handle, check_transport_status, parse_auth_response,
+    parse_open_response,
+};
 
 pub(crate) mod authenticate;
 pub(crate) mod close;

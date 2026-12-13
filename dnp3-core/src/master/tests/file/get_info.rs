@@ -82,7 +82,7 @@ fn get_info_fails_on_a_response_without_the_information() {
         (
             "status object reporting success",
             super::file_status_response(0, 0, 0, 0, FileStatus::Success),
-            FileErrorDetail::BadStatus(FileStatus::Success).into(),
+            TaskErrorDetail::UnexpectedResponseHeaders.into(),
         ),
         (
             "unexpected variation",

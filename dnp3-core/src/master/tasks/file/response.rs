@@ -6,7 +6,7 @@
 
 use crate::app::parse::free_format::FreeFormatVariation;
 use crate::app::parse::parser::ObjectHeader;
-use crate::app::{FileStatus, Group70Var4};
+use crate::app::{FileStatus, Group70Var4, Group70Var6};
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
 use crate::master::{AuthKey, FileHandle, OpenFile};
@@ -52,15 +52,7 @@ pub(super) fn check_close_response(
     header: ObjectHeader<'_>,
 ) -> Result<(), FileErrorDetail> {
     let obj = parse_status_object(header, "CLOSE")?;
-
-    if obj.file_handle != u32::from(handle) {
-        warn!(
-            "File CLOSE response has handle {:#010X}, expected {:#010X}",
-            obj.file_handle,
-            u32::from(handle)
-        );
-        return Err(FileErrorDetail::WrongHandle);
-    }
+    check_handle(handle, obj.file_handle, "CLOSE")?;
 
     if obj.status_code != FileStatus::Success {
         warn!(
@@ -88,4 +80,42 @@ fn parse_status_object<'a>(
             Err(TaskErrorDetail::UnexpectedResponseHeaders.into())
         }
     }
+}
+
+/// Check a g70v6 that answers a READ or WRITE of the file `handle`, returning `Ok` if it reports
+/// success for that file. An error status reports the error, as long as it's for that file or for
+/// handle 0, which the standard reserves for an invalid handle (IEEE 1815-2012 4.4.17.1.1): an
+/// outstation may report INVALID_HANDLE that way
+pub(super) fn check_transport_status(
+    handle: FileHandle,
+    obj: &Group70Var6,
+    function: &str,
+) -> Result<(), FileErrorDetail> {
+    if obj.status_code == FileStatus::Success || obj.file_handle != 0 {
+        check_handle(handle, obj.file_handle, function)?;
+    }
+    if obj.status_code != FileStatus::Success {
+        warn!(
+            "File {function} failed (status code == {:?})",
+            obj.status_code
+        );
+        return Err(FileErrorDetail::BadStatus(obj.status_code));
+    }
+    Ok(())
+}
+
+/// Check that a response's `file_handle` is `handle`, the file of the request
+pub(super) fn check_handle(
+    handle: FileHandle,
+    file_handle: u32,
+    function: &str,
+) -> Result<(), FileErrorDetail> {
+    if file_handle != u32::from(handle) {
+        warn!(
+            "File {function} response has handle {file_handle:#010X}, expected {:#010X}",
+            u32::from(handle)
+        );
+        return Err(FileErrorDetail::WrongHandle);
+    }
+    Ok(())
 }

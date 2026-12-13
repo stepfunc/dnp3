@@ -365,7 +365,7 @@ impl Kind {
             Kind::OpenFile => file_status_response(0, HANDLE, 8, 512, FileStatus::Success),
             Kind::CloseFile => file_status_response(0, HANDLE, 0, 0, FileStatus::Success),
             Kind::WriteFileBlock => {
-                file_transport_status_response(0, HANDLE, 0, FileStatus::Success)
+                file_transport_status_response(0, HANDLE, last_block(2), FileStatus::Success)
             }
             Kind::GetFileInfo => free_format_response(
                 Sequence::new(0),
