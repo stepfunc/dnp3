@@ -1511,7 +1511,7 @@ fn class0() -> ReadRequest {
 fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
     let _bound = WallClockBound::new();
     let log = Log::default();
-    let config = AssociationConfig::quiet().max_queued_user_requests(NonZeroUsize::MIN);
+    let config = AssociationConfig::quiet().max_queued_user_requests(NonZeroU16::MIN);
     let mut master = logged_core(&log, config);
     let mut session = master.begin_session(None);
     let unknown = EndpointAddress::raw(2048);

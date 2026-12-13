@@ -763,7 +763,7 @@ impl StaticDatabase {
     fn push_selection(&mut self, range: VariationRange) -> Iin2 {
         match self.selected.try_push(range) {
             Ok(()) => Iin2::default(),
-            Err(Full) => Iin2::PARAMETER_ERROR,
+            Err(Full(_)) => Iin2::PARAMETER_ERROR,
         }
     }
 

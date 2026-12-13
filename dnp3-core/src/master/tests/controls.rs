@@ -7,7 +7,7 @@
 //! Commands, and DIRECT_OPERATE_NO_ACK above all: it completes once it's written, holds up nothing
 //! queued behind it, and fails as other tasks do
 
-use core::num::NonZeroUsize;
+use core::num::NonZeroU16;
 
 use crate::master::tests::harness::AssocInfoEvent;
 
@@ -144,7 +144,7 @@ fn queued_tasks_run_back_to_back_after_operate_no_ack_and_ignore_its_sequence() 
 #[test]
 fn requests_beyond_the_queue_limit_fail_with_too_many_requests() {
     let config = AssociationConfig {
-        max_queued_user_requests: NonZeroUsize::MIN,
+        max_queued_user_requests: NonZeroU16::MIN,
         ..AssociationConfig::quiet()
     };
     let mut master = create_association(config);

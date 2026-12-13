@@ -17,8 +17,9 @@ pub(crate) struct BoundedQueue<T> {
     len: usize,
 }
 
+/// The queue was full: the item it refused
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Full;
+pub(crate) struct Full<T>(pub(crate) T);
 
 impl<T> BoundedQueue<T> {
     pub(crate) fn new(max: usize) -> Self {
@@ -48,15 +49,17 @@ impl<T> BoundedQueue<T> {
         self.head.checked_add(offset)?.checked_rem(self.slots.len())
     }
 
-    pub(crate) fn try_push(&mut self, item: T) -> Result<(), Full> {
-        if self.len >= self.slots.len() {
-            return Err(Full);
+    /// Append `item`, or hand it back if the queue is full
+    pub(crate) fn try_push(&mut self, item: T) -> Result<(), Full<T>> {
+        if self.is_full() {
+            return Err(Full(item));
         }
-        let len = self.len.checked_add(1).ok_or(Full)?;
-        let slot = self
-            .slot(self.len)
-            .and_then(|x| self.slots.get_mut(x))
-            .ok_or(Full)?;
+        let Some(len) = self.len.checked_add(1) else {
+            return Err(Full(item));
+        };
+        let Some(slot) = self.slot(self.len).and_then(|x| self.slots.get_mut(x)) else {
+            return Err(Full(item));
+        };
         *slot = Some(item);
         self.len = len;
         Ok(())
@@ -101,7 +104,7 @@ mod tests {
         let mut queue = BoundedQueue::new(2);
         assert_eq!(queue.try_push(1), Ok(()));
         assert_eq!(queue.try_push(2), Ok(()));
-        assert_eq!(queue.try_push(3), Err(Full));
+        assert_eq!(queue.try_push(3), Err(Full(3)));
         assert_eq!(queue.iter().copied().collect::<Vec<_>>(), [1, 2]);
     }
 
@@ -119,7 +122,7 @@ mod tests {
     #[test]
     fn zero_max_holds_nothing() {
         let mut queue = BoundedQueue::new(0);
-        assert_eq!(queue.try_push(1), Err(Full));
+        assert_eq!(queue.try_push(1), Err(Full(1)));
         assert_eq!(queue.front(), None);
         assert_eq!(queue.pop_front(), None);
         assert_eq!(queue.iter().count(), 0);
@@ -138,7 +141,7 @@ mod tests {
         // 4 and 5 wrap to the first two slots
         assert_eq!(queue.try_push(4), Ok(()));
         assert_eq!(queue.try_push(5), Ok(()));
-        assert_eq!(queue.try_push(6), Err(Full));
+        assert_eq!(queue.try_push(6), Err(Full(6)));
         assert_eq!(queue.iter().copied().collect::<Vec<_>>(), [3, 4, 5]);
 
         assert_eq!(queue.pop_front(), Some(3));
@@ -232,7 +235,7 @@ mod tests {
                                 model.push_back(x);
                                 Ok(())
                             } else {
-                                Err(Full)
+                                Err(Full(x))
                             };
                             prop_assert_eq!(queue.try_push(x), expected);
                         }

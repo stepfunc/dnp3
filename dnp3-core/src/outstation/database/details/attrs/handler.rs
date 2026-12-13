@@ -70,7 +70,7 @@ impl Selection {
     fn push(&mut self, s: Selected) -> Iin2 {
         match self.selected.try_push(s) {
             Ok(()) => Iin2::default(),
-            Err(Full) => {
+            Err(Full(_)) => {
                 self.refused = self.refused.saturating_add(1);
                 Iin2::PARAMETER_ERROR
             }

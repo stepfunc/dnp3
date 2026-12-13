@@ -73,7 +73,7 @@ impl DeferredRead {
         let mut headers = ReadHeaders::new(&headers);
 
         for (header, read_with) in headers.by_ref() {
-            if let Err(Full) = self.headers.try_push(header) {
+            if let Err(Full(_)) = self.headers.try_push(header) {
                 over_capacity.add(read_with);
                 iin2 |= Iin2::PARAMETER_ERROR;
             }
