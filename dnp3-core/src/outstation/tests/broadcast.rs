@@ -120,6 +120,19 @@ const CASES: &[Case] = &[
         )],
         iin1: iin1::RESTART,
     },
+    // a READ isn't processed in a broadcast either: catches checking the function before the
+    // object headers, which reports an unsupported function
+    Case {
+        name: "READ whose object header is cut short",
+        config: get_default_config,
+        mode: BroadcastConfirmMode::NotRequired,
+        request: &[0xC0, 0x01, 20, 0],
+        events: &[Event::BroadcastReceived(
+            FunctionCode::Read,
+            BroadcastAction::BadObjectHeaders,
+        )],
+        iin1: iin1::RESTART,
+    },
     Case {
         name: "IMMEDIATE_FREEZE_NR of all counters, with broadcast support disabled",
         config: broadcast_disabled,

@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use super::admission::Priced;
+use super::admission::{Admitted, Priced};
 use super::context::SessionContext;
 use crate::app::{FunctionCode, ObjectParseError, RequestHeader};
 use crate::outstation::database::DatabaseAccess;
@@ -58,35 +58,11 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         header: RequestHeader,
         objects: Result<Priced<'_>, ObjectParseError>,
     ) -> BroadcastAction {
-        if !self.config.broadcast {
-            warn!(
-                "ignoring broadcast request (broadcast support disabled): {:?}",
-                header.function
-            );
-            return BroadcastAction::IgnoredByConfiguration;
-        }
-
-        let objects = match objects {
-            Ok(x) => x,
-            Err(err) => {
-                warn!(
-                    "ignoring broadcast message with bad object headers: {}",
-                    err
-                );
-                return BroadcastAction::BadObjectHeaders;
-            }
-        };
-
-        let Some(broadcast) = Broadcast::get(header.function) else {
-            warn!("unsupported broadcast function: {:?}", header.function);
-            return BroadcastAction::UnsupportedFunction(header.function);
-        };
-
-        let Ok(objects) = self.admit(objects) else {
-            return BroadcastAction::OverBudget;
+        let (broadcast, objects) = match self.admit_broadcast(header, objects) {
+            Ok(admitted) => admitted,
+            Err(action) => return action,
         };
         let objects = objects.headers();
-
         let seq = header.control.seq;
 
         match broadcast {
@@ -112,5 +88,33 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             }
         }
         BroadcastAction::Processed
+    }
+
+    /// What a broadcast does and its admitted headers, or the action that ignores it, checking
+    /// the configuration, the object headers, the function and the budget in that order
+    fn admit_broadcast<'a>(
+        &mut self,
+        header: RequestHeader,
+        objects: Result<Priced<'a>, ObjectParseError>,
+    ) -> Result<(Broadcast, Admitted<'a>), BroadcastAction> {
+        if !self.config.broadcast {
+            warn!(
+                "ignoring broadcast request (broadcast support disabled): {:?}",
+                header.function
+            );
+            return Err(BroadcastAction::IgnoredByConfiguration);
+        }
+        let objects = objects.map_err(|err| {
+            warn!("ignoring broadcast message with bad object headers: {err}");
+            BroadcastAction::BadObjectHeaders
+        })?;
+        let Some(broadcast) = Broadcast::get(header.function) else {
+            warn!("unsupported broadcast function: {:?}", header.function);
+            return Err(BroadcastAction::UnsupportedFunction(header.function));
+        };
+        let objects = self
+            .admit(objects)
+            .map_err(|_| BroadcastAction::OverBudget)?;
+        Ok((broadcast, objects))
     }
 }
