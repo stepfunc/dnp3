@@ -6,7 +6,9 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 
+use tokio::task::JoinError;
 use tracing::Instrument;
 
 use crate::app::{Listener, Shutdown};
@@ -15,34 +17,58 @@ use crate::outstation::builder::PhysLayerKind;
 use crate::outstation::{
     ConnectionState, OutstationApplication, OutstationBuilder, OutstationChannel, OutstationTask,
 };
-use crate::phys::{PhysLayer, Socket};
+use crate::phys::Socket;
 use crate::tcp::accept::{Acceptor, Listen};
 use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::server_task::{NewSession, ServerRoute};
 use crate::tcp::session_slot::SessionOffer;
+use crate::tcp::task_pool::TaskPool;
 use crate::tcp::{AddressFilter, FilterError, ServerHandle, TcpServer};
+use crate::util::lifecycle::StopReason;
+use crate::util::run_state::RunObserver;
 use crate::util::shutdown::ShutdownListener;
 
+/// How many TLS handshakes a server runs at once, unless [`Server::max_handshakes`] says otherwise
+const DEFAULT_MAX_HANDSHAKES: NonZeroUsize = NonZeroUsize::new(16).unwrap();
+
+/// The setting that limits the handshakes, for the log
+const MAX_HANDSHAKES_SETTING: &str = "max_handshakes";
+
 struct OutstationInfo {
+    /// names the route to a handshake that finishes later, which an index wouldn't: retiring a
+    /// route moves the ones after it
+    key: u64,
     filter: AddressFilter,
     channel: OutstationChannel,
+    /// sees the outstation shut down
+    run: RunObserver,
     /// hands the outstation's adapter each connection for it
     sender: SessionOffer,
+    /// the id of the newest connection handed over, if any
+    newest: Option<u64>,
 }
 
 impl OutstationInfo {
     /// False once the outstation was shut down, or its adapter is gone
     fn is_available(&self) -> bool {
-        !self.channel.is_shutdown() && !self.sender.is_closed()
+        self.run.stop() != Some(StopReason::Shutdown) && !self.sender.is_closed()
     }
 
-    /// Wait until the route is no longer available. Only a shutdown of the outstation ends this
-    /// wait: a disabled one still takes its connections, to close them
-    async fn unavailable(&self) {
-        let mut outstation = self.channel.observer();
-        tokio::select! {
-            () = outstation.shut_down() => {}
-            _ = self.sender.closed() => {}
+    /// Hand `session` to the outstation's adapter, unless a newer connection was handed over
+    /// already: handshakes finish out of order, and the newest connection accepted wins. The
+    /// handoff never waits, so an outstation that isn't taking connections, such as one whose
+    /// task isn't running, can't hold up the accept loop and every other outstation.
+    fn hand_off(&mut self, session: NewSession) {
+        let (id, addr) = (session.id, session.remote);
+        if self.newest.is_some_and(|newest| newest > id) {
+            tracing::info!("closing connection {id} from {addr}: a newer one was handed over");
+            return;
+        }
+        match self.sender.offer(session) {
+            Ok(()) => self.newest = Some(id),
+            Err(Shutdown { .. }) => {
+                tracing::warn!("outstation is shut down, closing connection from {addr}")
+            }
         }
     }
 }
@@ -65,12 +91,20 @@ impl std::fmt::Debug for Server {
     }
 }
 
+/// A connection whose TLS handshake succeeded, with the key of the route it matched, or nothing
+/// if the handshake failed or the route went away first
+type Handshake = Option<(u64, NewSession)>;
+
 /// What the accept loop needs to route connections
 struct Router {
     connection_id: u64,
+    /// the key of the next route added
+    next_key: u64,
     no_delay: bool,
     outstations: Vec<OutstationInfo>,
     connection_handler: ServerConnectionHandler,
+    /// the TLS handshakes running, which dropping the router aborts
+    handshakes: TaskPool<Handshake>,
 }
 
 struct AcceptTask<L = tokio::net::TcpListener> {
@@ -98,18 +132,10 @@ enum ServerConnectionHandler {
     Tls(crate::tcp::tls::TlsServerConfig),
 }
 
-impl ServerConnectionHandler {
-    async fn handle<S: Socket>(&self, socket: S, _addr: SocketAddr) -> Option<PhysLayer> {
-        match self {
-            Self::Tcp => Some(socket.into_phys()),
-            #[cfg(feature = "enable-tls")]
-            Self::Tls(config) => config
-                .handle_connection(socket)
-                .await
-                .inspect_err(|err| err.log(_addr))
-                .ok(),
-        }
-    }
+/// What the accept loop waits for
+enum Event<S> {
+    Accepted(S, SocketAddr),
+    Handshake(Result<Handshake, JoinError>),
 }
 
 impl Server {
@@ -122,17 +148,37 @@ impl Server {
             link_error_mode,
             router: Router {
                 connection_id: 0,
+                next_key: 0,
                 no_delay,
                 outstations: Vec::new(),
                 connection_handler: ServerConnectionHandler::Tcp,
+                handshakes: TaskPool::new(DEFAULT_MAX_HANDSHAKES, MAX_HANDSHAKES_SETTING),
             },
         }
     }
 
     /// Accept TLS connections instead of plain TCP
+    ///
+    /// The server runs the handshake of each connection a channel's filter matches in a task of
+    /// its own, so a peer that stalls its handshake doesn't hold up the others. It closes a
+    /// handshake that takes longer than 5 seconds, and runs at most
+    /// [`max_handshakes`](Self::max_handshakes) at once.
     #[cfg(feature = "enable-tls")]
     pub fn tls(&mut self, config: crate::tcp::tls::TlsServerConfig) {
         self.router.connection_handler = ServerConnectionHandler::Tls(config);
+    }
+
+    /// Set how many TLS handshakes the server runs at once (default: 16)
+    ///
+    /// When the limit is reached, the server keeps accepting connections, and closes each new
+    /// one that needs a handshake until a handshake finishes; the master retries. Connections
+    /// that no channel's filter matches are closed as usual. The limit applies to this server
+    /// alone, across its channels, so peers that stall their handshakes can still refuse
+    /// legitimate masters while they hold every place: on an untrusted network, give each
+    /// channel a restrictive [`AddressFilter`].
+    #[cfg(feature = "enable-tls")]
+    pub fn max_handshakes(&mut self, max: NonZeroUsize) {
+        self.router.handshakes = TaskPool::new(max, MAX_HANDSHAKES_SETTING);
     }
 
     /// Add an outstation channel, of one or more outstations, that serves the connections `filter`
@@ -143,6 +189,10 @@ impl Server {
     /// need only be unique on their own channel. The channel starts disabled, and closes the
     /// connections it's handed until [`OutstationChannel::enable`] is called; `listener` hears
     /// when it gains and loses a connection.
+    ///
+    /// The server closes a connection that no filter matches before any other work, such as a
+    /// TLS handshake. On an untrusted network, prefer a filter naming the masters' addresses to
+    /// [`AddressFilter::Any`].
     pub fn add_channel<A: OutstationApplication>(
         &mut self,
         builder: OutstationBuilder<A>,
@@ -153,11 +203,17 @@ impl Server {
         let (route, sender) =
             ServerRoute::create(listener, self.link_error_mode, self.tcp.address());
         let channel = builder.channel().clone();
+        let run = channel.observer();
         let task = builder.into_task(PhysLayerKind::Server(route));
+        let key = self.router.next_key;
+        self.router.next_key = key.wrapping_add(1);
         self.router.outstations.push(OutstationInfo {
+            key,
             filter,
             channel,
+            run,
             sender,
+            newest: None,
         });
         Ok(task)
     }
@@ -165,7 +221,7 @@ impl Server {
     /// Fails if `filter` overlaps the filter of a channel already added
     pub(crate) fn check_filter(&mut self, filter: &AddressFilter) -> Result<(), FilterError> {
         // a channel shut down, or whose task was dropped, no longer holds its filter
-        self.router.outstations.retain(OutstationInfo::is_available);
+        self.router.retire_unavailable();
         if self
             .router
             .outstations
@@ -229,9 +285,13 @@ impl Router {
         tracing::info!("accepting connections");
 
         let mut acceptor = Acceptor::new(listener);
-        while let Ok((stream, addr)) = self.next_connection(&mut acceptor, &mut shutdown_rx).await {
-            self.process_connection(stream, addr, &mut shutdown_rx)
-                .await;
+        while let Ok(event) = self.next_event(&mut acceptor, &mut shutdown_rx).await {
+            match event {
+                Event::Accepted(stream, addr) => self.process_connection(stream, addr),
+                Event::Handshake(result) => self.complete_handshake(result),
+            }
+            // retiring a route whose adapter went away releases its handle and sender
+            self.retire_unavailable();
         }
 
         tracing::info!("shutting down outstations");
@@ -245,77 +305,108 @@ impl Router {
         Shutdown::default()
     }
 
-    /// The next connection, with the server's no-delay setting applied
-    async fn next_connection<L: Listen>(
-        &self,
+    /// The next connection, with the server's no-delay setting applied, or the next handshake
+    /// to finish
+    async fn next_event<L: Listen>(
+        &mut self,
         acceptor: &mut Acceptor<L>,
         shutdown: &mut ShutdownListener,
-    ) -> Result<(L::Stream, SocketAddr), Shutdown> {
-        // biased, so a shutdown wins over a connection that is ready
-        let (stream, addr) = tokio::select! {
+    ) -> Result<Event<L::Stream>, Shutdown> {
+        // biased, so a shutdown wins over everything that is ready, and a finished handshake,
+        // which frees its place, over a connection
+        tokio::select! {
             biased;
-            _ = shutdown.wait() => return Err(Shutdown::default()),
-            accepted = acceptor.accept() => accepted,
-        };
-        configure_no_delay(self.no_delay, &stream);
-        Ok((stream, addr))
+            _ = shutdown.wait() => Err(Shutdown::default()),
+            result = self.handshakes.join_next() => Ok(Event::Handshake(result)),
+            (stream, addr) = acceptor.accept() => {
+                configure_no_delay(self.no_delay, &stream);
+                Ok(Event::Accepted(stream, addr))
+            }
+        }
     }
 
-    async fn process_connection<S: Socket>(
-        &mut self,
-        stream: S,
-        addr: SocketAddr,
-        shutdown: &mut ShutdownListener,
-    ) {
+    /// A stopped outstation, or one whose adapter is gone, no longer matches connections
+    fn retire_unavailable(&mut self) {
+        self.outstations.retain(OutstationInfo::is_available);
+    }
+
+    /// Route a connection: hand it to the outstation whose filter matches it, or start its TLS
+    /// handshake, which [`Self::complete_handshake`] hands over
+    fn process_connection<S: Socket>(&mut self, stream: S, addr: SocketAddr) {
         let id = self.connection_id;
         self.connection_id = self.connection_id.wrapping_add(1);
 
         tracing::info!("accepted connection {} from: {}", id, addr);
 
-        // a stopped outstation, or one whose adapter is gone, no longer matches connections
-        self.outstations.retain(OutstationInfo::is_available);
+        self.retire_unavailable();
 
         let Some(route) = self
             .outstations
-            .iter()
+            .iter_mut()
             .find(|x| x.filter.matches(addr.ip()))
         else {
             tracing::warn!("no matching outstation for: {}", addr);
             return;
         };
 
-        // a handshake or a handoff can stall: a shutdown of the server cuts it short, and a route
-        // that goes away must not hold up the accept loop, and with it every other outstation
-        let result = tokio::select! {
-            biased;
-            _ = shutdown.wait() => return,
-            _ = route.unavailable() => Err(Shutdown::default()),
-            result = Self::hand_off(&self.connection_handler, route, stream, id, addr) => result,
-        };
-        if result.is_err() {
-            tracing::warn!("outstation is shut down, closing connection from {}", addr);
+        match &self.connection_handler {
+            ServerConnectionHandler::Tcp => {
+                route.hand_off(NewSession::new(id, addr, stream.into_phys()))
+            }
+            #[cfg(feature = "enable-tls")]
+            ServerConnectionHandler::Tls(config) => self
+                .handshakes
+                .try_spawn(addr, handshake(config, route, stream, id, addr)),
         }
-
-        // retiring a route whose adapter went away after the handoff releases its handle and sender
-        self.outstations.retain(OutstationInfo::is_available);
     }
 
-    /// Complete any TLS handshake and pass the connection to the outstation's adapter. Fails only
-    /// if the adapter is gone; a failed handshake was logged and is dropped.
-    ///
-    /// The handoff never waits, so an outstation that isn't taking connections, such as one whose
-    /// task isn't running, can't hold up the accept loop and every other outstation.
-    async fn hand_off<S: Socket>(
-        handler: &ServerConnectionHandler,
-        route: &OutstationInfo,
-        stream: S,
-        id: u64,
-        addr: SocketAddr,
-    ) -> Result<(), Shutdown> {
-        let Some(phys) = handler.handle(stream, addr).await else {
-            return Ok(());
+    /// Hand a connection whose handshake succeeded to the outstation it matched, if it's still
+    /// there
+    fn complete_handshake(&mut self, result: Result<Handshake, JoinError>) {
+        // a failed handshake was logged, and a panic was reported by the task
+        let Ok(Some((key, session))) = result else {
+            return;
         };
-        route.sender.offer(NewSession::new(id, addr, phys))
+        self.retire_unavailable();
+        match self.outstations.iter_mut().find(|x| x.key == key) {
+            Some(route) => route.hand_off(session),
+            None => tracing::warn!(
+                "outstation is shut down, closing connection from {}",
+                session.remote
+            ),
+        }
+    }
+}
+
+/// The TLS handshake of connection `id` from `addr`, which `route` matched, as a future that
+/// owns what it needs. It gives up as soon as the route goes away, which frees its place in the
+/// pool: once the outstation is shut down, or its adapter is gone, it would only be closed.
+#[cfg(feature = "enable-tls")]
+fn handshake<S: Socket>(
+    config: &crate::tcp::tls::TlsServerConfig,
+    route: &OutstationInfo,
+    stream: S,
+    id: u64,
+    addr: SocketAddr,
+) -> impl Future<Output = Handshake> + Send + 'static {
+    let handshake = config.handle_connection(stream);
+    let mut outstation = route.run.clone();
+    // a disabled outstation still takes its connections, to close them, so only a shutdown counts
+    let adapter_gone = route.sender.closed();
+    let key = route.key;
+    async move {
+        let result = tokio::select! {
+            biased;
+            () = outstation.shut_down() => None,
+            () = adapter_gone => None,
+            result = handshake => Some(result),
+        };
+        let Some(result) = result else {
+            tracing::warn!("outstation is shut down, closing connection from {addr}");
+            return None;
+        };
+        let phys = result.inspect_err(|err| err.log(addr)).ok()?;
+        Some((key, NewSession::new(id, addr, phys)))
     }
 }
 
@@ -342,13 +433,29 @@ mod tests {
     };
     use crate::tcp::accept::ACCEPT_ERROR_DELAY;
     use crate::util::test_support::{
-        self, outstation_builder, single_outstation, watchdog, NullApplication,
+        self, outstation_builder, single_outstation, watchdog, NullApplication, MASTER_REQUEST,
+        OUTSTATION_REPLY,
     };
     use std::time::Duration;
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
     use tokio::sync::mpsc;
 
     fn outstation_config() -> OutstationConfig {
         test_support::outstation_config(10, 1)
+    }
+
+    /// outstation 1024, which sends nothing until it is asked
+    fn quiet_outstation_1024() -> OutstationConfig {
+        test_support::outstation_config(1024, 1).support_unsolicited(false)
+    }
+
+    /// the outstation 1024 answers a link status request on `peer`
+    async fn answers<S: AsyncRead + AsyncWrite + Unpin>(peer: &mut S) {
+        peer.write_all(&MASTER_REQUEST).await.unwrap();
+        peer.flush().await.unwrap();
+        let mut reply = [0; 10];
+        peer.read_exact(&mut reply).await.unwrap();
+        assert_eq!(reply, OUTSTATION_REPLY);
     }
 
     /// Add a channel of the outstation `config` describes to `server`, enabled, returning the
@@ -412,11 +519,9 @@ mod tests {
         use super::*;
         use crate::tcp::tls::MinTlsVersion;
         use crate::util::test_support::tls::{rustls_client, server_config};
-        use crate::util::test_support::{
-            Timeline, MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY,
-        };
+        use crate::util::test_support::{Timeline, NULL_UNSOLICITED_HEADER};
+        use std::num::NonZeroUsize;
         use std::sync::Arc;
-        use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
         use tokio::net::{TcpListener, TcpStream};
         use tokio_rustls::rustls::pki_types::{IpAddr, ServerName};
 
@@ -532,8 +637,8 @@ mod tests {
             DropAdapter,
         }
 
-        // catches a handshake that isn't raced against its outstation going away: the accept loop
-        // would wait out the handshake timeout before serving the sibling
+        // catches a handshake that isn't raced against its outstation going away: it would hold
+        // the only place until the handshake timeout, and the sibling would be closed
         #[tokio::test(start_paused = true)]
         async fn an_outstation_going_away_during_its_withheld_handshake_lets_a_sibling_be_served() {
             for go_away in [GoAway::Shutdown, GoAway::DropAdapter] {
@@ -544,6 +649,8 @@ mod tests {
                         LinkErrorMode::Close,
                     );
                     server.tls(server_config(MinTlsVersion::V12));
+                    // so the sibling is served only if the withheld handshake frees its place
+                    server.max_handshakes(NonZeroUsize::MIN);
                     let (gone, future) = add_outstation_no_spawn(
                         &mut server,
                         outstation_config(),
@@ -587,10 +694,14 @@ mod tests {
             }
         }
 
+        // catches a handshake whose place isn't freed when it times out: with one place, the next
+        // peer would be closed
         #[tokio::test(start_paused = true)]
         async fn tls_server_closes_a_stalled_handshake_after_the_timeout_and_accepts_the_next() {
             watchdog(async {
-                let (server, mut timeline) = tls_server(outstation_config(), AddressFilter::Any);
+                let (mut server, mut timeline) =
+                    tls_server(outstation_config(), AddressFilter::Any);
+                server.max_handshakes(NonZeroUsize::MIN);
                 let (_handle, mut peers) = run_in_memory(server);
                 // a peer that connects and never sends its ClientHello
                 let (mut stalled, stalled_addr) = peers.connect(LOOPBACK);
@@ -603,6 +714,125 @@ mod tests {
                 let (socket, _) = peers.connect(LOOPBACK);
                 let _session = handshake(socket).await;
                 timeline.expect_state(ConnectionState::Connected).await;
+            })
+            .await;
+        }
+
+        // catches a handshake run on the accept loop: the next peer would wait for the stalled
+        // one's timeout
+        #[tokio::test(start_paused = true)]
+        async fn a_stalled_handshake_does_not_hold_up_the_next_peer() {
+            watchdog(async {
+                let (server, mut timeline) = tls_server(outstation_config(), AddressFilter::Any);
+                let (_handle, mut peers) = run_in_memory(server);
+                // matches the outstation, which stays available, and never sends its ClientHello
+                let (_stalled, _) = peers.connect(LOOPBACK);
+
+                let (next, _) = peers.connect(LOOPBACK);
+                let _session = handshake(next).await;
+                timeline
+                    .expect(Duration::ZERO, ConnectionState::Connected)
+                    .await;
+            })
+            .await;
+        }
+
+        /// a peer that sends its ClientHello, sees the server answer, and goes no further, so
+        /// its handshake holds a place
+        async fn stall_after_hello(peers: &mut Peers) -> tokio::io::DuplexStream {
+            let (mut peer, _) = peers.connect(LOOPBACK);
+            peer.write_all(&client_hello()).await.unwrap();
+            let mut record_type = [0; 1];
+            peer.read_exact(&mut record_type).await.unwrap();
+            assert_eq!(record_type, [HANDSHAKE_RECORD]);
+            peer
+        }
+
+        // catches a full pool that waits for a place, or has one more than configured: the peer
+        // over the limit would be closed only by a timeout. And one with a place fewer: the
+        // second peer would get no answer to its ClientHello
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_over_the_handshake_limit_is_closed_at_once() {
+            watchdog(async {
+                let (mut server, mut timeline) =
+                    tls_server(outstation_config(), AddressFilter::Any);
+                server.max_handshakes(NonZeroUsize::new(2).unwrap());
+                let (_handle, mut peers) = run_in_memory(server);
+                let _first = stall_after_hello(&mut peers).await;
+                let _second = stall_after_hello(&mut peers).await;
+
+                let (mut refused, _) = peers.connect(LOOPBACK);
+                assert_closed(&mut refused).await;
+                assert_eq!(timeline.now(), Duration::ZERO);
+                timeline.assert_quiet();
+            })
+            .await;
+        }
+
+        // catches a handoff that ignores the order connections were accepted in: the older
+        // connection, whose handshake finishes last, would replace the newer one
+        #[tokio::test(start_paused = true)]
+        async fn handshakes_finishing_out_of_order_leave_the_newer_connection() {
+            watchdog(async {
+                let (server, mut timeline) =
+                    tls_server(quiet_outstation_1024(), AddressFilter::Any);
+                let (_handle, mut peers) = run_in_memory(server);
+                let (older, _) = peers.connect(LOOPBACK);
+                let (newer, _) = peers.connect(LOOPBACK);
+                let mut newer = handshake(newer).await;
+                timeline
+                    .expect(Duration::ZERO, ConnectionState::Connected)
+                    .await;
+
+                let mut older = handshake(older).await;
+                assert_closed(&mut older).await;
+                answers(&mut newer).await;
+                timeline.assert_quiet();
+            })
+            .await;
+        }
+
+        // catches a failed handshake that ends the session, and an order recorded when a
+        // handshake starts instead of when its connection is handed over: the older pending
+        // connection, which succeeds after the newer one failed, would be closed
+        #[tokio::test(start_paused = true)]
+        async fn a_newer_failed_handshake_leaves_the_session_and_an_older_pending_one() {
+            watchdog(async {
+                let (server, mut timeline) =
+                    tls_server(quiet_outstation_1024(), AddressFilter::Any);
+                let (_handle, mut peers) = run_in_memory(server);
+                let (first, _) = peers.connect(LOOPBACK);
+                let mut first = handshake(first).await;
+                timeline.expect_state(ConnectionState::Connected).await;
+
+                let (pending, _) = peers.connect(LOOPBACK);
+                // a DNP3 frame instead of a ClientHello
+                let (mut failed, _) = peers.connect(LOOPBACK);
+                failed.write_all(&MASTER_REQUEST).await.unwrap();
+                assert_closed(&mut failed).await;
+                answers(&mut first).await;
+                timeline.assert_quiet();
+
+                let mut pending = handshake(pending).await;
+                timeline.expect_state(ConnectionState::Disconnected).await;
+                timeline.expect_state(ConnectionState::Connected).await;
+                answers(&mut pending).await;
+            })
+            .await;
+        }
+
+        // catches a handshake that outlives the server: it would hold its peer until the timeout
+        #[tokio::test(start_paused = true)]
+        async fn shutting_down_the_server_closes_its_pending_handshakes() {
+            watchdog(async {
+                let (server, mut timeline) = tls_server(outstation_config(), AddressFilter::Any);
+                let (handle, mut peers) = run_in_memory(server);
+                let mut stalled = stall_after_hello(&mut peers).await;
+
+                handle.shutdown();
+                assert_closed(&mut stalled).await;
+                assert_eq!(timeline.now(), Duration::ZERO);
+                timeline.assert_quiet();
             })
             .await;
         }
@@ -823,7 +1053,7 @@ mod tests {
         let server = Server::new(server, LinkErrorMode::Close);
         let (handle, task) = server.bind().await.unwrap();
         let AcceptTask {
-            router,
+            mut router,
             listener,
             mut shutdown_rx,
         } = task.inner;
@@ -831,11 +1061,10 @@ mod tests {
         let _client = tokio::net::TcpStream::connect(handle.local_addr().unwrap())
             .await
             .unwrap();
-        let (accepted, _) = router
-            .next_connection(&mut acceptor, &mut shutdown_rx)
-            .await
-            .unwrap();
-        accepted.nodelay().unwrap()
+        match router.next_event(&mut acceptor, &mut shutdown_rx).await {
+            Ok(Event::Accepted(accepted, _)) => accepted.nodelay().unwrap(),
+            _ => panic!("no connection accepted"),
+        }
     }
 
     // catches an accepted connection whose TCP_NODELAY ignores the server's setting
@@ -1001,10 +1230,8 @@ mod tests {
         use crate::decode::DecodeLevel;
         use crate::tcp::accept::test_util::assert_closed;
         use crate::util::test_support::{
-            segment_frame, transport_header, Timeline, MASTER_REQUEST, MASTER_USER_DATA,
-            OUTSTATION_REPLY, OUTSTATION_USER_DATA,
+            segment_frame, transport_header, Timeline, MASTER_USER_DATA, OUTSTATION_USER_DATA,
         };
-        use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
         use tokio::sync::oneshot;
         use tokio::task::JoinHandle;
 
@@ -1086,14 +1313,6 @@ mod tests {
 
         async fn settle() {
             tokio::time::sleep(SETTLE).await;
-        }
-
-        /// the outstation answers a link status request on `peer`
-        async fn answers(peer: &mut DuplexStream) {
-            peer.write_all(&MASTER_REQUEST).await.unwrap();
-            let mut reply = [0; 10];
-            peer.read_exact(&mut reply).await.unwrap();
-            assert_eq!(reply, OUTSTATION_REPLY);
         }
 
         #[tokio::test(start_paused = true)]
@@ -1543,11 +1762,6 @@ mod tests {
                 stopped_task.await.unwrap();
             })
             .await;
-        }
-
-        /// outstation 1024, which sends nothing until it is asked
-        fn quiet_outstation_1024() -> OutstationConfig {
-            test_support::outstation_config(1024, 1).support_unsolicited(false)
         }
 
         // catches a server that drops the newest connection, or queues every one, while its

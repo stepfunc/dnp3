@@ -12,6 +12,8 @@
 //! [`next`](SessionInbox::next). Each side can tell when the other is gone.
 
 use crate::app::Shutdown;
+#[cfg(feature = "enable-tls")]
+use std::future::Future;
 use std::sync::{Arc, Weak};
 
 use tokio::sync::watch;
@@ -58,9 +60,12 @@ impl SessionOffer {
         self.slot.is_closed()
     }
 
-    /// Wait until the outstation drops its side
-    pub(crate) async fn closed(&self) {
-        self.slot.closed().await
+    /// A future that ends once the outstation drops its side, which owns what it needs, so that a
+    /// task can wait on it. Until it's dropped, the outstation sees the server as present.
+    #[cfg(feature = "enable-tls")]
+    pub(crate) fn closed(&self) -> impl Future<Output = ()> + Send + 'static {
+        let slot = self.slot.clone();
+        async move { slot.closed().await }
     }
 }
 
@@ -170,6 +175,7 @@ mod tests {
             drop(inbox);
             // the connection offered but never taken closes with the outstation
             assert_closed(&mut pending_far).await;
+            #[cfg(feature = "enable-tls")]
             offer.closed().await;
             assert!(offer.is_closed());
             let (refused, mut far) = session(2);

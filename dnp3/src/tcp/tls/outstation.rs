@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use sfio_rustls_config::ClientNameVerification;
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -96,15 +97,17 @@ impl TlsServerConfig {
         })
     }
 
-    pub(crate) async fn handle_connection<S: Socket>(
+    /// Run the server's side of a TLS handshake on `socket`, in a future that owns what it needs,
+    /// so that it can run in a task of its own
+    pub(crate) fn handle_connection<S: Socket>(
         &self,
         socket: S,
-    ) -> Result<PhysLayer, HandshakeError> {
-        let connector = tokio_rustls::TlsAcceptor::from(self.config.clone());
-        // the server accepts one connection at a time, so a handshake that stalls would stop it
-        // accepting any others
-        let stream = super::handshake(connector.accept(socket)).await?;
-        Ok(S::into_tls_phys(tokio_rustls::TlsStream::from(stream)))
+    ) -> impl Future<Output = Result<PhysLayer, HandshakeError>> + Send + 'static {
+        let acceptor = tokio_rustls::TlsAcceptor::from(self.config.clone());
+        async move {
+            let stream = super::handshake(acceptor.accept(socket)).await?;
+            Ok(S::into_tls_phys(tokio_rustls::TlsStream::from(stream)))
+        }
     }
 }
 
