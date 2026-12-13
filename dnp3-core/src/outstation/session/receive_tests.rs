@@ -547,3 +547,106 @@ fn a_dropped_session_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_fram
     let mut session = core.begin_session(Some(MASTER));
     reads_only_new_frames(&mut session);
 }
+
+/// A session of `core` in the unsolicited confirm wait (deadline 5 s), which processed a broadcast
+/// to the mandatory-confirm address at the start, so the answer to DELAY_MEASURE 3 at `asked`
+/// asks for a confirm, expected until 5 s after it
+fn solicited_confirm_expected_in_the_unsolicited_wait(
+    core: &mut Outstation<NullApplication, Database>,
+    asked: Now,
+) -> TestSession<'_> {
+    let start = at(Duration::ZERO);
+    let (mut session, _) = awaiting_unsolicited_confirm(core, PhysAddr::NONE, start);
+    // RECORD_CURRENT_TIME to the mandatory-confirm broadcast address
+    let frames = request_frames(
+        MASTER,
+        EndpointAddress::raw(0xFFFE),
+        &mut Sequence::default(),
+        &[0xC2, 0x18],
+    );
+    let input = read_input(&mut session, start, &frames, PhysAddr::NONE).expect("broadcast");
+    assert!(poll_once(pin!(input.handle(start))).is_ready());
+    run_request(&mut session, asked, PhysAddr::NONE, &[0xC3, 0x17]);
+    // CON, and IIN1.0 for the broadcast
+    assert_eq!(response(&mut session, asked)[..4], [0xE3, 0x81, 0x81, 0x00]);
+    session
+}
+
+fn broadcast_core() -> Outstation<NullApplication, Database> {
+    let mut config = base_config();
+    config.support_unsolicited = true;
+    config.process_broadcast = true;
+    new_core(&config, STREAM)
+}
+
+/// The solicited confirm of DELAY_MEASURE 3
+fn solicited_confirm() -> Vec<u8> {
+    request_frames(MASTER, OUTSTATION, &mut Sequence::default(), &[0xC3, 0x00])
+}
+
+// catches a solicited confirm in the unsolicited confirm wait judged by when it's handled: one read
+// before its timeout but handled after it would be ignored, and the next response would ask for a
+// confirm of the broadcast again
+#[test]
+fn a_solicited_confirm_read_in_the_unsolicited_wait_before_its_timeout_is_accepted_after_it() {
+    let _bound = WallClockBound::new();
+    let mut core = broadcast_core();
+    let start = at(Duration::ZERO);
+    let mut session = solicited_confirm_expected_in_the_unsolicited_wait(&mut core, start);
+
+    buffer(
+        &mut session,
+        at(Duration::from_millis(4_999)),
+        &solicited_confirm(),
+        PhysAddr::NONE,
+    );
+    let late = at(Duration::from_millis(5_001));
+    handle_input(&mut session, late);
+    // the unsolicited response's retry, after its own timeout
+    assert_eq!(transmission(&mut session, late).len(), 1);
+
+    // confirmed: the next response no longer reports the broadcast or asks for a confirm
+    run_request(&mut session, late, PhysAddr::NONE, &[0xC4, 0x17]);
+    assert_eq!(response(&mut session, late)[..4], [0xC4, 0x81, 0x80, 0x00]);
+}
+
+// catches a solicited confirm's timeout that the core doesn't wake for, or runs only with the
+// unsolicited response's: across a retry, the expected confirm ends at its own deadline, which the
+// core reports, and one read after that timeout has run is ignored though the unsolicited wait goes
+// on. Only the deadline asserts catch a missing wake-up: the harness runs timers before it reads.
+#[test]
+fn a_solicited_confirm_in_the_unsolicited_wait_times_out_at_its_own_deadline() {
+    let _bound = WallClockBound::new();
+    let mut core = broadcast_core();
+    let asked = at(Duration::from_secs(4));
+    let mut session = solicited_confirm_expected_in_the_unsolicited_wait(&mut core, asked);
+    let Action::Wait { deadline, .. } = session.poll(asked) else {
+        panic!("expected the confirm wait");
+    };
+    assert_eq!(deadline, CONFIRM_DEADLINE);
+    // the unsolicited retry at 5 s, whose confirm times out at 10 s
+    let retry = at(Duration::from_secs(5));
+    assert_eq!(transmission(&mut session, retry).len(), 1);
+    let Action::Wait { deadline, .. } = session.poll(retry) else {
+        panic!("expected the confirm wait");
+    };
+    assert_eq!(
+        deadline,
+        Some(MonotonicTime::from_elapsed(Duration::from_secs(9)))
+    );
+
+    let timed_out = at(Duration::from_secs(9));
+    buffer(
+        &mut session,
+        timed_out,
+        &solicited_confirm(),
+        PhysAddr::NONE,
+    );
+    handle_input(&mut session, timed_out);
+    // ignored: the next response still reports the broadcast and asks for a confirm
+    run_request(&mut session, timed_out, PhysAddr::NONE, &[0xC4, 0x17]);
+    assert_eq!(
+        response(&mut session, timed_out)[..4],
+        [0xE4, 0x81, 0x81, 0x00]
+    );
+}

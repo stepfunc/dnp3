@@ -398,7 +398,10 @@ impl Active {
                 Self::idle_poll(slots, ctx, keep_alive)
             }
 
-            Waiting::UnsolConfirmWait(wait) => {
+            Waiting::UnsolConfirmWait(mut wait) => {
+                // after the frames read, so a confirm read before its timeout still counts
+                wait.solicited
+                    .take_if(|expected| ctx.has_reached(expected.deadline));
                 if !ctx.has_reached(wait.deadline) {
                     ctx.track_unsolicited_hold();
                     return Self::unsol_wait(wait);
@@ -635,10 +638,8 @@ impl Active {
     ) -> Self {
         let seq = header.control.seq;
         if !header.control.uns {
-            // IEEE 1815-2012 Table 6-1 rows 20, 21 and 30: only the expected confirm,
-            // before its timeout.
-            wait.solicited
-                .take_if(|expected| ctx.has_reached(expected.deadline));
+            // IEEE 1815-2012 Table 6-1 rows 20, 21 and 30: only the expected confirm, before its
+            // timeout, which `on_poll` runs
             if wait
                 .solicited
                 .take_if(|expected| expected.ecsn == seq)
@@ -806,7 +807,7 @@ impl Waiting {
     ) -> Option<MonotonicTime> {
         match *self {
             Self::SolConfirmWait(wait) => Some(wait.deadline),
-            Self::UnsolConfirmWait(wait) => Some(wait.deadline),
+            Self::UnsolConfirmWait(wait) => Some(wait.next_deadline()),
             Self::Idle => {
                 let unsol = ctx.state.unsolicited.deadline();
                 match (unsol, keep_alive.next_deadline(ctx.config.address)) {

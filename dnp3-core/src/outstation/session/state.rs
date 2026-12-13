@@ -158,8 +158,18 @@ pub(super) struct UnsolConfirmWait {
     pub(super) kind: UnsolicitedWaitKind,
 }
 
-/// A solicited response's confirm, expected until the confirm timeout. The timeout is checked
-/// when a confirm arrives, rather than with a timer.
+impl UnsolConfirmWait {
+    /// The earlier of the unsolicited response's confirm deadline and the expected solicited
+    /// confirm's
+    pub(super) fn next_deadline(&self) -> MonotonicTime {
+        self.solicited.map_or(self.deadline, |expected| {
+            expected.deadline.min(self.deadline)
+        })
+    }
+}
+
+/// A solicited response's confirm, expected until the confirm timeout, which runs with the
+/// unsolicited confirm wait's timers
 #[derive(Copy, Clone, Debug)]
 pub(super) struct ExpectedConfirm {
     pub(super) ecsn: Sequence,
