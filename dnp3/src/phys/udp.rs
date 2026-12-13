@@ -116,23 +116,19 @@ impl UdpLayer {
                 {
                     tracing::debug!("Discarded UDP datagram from port 0 of {}", source.ip())
                 }
-                Ok((count, source)) => {
-                    if count == buffer.len() {
-                        tracing::error!("UDP under-read w/ buffer size == {count}");
-                    }
+                Ok((count, source)) if count == buffer.len() => {
+                    tracing::error!("UDP under-read w/ buffer size == {count}");
                     return Ok((count, source));
                 }
+                Ok(read) => return Ok(read),
                 Err(err) if is_oversized_datagram(&err) => tracing::warn!(
                     "Discarded UDP datagram larger than the read buffer of {} bytes",
                     buffer.len()
                 ),
-                Err(err) => {
-                    if self.inner.is_icmp_read_error(&err) {
-                        tracing::warn!("Trapped ICMP error on UDP read: {}", err);
-                    } else {
-                        return Err(err);
-                    }
+                Err(err) if self.inner.is_icmp_read_error(&err) => {
+                    tracing::warn!("Trapped ICMP error on UDP read: {}", err)
                 }
+                Err(err) => return Err(err),
             }
         }
     }
