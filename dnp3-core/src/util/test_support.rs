@@ -242,7 +242,10 @@ pub(crate) fn feed<'a, C: Core, S: PollSession<C>>(
         let count = fill(read, bytes, source);
         bytes = bytes.get(count..).unwrap_or_default();
     }
-    assert_eq!(bytes, [], "the core stopped reading before every byte");
+    assert_eq!(
+        bytes, [0u8; 0],
+        "the core stopped reading before every byte"
+    );
     // dropping what ended the reads changed nothing, so the core offers it again
     match session.poll(now) {
         Action::Input { input, .. } => Some(input),

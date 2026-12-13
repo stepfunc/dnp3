@@ -6,6 +6,7 @@
 
 use crate::app::control::{Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4};
 use crate::outstation::database::EventClass;
+use crate::outstation::tests::harness::InSpan;
 use crate::outstation::traits::{BroadcastAction, OperateType, RestartDelay};
 use crate::outstation::{BufferState, ClassCount, FreezeType, PointIndices, PointType};
 
@@ -139,6 +140,8 @@ pub(crate) enum Event {
     Cleared(u64),
     EndConfirm(Remaining),
     RequestFromIdle(RequestHeader),
+    /// where the callback reported just before ran, which only a test that tracks spans sees
+    InSpan(InSpan),
 }
 
 #[derive(Clone)]

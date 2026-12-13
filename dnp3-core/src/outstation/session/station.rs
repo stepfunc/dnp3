@@ -136,7 +136,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> Station<A, D> {
             span,
         } = self;
         span.update(phase.confirm_wait_info());
-        let span = span.current.clone();
         phase.input(slots, ctx, keep_alive, fragment, level, span)
     }
 
@@ -162,9 +161,11 @@ impl<A: OutstationApplication, D: DatabaseAccess> Station<A, D> {
 /// it the span of the confirm the station awaits, if any. The confirm's span is rebuilt when the
 /// station is found awaiting a different confirm, so a wait has one span however often the
 /// station is polled
-struct StationSpan {
-    address: Span,
+pub(super) struct StationSpan {
+    /// the span of the station's address
+    pub(super) address: Span,
     awaited: Option<ConfirmWaitInfo>,
+    /// the span of the confirm the station awaits, or the address span if it awaits none
     current: Span,
 }
 
@@ -195,6 +196,14 @@ impl StationSpan {
         let output = self.current.in_scope(|| func(phase));
         self.update(phase.confirm_wait_info());
         output
+    }
+
+    /// The span of the confirm the station awaits, or no span if it awaits none
+    pub(super) fn wait(&self) -> Span {
+        match self.awaited {
+            Some(_) => self.current.clone(),
+            None => Span::none(),
+        }
     }
 
     /// The station awaits `awaited`, if anything

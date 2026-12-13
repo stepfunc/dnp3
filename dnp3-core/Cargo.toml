@@ -36,6 +36,7 @@ no-panic = "0.1"
 [dev-dependencies]
 assert_matches = "1.2"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 
 [features]
 # I/O causes from std::io, wall time from SystemTime, and tracing's per-thread dispatchers

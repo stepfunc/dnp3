@@ -8,6 +8,7 @@ pub(crate) use application::*;
 pub(crate) use bytes::*;
 pub(crate) use event::*;
 pub(crate) use flows::*;
+pub(crate) use span::*;
 
 /// the synchronous harness over the outstation core
 pub(crate) use crate::outstation::session::core_harness::{
@@ -18,3 +19,4 @@ mod application;
 mod bytes;
 mod event;
 mod flows;
+mod span;
