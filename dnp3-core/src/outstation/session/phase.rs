@@ -12,7 +12,7 @@ use super::state::{
     ConfirmWaitInfo, ExpectedConfirm, FragmentType, Intake, KeepAlive, Received, ResponseKind,
     ResponseSeries, SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
 };
-use crate::app::{FunctionCode, RequestHeader, ResponseHeader, Sequence};
+use crate::app::{FunctionCode, Iin2, RequestHeader, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
 use crate::fmt::{Instrument, Span};
@@ -343,8 +343,8 @@ pub(super) enum Answer {
     Silent,
     /// A broadcast request was processed with no response.
     Broadcast(BroadcastAction),
-    /// A request was rejected over budget with nothing in it run, and is answered with the
-    /// solicited response in `sol` if its function responds.
+    /// A request was rejected with nothing in it run (over budget, or objects that don't parse),
+    /// and is answered with the solicited response in `sol` if its function responds.
     Rejected(Option<SolTx>),
 }
 
@@ -696,7 +696,8 @@ impl Active {
                     ctx.defer_read(hash, header.control.seq, received.info, objects);
                     Self::unsol_wait(wait)
                 }
-                Err(_) => match ctx.reject_over_budget(&mut slots.sol, to, header, hash) {
+                Err(_) => match ctx.reject(&mut slots.sol, to, header, hash, Iin2::PARAMETER_ERROR)
+                {
                     Some(sol) => Self::stage_unsol(wait, UnsolTx::Solicited(sol)),
                     None => Self::unsol_wait(wait),
                 },
@@ -706,7 +707,7 @@ impl Active {
         let answer = ctx.accept_request(&mut slots.sol, received).await;
 
         // TB2015-002a rule 15: a direct or processed broadcast DISABLE_UNSOLICITED stops
-        // retries for the active unsolicited wait; one rejected over budget doesn't.
+        // retries for the active unsolicited wait; a rejected one doesn't.
         let stop_retries = function == FunctionCode::DisableUnsolicited
             && match answer {
                 Answer::Respond(_) | Answer::Silent => direct,

@@ -116,6 +116,121 @@ fn unknown_function_in_idle_or_the_unsolicited_confirm_wait_keeps_the_repeat_his
     });
 }
 
+// ---------- malformed no-response requests ----------
+
+/// a DIRECT_OPERATE_NR of g41 without its variation and qualifier, which gets no response
+const fn malformed_no_response(seq: u8) -> [u8; 3] {
+    [0xC0 | seq, 0x06, 41]
+}
+
+/// Each no-response function code gets no response to object headers that don't parse, whether
+/// the error is IIN2.2 or IIN2.1, while its responding counterpart, the control, still gets the
+/// IIN2 response. Catches a malformed request answered with its IIN2 whatever its function
+#[test]
+fn malformed_no_response_request_gets_no_response() {
+    let functions = [
+        (
+            FunctionCode::DirectOperateNoResponse,
+            FunctionCode::DirectOperate,
+        ),
+        (
+            FunctionCode::ImmediateFreezeNoResponse,
+            FunctionCode::ImmediateFreeze,
+        ),
+        (
+            FunctionCode::FreezeClearNoResponse,
+            FunctionCode::FreezeClear,
+        ),
+        (
+            FunctionCode::FreezeAtTimeNoResponse,
+            FunctionCode::FreezeAtTime,
+        ),
+    ];
+    // (case, the object header, the IIN2 of the response to the responding function)
+    let headers: [(&str, &[u8], u8); 2] = [
+        ("truncated header", &[41], iin2::PARAMETER_ERROR),
+        (
+            "unknown group and variation",
+            &[0xAA, 0x55, 0x06],
+            iin2::OBJECT_UNKNOWN,
+        ),
+    ];
+
+    for (no_response, responding) in functions {
+        for (case, header, iin2) in headers {
+            named_case(format!("{no_response:?}, {case}"), || {
+                let mut outstation = TestOutstation::new(get_default_config());
+                let mut harness = outstation.begin();
+
+                harness.send_and_process(&app_request(no_response, 0, &[header]));
+                harness.expect_nothing_sent();
+
+                harness.test_request_response(
+                    &app_request(responding, 1, &[header]),
+                    &empty_response(1, iin2),
+                );
+            });
+        }
+    }
+}
+
+/// The silent request is still the last request, so the DIRECT_OPERATE before it is new again.
+/// Catches a malformed no-response request dropped before it's recorded as the last request
+#[test]
+fn malformed_no_response_request_in_idle_or_the_unsolicited_confirm_wait_replaces_the_repeat_history(
+) {
+    in_idle_and_the_unsolicited_confirm_wait(|harness| {
+        let (direct_operate, direct_operate_response) = direct_operate(3, false, iin1::RESTART);
+        harness.test_request_response(&direct_operate, &direct_operate_response);
+        harness.check_events(&operated(OperateType::DirectOperate));
+
+        harness.send_and_process(&malformed_no_response(4));
+        harness.expect_nothing_sent();
+
+        harness.test_request_response(&direct_operate, &direct_operate_response);
+        harness.check_events(&operated(OperateType::DirectOperate));
+    });
+}
+
+/// The silent request ends the wait, so the confirm of the READ's response that follows clears
+/// nothing, and the next READ reports the event again. Catches a malformed no-response request
+/// that leaves the wait running
+#[test]
+fn malformed_no_response_request_in_the_solicited_confirm_wait_ends_it_silently() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    enter_solicited_confirm_wait(&mut harness);
+
+    harness.send_and_process(&malformed_no_response(1));
+    harness.expect_nothing_sent();
+    harness.check_events(&[Event::SolicitedConfirmWaitNewRequest]);
+
+    // idle ignores the confirm
+    harness.send_and_process(&confirm(0));
+    harness.expect_nothing_sent();
+    harness.check_no_events();
+
+    let expected = g2v1_response(2, iin1::RESTART, 0, 0..1);
+    harness.test_request_response(&read_class_1(2), &expected);
+    harness.check_events(&[Event::EnterSolicitedConfirmWait(2)]);
+    harness.confirm_solicited(2, 0..1, empty_buffer_state());
+}
+
+/// Catches a malformed no-response request that leaves the selection active, which the OPERATE
+/// would then use
+#[test]
+fn malformed_no_response_request_between_select_and_operate_ends_the_selection() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+
+    select(&mut harness, 1);
+
+    harness.send_and_process(&malformed_no_response(5));
+    harness.expect_nothing_sent();
+
+    operate(&mut harness, 2, status::NO_SELECT);
+}
+
 /// the stored octets, not the IIN the outstation has now
 #[test]
 fn repeated_non_read_in_idle_or_the_unsolicited_confirm_wait_gets_the_stored_octets() {
