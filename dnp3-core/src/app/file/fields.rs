@@ -17,3 +17,21 @@ pub(super) fn format_auth_key(f: &mut core::fmt::Formatter, key: u32) -> core::f
         write!(f, "\nauth key: <redacted>")
     }
 }
+
+/// The optional text of a status object, shown as a string with each octet that isn't UTF-8
+/// escaped: the standard types it as octets and says masters accept any characters in it
+/// (IEEE 1815-2012 A.27.4.2.2, A.27.6.2.2)
+pub(crate) struct OptionalText<'a>(pub(crate) &'a [u8]);
+
+impl core::fmt::Debug for OptionalText<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("\"")?;
+        for chunk in self.0.utf8_chunks() {
+            write!(f, "{}", chunk.valid().escape_debug())?;
+            for byte in chunk.invalid() {
+                write!(f, "\\x{byte:02X}")?;
+            }
+        }
+        f.write_str("\"")
+    }
+}

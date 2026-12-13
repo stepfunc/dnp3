@@ -23,7 +23,7 @@ pub(crate) struct Group70Var6<'a> {
     pub(crate) file_handle: u32,
     pub(crate) block_number: u32,
     pub(crate) status_code: FileStatus,
-    pub(crate) text: &'a str,
+    pub(crate) text: &'a [u8],
 }
 
 impl<'a> Group70Var6<'a> {
@@ -31,7 +31,7 @@ impl<'a> Group70Var6<'a> {
         write!(f, "\nfile handle: {}", self.file_handle)?;
         write!(f, "\nblock number: {}", self.block_number)?;
         write!(f, "\nstatus code: {:?}", self.status_code)?;
-        write!(f, "\noptional text: {:?}", self.text)?;
+        write!(f, "\noptional text: {:?}", OptionalText(self.text))?;
         Ok(())
     }
 
@@ -39,7 +39,7 @@ impl<'a> Group70Var6<'a> {
         let file_handle = cursor.read_u32_le()?;
         let block_number = cursor.read_u32_le()?;
         let status_code = FileStatus::new(cursor.read_u8()?);
-        let text = core::str::from_utf8(cursor.read_all())?;
+        let text = cursor.read_all();
 
         Ok(Self {
             file_handle,
@@ -58,7 +58,7 @@ impl FreeFormat for Group70Var6<'_> {
         cursor.write_u32_le(self.file_handle)?;
         cursor.write_u32_le(self.block_number)?;
         cursor.write_u8(self.status_code.to_u8())?;
-        cursor.write_bytes(self.text.as_bytes())?;
+        cursor.write_bytes(self.text)?;
         Ok(())
     }
 }
@@ -71,7 +71,7 @@ mod test {
         file_handle: 0x01020304,
         block_number: 3,
         status_code: FileStatus::CommLost,
-        text: "wat",
+        text: b"wat",
     };
 
     const DATA: &[u8] = &[

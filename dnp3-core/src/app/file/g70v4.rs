@@ -20,7 +20,7 @@ pub(crate) struct Group70Var4<'a> {
     pub(crate) max_block_size: u16,
     pub(crate) request_id: u16,
     pub(crate) status_code: FileStatus,
-    pub(crate) text: &'a str,
+    pub(crate) text: &'a [u8],
 }
 
 impl<'a> Group70Var4<'a> {
@@ -30,7 +30,7 @@ impl<'a> Group70Var4<'a> {
         write!(f, "\nmax block size: {}", self.max_block_size)?;
         write!(f, "\nrequest id: {}", self.request_id)?;
         write!(f, "\nstatus code: {:?}", self.status_code)?;
-        write!(f, "\noptional text: {:?}", self.text)?;
+        write!(f, "\noptional text: {:?}", OptionalText(self.text))?;
         Ok(())
     }
 
@@ -40,7 +40,7 @@ impl<'a> Group70Var4<'a> {
         let max_block_size = cursor.read_u16_le()?;
         let request_id = cursor.read_u16_le()?;
         let status_code = FileStatus::new(cursor.read_u8()?);
-        let text = core::str::from_utf8(cursor.read_all())?;
+        let text = cursor.read_all();
 
         Ok(Self {
             file_handle,
@@ -62,7 +62,7 @@ impl FreeFormat for Group70Var4<'_> {
         cursor.write_u16_le(self.max_block_size)?;
         cursor.write_u16_le(self.request_id)?;
         cursor.write_u8(self.status_code.to_u8())?;
-        cursor.write_bytes(self.text.as_bytes())?;
+        cursor.write_bytes(self.text)?;
         Ok(())
     }
 }
@@ -77,7 +77,7 @@ mod test {
         max_block_size: 1024,
         request_id: 42,
         status_code: FileStatus::FileNotFound,
-        text: "wat",
+        text: b"wat",
     };
 
     const DATA: &[u8] = &[

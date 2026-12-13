@@ -87,7 +87,7 @@ pub(crate) fn file_status_response(
             max_block_size,
             request_id: 0,
             status_code,
-            text: "",
+            text: b"",
         },
     )
 }
@@ -120,7 +120,7 @@ pub(crate) fn file_transport_status_response(
             file_handle,
             block_number,
             status_code,
-            text: "",
+            text: b"",
         },
     )
 }

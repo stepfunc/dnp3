@@ -73,7 +73,7 @@ pub(crate) fn write_close(handle: FileHandle, writer: &mut HeaderWriter) -> Resu
         max_block_size: 0,
         request_id: REQUEST_ID,
         status_code: FileStatus::Success,
-        text: "",
+        text: b"",
     };
     writer.write_free_format(&obj)
 }
