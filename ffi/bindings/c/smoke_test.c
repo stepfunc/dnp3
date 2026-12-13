@@ -272,7 +272,15 @@ static dnp3_param_error_t add_outstation(dnp3_outstation_builder_t *builder, uin
 {
     dnp3_outstation_config_t *config = NULL;
     dnp3_param_error_t err = dnp3_outstation_config_create(address, MASTER_ADDRESS, &config);
+    // a buffer size below the minimum is raised to it, not refused
+    if (!err) {
+        err = dnp3_outstation_config_set_solicited_buffer_size(config, 0);
+    }
+    if (!err) {
+        err = dnp3_outstation_config_set_unsolicited_buffer_size(config, 0);
+    }
     if (err) {
+        dnp3_outstation_config_destroy(config);
         return err;
     }
     dnp3_database_config_t *database = dnp3_database_config_create(dnp3_event_buffer_config_no_events());
@@ -332,7 +340,9 @@ static bool start_outstations(dnp3_runtime_t *runtime, state_t *state, dnp3_outs
                           "add the second outstation") &&
               // a write timeout of zero is raised to 1 ms, not refused
               check_param(dnp3_outstation_builder_set_write_timeout(builder, 0), "set a write timeout of zero") &&
-              check_param(dnp3_outstation_builder_set_write_timeout(builder, 10000), "set the channel's write timeout");
+              check_param(dnp3_outstation_builder_set_write_timeout(builder, 10000), "set the channel's write timeout") &&
+              // a buffer size below the minimum is raised to it, not refused
+              check_param(dnp3_outstation_builder_set_rx_buffer_size(builder, 0), "set the channel's receive buffer size");
     if (ok) {
         dnp3_connection_state_listener_t listener = {0};
         dnp3_address_filter_t *any = dnp3_address_filter_any();
@@ -351,7 +361,9 @@ static bool start_outstations(dnp3_runtime_t *runtime, state_t *state, dnp3_outs
         dnp3_address_filter_destroy(filter);
         // the started channel took the builder: what's left only reports that it was consumed
         ok = check_param(err, "add the channel") &&
-             check(dnp3_outstation_builder_set_write_timeout(builder, 10000) == DNP3_PARAM_ERROR_CONSUMED, "a started builder is consumed");
+             check(dnp3_outstation_builder_set_write_timeout(builder, 10000) == DNP3_PARAM_ERROR_CONSUMED, "a started builder is consumed") &&
+             check(dnp3_outstation_builder_set_rx_buffer_size(builder, 0) == DNP3_PARAM_ERROR_CONSUMED,
+                   "a started builder is consumed whatever the buffer size");
     }
     dnp3_outstation_builder_destroy(builder);
     dnp3_outstation_destroy(duplicate);
@@ -387,6 +399,13 @@ static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_ch
     }
     if (!err) {
         err = dnp3_master_channel_config_set_write_timeout(channel_config, 10000);
+    }
+    // a buffer size below the minimum is raised to it, not refused
+    if (!err) {
+        err = dnp3_master_channel_config_set_tx_buffer_size(channel_config, 0);
+    }
+    if (!err) {
+        err = dnp3_master_channel_config_set_rx_buffer_size(channel_config, 0);
     }
     if (!err) {
         err = dnp3_master_channel_start_tcp_client(runtime, channel_config, client, channel);

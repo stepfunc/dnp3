@@ -53,20 +53,13 @@ impl<const MIN: usize> Default for BufferSize<MIN> {
 mod test {
     use super::BufferSize;
 
-    // catches a size below the minimum kept as is, or a size at or above it changed
+    // catches a size below the minimum kept as is, a size at or above it changed, or a default
+    // minimum other than 249
     #[test]
     fn saturating_raises_only_sizes_below_249() {
-        assert_eq!(BufferSize::<249>::saturating(248).value(), 249);
-        assert_eq!(BufferSize::<249>::saturating(249).value(), 249);
-        assert_eq!(BufferSize::<249>::saturating(250).value(), 250);
-    }
-
-    // catches the same with the master's receive minimum, e.g. a minimum fixed at 249
-    #[test]
-    fn saturating_raises_only_sizes_below_2048() {
-        assert_eq!(BufferSize::<2048>::saturating(2047).value(), 2048);
-        assert_eq!(BufferSize::<2048>::saturating(2048).value(), 2048);
-        assert_eq!(BufferSize::<2048>::saturating(2049).value(), 2049);
+        assert_eq!(<BufferSize>::saturating(248).value(), 249);
+        assert_eq!(<BufferSize>::saturating(249).value(), 249);
+        assert_eq!(<BufferSize>::saturating(250).value(), 250);
     }
 
     // catches a default of the minimum instead of 2048, or one below a larger minimum

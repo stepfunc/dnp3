@@ -205,12 +205,15 @@ pub trait MasterApplication: ReadHandler {
 mod tests {
     use super::*;
 
-    // catches a master receive buffer that takes the 249-byte minimum of the other buffers
+    // catches a setter that ignores its argument, or a master receive buffer that takes the
+    // 249-byte minimum of the other buffers
     #[test]
     fn rx_buffer_size_below_2048_is_2048() {
         let config =
-            MasterConfig::new(EndpointAddress::raw(1)).rx_buffer_size(BufferSize::saturating(2047));
+            MasterConfig::new(EndpointAddress::raw(1)).rx_buffer_size(BufferSize::saturating(4096));
+        assert_eq!(config.rx_buffer_size.value(), 4096);
 
+        let config = config.rx_buffer_size(BufferSize::saturating(2047));
         assert_eq!(config.rx_buffer_size.value(), 2048);
     }
 }
