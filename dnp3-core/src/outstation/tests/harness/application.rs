@@ -18,7 +18,7 @@ use crate::app::control::{
 };
 use crate::app::{FunctionCode, RequestHeader, Sequence, Timestamp};
 use crate::outstation::database::{DatabaseAccess, EventClass};
-use crate::outstation::tests::harness::{Control, Event, EventSender};
+use crate::outstation::tests::harness::{current_span, Control, Event, EventSender};
 use crate::outstation::traits::{
     ApplicationIin, BroadcastAction, OperateType, OutstationApplication, RequestError, RestartDelay,
 };
@@ -106,6 +106,13 @@ impl MockOutstationApplication {
             requests_from_idle: settings.requests_from_idle.clone(),
         };
         (settings, app)
+    }
+
+    /// Report the span the callback runs in, when the test tracks spans
+    fn send_span(&self) {
+        if let Some(name) = current_span() {
+            self.events.send(Event::InSpan(name));
+        }
     }
 
     fn status(&self, index: u16) -> CommandStatus {
@@ -353,7 +360,8 @@ impl OutstationApplication for MockOutstationApplication {
 
     fn on_request_from_idle(&mut self, header: RequestHeader) {
         if self.requests_from_idle.load(Ordering::Relaxed) {
-            self.events.send(Event::RequestFromIdle(header))
+            self.events.send(Event::RequestFromIdle(header));
+            self.send_span();
         }
     }
 
@@ -377,7 +385,8 @@ impl OutstationApplication for MockOutstationApplication {
     }
 
     fn on_solicited_confirm_wait_new_request(&mut self) {
-        self.events.send(Event::SolicitedConfirmWaitNewRequest)
+        self.events.send(Event::SolicitedConfirmWaitNewRequest);
+        self.send_span();
     }
 
     fn on_unexpected_confirm(&mut self, unsolicited: bool, seq: Sequence) {

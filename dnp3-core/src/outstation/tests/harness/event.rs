@@ -139,6 +139,9 @@ pub(crate) enum Event {
     Cleared(u64),
     EndConfirm(Remaining),
     RequestFromIdle(RequestHeader),
+    /// the callback reported just before ran in the span of this name, which only a test that
+    /// tracks spans sees
+    InSpan(&'static str),
 }
 
 #[derive(Clone)]

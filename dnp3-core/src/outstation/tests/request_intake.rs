@@ -1031,6 +1031,31 @@ fn request_retained_from_the_solicited_confirm_wait_is_reported_to_the_informati
     ]);
 }
 
+/// the request that ends the solicited confirm wait is noticed in the wait's span, and handled in
+/// the station's span as in idle. Catches handling the whole request in the span of the wait it
+/// ended, as the outstation did when it chose one span for an input before processing it
+#[cfg(all(feature = "std", feature = "tracing"))]
+#[test]
+fn request_that_ends_the_solicited_confirm_wait_is_handled_in_the_station_span() {
+    tracking_spans(|| {
+        let mut outstation = TestOutstation::new(get_default_config());
+        let mut harness = outstation.begin();
+        enter_solicited_confirm_wait(&mut harness);
+        harness.record_requests_from_idle();
+
+        harness.test_request_response(
+            &record_current_time(1),
+            &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
+        );
+        harness.check_events(&[
+            Event::SolicitedConfirmWaitNewRequest,
+            Event::InSpan("SolConfirmWait"),
+            from_idle(FunctionCode::RecordCurrentTime, false, 1),
+            Event::InSpan("Outstation"),
+        ]);
+    });
+}
+
 /// neither the requests in the unsolicited confirm wait nor the deferred READ are reported
 #[test]
 fn requests_in_the_unsolicited_confirm_wait_are_not_reported_to_the_information_callback() {

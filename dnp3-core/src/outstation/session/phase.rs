@@ -12,10 +12,11 @@ use super::state::{
     ConfirmWaitInfo, ExpectedConfirm, FragmentType, Intake, KeepAlive, Received, ResponseKind,
     ResponseSeries, SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
 };
+use super::station::StationSpan;
 use crate::app::{FunctionCode, Iin2, RequestHeader, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
-use crate::fmt::{Instrument, Span};
+use crate::fmt::Instrument;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
@@ -152,7 +153,8 @@ impl Phase {
     /// channel's `keep_alive`.
     ///
     /// Input arrives only while waiting, so a processed input stages whatever answers it, and an
-    /// ignored one leaves the phase waiting. The future logs in `span`, the station's span.
+    /// ignored one leaves the phase waiting. The future logs in the station's `span`: in the span
+    /// of the confirm the phase awaits, until a request ends the wait and is handled as in idle.
     pub(super) fn input<'a, A: OutstationApplication, D: DatabaseAccess>(
         &'a mut self,
         slots: &'a mut Slots,
@@ -160,17 +162,31 @@ impl Phase {
         keep_alive: &'a mut KeepAlive,
         fragment: Fragment<'a>,
         app_decode_level: AppDecodeLevel,
-        span: Span,
+        span: &'a StationSpan,
     ) -> impl Future<Output = ()> + 'a {
         async move {
             let waiting = self.begin(slots, ctx).into_waiting();
-            let next = match ctx.receive(fragment, keep_alive, app_decode_level) {
-                Some(intake) => Active::on_input(waiting, slots, ctx, intake).await,
-                None => Active::Waiting(waiting),
+            let Some(intake) = ctx.receive(fragment, keep_alive, app_decode_level) else {
+                self.state = State::Waiting(waiting);
+                return;
             };
+            let intake = match Active::on_input(waiting, slots, ctx, intake).await {
+                Handled::Done(next) => {
+                    self.state = next.into();
+                    return;
+                }
+                Handled::Idle(intake) => intake,
+                Handled::EndedSolWait(intake) => {
+                    span.address.in_scope(|| ctx.reset_database());
+                    intake
+                }
+            };
+            let next = Active::idle_input(slots, ctx, intake)
+                .instrument(span.address.clone())
+                .await;
             self.state = next.into();
         }
-        .instrument(span)
+        .instrument(span.current.clone())
     }
 
     /// The span [`Self::offer_staged`] or [`Self::run_timers`] offered was written at `now`.
@@ -366,6 +382,17 @@ impl SolTx {
     }
 }
 
+/// What [`Active::on_input`] leaves its caller: the next phase, or an intake to handle as in
+/// idle, in the station's address span
+enum Handled<'a> {
+    /// the next phase
+    Done(Active),
+    /// input in idle
+    Idle(Intake<'a>),
+    /// a request that ended the solicited confirm wait, whose events go back to the buffer first
+    EndedSolWait(Intake<'a>),
+}
+
 /// Active (non-in-flight) protocol phase.
 enum Active {
     Waiting(Waiting),
@@ -421,18 +448,20 @@ impl Active {
         }
     }
 
-    /// Process one incoming fragment or link-layer message from the wait phase `waiting`.
-    async fn on_input<A: OutstationApplication, D: DatabaseAccess>(
+    /// Process one incoming fragment or link-layer message from the wait phase `waiting`, or
+    /// return the intake to handle as in idle: all of it in idle, and a request that ends the
+    /// solicited confirm wait, which this reports
+    async fn on_input<'a, A: OutstationApplication, D: DatabaseAccess>(
         waiting: Waiting,
         slots: &mut Slots,
         ctx: &mut SessionContext<A, D>,
-        intake: Intake<'_>,
-    ) -> Self {
-        let intake = match waiting {
-            Waiting::Idle => intake,
+        intake: Intake<'a>,
+    ) -> Handled<'a> {
+        match waiting {
+            Waiting::Idle => Handled::Idle(intake),
             Waiting::SolConfirmWait(wait) => match intake {
                 Intake::Confirm(from, header) => {
-                    return Self::sol_wait_confirm(wait, slots, ctx, from, header).await
+                    Handled::Done(Self::sol_wait_confirm(wait, slots, ctx, from, header).await)
                 }
                 // A structural pattern, not a `matches!` guard: a guard adds 128 bytes to the
                 // `Input::handle` future, which the budget test doesn't catch
@@ -440,29 +469,25 @@ impl Active {
                     fragment: FragmentType::RepeatRead(..),
                     info,
                     ..
-                }) => return Self::stage_sol(wait, info.addr),
+                }) => Handled::Done(Self::stage_sol(wait, info.addr)),
                 intake @ (Intake::UnknownFunction(..) | Intake::Request(_)) => {
                     ctx.application.on_solicited_confirm_wait_new_request();
                     info!("aborting solicited response due to new request");
-                    ctx.reset_database();
-                    intake
+                    Handled::EndedSolWait(intake)
                 }
             },
-            Waiting::UnsolConfirmWait(wait) => {
-                return match intake {
-                    Intake::UnknownFunction(from, seq) => {
-                        Self::unsol_wait_unknown_function(wait, slots, ctx, from, seq)
-                    }
-                    Intake::Confirm(_, header) => {
-                        Self::unsol_wait_confirm(wait, slots, ctx, header).await
-                    }
-                    Intake::Request(received) => {
-                        Self::unsol_wait_request(wait, slots, ctx, received).await
-                    }
-                };
-            }
-        };
-        Self::idle_input(slots, ctx, intake).await
+            Waiting::UnsolConfirmWait(wait) => Handled::Done(match intake {
+                Intake::UnknownFunction(from, seq) => {
+                    Self::unsol_wait_unknown_function(wait, slots, ctx, from, seq)
+                }
+                Intake::Confirm(_, header) => {
+                    Self::unsol_wait_confirm(wait, slots, ctx, header).await
+                }
+                Intake::Request(received) => {
+                    Self::unsol_wait_request(wait, slots, ctx, received).await
+                }
+            }),
+        }
     }
 
     /// The idle work, where only the station the channel's `keep_alive` names sends link status

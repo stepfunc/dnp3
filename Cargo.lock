@@ -506,6 +506,7 @@ dependencies = [
  "scursor",
  "thiserror",
  "tracing",
+ "tracing-subscriber",
  "xxhash-rust",
 ]
 
