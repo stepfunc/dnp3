@@ -1017,14 +1017,14 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     }
 
     /// Start the oldest request of the first association in line with one, and move that
-    /// association to the back of the line if it starts
+    /// association to the back of the line, as the schedule's pass does, even if its time sync
+    /// fails to start
     fn start_next_request(&mut self) -> Result<Option<AssociationTask<A, S>>, StartFailed> {
         for (index, address) in self.priority.iter().enumerate() {
             if let Some(association) = self.map.get_mut(address) {
                 if let Some(task) = association.next_request() {
-                    let task = start_task(association, self.now, task, &mut self.deferred)?;
                     move_to_back(&mut self.priority, index);
-                    return Ok(Some(task));
+                    return start_task(association, self.now, task, &mut self.deferred).map(Some);
                 }
             }
         }
@@ -1039,12 +1039,12 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
             if let Some(association) = self.map.get_mut(address) {
                 match association.next_scheduled(self.now) {
                     Next::Now(task) => {
-                        let started = start_task(association, self.now, task, &mut self.deferred);
-                        // move this session to last priority, even if its time sync failed to
-                        // start: the next scan then starts after it, so associations whose time
-                        // syncs keep failing can't hold up the others
+                        // to the back of the line, even if its time sync fails to start: the next
+                        // scan then starts after it, so associations whose time syncs keep failing
+                        // can't hold up the others
                         move_to_back(&mut self.priority, index);
-                        return started.map(Next::Now);
+                        return start_task(association, self.now, task, &mut self.deferred)
+                            .map(Next::Now);
                     }
                     Next::NotBefore(time) => next = next.or_not_before(time),
                     Next::None => {}

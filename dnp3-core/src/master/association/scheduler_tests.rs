@@ -42,10 +42,11 @@
 //! the deadline the scheduler asked for, reconnecting, and adding and removing associations. The
 //! configurations cover every automatic task, with and without a local clock, keep-alives off, at
 //! 1 ms or at a few seconds, and short and long retry bounds; each IIN bit is set now and then.
-//! Not generated: user tasks other than a class scan read, time synchronization procedures that
-//! take more than one request, a full user request queue, and associations started after they
-//! are added. A failed task ahead of a failed time sync whose retry is earlier comes up in only
-//! some runs, so `sleeps_past_a_failed_time_sync_held_up_by_a_failed_integrity_scan` pins it.
+//! User requests are class scan reads and time syncs, which fail to start without a local
+//! clock. Not generated: other user tasks, time synchronization procedures that take more than
+//! one request, a full user request queue, and associations started after they are added. A
+//! failed task ahead of a failed time sync whose retry is earlier comes up in only some runs, so
+//! `sleeps_past_a_failed_time_sync_held_up_by_a_failed_integrity_scan` pins it.
 
 #![expect(
     clippy::arithmetic_side_effects,
@@ -74,7 +75,7 @@ use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::master::completion::Complete;
 use crate::master::error::PollErrorDetail;
-use crate::master::error::{TaskError, TaskErrorDetail};
+use crate::master::error::{TaskError, TaskErrorDetail, TimeSyncError};
 use crate::master::extract::Delivered;
 use crate::master::poll::PollId;
 use crate::master::request::ReadRequest;
@@ -82,6 +83,7 @@ use crate::master::request::{Classes, TimeSyncProcedure};
 use crate::master::session::read::ReadOutcome;
 use crate::master::tasks::auto::AutoTask;
 use crate::master::tasks::read::SingleReadTask;
+use crate::master::tasks::time::PendingTimeSync;
 use crate::master::tasks::{AssociationTask, ReadTask, Task};
 use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask};
 use crate::master::test_fixtures::{Slot, TestCompletions, TestSink};
@@ -107,6 +109,23 @@ enum Work {
     KeepAlive,
     /// a task the model never schedules
     Unexpected,
+}
+
+/// A user request, as the model names it
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum UserTask {
+    /// a class scan read
+    Read,
+    /// a time sync with a procedure of one request
+    TimeSync,
+}
+
+/// A time sync that failed to start for lack of a clock, taking its association's turn
+#[derive(Copy, Clone, Debug)]
+struct FailedStart {
+    assoc: usize,
+    /// the id of the request, if a user made it
+    user: Option<u32>,
 }
 
 /// What `next_task` returned, with associations named by the order they were added
@@ -317,8 +336,8 @@ struct ModelAssociation {
     /// the polls in the order added, `None` once removed
     polls: Vec<Option<ModelPoll>>,
     keep_alive_at: Option<MonotonicTime>,
-    /// ids of the queued user requests, oldest first
-    requests: VecDeque<u32>,
+    /// the queued user requests, oldest first
+    requests: VecDeque<(u32, UserTask)>,
 }
 
 impl ModelAssociation {
@@ -601,11 +620,11 @@ impl Model {
         }
     }
 
-    fn queue_request(&mut self, index: usize) -> u32 {
+    fn queue_request(&mut self, index: usize, task: UserTask) -> u32 {
         let id = self.next_request;
         self.next_request += 1;
         if let Some(association) = self.association(index) {
-            association.requests.push_back(id);
+            association.requests.push_back((id, task));
         }
         id
     }
@@ -636,34 +655,49 @@ impl Model {
             .collect()
     }
 
-    /// The prediction, and the associations whose time syncs failed to start on the way to it
-    fn pick(&mut self, now: MonotonicTime) -> (Prediction, Vec<usize>) {
-        for position in 0..self.line.len() {
-            let index = self.line[position];
-            let user = self.association(index).and_then(|x| x.requests.pop_front());
-            if let Some(id) = user {
-                self.take_turn(position);
-                let prediction = Prediction::Run {
-                    assoc: index,
-                    work: Work::User,
-                    user: Some(id),
-                };
-                return (prediction, Vec::new());
-            }
-        }
-
+    /// The prediction, and the time syncs that failed to start on the way to it
+    fn pick(&mut self, now: MonotonicTime) -> (Prediction, Vec<FailedStart>) {
         let mut failed_starts = Vec::new();
         loop {
-            match self.scan(now) {
+            // after a failed start, the next scan starts over from the requests
+            match self.scan_requests().unwrap_or_else(|| self.scan(now)) {
                 Ok(prediction) => return (prediction, failed_starts),
-                Err(index) => failed_starts.push(index),
+                Err(failed) => failed_starts.push(failed),
             }
         }
     }
 
+    /// The oldest request of the first association in line with one, which goes to the back of
+    /// the line, or `None` if there's no request; a time sync fails to start for lack of a clock
+    fn scan_requests(&mut self) -> Option<Result<Prediction, FailedStart>> {
+        for position in 0..self.line.len() {
+            let index = self.line[position];
+            let Some(association) = self.association(index) else {
+                continue;
+            };
+            let has_clock = association.config.has_clock;
+            let Some((id, task)) = association.requests.pop_front() else {
+                continue;
+            };
+            self.take_turn(position);
+            if task == UserTask::TimeSync && !has_clock {
+                return Some(Err(FailedStart {
+                    assoc: index,
+                    user: Some(id),
+                }));
+            }
+            return Some(Ok(Prediction::Run {
+                assoc: index,
+                work: Work::User,
+                user: Some(id),
+            }));
+        }
+        None
+    }
+
     /// The first association in line with work ready, or the first whose time sync fails to start
     /// for lack of a clock, which fails it and goes to the back of the line
-    fn scan(&mut self, now: MonotonicTime) -> Result<Prediction, usize> {
+    fn scan(&mut self, now: MonotonicTime) -> Result<Prediction, FailedStart> {
         let mut wake = None;
         for position in 0..self.line.len() {
             let index = self.line[position];
@@ -675,7 +709,10 @@ impl Model {
                     let config = association.config;
                     association.time_sync.fail(now, &config);
                     self.take_turn(position);
-                    return Err(index);
+                    return Err(FailedStart {
+                        assoc: index,
+                        user: None,
+                    });
                 }
                 AssocNext::Run(work) => {
                     self.take_turn(position);
@@ -718,7 +755,7 @@ impl Fairness {
         &mut self,
         ready: &[Ready],
         observed: Observed,
-        failed_starts: &[usize],
+        failed_starts: &[FailedStart],
     ) -> Result<(), TestCaseError> {
         let (picked, served) = match observed {
             Observed::Run { assoc, work } => (Some(assoc), Some(usize::from(work != Work::User))),
@@ -731,8 +768,8 @@ impl Fairness {
             }
             for (class, is_ready) in [ready.user, ready.auto].into_iter().enumerate() {
                 let wait = &mut self.waits[ready.assoc][class];
-                if !is_ready || picked == Some(ready.assoc) || failed_starts.contains(&ready.assoc)
-                {
+                let failed = failed_starts.iter().any(|x| x.assoc == ready.assoc);
+                if !is_ready || picked == Some(ready.assoc) || failed {
                     *wait = None;
                     continue;
                 }
@@ -756,7 +793,7 @@ impl Fairness {
 enum Event {
     Advance(Duration),
     /// queue a user request on the nth association
-    Request(usize),
+    Request(usize, UserTask),
     /// an unsolicited response from the nth association
     Unsolicited(usize, IinBits),
     AddPoll(usize, Duration),
@@ -787,7 +824,23 @@ struct System {
     /// poll ids by association and the order added
     polls: Vec<Vec<PollId>>,
     /// the results of the user requests, by id
-    requests: Vec<Slot<Result<(), TaskError>>>,
+    requests: Vec<Reply>,
+}
+
+/// Where the result of a user request arrives
+enum Reply {
+    Read(Slot<Result<(), TaskError>>),
+    TimeSync(Slot<Result<(), TimeSyncError>>),
+}
+
+impl Reply {
+    /// The result the requester was told, if it was, taking it
+    fn take(&self) -> Option<Result<(), TimeSyncError>> {
+        match self {
+            Self::Read(slot) => slot.take().map(|x| x.map_err(TimeSyncError::from)),
+            Self::TimeSync(slot) => slot.take(),
+        }
+    }
 }
 
 /// An application that has the time if it's true
@@ -836,12 +889,14 @@ impl System {
     }
 
     /// Scan the schedule as the session does, entering the master again after each time sync
-    /// that fails to start
-    fn next_task(&mut self) -> Next<AssociationTask<Clock, TestCompletions>> {
+    /// that fails to start, and count those
+    fn next_task(&mut self) -> (Next<AssociationTask<Clock, TestCompletions>>, usize) {
+        let mut failed_starts = 0;
         loop {
             self.map.enter(self.now());
-            if let Ok(next) = self.map.next_task() {
-                return next;
+            match self.map.next_task() {
+                Ok(next) => return (next, failed_starts),
+                Err(_) => failed_starts += 1,
             }
         }
     }
@@ -850,12 +905,21 @@ impl System {
         self.map.get_mut(self.addresses[index]).ok().unwrap()
     }
 
-    fn queue_request(&mut self, index: usize) {
-        let (done, reply) = TestSink::kept();
-        let task = SingleReadTask::new(ReadRequest::new().add_classes(Classes::all()), done);
-        self.map
-            .enqueue(self.addresses[index], Task::from(task).into())
-            .unwrap();
+    fn queue_request(&mut self, index: usize, task: UserTask) {
+        let (task, reply) = match task {
+            UserTask::Read => {
+                let (done, reply) = TestSink::kept();
+                let read = ReadRequest::new().add_classes(Classes::all());
+                let task = Task::from(SingleReadTask::new(read, done)).into();
+                (task, Reply::Read(reply))
+            }
+            UserTask::TimeSync => {
+                let (done, reply) = TestSink::kept();
+                let task = PendingTimeSync::user(TimeSyncProcedure::DirectWriteAbsTime, done);
+                (task.into(), Reply::TimeSync(reply))
+            }
+        };
+        self.map.enqueue(self.addresses[index], task).unwrap();
         self.requests.push(reply);
     }
 
@@ -887,7 +951,13 @@ impl System {
                 AutoTask::DisableUnsolicited(_) => Work::DisableUnsolicited,
                 AutoTask::EnableUnsolicited(_) => Work::EnableUnsolicited,
             },
-            Task::Solicited(SolicitedTask::NonRead(NonReadTask::TimeSync(_))) => Work::TimeSync,
+            Task::Solicited(SolicitedTask::NonRead(NonReadTask::TimeSync(task))) => {
+                if task.is_auto() {
+                    Work::TimeSync
+                } else {
+                    Work::User
+                }
+            }
             Task::Solicited(_) | Task::NoResponse(_) => Work::Unexpected,
         };
         Observed::Run { assoc, work }
@@ -1015,10 +1085,10 @@ fn apply(model: &mut Model, system: &mut System, mut running: Option<&mut Runnin
     let now = system.now();
     match event {
         Event::Advance(delay) => system.time = system.time.saturating_add(delay),
-        Event::Request(n) => {
+        Event::Request(n, task) => {
             if let Some(index) = model.live(n) {
-                model.queue_request(index);
-                system.queue_request(index);
+                model.queue_request(index, task);
+                system.queue_request(index, task);
             }
         }
         Event::Unsolicited(n, iin) => {
@@ -1123,7 +1193,8 @@ fn run(case: Case) -> Result<(), TestCaseError> {
                 let now = system.time;
                 let ready = model.ready(now);
                 let (prediction, failed_starts) = model.pick(now);
-                let next = system.next_task();
+                let (next, failed) = system.next_task();
+                prop_assert_eq!(failed, failed_starts.len());
                 let observed = system.observe(&next);
                 prop_assert!(
                     prediction.accepts(now, observed),
@@ -1132,6 +1203,12 @@ fn run(case: Case) -> Result<(), TestCaseError> {
                     observed
                 );
                 fairness.check(&ready, observed, &failed_starts)?;
+                for id in failed_starts.iter().filter_map(|x| x.user) {
+                    // the requester of a time sync that failed to start was told
+                    let reply = system.requests[usize::try_from(id)?].take();
+                    let no_time = TimeSyncError::from(TaskErrorDetail::SystemTimeNotAvailable);
+                    prop_assert_eq!(reply, Some(Err(no_time)));
+                }
 
                 match (next, prediction) {
                     (Next::Now(task), Prediction::Run { assoc, work, user }) => {
@@ -1283,13 +1360,17 @@ fn event() -> impl Strategy<Value = Event> {
     let assoc = 0..usize::from(MAX_ASSOCIATIONS);
     prop_oneof![
         3 => millis(&[0, 500, 1000, 2000, 3000, 5000, 10000]).prop_map(Event::Advance),
-        2 => assoc.clone().prop_map(Event::Request),
+        2 => (assoc.clone(), user_task()).prop_map(|(n, task)| Event::Request(n, task)),
         3 => (assoc.clone(), iin()).prop_map(|(n, iin)| Event::Unsolicited(n, iin)),
         2 => (assoc.clone(), millis(&[0, 1000, 2000, 5000]))
             .prop_map(|(n, period)| Event::AddPoll(n, period)),
         2 => (assoc.clone(), 0..4usize).prop_map(|(n, poll)| Event::DemandPoll(n, poll)),
         1 => (assoc, 0..4usize).prop_map(|(n, poll)| Event::RemovePoll(n, poll)),
     ]
+}
+
+fn user_task() -> impl Strategy<Value = UserTask> {
+    prop_oneof![3 => Just(UserTask::Read), 1 => Just(UserTask::TimeSync)]
 }
 
 fn outcome() -> impl Strategy<Value = Outcome> {
