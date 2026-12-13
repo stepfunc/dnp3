@@ -430,12 +430,24 @@ impl Active {
     ) -> Self {
         let intake = match waiting {
             Waiting::Idle => intake,
-            Waiting::SolConfirmWait(wait) => {
-                match Self::sol_wait_input(wait, slots, ctx, intake).await {
-                    SolWaitInput::Next(next) => return next,
-                    SolWaitInput::NewRequest(intake) => intake,
+            Waiting::SolConfirmWait(wait) => match intake {
+                Intake::Confirm(from, header) => {
+                    return Self::sol_wait_confirm(wait, slots, ctx, from, header).await
                 }
-            }
+                // A structural pattern, not a `matches!` guard: a guard adds 128 bytes to the
+                // `Input::handle` future, which the budget test doesn't catch
+                Intake::Request(Received {
+                    fragment: FragmentType::RepeatRead(..),
+                    info,
+                    ..
+                }) => return Self::stage_sol(wait, info.addr),
+                intake @ (Intake::UnknownFunction(..) | Intake::Request(_)) => {
+                    ctx.application.on_solicited_confirm_wait_new_request();
+                    info!("aborting solicited response due to new request");
+                    ctx.db.with_database(|db| db.reset());
+                    intake
+                }
+            },
             Waiting::UnsolConfirmWait(wait) => {
                 return match intake {
                     Intake::UnknownFunction(from, seq) => {
@@ -551,66 +563,51 @@ impl Active {
         }
     }
 
-    /// Process `intake` in the solicited confirm wait `wait`. A new request ends the wait and is
-    /// returned for [`Self::idle_input`] to handle, so its future isn't nested in this one.
-    async fn sol_wait_input<'a, A: OutstationApplication, D: DatabaseAccess>(
+    /// Process a confirm received in the solicited confirm wait `wait`
+    async fn sol_wait_confirm<A: OutstationApplication, D: DatabaseAccess>(
         wait: SolConfirmWait,
         slots: &mut Slots,
         ctx: &mut SessionContext<A, D>,
-        intake: Intake<'a>,
-    ) -> SolWaitInput<'a> {
-        match intake {
-            Intake::Confirm(from, header) => {
-                let seq = header.control.seq;
-                if header.control.uns {
-                    ctx.application.on_unexpected_confirm(true, seq);
-                    warn!("ignoring unsolicited confirm with seq: {}", seq.value());
-                    return SolWaitInput::Next(Self::sol_wait(wait));
-                }
-                if seq != wait.series.ecsn {
-                    ctx.application
-                        .on_wrong_solicited_confirm_seq(wait.series.ecsn, seq);
-                    warn!(
-                        "ignoring confirm with wrong sequence number: {}",
-                        seq.value()
-                    );
-                    return SolWaitInput::Next(Self::sol_wait(wait));
-                }
+        from: FragmentAddr,
+        header: RequestHeader,
+    ) -> Self {
+        let seq = header.control.seq;
+        if header.control.uns {
+            ctx.application.on_unexpected_confirm(true, seq);
+            warn!("ignoring unsolicited confirm with seq: {}", seq.value());
+            return Self::sol_wait(wait);
+        }
+        if seq != wait.series.ecsn {
+            ctx.application
+                .on_wrong_solicited_confirm_seq(wait.series.ecsn, seq);
+            warn!(
+                "ignoring confirm with wrong sequence number: {}",
+                seq.value()
+            );
+            return Self::sol_wait(wait);
+        }
 
-                ctx.application.on_solicited_confirmed(wait.series.ecsn);
-                ctx.state.broadcast.confirmed(ResponseKind::Solicited);
-                ctx.clear_written_events().await;
+        ctx.application.on_solicited_confirmed(wait.series.ecsn);
+        ctx.state.broadcast.confirmed(ResponseKind::Solicited);
+        ctx.clear_written_events().await;
 
-                if wait.series.fin {
-                    return SolWaitInput::Next(Self::idle());
-                }
+        if wait.series.fin {
+            return Self::idle();
+        }
 
-                // Format the next response in the multi-fragment series.
-                let mut next_seq = wait.series.ecsn;
-                next_seq.increment();
-                let sol = ctx.next_read_fragment(&mut slots.sol, from, next_seq);
-                SolWaitInput::Next(match sol.awaits {
-                    Some(series) => Self::stage_sol(
-                        SolConfirmWait {
-                            series,
-                            deadline: wait.deadline,
-                        },
-                        sol.to,
-                    ),
-                    None => Self::stage_idle(IdleTx::Solicited(sol)),
-                })
-            }
-            Intake::Request(received)
-                if matches!(received.fragment, FragmentType::RepeatRead(_, _)) =>
-            {
-                SolWaitInput::Next(Self::stage_sol(wait, received.info.addr))
-            }
-            intake @ (Intake::UnknownFunction(..) | Intake::Request(_)) => {
-                ctx.application.on_solicited_confirm_wait_new_request();
-                info!("aborting solicited response due to new request");
-                ctx.db.with_database(|db| db.reset());
-                SolWaitInput::NewRequest(intake)
-            }
+        // Format the next response in the multi-fragment series.
+        let mut next_seq = wait.series.ecsn;
+        next_seq.increment();
+        let sol = ctx.next_read_fragment(&mut slots.sol, from, next_seq);
+        match sol.awaits {
+            Some(series) => Self::stage_sol(
+                SolConfirmWait {
+                    series,
+                    deadline: wait.deadline,
+                },
+                sol.to,
+            ),
+            None => Self::stage_idle(IdleTx::Solicited(sol)),
         }
     }
 
@@ -753,15 +750,6 @@ impl Active {
     fn stage_unsol(wait: UnsolConfirmWait, tx: UnsolTx) -> Self {
         Self::Staged(Staged::new(StagedState::UnsolWait(wait, tx)))
     }
-}
-
-/// What [`Active::sol_wait_input`] made of an input
-enum SolWaitInput<'a> {
-    /// The phase that follows
-    Next(Active),
-    /// A new request, or a request with an unknown function, ended the wait, and is handled from
-    /// idle
-    NewRequest(Intake<'a>),
 }
 
 enum State {
