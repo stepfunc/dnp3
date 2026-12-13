@@ -12,8 +12,8 @@ use std::str::Utf8Error;
 use std::time::Duration;
 
 use dnp3::app::{
-    BufferSize, ConnectStrategy, Listener, MaybeAsync, PermissionSet, Permissions, RetryStrategy,
-    Timeout, TimeoutRangeError, Timestamp,
+    BufferSize, ConnectStrategy, Listener, MaybeAsync, Period, PermissionSet, Permissions,
+    RetryStrategy, Timestamp,
 };
 use dnp3::ffi::requests;
 use dnp3::link::{EndpointAddress, SpecialAddressError};
@@ -126,7 +126,7 @@ pub struct ChannelSettings {
     master: MasterConfig,
     decode_level: Option<dnp3::decode::DecodeLevel>,
     request_queue_size: Option<NonZeroUsize>,
-    write_timeout: Option<Timeout>,
+    write_timeout: Option<Period>,
 }
 
 impl ChannelSettings {
@@ -211,7 +211,7 @@ pub(crate) unsafe fn master_channel_config_set_write_timeout(
     instance: *mut crate::MasterChannelConfig,
     value: Duration,
 ) -> Result<(), ParamError> {
-    let timeout = Timeout::from_duration(value)?;
+    let timeout = Period::saturating(value);
     Config::update(instance, |x| ChannelSettings {
         write_timeout: Some(timeout),
         ..x
@@ -426,7 +426,7 @@ pub(crate) unsafe fn association_config_set_response_timeout(
     instance: *mut crate::AssociationConfig,
     value: Duration,
 ) -> Result<(), ParamError> {
-    let timeout = Timeout::from_duration(value)?;
+    let timeout = Period::saturating(value);
     Config::update(instance, |x| x.response_timeout(timeout))
 }
 
@@ -508,12 +508,6 @@ pub(crate) unsafe fn association_config_set_max_queued_user_requests(
     Config::update(instance, |x| x.max_queued_user_requests(value))
 }
 
-impl From<TimeoutRangeError> for ffi::ParamError {
-    fn from(_: TimeoutRangeError) -> Self {
-        ffi::ParamError::InvalidTimeout
-    }
-}
-
 pub(crate) unsafe fn master_channel_remove_association(
     channel: *mut crate::MasterChannel,
     id: ffi::AssociationId,
@@ -541,7 +535,7 @@ pub(crate) unsafe fn master_channel_add_poll(
     let association = dnp3::ffi::association(address, &channel.handle);
     let handle = channel
         .runtime
-        .block_on(association.add_poll(request.clone_inner(), period))??;
+        .block_on(association.add_poll(request.clone_inner(), Period::saturating(period)))??;
 
     Ok(ffi::PollId {
         association_id: id.address,

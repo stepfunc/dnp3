@@ -15,7 +15,7 @@ use core::time::Duration;
 
 use crate::app::attr::{AttrProp, AttrSet, StringAttr};
 use crate::app::measurement::{BinaryInput, Flags, Time};
-use crate::app::{FunctionCode, Timeout};
+use crate::app::{FunctionCode, Period};
 use crate::driver::token::{commit, Action};
 use crate::driver::PhysAddr;
 use crate::link::header::{AnyAddress, BroadcastConfirmMode, ControlField, Header};
@@ -355,7 +355,7 @@ fn a_keep_alive_due_during_a_confirm_wait_goes_out_after_the_wait() {
     let b = config(B)
         .support_unsolicited(true)
         .max_unsolicited_retries(Some(0))
-        .confirm_timeout(Timeout::from_secs(6).unwrap());
+        .confirm_timeout(Period::from_secs(6));
     let mut outstation = keep_alive_channel(b);
     let mut harness = outstation.begin();
     harness.expect_response_from(B, &null_unsolicited(0));
@@ -520,8 +520,8 @@ fn a_channel_of_no_outstations_answers_nothing_and_waits() {
 // catches the wait taken from the first outstation with a deadline instead of the earliest
 #[test]
 fn the_channel_waits_until_the_earliest_deadline_of_its_outstations() {
-    let a = config(A).confirm_timeout(Timeout::from_secs(10).unwrap());
-    let b = config(B).confirm_timeout(Timeout::from_secs(2).unwrap());
+    let a = config(A).confirm_timeout(Period::from_secs(10));
+    let b = config(B).confirm_timeout(Period::from_secs(2));
     let mut outstation = channel(&[a, b]);
     let mut harness = outstation.begin();
     for station in [A, B] {

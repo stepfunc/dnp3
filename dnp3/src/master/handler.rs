@@ -113,7 +113,7 @@ pub struct MasterChannelConfig {
     pub(crate) master: MasterConfig,
     pub(crate) decode_level: DecodeLevel,
     pub(crate) request_queue_size: NonZeroUsize,
-    pub(crate) write_timeout: Timeout,
+    pub(crate) write_timeout: Period,
 }
 
 impl MasterChannelConfig {
@@ -156,7 +156,7 @@ impl MasterChannelConfig {
     /// reconnects retries as it does after one, and the channel of a connection that a master
     /// server accepted ends for good.
     #[must_use]
-    pub fn write_timeout(self, value: Timeout) -> Self {
+    pub fn write_timeout(self, value: Period) -> Self {
         Self {
             write_timeout: value,
             ..self
@@ -431,18 +431,16 @@ impl<A: MasterApplication> AssociationHandle<A> {
 
     /// Add a poll to the association
     /// * `request` defines what data is being requested
-    /// * `period` defines how often the READ operation is performed; a period under 1 ms is
-    ///   treated as 1 ms
+    /// * `period` defines how often the READ operation is performed
     ///
     /// A poll whose request doesn't fit in the master's transmit buffer fails the first time it runs
     /// and is never run again.
     pub async fn add_poll(
         &self,
         request: ReadRequest,
-        period: Duration,
+        period: Period,
     ) -> Result<PollHandle<A>, PollError> {
         let (promise, rx) = Promise::one_shot();
-        let period = Period::saturating(period);
         // the message carries no handle: a handle left in a queue the task can't drain would keep
         // the task alive after every other handle is dropped
         self.channel

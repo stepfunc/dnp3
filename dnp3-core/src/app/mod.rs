@@ -15,7 +15,6 @@ pub use period::*;
 pub use retry::*;
 pub use sequence::*;
 pub use shutdown::*;
-pub use timeout::*;
 pub use types::*;
 pub use variations::*;
 
@@ -39,7 +38,6 @@ mod period;
 mod retry;
 mod sequence;
 mod shutdown;
-mod timeout;
 mod types;
 
 #[rustfmt::skip]

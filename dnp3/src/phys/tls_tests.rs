@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use super::{PhysAddr, PhysLayer, PhysSettings, Socket, DEFAULT_WRITE_TIMEOUT};
-use crate::app::Timeout;
+use crate::app::Period;
 use crate::decode::PhysDecodeLevel;
 use crate::util::test_support::LINK_HEADER_LENGTH;
 
@@ -69,7 +69,7 @@ async fn a_tls_flush_that_outlasts_the_write_timeout_fails_as_timed_out() {
         let (client, _server) = bounded_duplex().await;
         let mut phys = DuplexStream::into_tls_phys(tokio_rustls::TlsStream::from(client));
         let settings = PhysSettings {
-            write_timeout: Timeout::from_secs(2).unwrap(),
+            write_timeout: Period::from_secs(2),
             ..SETTINGS
         };
 

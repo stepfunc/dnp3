@@ -27,7 +27,7 @@ use std::net::SocketAddr;
 use std::pin::pin;
 use std::time::Duration;
 
-use crate::app::Timeout;
+use crate::app::Period;
 use crate::driver::token::Action;
 use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkReadMode};
@@ -106,7 +106,7 @@ type TestSession<'a> = Session<'a, NullApplication, Database>;
 fn base_config() -> OutstationConfig {
     let mut config = OutstationConfig::new(OUTSTATION).master_address(MASTER);
     config.support_unsolicited = false;
-    config.confirm_timeout = Timeout::from_secs(5).unwrap();
+    config.confirm_timeout = Period::from_secs(5);
     config
 }
 

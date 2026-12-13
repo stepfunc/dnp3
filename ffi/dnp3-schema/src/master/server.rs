@@ -88,7 +88,7 @@ fn define_link_id_config(
         .param(
             "value",
             DurationType::Milliseconds,
-            "Timeout, clamped to 1 millisecond to 1 hour",
+            "Timeout; a value below 1 ms is raised to 1 ms (0 doesn't turn it off)",
         )?
         .fails_with(shared.error_type.clone())?
         .doc("Set how long to wait for the outstation's first link frame (default: 5 seconds)")?

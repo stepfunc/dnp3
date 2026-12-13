@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex};
 use crate::app::attr::{AttrProp, AttrSet, Attribute, OwnedAttrValue, OwnedAttribute};
 use crate::app::control::{CommandStatus, Group12Var1};
 use crate::app::measurement::{BinaryInput, Flags, Time};
-use crate::app::{BufferSize, FunctionCode, RequestHeader, Sequence, Timeout};
+use crate::app::{BufferSize, FunctionCode, Period, RequestHeader, Sequence};
 use crate::driver::token::{Action, Input, Transmit};
 use crate::link::{test_data, EndpointAddress};
 use crate::outstation::config::{ChannelConfig, OutstationConfig};
@@ -100,7 +100,7 @@ fn input_fragment(data: &[u8]) -> Request<'_> {
 fn base_config() -> OutstationConfig {
     let mut config = OutstationConfig::new(OUTSTATION).master_address(MASTER);
     config.support_unsolicited = false;
-    config.confirm_timeout = Timeout::from_secs(5).unwrap();
+    config.confirm_timeout = Period::from_secs(5);
     config
 }
 

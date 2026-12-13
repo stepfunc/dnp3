@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::control::CommandStatus;
-use crate::app::{Sequence, Timeout};
+use crate::app::{Period, Sequence};
 use crate::util::clock::MonotonicTime;
 
 /// The control selection, which only a SELECT makes
@@ -69,7 +69,7 @@ impl SelectState {
     pub(crate) fn match_operate(
         &self,
         now: MonotonicTime,
-        timeout: Timeout,
+        timeout: Period,
         seq: Sequence,
         object_hash: u64,
     ) -> Result<(), CommandStatus> {

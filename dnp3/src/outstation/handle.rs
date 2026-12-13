@@ -6,7 +6,7 @@
 
 use dnp3_core::outstation::ChannelConfig;
 
-use crate::app::{BufferSize, Period, Shutdown, Timeout};
+use crate::app::{BufferSize, Period, Shutdown};
 use crate::decode::DecodeLevel;
 use crate::outstation::database::{Database, DatabaseAccess, DatabaseHandle};
 use crate::phys::DEFAULT_WRITE_TIMEOUT;
@@ -21,7 +21,7 @@ use crate::util::run_state::RunObserver;
 pub struct OutstationChannelConfig {
     pub(crate) channel: ChannelConfig,
     pub(crate) decode_level: DecodeLevel,
-    pub(crate) write_timeout: Timeout,
+    pub(crate) write_timeout: Period,
 }
 
 impl Default for OutstationChannelConfig {
@@ -73,7 +73,7 @@ impl OutstationChannelConfig {
     /// stalled. It then fails, which ends the session as any I/O failure does, and the channel
     /// retries as it does after one.
     #[must_use]
-    pub fn write_timeout(self, value: Timeout) -> Self {
+    pub fn write_timeout(self, value: Period) -> Self {
         Self {
             write_timeout: value,
             ..self

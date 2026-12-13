@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
-use crate::app::{FunctionCode, PermissionSet, Permissions, Shutdown, Variation};
+use crate::app::{FunctionCode, Period, PermissionSet, Permissions, Shutdown, Variation};
 use crate::link::LinkErrorMode;
 use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
@@ -476,7 +476,7 @@ async fn the_driver_adds_and_removes_associations_as_the_handles_ask() {
                 Err(TaskErrorKind::AssociationRemoved),
                 "{via_association}"
             );
-            let poll = stale.add_poll(class_0(), Duration::from_secs(1)).await;
+            let poll = stale.add_poll(class_0(), Period::from_secs(1)).await;
             assert_eq!(
                 poll.err().map(|err| err.kind()),
                 Some(PollErrorKind::NoSuchAssociation),
@@ -864,7 +864,7 @@ async fn a_shutdown_requested_as_the_connection_fails_stops_after_the_session_en
             .await
             .unwrap();
         let _poll = other
-            .add_poll(class_0(), Duration::from_secs(1))
+            .add_poll(class_0(), Period::from_secs(1))
             .await
             .unwrap();
         next_link_request(&mut harness, OTHER, 0, FunctionCode::Read).await;

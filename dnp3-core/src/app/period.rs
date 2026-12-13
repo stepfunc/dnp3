@@ -8,11 +8,10 @@ use core::time::Duration;
 
 use crate::util::clock::MonotonicTime;
 
-/// How long to wait between repeated actions, such as sending keep-alives
+/// A length of time of at least [`Period::MIN`], such as a timeout or the time between polls
 ///
-/// Unlike a [`Timeout`](crate::app::Timeout), which bounds a wait for a reply, a period has no
-/// maximum. Shorter values than [`Period::MIN`] are raised to it, since a zero period would repeat
-/// the action without pause.
+/// Every constructor raises a shorter value to [`Period::MIN`], since a zero timeout would expire
+/// at once and a zero period would repeat an action without pause. There is no maximum.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Period(Duration);
 
@@ -29,6 +28,16 @@ impl Period {
         Self(value)
     }
 
+    /// construct from a count of seconds, raising zero to [`Period::MIN`]
+    pub const fn from_secs(secs: u64) -> Self {
+        Self::saturating(Duration::from_secs(secs))
+    }
+
+    /// construct from a count of milliseconds, raising zero to [`Period::MIN`]
+    pub const fn from_millis(millis: u64) -> Self {
+        Self::saturating(Duration::from_millis(millis))
+    }
+
     /// The time one period after `now`, saturating at the end of time
     pub(crate) fn deadline(self, now: MonotonicTime) -> MonotonicTime {
         now.saturating_add(self.0)
@@ -41,30 +50,65 @@ impl From<Period> for Duration {
     }
 }
 
+impl core::fmt::Display for Period {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        write!(f, "{} ms", self.0.as_millis())
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
 
-    // catches a period that keeps a value shorter than the minimum, or caps a long one
-    #[test]
-    fn only_the_minimum_is_enforced() {
-        let cases = [
-            (Duration::ZERO, Period::MIN),
-            (Duration::from_nanos(999_999), Period::MIN),
-            (Period::MIN, Period::MIN),
-            (
-                Duration::from_secs(30 * 24 * 60 * 60),
-                Duration::from_secs(30 * 24 * 60 * 60),
-            ),
-            (Duration::MAX, Duration::MAX),
-        ];
+    const JUST_OVER_ONE_HOUR: Duration = Duration::from_nanos(3_600_000_000_001);
 
-        for (input, expected) in cases {
-            assert_eq!(
-                Duration::from(Period::saturating(input)),
-                expected,
-                "{input:?}"
-            );
-        }
+    fn saturating(value: Duration) -> Duration {
+        Period::saturating(value).into()
+    }
+
+    fn from_millis(value: u64) -> Duration {
+        Period::from_millis(value).into()
+    }
+
+    fn from_secs(value: u64) -> Duration {
+        Period::from_secs(value).into()
+    }
+
+    /// Catches `saturating` keeping a value below the minimum (zero or 999,999 ns), dropping
+    /// sub-millisecond precision, or capping a long value (the old one-hour maximum or any other).
+    #[test]
+    fn saturating_only_raises_values_below_the_minimum() {
+        assert_eq!(saturating(Duration::ZERO), Period::MIN);
+        assert_eq!(saturating(Duration::from_nanos(999_999)), Period::MIN);
+        assert_eq!(saturating(Duration::from_millis(1)), Period::MIN);
+        assert_eq!(
+            saturating(Duration::from_nanos(1_000_001)),
+            Duration::from_nanos(1_000_001)
+        );
+        assert_eq!(saturating(JUST_OVER_ONE_HOUR), JUST_OVER_ONE_HOUR);
+        assert_eq!(saturating(Duration::MAX), Duration::MAX);
+    }
+
+    /// Catches `from_millis` keeping zero, scaling its argument wrongly (as seconds, say) or
+    /// capping a long value.
+    #[test]
+    fn from_millis_only_raises_zero() {
+        assert_eq!(from_millis(0), Period::MIN);
+        assert_eq!(from_millis(1), Period::MIN);
+        assert_eq!(
+            from_millis(3_600_001),
+            Duration::from_nanos(3_600_001_000_000)
+        );
+        assert_eq!(from_millis(u64::MAX), Duration::from_millis(u64::MAX));
+    }
+
+    /// Catches `from_secs` keeping zero, scaling its argument wrongly (as milliseconds, say) or
+    /// capping a long value.
+    #[test]
+    fn from_secs_only_raises_zero() {
+        assert_eq!(from_secs(0), Period::MIN);
+        assert_eq!(from_secs(1), Duration::from_nanos(1_000_000_000));
+        assert_eq!(from_secs(3601), Duration::from_nanos(3_601_000_000_000));
+        assert_eq!(from_secs(u64::MAX), Duration::from_secs(u64::MAX));
     }
 }

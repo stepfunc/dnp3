@@ -129,7 +129,7 @@ async fn master_starts_disabled_and_retries_failed_opens_with_a_fixed_delay() {
 #[cfg(target_os = "linux")]
 mod pty {
     use super::*;
-    use crate::app::{Listener, MaybeAsync, Timeout};
+    use crate::app::{Listener, MaybeAsync, Period};
     use crate::master::MasterTask;
     use crate::outstation::OutstationConfig;
     use crate::util::test_support::{
@@ -186,7 +186,7 @@ mod pty {
     /// The configuration of an outstation that doesn't repeat its null unsolicited response
     /// before the watchdog expires, and whose link status keep-alive is longer than the watchdog
     fn session_config() -> OutstationConfig {
-        outstation_config(1024, 1).confirm_timeout(Timeout::saturating(Timeout::MAX))
+        outstation_config(1024, 1).confirm_timeout(Period::from_secs(60 * 60))
     }
 
     /// Expect the null unsolicited response an outstation sends when its session starts, then

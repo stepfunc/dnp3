@@ -9,7 +9,7 @@ use ::core::time::Duration;
 
 use super::state::SessionState;
 use crate::app::parse::options::ParseOptions;
-use crate::app::{BufferSize, Timeout};
+use crate::app::BufferSize;
 use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::outstation::config::{OutstationConfig, UnsolicitedHold};
@@ -113,8 +113,8 @@ pub(super) struct SessionConfig {
     pub(super) address: EndpointAddress,
     /// the master a session accepts requests from when `begin_session` names none
     pub(super) master_address: EndpointAddress,
-    pub(super) confirm_timeout: Timeout,
-    pub(super) select_timeout: Timeout,
+    pub(super) confirm_timeout: Period,
+    pub(super) select_timeout: Period,
     pub(super) broadcast: bool,
     pub(super) respond_to_any_master: bool,
     pub(super) max_unsolicited_retries: Option<usize>,

@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::parse::options::ParseOptions;
-use crate::app::{BufferSize, Period, Timeout};
+use crate::app::{BufferSize, Period};
 use core::net::SocketAddr;
 use core::num::NonZeroU16;
 
@@ -27,7 +27,7 @@ impl Default for ChannelConfig {
     fn default() -> Self {
         Self {
             rx_buffer_size: BufferSize::default(),
-            keep_alive: Some(Period::saturating(core::time::Duration::from_secs(60))),
+            keep_alive: Some(Period::from_secs(60)),
         }
     }
 }
@@ -66,8 +66,8 @@ pub struct OutstationConfig {
     pub(crate) master_address: EndpointAddress,
     pub(crate) solicited_buffer_size: BufferSize,
     pub(crate) unsolicited_buffer_size: BufferSize,
-    pub(crate) confirm_timeout: Timeout,
-    pub(crate) select_timeout: Timeout,
+    pub(crate) confirm_timeout: Period,
+    pub(crate) select_timeout: Period,
     pub(crate) respond_to_self_address: bool,
     pub(crate) process_broadcast: bool,
     pub(crate) support_unsolicited: bool,
@@ -129,8 +129,10 @@ impl UnsolicitedHold {
 
 impl OutstationConfig {
     /// Default unsolicited retry delay between series
-    const DEFAULT_UNSOLICITED_RETRY_DELAY: Period =
-        Period::saturating(core::time::Duration::from_secs(5));
+    const DEFAULT_UNSOLICITED_RETRY_DELAY: Period = Period::from_secs(5);
+
+    /// Default confirm and select timeouts
+    const DEFAULT_TIMEOUT: Period = Period::from_secs(5);
 
     /// How requests are parsed
     pub(crate) fn parse_options(&self) -> ParseOptions {
@@ -152,8 +154,8 @@ impl OutstationConfig {
             master_address: Self::DEFAULT_MASTER_ADDRESS,
             solicited_buffer_size: BufferSize::default(),
             unsolicited_buffer_size: BufferSize::default(),
-            confirm_timeout: Timeout::default(),
-            select_timeout: Timeout::default(),
+            confirm_timeout: Self::DEFAULT_TIMEOUT,
+            select_timeout: Self::DEFAULT_TIMEOUT,
             respond_to_self_address: false,
             process_broadcast: false,
             support_unsolicited: false,
@@ -199,9 +201,9 @@ impl OutstationConfig {
         }
     }
 
-    /// Confirm timeout for solicited and unsolicited responses (default: [`Timeout::default`])
+    /// Confirm timeout for solicited and unsolicited responses (default: 5 seconds)
     #[must_use]
-    pub fn confirm_timeout(self, value: Timeout) -> Self {
+    pub fn confirm_timeout(self, value: Period) -> Self {
         Self {
             confirm_timeout: value,
             ..self
@@ -210,9 +212,9 @@ impl OutstationConfig {
 
     /// Timeout after which a matching OPERATE fails with
     /// [`CommandStatus::Timeout`](crate::app::control::CommandStatus::Timeout)
-    /// (default: [`Timeout::default`])
+    /// (default: 5 seconds)
     #[must_use]
-    pub fn select_timeout(self, value: Timeout) -> Self {
+    pub fn select_timeout(self, value: Period) -> Self {
         Self {
             select_timeout: value,
             ..self

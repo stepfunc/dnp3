@@ -15,7 +15,7 @@ use super::started::{LinkCheck, NextRun, Started, TaskMeta};
 use crate::app::format::write;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{parse_fragment, Response};
-use crate::app::{ControlField, FunctionCode, Sequence, Timeout};
+use crate::app::{ControlField, FunctionCode, Period, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
 use crate::fmt::{Instrument, Span};
@@ -462,7 +462,7 @@ fn request<A: MasterApplication, S: Completions>(
 fn next_request<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
     address: EndpointAddress,
-) -> Result<(Sequence, Timeout), TaskErrorDetail> {
+) -> Result<(Sequence, Period), TaskErrorDetail> {
     let association = associations.get_mut(address)?;
     Ok((association.increment_seq(), association.response_timeout()))
 }
@@ -471,12 +471,12 @@ fn next_request<A: MasterApplication, S: Completions>(
 #[derive(Copy, Clone)]
 struct Deadline {
     at: MonotonicTime,
-    timeout: Timeout,
+    timeout: Period,
 }
 
 impl Deadline {
     /// The deadline for a response to what was just written
-    fn after_write(timeout: Timeout, now: Now) -> Self {
+    fn after_write(timeout: Period, now: Now) -> Self {
         Self {
             at: timeout.deadline(now.monotonic),
             timeout,
@@ -752,7 +752,7 @@ enum StagedTx<A: MasterApplication, S: Completions> {
     Fragment(FragmentTx<A, S>),
     LinkStatus {
         check: LinkCheck<TaskSink<S>>,
-        timeout: Timeout,
+        timeout: Period,
     },
 }
 
@@ -914,7 +914,7 @@ enum FragmentTx<A: MasterApplication, S: Completions> {
     Request {
         task: Started<SolicitedTask<A, S>>,
         seq: Sequence,
-        timeout: Timeout,
+        timeout: Period,
     },
     /// a command that completes once it's written
     NoResponse {

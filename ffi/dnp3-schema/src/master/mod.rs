@@ -790,7 +790,7 @@ fn define_association_config(
         lib,
         "set_response_timeout",
         DurationType::Milliseconds.into(),
-        "Timeout",
+        "Timeout; a value below 1 ms is raised to 1 ms (0 doesn't turn it off)",
         doc("Set the timeout for receiving a response (default: 5 seconds)").details(
             "An outstation waiting for the confirm of an unsolicited response holds a READ until the confirm arrives or its confirm timeout passes, and the master confirms no unsolicited response until its startup integrity poll completes. Set this above the outstation's unsolicited confirm timeout, or that poll may time out once and be retried when the outstation has events to report as the master connects.",
         ),
@@ -916,7 +916,7 @@ fn define_master_channel_config(
         .param(
             "value",
             DurationType::Milliseconds,
-            "Timeout, from 1 millisecond to 1 hour",
+            "Timeout; a value below 1 ms is raised to 1 ms (0 doesn't turn it off)",
         )?
         .fails_with(shared.error_type.clone())?
         .doc(doc("Set how long the master waits for one write to its channel to complete (default: 30 seconds)").details("A write takes this long only when the peer has stopped reading, or a serial line has stalled. It then fails, which ends the session as any I/O failure does: a channel that reconnects retries as it does after one, and a channel that a {class:master_server} started ends for good."))?

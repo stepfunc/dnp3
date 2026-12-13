@@ -330,9 +330,8 @@ static bool start_outstations(dnp3_runtime_t *runtime, state_t *state, dnp3_outs
                     "a second outstation at the same address is refused") &&
               check_param(add_outstation(builder, SECOND_OUTSTATION_ADDRESS, &second_points, no_controls, second),
                           "add the second outstation") &&
-              // a write timeout is from 1 millisecond to 1 hour
-              check(dnp3_outstation_builder_set_write_timeout(builder, 0) == DNP3_PARAM_ERROR_INVALID_TIMEOUT,
-                    "a write timeout of zero is refused") &&
+              // a write timeout of zero is raised to 1 ms, not refused
+              check_param(dnp3_outstation_builder_set_write_timeout(builder, 0), "set a write timeout of zero") &&
               check_param(dnp3_outstation_builder_set_write_timeout(builder, 10000), "set the channel's write timeout");
     if (ok) {
         dnp3_connection_state_listener_t listener = {0};
@@ -350,10 +349,9 @@ static bool start_outstations(dnp3_runtime_t *runtime, state_t *state, dnp3_outs
             err = dnp3_outstation_server_add_channel(*server, builder, filter, listener, channel);
         }
         dnp3_address_filter_destroy(filter);
-        // the started channel took the builder: what's left only reports that it was consumed, even
-        // to a call whose value is also invalid
+        // the started channel took the builder: what's left only reports that it was consumed
         ok = check_param(err, "add the channel") &&
-             check(dnp3_outstation_builder_set_write_timeout(builder, 0) == DNP3_PARAM_ERROR_CONSUMED, "a started builder is consumed");
+             check(dnp3_outstation_builder_set_write_timeout(builder, 10000) == DNP3_PARAM_ERROR_CONSUMED, "a started builder is consumed");
     }
     dnp3_outstation_builder_destroy(builder);
     dnp3_outstation_destroy(duplicate);
@@ -383,10 +381,9 @@ static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_ch
     dnp3_tcp_client_set_listener(client, listener);
     dnp3_master_channel_config_t *channel_config = NULL;
     err = dnp3_master_channel_config_create(MASTER_ADDRESS, &channel_config);
-    // a write timeout is from 1 millisecond to 1 hour
-    if (!err && !check(dnp3_master_channel_config_set_write_timeout(channel_config, 0) == DNP3_PARAM_ERROR_INVALID_TIMEOUT,
-                       "a write timeout of zero is refused")) {
-        err = DNP3_PARAM_ERROR_INVALID_TIMEOUT;
+    // a write timeout of zero is raised to 1 ms, not refused
+    if (!err) {
+        err = dnp3_master_channel_config_set_write_timeout(channel_config, 0);
     }
     if (!err) {
         err = dnp3_master_channel_config_set_write_timeout(channel_config, 10000);

@@ -60,7 +60,7 @@ type Core = Master<Application, NoRequests>;
 const OUTSTATION: &str = "127.0.0.1:20000";
 
 /// How long after one run of the poll ends the next is due
-const POLL_PERIOD: Duration = Duration::from_secs(10);
+const POLL_PERIOD: Period = Period::from_secs(10);
 
 /// How long the master waits before it connects again
 const RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -81,7 +81,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         )?
         .add_poll(
             ReadRequest::new().add_classes(Classes::all()),
-            Period::saturating(POLL_PERIOD),
+            POLL_PERIOD,
             clock.monotonic(),
         );
 

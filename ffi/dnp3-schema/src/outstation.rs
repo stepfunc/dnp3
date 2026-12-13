@@ -257,7 +257,7 @@ fn define_outstation_builder(
         .param(
             "value",
             DurationType::Milliseconds,
-            "Timeout, from 1 millisecond to 1 hour",
+            "Timeout; a value below 1 ms is raised to 1 ms (0 doesn't turn it off)",
         )?
         .fails_with(shared.error_type.clone())?
         .doc(doc("Set how long the channel waits for one write to complete (default: 30 seconds)").details("A write takes this long only when the master has stopped reading, or a serial line has stalled. It then fails, which ends the session as any I/O failure does, and the channel retries as it does after one."))?
@@ -566,8 +566,8 @@ fn define_outstation_config(
         "Size in bytes, at least 249",
         doc("Set the size of the buffer of unsolicited responses (default: 2048)"),
     )?;
-    let set_confirm_timeout = setter(lib, "set_confirm_timeout", DurationType::Milliseconds.into(), "Timeout", doc("Set the timeout for confirmations of solicited and unsolicited responses (default: 5 seconds)"))?;
-    let set_select_timeout = setter(lib, "set_select_timeout", DurationType::Milliseconds.into(), "Timeout", doc("Set the time after which an OPERATE that matches a SELECT fails with a timeout (default: 5 seconds)"))?;
+    let set_confirm_timeout = setter(lib, "set_confirm_timeout", DurationType::Milliseconds.into(), "Timeout; a value below 1 ms is raised to 1 ms (0 doesn't turn it off)", doc("Set the timeout for confirmations of solicited and unsolicited responses (default: 5 seconds)"))?;
+    let set_select_timeout = setter(lib, "set_select_timeout", DurationType::Milliseconds.into(), "Timeout; a value below 1 ms is raised to 1 ms (0 doesn't turn it off)", doc("Set the time after which an OPERATE that matches a SELECT fails with a timeout (default: 5 seconds)"))?;
     let set_respond_to_self_address = setter(lib, "set_respond_to_self_address", Primitive::Bool.into(), "Whether to respond", doc("Set whether the outstation responds to requests sent to the self address (default: false)"))?;
     let set_process_broadcast = setter(
         lib,

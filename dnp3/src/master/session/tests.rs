@@ -22,7 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::task::JoinHandle;
 
 use super::task::MasterTask;
-use crate::app::{FunctionCode, ResponseHeader, Timeout};
+use crate::app::{FunctionCode, Period, ResponseHeader};
 use crate::decode::DecodeLevel;
 use crate::link::LinkErrorMode;
 use crate::master::messages::{MasterMsg, Message};
@@ -223,7 +223,7 @@ async fn a_disable_stops_a_stalled_write_while_the_handle_queue_is_full() {
 async fn a_write_stalled_past_the_configured_write_timeout_ends_the_run_as_an_io_error() {
     watchdog(async {
         let limit = Duration::from_secs(2);
-        let config = config().write_timeout(Timeout::from_duration(limit).unwrap());
+        let config = config().write_timeout(Period::saturating(limit));
         let (channel, mut task) = master_with::<NullHandler>(config);
         // smaller than a link status request, so the write stalls on a peer that reads nothing
         let (mut io, _peer) = connection(4);
@@ -251,7 +251,7 @@ async fn a_write_stalled_past_the_configured_write_timeout_ends_the_run_as_an_io
 #[tokio::test(start_paused = true)]
 async fn each_frame_of_a_transmission_has_the_write_timeout_to_itself() {
     watchdog(async {
-        let limit = Timeout::from_secs(5).unwrap();
+        let limit = Period::from_secs(5);
         let (channel, mut task) = master_with::<NullHandler>(config().write_timeout(limit));
         // smaller than any of the frames, so each write completes only once the peer reads it
         let (mut io, mut peer) = connection(16);
@@ -371,7 +371,7 @@ async fn a_response_readable_at_its_deadline_is_read() {
         let (channel, mut task) = master::<NullHandler>();
         let (mut io, mut peer) = connection(1024);
         let peer_side = async {
-            let config = quiet().response_timeout(Timeout::from_duration(timeout).unwrap());
+            let config = quiet().response_timeout(Period::saturating(timeout));
             let association = channel
                 .add_association(endpoint(OUTSTATION), config, null())
                 .await

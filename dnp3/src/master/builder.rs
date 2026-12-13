@@ -6,7 +6,6 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
-use std::time::Duration;
 
 use dnp3_core::driver::PhysAddr;
 use dnp3_core::master::{AssociationSetup, Master, MasterSetup};
@@ -235,17 +234,14 @@ impl<'a, A: MasterApplication> AssociationBuilder<'a, A> {
 }
 
 impl<A: MasterApplication> AssociationBuilder<'_, A> {
-    /// Add a periodic poll, whose timer starts when the master runs. A `period` under 1 ms is
-    /// treated as 1 ms.
+    /// Add a periodic poll, whose timer starts when the master runs
     ///
     /// A poll whose request doesn't fit in the master's transmit buffer fails the first time it runs
     /// and is never run again.
     ///
     /// Requests made through the returned handle wait for the master to run.
-    pub fn add_poll(&mut self, request: ReadRequest, period: Duration) -> PollHandle<A> {
-        let id = self
-            .entry
-            .add_poll(request, Period::saturating(period), TokioClock::START);
+    pub fn add_poll(&mut self, request: ReadRequest, period: Period) -> PollHandle<A> {
+        let id = self.entry.add_poll(request, period, TokioClock::START);
         self.handle.poll(id)
     }
 
@@ -355,7 +351,9 @@ mod tests {
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
     use super::*;
-    use crate::app::{FunctionCode, Listener, MaybeAsync, Sequence, Shutdown, Timeout};
+    use std::time::Duration;
+
+    use crate::app::{FunctionCode, Listener, MaybeAsync, Period, Sequence, Shutdown};
     use crate::link::LinkReadMode;
     use crate::master::messages::Message;
     use crate::master::poll::PollMsg;
@@ -441,7 +439,7 @@ mod tests {
         let mut association = add_stream_association(&mut builder, address).unwrap();
         let poll = association.add_poll(
             ReadRequest::new().add_classes(crate::master::Classes::all()),
-            Duration::from_secs(5),
+            Period::from_secs(5),
         );
         let handle = association.into_handle();
 
@@ -462,7 +460,7 @@ mod tests {
         let mut ids = Vec::new();
         for address in [endpoint(2048), endpoint(1024)] {
             let mut association = add_stream_association(&mut builder, address).unwrap();
-            let poll = association.add_poll(class0(), Duration::from_secs(10));
+            let poll = association.add_poll(class0(), Period::from_secs(10));
             ids.push(poll.id);
         }
 
@@ -599,9 +597,9 @@ mod tests {
             channel.enable();
             let (tx, mut starts) = unbounded_channel();
             let mut first = add_reporting(&mut builder, endpoint(2048), &tx);
-            let first_poll = first.add_poll(class0(), Duration::from_secs(3600));
+            let first_poll = first.add_poll(class0(), Period::from_secs(3600));
             let mut second = add_reporting(&mut builder, endpoint(1024), &tx);
-            let other_poll = second.add_poll(class0(), Duration::from_secs(3600));
+            let other_poll = second.add_poll(class0(), Period::from_secs(3600));
             let second = second.into_handle();
 
             tokio::spawn(builder.tcp_client(client).run());
@@ -676,8 +674,8 @@ mod tests {
             channel.enable();
             let (tx, mut starts) = unbounded_channel();
             let mut association = add_reporting(&mut builder, endpoint(1024), &tx);
-            let hourly = association.add_poll(class0(), Duration::from_secs(3600));
-            let frequent = association.add_poll(class0(), Duration::from_secs(10));
+            let hourly = association.add_poll(class0(), Period::from_secs(3600));
+            let frequent = association.add_poll(class0(), Period::from_secs(10));
             tokio::spawn(builder.tcp_client(client).run());
             let _stream = listener.accept().await.unwrap();
 
@@ -709,7 +707,7 @@ mod tests {
             channel.enable();
             let (tx, mut starts) = unbounded_channel();
             let mut association = add_reporting(&mut builder, endpoint(1024), &tx);
-            let _poll = association.add_poll(class0(), Duration::from_secs(10));
+            let _poll = association.add_poll(class0(), Period::from_secs(10));
             tokio::time::sleep(Duration::from_secs(60)).await;
 
             let run = builder.tcp_client(client).run();
@@ -793,7 +791,7 @@ mod tests {
             // watchdog, so a stalled test can't see the request again
             let startup = quiet()
                 .disable_unsol_classes(EventClasses::all())
-                .response_timeout(Timeout::from_secs(60).unwrap());
+                .response_timeout(Period::from_secs(60));
             let _association = builder
                 .add_association(endpoint(OUTSTATION), destination, startup, null())
                 .unwrap()

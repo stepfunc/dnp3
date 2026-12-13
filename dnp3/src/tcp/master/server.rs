@@ -14,7 +14,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tracing::Instrument;
 
-use crate::app::{Shutdown, Timeout};
+use crate::app::{Period, Shutdown};
 use crate::decode::PhysDecodeLevel;
 use crate::link::LinkErrorMode;
 use crate::master::session::task::MasterTask;
@@ -32,13 +32,15 @@ use dnp3_core::driver::LinkIdentity;
 #[derive(Copy, Clone, Debug)]
 pub struct LinkIdConfig {
     max_tasks: NonZeroUsize,
-    timeout: Timeout,
+    timeout: Period,
     decode_level: PhysDecodeLevel,
 }
 
 const DEFAULT_MAX_LINK_ID_TASKS: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 
 impl LinkIdConfig {
+    const DEFAULT_TIMEOUT: Period = Period::from_secs(5);
+
     /// Initialize with default values:
     ///
     /// * max_tasks = 16
@@ -47,7 +49,7 @@ impl LinkIdConfig {
     pub fn new() -> Self {
         Self {
             max_tasks: DEFAULT_MAX_LINK_ID_TASKS,
-            timeout: Timeout::default(),
+            timeout: Self::DEFAULT_TIMEOUT,
             decode_level: PhysDecodeLevel::Nothing,
         }
     }
@@ -62,7 +64,7 @@ impl LinkIdConfig {
 
     /// Set the maximum number of time period to wait before receiving a link frame from the outstation
     #[must_use]
-    pub fn timeout(self, timeout: Timeout) -> Self {
+    pub fn timeout(self, timeout: Period) -> Self {
         Self { timeout, ..self }
     }
 
@@ -1369,7 +1371,7 @@ mod tests {
     fn one_link_id_task() -> LinkIdConfig {
         LinkIdConfig::new()
             .max_tasks(NonZeroUsize::MIN)
-            .timeout(Timeout::from_duration(LINK_ID_TIMEOUT).unwrap())
+            .timeout(Period::saturating(LINK_ID_TIMEOUT))
     }
 
     /// the session on `peer` answers a link status request

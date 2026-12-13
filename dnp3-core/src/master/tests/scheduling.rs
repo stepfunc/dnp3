@@ -46,7 +46,7 @@ use crate::master::tests::outcomes::OUTSTATION;
 use crate::util::test_support::named_case;
 use core::time::Duration;
 
-use crate::app::{Iin, Iin1, Iin2, Period, Sequence, Timeout, Variation};
+use crate::app::{Iin, Iin1, Iin2, Period, Sequence, Variation};
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::poll::PollId;
@@ -92,7 +92,7 @@ fn read(destination: EndpointAddress, classes: Classes) -> Sent {
 /// An association config with a response timeout and nothing to do on startup
 fn quiet(response_timeout: u64) -> AssociationConfig {
     AssociationConfig {
-        response_timeout: Timeout::from_secs(response_timeout).unwrap(),
+        response_timeout: Period::from_secs(response_timeout),
         ..AssociationConfig::quiet()
     }
 }

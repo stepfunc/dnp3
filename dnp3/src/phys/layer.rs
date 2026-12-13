@@ -11,21 +11,21 @@ use std::time::Duration;
 use tokio::io::AsyncWrite;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::app::Timeout;
+use crate::app::Period;
 use crate::decode::PhysDecodeLevel;
 use crate::phys::display::PhysDisplay;
 use crate::phys::udp::UdpLayer;
 use crate::phys::PhysAddr;
 
 /// How long a write may take unless configured otherwise
-pub(crate) const DEFAULT_WRITE_TIMEOUT: Timeout = Timeout::saturating(Duration::from_secs(30));
+pub(crate) const DEFAULT_WRITE_TIMEOUT: Period = Period::from_secs(30);
 
 /// How a session uses its physical layer: what it logs of the bytes it reads and writes, and how
 /// long one write may take
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct PhysSettings {
     pub(crate) level: PhysDecodeLevel,
-    pub(crate) write_timeout: Timeout,
+    pub(crate) write_timeout: Period,
 }
 
 /// A physical layer: one of those a session can run over
@@ -223,7 +223,7 @@ mod tests {
             let mut phys = PhysLayer::duplex(stream);
             let settings = PhysSettings {
                 level: PhysDecodeLevel::Nothing,
-                write_timeout: Timeout::from_secs(2).unwrap(),
+                write_timeout: Period::from_secs(2),
             };
 
             let started = tokio::time::Instant::now();

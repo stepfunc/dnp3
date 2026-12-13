@@ -68,9 +68,9 @@ use crate::app::parse::parser::Response;
 use crate::app::EventClasses;
 use crate::app::Iin;
 use crate::app::RetryStrategy;
+use crate::app::Sequence;
 use crate::app::Timestamp;
 use crate::app::{ControlField, Iin1, Iin2, Period, ResponseFunction};
-use crate::app::{Sequence, Timeout};
 use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::master::completion::Complete;
@@ -197,7 +197,7 @@ impl Config {
         }
 
         AssociationConfig {
-            response_timeout: Timeout::default(),
+            response_timeout: Period::from_secs(5),
             disable_unsol_classes: classes(self.disable_unsolicited),
             enable_unsol_classes: classes(self.enable_unsolicited),
             startup_integrity_classes: if self.integrity {
@@ -1298,7 +1298,7 @@ fn config() -> impl Strategy<Value = Config> {
         (any::<bool>(), any::<bool>(), any::<bool>()),
         prop_oneof![
             2 => Just(None),
-            1 => Just(Some(Timeout::MIN)),
+            1 => Just(Some(Period::MIN)),
             2 => millis(&[3000, 5000]).prop_map(Some),
         ],
         millis(&[1, 1000, 2000]),
