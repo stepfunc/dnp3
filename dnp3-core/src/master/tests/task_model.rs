@@ -8,8 +8,9 @@
 //! of what the master writes, reports and delivers, and how the task ends. The model is written
 //! from the rules rather than from `task.rs`, so it is an independent oracle. It predicts exactly
 //! one outcome for every step: where a fragment breaks several rules, it expects the one error the
-//! master reports. A read fragment fails for a FIR rule before the FIN and CON rule, and the
-//! response of any other task for a request error before objects that don't parse.
+//! master reports. A fragment without FIR while a task awaits its first is discarded, a later read
+//! fragment with FIR fails for that before the FIN and CON rule, and the response of any other task
+//! fails for a request error before objects that don't parse.
 //!
 //! `read_tasks_match_the_model` covers a user read and the startup integrity scan;
 //! `non_read_tasks_match_the_model` covers controls (direct and select-before-operate), cold
@@ -20,7 +21,7 @@
 //!
 //! Not covered: time synchronization and directory reads, which take several requests. Several
 //! outcomes are reached in only part of the runs, such as a select-before-operate that succeeds,
-//! unsolicited duplicates, a read fragment that breaks both a FIR rule and the FIN and CON rule,
+//! unsolicited duplicates, a read fragment that breaks both the FIR rule and the FIN and CON rule,
 //! and a response that is both rejected and malformed. So the per-kind tables in `outcomes.rs`
 //! and the duplicate pins in `unsolicited.rs` stay, and fixed cases below pin which of the two
 //! broken rules a read reports and that a rejection wins over malformed objects.
@@ -749,7 +750,7 @@ impl Model {
         if self.task.is_read() {
             self.read_fragment(answer, seq, fir, iin1);
         } else {
-            self.response(answer, seq, fir, iin1);
+            self.response(answer, seq, iin1);
         }
         bytes
     }
@@ -829,11 +830,11 @@ impl Model {
         }
     }
 
-    fn response(&mut self, answer: Answer, seq: u8, fir: bool, iin1: u8) {
+    fn response(&mut self, answer: Answer, seq: u8, iin1: u8) {
         let State::Response { operating, .. } = self.state else {
             return;
         };
-        if !(fir && answer.fin) {
+        if !answer.fin {
             self.end(End::Failure(TaskErrorDetail::MultiFragmentResponse));
             return;
         }
