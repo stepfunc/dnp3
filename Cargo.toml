@@ -4,6 +4,7 @@ resolver = "2"
 members = [
     "dnp3",
     "dnp3-core",
+    "alloc-tests",
     "examples/master",
     "examples/outstation",
     "examples/master_tcp_server",
