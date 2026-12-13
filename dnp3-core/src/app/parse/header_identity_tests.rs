@@ -377,7 +377,7 @@ fn each_qualifier_accepts_these_variations_outside_read() {
                     let header = headers.get_only_header().unwrap();
                     assert_eq!(header.variation(), *variation);
                     assert_eq!(header.qualifier(), *qualifier);
-                    assert!(!matches!(header, ObjectHeader::Read(..)));
+                    assert!(!matches!(header, ObjectHeader::HeaderOnly(..)));
                     assert_eq!(
                         header.count().is_some(),
                         matches!(qualifier, Q::Count8 | Q::Count16)

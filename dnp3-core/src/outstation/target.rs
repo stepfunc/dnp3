@@ -115,7 +115,7 @@ impl Unsupported {
     /// How the log describes `header`, if the function doesn't support it
     fn of(header: &ObjectHeader<'_>) -> Self {
         match header {
-            ObjectHeader::Read(
+            ObjectHeader::HeaderOnly(
                 variation @ Variation::Group0(_),
                 ReadQualifier::Range(_, range),
             ) if AttrSet::from_range(*range).is_err() => Self::AttrRange {

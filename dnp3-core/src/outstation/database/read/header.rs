@@ -168,7 +168,7 @@ impl Target for ReadTarget {
 
     fn with(self, header: ObjectHeader<'_>) -> Option<ReadHeader> {
         let qualifier = match header {
-            ObjectHeader::Read(_, qualifier) => qualifier,
+            ObjectHeader::HeaderOnly(_, qualifier) => qualifier,
             ObjectHeader::AllObjects(_)
             | ObjectHeader::Range(_, _, _)
             | ObjectHeader::Count(_, _, _)

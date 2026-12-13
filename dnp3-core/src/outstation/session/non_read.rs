@@ -245,7 +245,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 | ObjectHeader::CountAndPrefix8(..)
                 | ObjectHeader::CountAndPrefix16(..)
                 | ObjectHeader::FreeFormat(_)
-                | ObjectHeader::Read(..) => match timing {
+                | ObjectHeader::HeaderOnly(..) => match timing {
                     None => {
                         iin.iin2 |= selector.refuse(Refusal::NoFreezeTime(header.variation()));
                     }
