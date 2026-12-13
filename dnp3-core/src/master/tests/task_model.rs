@@ -42,7 +42,7 @@ use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 
 use crate::app::{
-    ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, RetryStrategy, Sequence,
+    ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Period, RetryStrategy, Sequence,
 };
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
@@ -954,8 +954,8 @@ fn owner(task: Task) -> TestMaster {
             startup_integrity_classes: Classes::class0(),
             // a failed scan isn't retried while the case runs
             auto_tasks_retry_strategy: RetryStrategy::new(
-                Duration::from_secs(3600),
-                Duration::from_secs(3600),
+                Period::from_secs(3600),
+                Period::from_secs(3600),
             ),
             ..AssociationConfig::quiet()
         },

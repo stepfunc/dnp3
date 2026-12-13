@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::ffi::ParamError;
+use dnp3::app::Period;
 use dnp3::link::EndpointAddress;
 use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
@@ -13,7 +14,7 @@ use std::time::Duration;
 
 pub struct ConnectionInfo {
     endpoint: Option<dnp3::tcp::Endpoint>,
-    timeout: Option<Duration>,
+    timeout: Option<Period>,
     local_endpoint: Option<SocketAddr>,
     master_address: Option<EndpointAddress>,
 }
@@ -38,7 +39,7 @@ impl ConnectionInfo {
     }
 
     pub(crate) fn set_timeout(&mut self, timeout: Duration) {
-        self.timeout = Some(timeout);
+        self.timeout = Some(Period::saturating(timeout));
     }
 
     pub(crate) fn clear_timeout(&mut self) {

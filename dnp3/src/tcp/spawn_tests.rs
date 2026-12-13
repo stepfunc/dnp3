@@ -107,9 +107,9 @@ async fn read_null_unsolicited(phys: &mut PhysLayer) {
 
 fn strategy() -> ConnectStrategy {
     ConnectStrategy::new(
-        Duration::from_secs(1),
-        Duration::from_secs(10),
-        Duration::from_secs(1),
+        Period::from_secs(1),
+        Period::from_secs(10),
+        Period::from_secs(1),
     )
 }
 
@@ -327,7 +327,7 @@ async fn outstation_tcp_client_keeps_the_master_address_until_a_successful_open_
             ConnectionInfo::new(peer_endpoint.clone())
                 .master_address(EndpointAddress::try_new(NEW_MASTER).unwrap()),
             ConnectionInfo::new(Endpoint::address(BLACK_HOLE))
-                .timeout(Duration::from_millis(10))
+                .timeout(Period::from_millis(10))
                 .master_address(EndpointAddress::try_new(FAILED_OPEN_MASTER).unwrap()),
             ConnectionInfo::new(peer_endpoint.clone()),
             ConnectionInfo::new(peer_endpoint)
@@ -486,8 +486,14 @@ mod lifecycle {
     async fn failed_connects_retry_with_growing_delays_until_a_session_resets_them() {
         watchdog(async {
             let (socket, endpoints) = refusing_port();
-            let (channel, mut timeline) =
-                spawn_master(endpoints, ConnectStrategy::new(secs(1), secs(4), secs(3)));
+            let (channel, mut timeline) = spawn_master(
+                endpoints,
+                ConnectStrategy::new(
+                    Period::from_secs(1),
+                    Period::from_secs(4),
+                    Period::from_secs(3),
+                ),
+            );
             timeline.expect(secs(0), ClientState::Disabled).await;
             channel.enable();
             timeline.expect(secs(0), ClientState::Connecting).await;
@@ -538,7 +544,11 @@ mod lifecycle {
             let peer = Peer::new().await;
             let (channel, mut timeline) = spawn_master(
                 peer.endpoints(),
-                ConnectStrategy::new(secs(1), secs(10), secs(3)),
+                ConnectStrategy::new(
+                    Period::from_secs(1),
+                    Period::from_secs(10),
+                    Period::from_secs(3),
+                ),
             );
             timeline.expect(secs(0), ClientState::Disabled).await;
             channel.enable();
@@ -570,13 +580,51 @@ mod lifecycle {
         .await;
     }
 
+    /// Catches a zero reconnect delay kept as zero, so the client reconnects without waiting
     #[tokio::test(start_paused = true)]
-    async fn zero_reconnect_delay_reconnects_at_once() {
+    async fn zero_reconnect_delay_reconnects_after_one_millisecond() {
         watchdog(async {
             let peer = Peer::new().await;
             let (channel, mut timeline) = spawn_master(
                 peer.endpoints(),
-                ConnectStrategy::new(secs(1), secs(10), Duration::ZERO),
+                ConnectStrategy::new(
+                    Period::from_secs(1),
+                    Period::from_secs(10),
+                    Period::saturating(Duration::ZERO),
+                ),
+            );
+            timeline.expect(secs(0), ClientState::Disabled).await;
+            channel.enable();
+            timeline.expect(secs(0), ClientState::Connecting).await;
+            drop(accept(&peer.listener).await);
+            timeline.expect(secs(0), ClientState::Connected).await;
+            timeline
+                .expect(secs(0), ClientState::WaitAfterDisconnect(Period::MIN))
+                .await;
+            timeline.expect(Period::MIN, ClientState::Connecting).await;
+            let _stream = accept(&peer.listener).await;
+            timeline.expect(Period::MIN, ClientState::Connected).await;
+            drop(channel);
+            timeline.expect(Period::MIN, ClientState::Shutdown).await;
+        })
+        .await;
+    }
+
+    /// Catches the 1 ms floor of a configured reconnect delay applied to the delay a custom
+    /// handler returns, which would hold up a handler's immediate failover
+    #[tokio::test(start_paused = true)]
+    async fn a_handler_returning_a_zero_reconnect_delay_reconnects_at_once() {
+        watchdog(async {
+            let peer = Peer::new().await;
+            let endpoint = Endpoint::address(peer.listener.local_addr().unwrap());
+            let attempts = [
+                ConnectionInfo::new(endpoint.clone()),
+                ConnectionInfo::new(endpoint),
+            ];
+            let (listener, mut timeline) = Timeline::new();
+            let channel = spawn_master_on(
+                TcpClient::with_handler(Box::new(ScriptedHandler(attempts.into())))
+                    .listener(listener),
             );
             timeline.expect(secs(0), ClientState::Disabled).await;
             channel.enable();
@@ -599,8 +647,14 @@ mod lifecycle {
     async fn disable_during_a_connect_retry_wait_stops_at_once_and_keeps_the_back_off() {
         watchdog(async {
             let (_socket, endpoints) = refusing_port();
-            let (channel, mut timeline) =
-                spawn_master(endpoints, ConnectStrategy::new(secs(5), secs(20), secs(1)));
+            let (channel, mut timeline) = spawn_master(
+                endpoints,
+                ConnectStrategy::new(
+                    Period::from_secs(5),
+                    Period::from_secs(20),
+                    Period::from_secs(1),
+                ),
+            );
             timeline.expect(secs(0), ClientState::Disabled).await;
             channel.enable();
             timeline.expect(secs(0), ClientState::Connecting).await;
@@ -629,7 +683,11 @@ mod lifecycle {
             let peer = Peer::new().await;
             let (channel, mut timeline) = spawn_master(
                 peer.endpoints(),
-                ConnectStrategy::new(secs(1), secs(10), secs(5)),
+                ConnectStrategy::new(
+                    Period::from_secs(1),
+                    Period::from_secs(10),
+                    Period::from_secs(5),
+                ),
             );
             timeline.expect(secs(0), ClientState::Disabled).await;
             channel.enable();
@@ -658,8 +716,14 @@ mod lifecycle {
     async fn shutdown_during_a_connect_retry_wait_stops_at_once() {
         watchdog(async {
             let (_socket, endpoints) = refusing_port();
-            let (channel, mut timeline) =
-                spawn_master(endpoints, ConnectStrategy::new(secs(5), secs(20), secs(1)));
+            let (channel, mut timeline) = spawn_master(
+                endpoints,
+                ConnectStrategy::new(
+                    Period::from_secs(5),
+                    Period::from_secs(20),
+                    Period::from_secs(1),
+                ),
+            );
             timeline.expect(secs(0), ClientState::Disabled).await;
             channel.enable();
             timeline.expect(secs(0), ClientState::Connecting).await;
@@ -678,7 +742,11 @@ mod lifecycle {
             let peer = Peer::new().await;
             let (channel, mut timeline) = spawn_master(
                 peer.endpoints(),
-                ConnectStrategy::new(secs(1), secs(10), secs(5)),
+                ConnectStrategy::new(
+                    Period::from_secs(1),
+                    Period::from_secs(10),
+                    Period::from_secs(5),
+                ),
             );
             timeline.expect(secs(0), ClientState::Disabled).await;
             channel.enable();
@@ -700,7 +768,11 @@ mod lifecycle {
             let peer = Peer::new().await;
             let (channel, mut timeline) = spawn_master(
                 peer.endpoints(),
-                ConnectStrategy::new(secs(1), secs(10), secs(5)),
+                ConnectStrategy::new(
+                    Period::from_secs(1),
+                    Period::from_secs(10),
+                    Period::from_secs(5),
+                ),
             );
             timeline.expect(secs(0), ClientState::Disabled).await;
             channel.enable();
@@ -823,7 +895,7 @@ mod lifecycle {
             let peer = Peer::new().await;
             let endpoints = EndpointList::new(BLACK_HOLE.to_string())
                 .add_endpoint(peer.listener.local_addr().unwrap().to_string())
-                .connect_timeout(secs(5));
+                .connect_timeout(Period::from_secs(5));
             let (channel, mut timeline) = spawn_master(endpoints, strategy());
             timeline.expect(secs(0), ClientState::Disabled).await;
             channel.enable();

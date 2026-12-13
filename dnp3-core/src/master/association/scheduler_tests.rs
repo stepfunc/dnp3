@@ -208,7 +208,10 @@ impl Config {
             auto_time_sync: self
                 .time_sync
                 .then_some(TimeSyncProcedure::DirectWriteAbsTime),
-            auto_tasks_retry_strategy: RetryStrategy::new(self.retry_min, self.retry_max),
+            auto_tasks_retry_strategy: RetryStrategy::new(
+                Period::saturating(self.retry_min),
+                Period::saturating(self.retry_max),
+            ),
             keep_alive: self.keep_alive.map(Period::saturating),
             auto_integrity_scan_on_buffer_overflow: self.integrity_on_overflow,
             event_scan_on_events_available: self.event_scan,

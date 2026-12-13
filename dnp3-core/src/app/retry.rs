@@ -6,41 +6,40 @@
 
 use core::time::Duration;
 
+use crate::app::Period;
+
 /// Parameterizes the minimum and maximum delays between retries
 /// for a retry strategy based on exponential backoff
 #[derive(Copy, Clone, Debug)]
 pub struct RetryStrategy {
-    pub(crate) min_delay: Duration,
-    pub(crate) max_delay: Duration,
+    min_delay: Duration,
+    max_delay: Duration,
 }
 
 impl RetryStrategy {
-    /// smallest delay a `RetryStrategy` uses
-    const MIN_DELAY: Duration = Duration::from_millis(1);
-
     /// construct a `RetryStrategy`
     ///
     /// `min_delay` - the minimum amount of time for the retry
     /// `max_delay` - the maximum amount of time for the retry
     ///
-    /// If `min_delay` is greater than `max_delay`, the two are swapped. Both delays are raised to
-    /// at least 1 millisecond so that retries never happen without a delay.
-    pub fn new(min_delay: Duration, max_delay: Duration) -> Self {
+    /// If `min_delay` is greater than `max_delay`, the two are swapped.
+    pub fn new(min_delay: Period, max_delay: Period) -> Self {
+        let (min_delay, max_delay) = (Duration::from(min_delay), Duration::from(max_delay));
         let (min_delay, max_delay) = if min_delay <= max_delay {
             (min_delay, max_delay)
         } else {
             (max_delay, min_delay)
         };
         Self {
-            min_delay: min_delay.max(Self::MIN_DELAY),
-            max_delay: max_delay.max(Self::MIN_DELAY),
+            min_delay,
+            max_delay,
         }
     }
 }
 
 impl Default for RetryStrategy {
     fn default() -> Self {
-        Self::new(Duration::from_secs(1), Duration::from_secs(10))
+        Self::new(Period::from_secs(1), Period::from_secs(10))
     }
 }
 
@@ -74,10 +73,8 @@ impl ExponentialBackOff {
     pub fn on_failure(&mut self) -> Duration {
         match self.last {
             Some(x) => {
-                let next = x
-                    .checked_mul(2)
-                    .unwrap_or(self.strategy.max_delay)
-                    .min(self.strategy.max_delay);
+                let max = self.strategy.max_delay;
+                let next = x.checked_mul(2).unwrap_or(max).min(max);
                 self.last = Some(next);
                 next
             }
@@ -98,12 +95,27 @@ mod test {
         (0..4).map(|_| backoff.on_failure()).collect()
     }
 
+    /// Catches a backoff that doesn't double the delay, or doesn't hold it at the maximum (going
+    /// on to 8 ms)
     #[test]
-    fn zero_min_delay_backs_off_from_one_millisecond() {
-        let strategy = RetryStrategy::new(Duration::ZERO, Duration::from_millis(5));
+    fn doubles_from_the_minimum_up_to_the_maximum() {
+        let strategy = RetryStrategy::new(Period::from_millis(1), Period::from_millis(5));
         assert_eq!(
             delays(strategy),
             [1, 2, 4, 5].map(Duration::from_millis).to_vec()
+        );
+    }
+
+    /// Catches doubling that overflows: unchecked, it panics, and an overflow taken as zero, as
+    /// the minimum or as the delay before gives a delay below the maximum
+    #[test]
+    fn doubling_past_the_longest_duration_goes_to_the_maximum() {
+        let min = Duration::from_secs(u64::MAX / 2 + 1);
+        let strategy =
+            RetryStrategy::new(Period::saturating(min), Period::saturating(Duration::MAX));
+        assert_eq!(
+            delays(strategy),
+            [min, Duration::MAX, Duration::MAX, Duration::MAX].to_vec()
         );
     }
 
@@ -111,7 +123,7 @@ mod test {
     /// growing from where the earlier failures left off
     #[test]
     fn success_restarts_from_min_delay() {
-        let strategy = RetryStrategy::new(Duration::from_secs(1), Duration::from_secs(10));
+        let strategy = RetryStrategy::new(Period::from_secs(1), Period::from_secs(10));
         let mut backoff = ExponentialBackOff::new(strategy);
         assert_eq!(backoff.on_failure(), Duration::from_secs(1));
         assert_eq!(backoff.on_failure(), Duration::from_secs(2));
@@ -120,16 +132,11 @@ mod test {
         assert_eq!(backoff.on_failure(), Duration::from_secs(2));
     }
 
-    #[test]
-    fn zero_delays_are_raised_to_one_millisecond() {
-        let strategy = RetryStrategy::new(Duration::ZERO, Duration::ZERO);
-        assert_eq!(strategy.min_delay, Duration::from_millis(1));
-        assert_eq!(strategy.max_delay, Duration::from_millis(1));
-    }
-
+    /// Catches reversed bounds kept as given, so the first delay is the longer one and the
+    /// backoff never grows, or swapped into equal bounds
     #[test]
     fn reversed_delays_are_swapped() {
-        let strategy = RetryStrategy::new(Duration::from_secs(10), Duration::from_secs(1));
+        let strategy = RetryStrategy::new(Period::from_secs(10), Period::from_secs(1));
         assert_eq!(strategy.min_delay, Duration::from_secs(1));
         assert_eq!(strategy.max_delay, Duration::from_secs(10));
         assert_eq!(

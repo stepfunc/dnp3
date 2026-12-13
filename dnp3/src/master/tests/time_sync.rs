@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use sfio_tokio_mock_io::Event;
 
-use crate::app::{RetryStrategy, Timestamp};
+use crate::app::{Period, RetryStrategy, Timestamp};
 use crate::decode::DecodeLevel;
 use crate::link::LinkErrorMode;
 use crate::master::session::task::MasterTask;
@@ -55,7 +55,7 @@ async fn user_time_sync_through_the_handle_uses_the_requested_procedure() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() {
     watchdog(async {
-        let retry = Duration::from_millis(1);
+        let retry = Period::from_millis(1);
         let config = quiet()
             .auto_time_sync(Some(TimeSyncProcedure::Lan))
             .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));

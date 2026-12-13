@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::Listener;
+use crate::app::{Listener, Period};
 use crate::link::EndpointAddress;
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
@@ -14,6 +14,7 @@ use crate::tcp::{
     ClientConnectionHandler, ClientState, ConnectionInfo, EndpointInner, PostConnectionHandler,
     TcpClient,
 };
+use crate::util::deadline;
 use crate::util::lifecycle::StopReason;
 use crate::util::run_state::RunObserver;
 use dnp3_core::driver::EndReason;
@@ -162,7 +163,7 @@ impl ClientLink {
     async fn connect_to_addr(
         &mut self,
         addr: SocketAddr,
-        timeout: Option<Duration>,
+        timeout: Option<Period>,
         local_endpoint: Option<SocketAddr>,
         hostname: Option<&str>,
     ) -> Option<PhysLayer> {
@@ -204,19 +205,15 @@ impl ClientLink {
         &mut self,
         socket: TcpSocket,
         addr: SocketAddr,
-        timeout: Option<Duration>,
+        timeout: Option<Period>,
     ) -> Option<PhysLayer> {
         let fut = connect(socket, addr);
         let result = match timeout {
             None => fut.await,
-            Some(timeout) => match tokio::time::timeout(timeout, fut).await {
+            Some(timeout) => match deadline::timeout(timeout, fut).await {
                 Ok(x) => x,
                 Err(_) => {
-                    tracing::warn!(
-                        "unable to connect to {} within timeout of {:?}",
-                        addr,
-                        timeout
-                    );
+                    tracing::warn!("unable to connect to {addr} within timeout of {timeout}");
                     return None;
                 }
             },
@@ -362,7 +359,7 @@ mod tests {
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
     use crate::tcp::Endpoint;
     use crate::util::test_support::NullHandler;
-    use crate::util::test_support::{watchdog, Timeline};
+    use crate::util::test_support::{longest_delay_from, poll_once, watchdog, Timeline};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
     /// Connect as `task` does when it opens, without the session around it
@@ -662,7 +659,7 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let mut black_hole = ConnectionInfo::new(Endpoint::address(BLACK_HOLE));
-            black_hole = black_hole.timeout(Duration::from_secs(3));
+            black_hole = black_hole.timeout(Period::from_secs(3));
             let attempts = vec![black_hole, ConnectionInfo::new(Endpoint::address(addr))];
             let (mut task, mut rx, _channel) =
                 client_task_with(attempts, PostConnectionHandler::Tcp);
@@ -682,6 +679,52 @@ mod tests {
                     Event::Connected(addr, None),
                 ]
             );
+        })
+        .await;
+    }
+
+    /// Catches a zero connect timeout kept as zero, which gives up on an endpoint before its
+    /// connect has started instead of after 1 ms
+    #[tokio::test(start_paused = true)]
+    async fn a_zero_connect_timeout_gives_up_after_one_millisecond() {
+        watchdog(async {
+            let black_hole = ConnectionInfo::new(Endpoint::address(BLACK_HOLE))
+                .timeout(Period::saturating(Duration::ZERO));
+            let (mut task, mut rx, _channel) =
+                client_task_with(vec![black_hole], PostConnectionHandler::Tcp);
+
+            let start = tokio::time::Instant::now();
+            assert_eq!(
+                connect_task(&mut task).await.err(),
+                Some(OpenError::Retry(Duration::from_secs(60)))
+            );
+            assert_eq!(start.elapsed(), Period::MIN);
+            assert_eq!(
+                events(&mut rx),
+                [
+                    Event::Connecting(BLACK_HOLE, None),
+                    Event::ConnectFailed(BLACK_HOLE, None),
+                ]
+            );
+        })
+        .await;
+    }
+
+    /// Catches a connect timeout added to the clock without the clamp the session's sleeps use:
+    /// Tokio rounds a deadline up to its next millisecond without checking for overflow, so one
+    /// within a millisecond of the latest instant panics when the timer starts.
+    #[tokio::test(start_paused = true)]
+    async fn a_connect_timeout_ending_just_before_the_latest_instant_does_not_panic() {
+        watchdog(async {
+            let (mut task, _rx, _channel) = client_task(BLACK_HOLE, PostConnectionHandler::Tcp);
+            let socket = TcpSocket::new_v4().unwrap();
+            let limit = longest_delay_from(tokio::time::Instant::now())
+                .saturating_sub(Duration::from_micros(500));
+
+            let connect =
+                task.link
+                    .connect_socket(socket, BLACK_HOLE, Some(Period::saturating(limit)));
+            assert!(poll_once(pin!(connect)).is_pending());
         })
         .await;
     }

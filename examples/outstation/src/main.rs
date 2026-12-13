@@ -18,7 +18,6 @@ use dnp3::app::attr::{AttrProp, Attribute, StringAttr};
 use dnp3::tcp::*;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 use tokio_stream::StreamExt;
 use tokio_util::codec::FramedRead;
 use tokio_util::codec::LinesCodec;
@@ -340,8 +339,8 @@ async fn run_serial(
 
     let port = SerialPort::new(port, settings)
         .retry(RetryStrategy::new(
-            Duration::from_secs(1),
-            Duration::from_secs(60),
+            Period::from_secs(1),
+            Period::from_secs(60),
         ))
         .listener(LogListener::create("port"));
     tokio::spawn(builder.serial(port).run());

@@ -5,9 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::net::SocketAddr;
-use std::time::Duration;
 
-use crate::app::ConnectStrategy;
+use crate::app::{ConnectStrategy, Period};
 use crate::tcp::connector::SimpleConnectHandler;
 use crate::tcp::{ClientConnectionHandler, Endpoint};
 
@@ -27,7 +26,7 @@ pub struct EndpointList {
     pub(crate) endpoints: Vec<String>,
     pub(crate) connect_strategy: ConnectStrategy,
     pub(crate) local_endpoint: Option<SocketAddr>,
-    pub(crate) connect_timeout: Option<Duration>,
+    pub(crate) connect_timeout: Option<Period>,
 }
 
 impl EndpointList {
@@ -72,7 +71,7 @@ impl EndpointList {
 
     /// Time a connection attempt may take, which can be less than the OS's (default: the OS's)
     #[must_use]
-    pub fn connect_timeout(self, value: Duration) -> Self {
+    pub fn connect_timeout(self, value: Period) -> Self {
         Self {
             connect_timeout: Some(value),
             ..self

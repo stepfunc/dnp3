@@ -553,7 +553,7 @@ fn define_endpoint_list(
 
     let set_connect_timeout = lib
         .define_method("set_connect_timeout", endpoint_list.clone())?
-        .param("timeout", DurationType::Milliseconds, "Timeout of each connection attempt")?
+        .param("timeout", DurationType::Milliseconds, TIMEOUT_VALUE)?
         .doc("Set a timeout for each TCP connection attempt that might be less than the default for the OS")?
         .build()?;
 
@@ -581,19 +581,23 @@ fn define_connect_strategy(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgSt
         .add(
             &min_connect_delay,
             DurationType::Milliseconds,
-            "Minimum delay between two connection attempts, doubles up to the maximum delay",
+            "Minimum delay between two connection attempts, doubles up to the maximum delay; a value below 1 ms is raised to 1 ms",
         )?
         .add(
             &max_connect_delay,
             DurationType::Milliseconds,
-            "Maximum delay between two connection attempts",
+            "Maximum delay between two connection attempts; a value below 1 ms is raised to 1 ms",
         )?
         .add(
             &reconnect_delay,
             DurationType::Milliseconds,
-            "Delay before attempting a connection after a disconnect",
+            "Delay before attempting a connection after a disconnect; a value below 1 ms is raised to 1 ms",
         )?
-        .doc("Timing parameters for connection attempts")?
+        .doc(
+            doc("Timing parameters for connection attempts").details(
+                "If the minimum connect delay is greater than the maximum connect delay, the two are swapped.",
+            ),
+        )?
         .end_fields()?
         .begin_initializer(
             "init",
@@ -619,12 +623,12 @@ fn define_retry_strategy(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStru
         .add(
             &min_delay,
             DurationType::Milliseconds,
-            "Minimum delay between two retries",
+            "Minimum delay between two retries; a value below 1 ms is raised to 1 ms",
         )?
         .add(
             &max_delay,
             DurationType::Milliseconds,
-            "Maximum delay between two retries",
+            "Maximum delay between two retries; a value below 1 ms is raised to 1 ms",
         )?
         .doc(
             doc("Retry strategy configuration.")
@@ -632,7 +636,7 @@ fn define_retry_strategy(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStru
                     "The strategy uses an exponential back-off with a minimum and maximum value.",
                 )
                 .details(
-                    "If the minimum delay is greater than the maximum delay, the two are swapped. Both delays are raised to at least 1 millisecond.",
+                    "If the minimum delay is greater than the maximum delay, the two are swapped.",
                 ),
         )?
         .end_fields()?

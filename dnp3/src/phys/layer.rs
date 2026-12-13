@@ -5,19 +5,17 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::io::ErrorKind;
-use std::time::Duration;
 
 #[cfg(feature = "enable-tls")]
 use tokio::io::AsyncWrite;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::time::Instant;
 
 use crate::app::Period;
 use crate::decode::PhysDecodeLevel;
 use crate::phys::display::PhysDisplay;
 use crate::phys::udp::UdpLayer;
 use crate::phys::PhysAddr;
-use crate::util::deadline::deadline;
+use crate::util::deadline::timeout;
 
 /// How long a write may take unless configured otherwise
 pub(crate) const DEFAULT_WRITE_TIMEOUT: Period = Period::from_secs(30);
@@ -171,12 +169,11 @@ impl PhysLayer {
 
         // a peer that stops reading would otherwise hold the session in this write for as long
         // as the connection lasts: nothing else is done while a write is underway
-        let limit = Duration::from(settings.write_timeout);
-        let at = deadline(Instant::now(), limit);
-        match tokio::time::timeout_at(at, self.write(frame, addr)).await {
+        let limit = settings.write_timeout;
+        match timeout(limit, self.write(frame, addr)).await {
             Ok(result) => result,
             Err(_) => {
-                tracing::warn!("write didn't complete within the write timeout of {limit:?}");
+                tracing::warn!("write didn't complete within the write timeout of {limit}");
                 Err(ErrorKind::TimedOut.into())
             }
         }
@@ -214,6 +211,9 @@ async fn write_flushed<S: AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use std::pin::pin;
+    use std::time::Duration;
+
+    use tokio::time::Instant;
 
     use super::*;
     use crate::util::test_support::{longest_delay_from, poll_once, watchdog, MASTER_REQUEST};

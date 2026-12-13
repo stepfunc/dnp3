@@ -11,6 +11,8 @@ use std::ffi::CStr;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use dnp3::app::Period;
+
 use crate::client_connection_handler::ClientConnectionHandlerAdapter;
 use crate::ffi;
 use crate::ffi::ParamError;
@@ -80,7 +82,7 @@ pub(crate) unsafe fn endpoint_list_set_local_endpoint(
 
 pub(crate) unsafe fn endpoint_list_set_connect_timeout(list: *mut EndpointList, timeout: Duration) {
     if let Some(list) = list.as_mut() {
-        list.update(|x| x.connect_timeout(timeout));
+        list.update(|x| x.connect_timeout(Period::saturating(timeout)));
     }
 }
 
