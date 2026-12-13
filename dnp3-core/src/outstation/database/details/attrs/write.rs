@@ -12,20 +12,13 @@ use crate::outstation::read_log::ReadLog;
 use scursor::WriteCursor;
 
 fn get_list_encoding(num_items: usize) -> Option<(u8, AttrDataType)> {
-    if let Some(len) = num_items.checked_mul(2) {
-        // 2 bytes per attribute
-        match len.try_into() {
-            Ok(x) => return Some((x, AttrDataType::AttrList)),
-            Err(_) => {
-                if let Some(len) = len.checked_sub(256) {
-                    if let Ok(x) = len.try_into() {
-                        return Some((x, AttrDataType::ExtAttrList));
-                    }
-                }
-            }
-        }
+    // 2 bytes per attribute
+    let len = num_items.checked_mul(2)?;
+    if let Ok(x) = u8::try_from(len) {
+        return Some((x, AttrDataType::AttrList));
     }
-    None
+    let x = u8::try_from(len.checked_sub(256)?).ok()?;
+    Some((x, AttrDataType::ExtAttrList))
 }
 
 /// Run `f`, rolling the cursor back to its starting position if it fails
@@ -43,10 +36,10 @@ where
 }
 
 /// Write the list of attribute variations of a set (g0v255), whole or not at all
-pub(crate) fn write_attr_list(
+pub(crate) fn write_attr_list<I: ExactSizeIterator<Item = AttrItem>>(
     set: AttrSet,
     cursor: &mut WriteCursor,
-    items: impl ExactSizeIterator<Item = AttrItem>,
+    items: I,
 ) -> WriteProgress {
     let Some((len, dt)) = get_list_encoding(items.len()) else {
         return WriteProgress::Complete;
