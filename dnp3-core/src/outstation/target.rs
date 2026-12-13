@@ -390,7 +390,12 @@ impl Target for AssignClassTarget {
             (Self::Points(point_type), ObjectHeader::AllObjects(_)) => {
                 Some(AssignClassHeader::Points(point_type, PointIndices::All))
             }
-            (Self::Points(point_type), ObjectHeader::Range(_, range, _)) => {
+            // octet strings are named by a g110v0 range, which carries no values
+            (
+                Self::Points(point_type),
+                ObjectHeader::Range(_, range, _)
+                | ObjectHeader::HeaderOnly(_, ReadQualifier::Range(_, range)),
+            ) => {
                 let indices = PointIndices::Range(range.get_start(), range.get_stop());
                 Some(AssignClassHeader::Points(point_type, indices))
             }

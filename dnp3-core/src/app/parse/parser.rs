@@ -262,7 +262,7 @@ impl Width {
     }
 }
 
-/// The qualifier of an object header in a READ request, which carries no objects
+/// The qualifier of an object header that carries no objects, [`ObjectHeader::HeaderOnly`]
 #[derive(Copy, Clone, Debug)]
 pub(crate) enum ReadQualifier {
     AllObjects,
@@ -290,7 +290,7 @@ pub(crate) enum ObjectHeader<'a> {
     /// the count of a free-format header is always 1
     FreeFormat(FreeFormatVariation<'a>),
     /// a header that carries no objects, only its variation and an all-objects, range or count
-    /// qualifier: every header of a READ request
+    /// qualifier: every header of a READ request, and a g110v0 range of an ASSIGN_CLASS
     HeaderOnly(Variation, ReadQualifier),
 }
 
@@ -674,6 +674,14 @@ impl<'a> ObjectParser<'a> {
         let range = Range::from(start, stop)?;
         if self.function == FunctionCode::Read {
             return Self::parse_read(v, ReadQualifier::Range(width, range));
+        }
+        // ASSIGN_CLASS names octet strings by a g110v0 range (IEEE 1815-2012 Table 4-12), which
+        // is indices, never values, so the option to parse zero-length strings doesn't apply
+        if self.function == FunctionCode::AssignClass && v == Variation::Group110(0) {
+            return Ok(ObjectHeader::HeaderOnly(
+                v,
+                ReadQualifier::Range(width, range),
+            ));
         }
         let data = RangedVariation::parse_non_read(
             v,
@@ -1069,6 +1077,37 @@ mod test {
             ObjectHeader::HeaderOnly(_, ReadQualifier::Range(Width::One, range)) if range == Range::from(2, 3).unwrap()
         );
         assert_matches!(headers.next(), None);
+    }
+
+    /// An ASSIGN_CLASS names octet strings by a g110v0 range, which is indices whatever the parse
+    /// options say, so value-level logging prints the header alone, while a WRITE's g110v0 range
+    /// is still values that need the option. Catches the range parsed as zero-length values, and
+    /// the indices case reaching other functions
+    #[test]
+    fn an_assign_class_g110v0_range_carries_no_values() {
+        let objects = [0x6E, 0x00, 0x00, 0x02, 0x03];
+        for options in [ParseOptions::default(), ParseOptions::parse_everything()] {
+            let headers =
+                HeaderCollection::parse(options, FunctionCode::AssignClass, &objects).unwrap();
+            assert_matches!(
+                headers.get_only_header().unwrap(),
+                ObjectHeader::HeaderOnly(
+                    Variation::Group110(0),
+                    ReadQualifier::Range(Width::One, range)
+                ) if range == Range::from(2, 3).unwrap()
+            );
+
+            // the request header's line and the object header's, with no line per index
+            let fragment = [&[0xC0, 0x16], objects.as_slice()].concat();
+            let fragment = ParsedFragment::parse(options, &fragment).unwrap();
+            let text = fragment.display(AppDecodeLevel::ObjectValues).to_string();
+            assert_eq!(text.lines().count(), 2, "{options:?}");
+        }
+        test_parse_error(
+            &objects,
+            FunctionCode::Write,
+            ObjectParseError::ZeroLengthOctetData,
+        );
     }
 
     #[test]

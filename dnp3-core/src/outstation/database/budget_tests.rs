@@ -104,8 +104,9 @@ fn binary_range(start: u16, stop: u16) -> Vec<u8> {
     header
 }
 
+/// the headers as an outstation with the default parse options parses them
 fn parse(function: FunctionCode, objects: &[u8]) -> HeaderCollection<'_> {
-    HeaderCollection::parse(ParseOptions::parse_everything(), function, objects).unwrap()
+    HeaderCollection::parse(ParseOptions::default(), function, objects).unwrap()
 }
 
 /// admit and select a READ of the object headers, then write everything selected into one
@@ -355,7 +356,8 @@ fn assignments_of_ranges_are_admitted_for_the_points_installed() {
 }
 
 /// Catches pricing a `g110v0` range of an ASSIGN_CLASS as values, which it never is, rather than
-/// as the octet strings it names: it would be rejected, or admitted without counting them
+/// as the octet strings it names: it would be rejected, or admitted without counting them. The
+/// range parses with the default options, which refuse zero-length string values
 #[test]
 fn an_assignment_of_a_g110v0_range_names_its_octet_strings() {
     let mut db = handle(EventBufferConfig::no_events());

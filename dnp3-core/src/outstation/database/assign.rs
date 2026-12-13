@@ -78,6 +78,7 @@ impl Iterator for Assignments<'_> {
 mod tests {
     use super::*;
     use crate::app::parse::options::ParseOptions;
+    use crate::util::test_support::named_case;
 
     const CLASS_2: Option<EventClass> = Some(EventClass::Class2);
 
@@ -140,21 +141,27 @@ mod tests {
         }
     }
 
+    /// A g110v0 range names octet strings by index in either width, whatever the option to parse
+    /// zero-length strings says. Catches parsing it as values, which the option refuses when off,
+    /// and taking other than its own bytes, which garbles the header after it
     #[test]
-    fn octet_string_ranges_parse_only_with_zero_length_strings() {
-        let objects = [60, 3, 6, 110, 0, 0, 4, 5];
-        assert_eq!(
-            assignments(true, &objects),
-            [assignment(
-                PointType::OctetString,
-                PointIndices::Range(4, 5),
-                CLASS_2
-            )]
-        );
-        let options = ParseOptions {
-            parse_zero_length_strings: false,
-        };
-        assert!(HeaderCollection::parse(options, FunctionCode::AssignClass, &objects).is_err());
+    fn octet_string_ranges_are_indices_whatever_the_parse_options() {
+        // g110v0, 4 to 5, with 8-bit and with 16-bit start/stop
+        let ranges: [&[u8]; 2] = [&[110, 0, 0x00, 4, 5], &[110, 0, 0x01, 4, 0, 5, 0]];
+        for zero_length_strings in [false, true] {
+            for range in ranges {
+                named_case(format!("{zero_length_strings} {range:?}"), || {
+                    let objects = [&[60, 3, 6], range, &[1, 0, 6]].concat();
+                    assert_eq!(
+                        assignments(zero_length_strings, &objects),
+                        [
+                            assignment(PointType::OctetString, PointIndices::Range(4, 5), CLASS_2),
+                            assignment(PointType::BinaryInput, PointIndices::All, CLASS_2),
+                        ]
+                    );
+                });
+            }
+        }
     }
 
     #[test]

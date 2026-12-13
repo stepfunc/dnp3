@@ -252,6 +252,55 @@ fn each_point_type_is_assigned_in_its_own_points() {
     }
 }
 
+/// change octet string `index` from its initial value
+fn change_octet_string(db: &mut Database, index: u16) {
+    let value = OctetString::new(&[1]).unwrap();
+    db.update(index, &value, UpdateOptions::default());
+}
+
+/// An ASSIGN_CLASS of a range of octet strings, named by g110v0, with the default parse options:
+/// a string in the range takes the new class and its neighbour keeps its own. Catches the range
+/// refused without the option to parse zero-length strings, and the assignment applied past the
+/// range
+#[test]
+fn a_range_of_octet_strings_is_assigned_with_the_default_parse_options() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.transaction(|db| {
+        for index in 0..4 {
+            db.add(
+                index,
+                Some(EventClass::Class1),
+                OctetStringConfig::default(),
+            );
+        }
+    });
+
+    // g110v0, 8-bit start/stop, 1 to 2
+    let request = assign_class(0, &[header::CLASS_2, &[110, 0, 0, 1, 2]]);
+    harness.test_request_response(&request, &empty_response(0, 0));
+    harness.check_events(&[
+        Event::BeginAssignClass,
+        Event::AssignClass(
+            PointType::OctetString,
+            PointIndices::Range(1, 2),
+            Some(EventClass::Class2),
+        ),
+        Event::EndAssignClass,
+    ]);
+
+    harness.transaction(|db| change_octet_string(db, 2));
+    harness.test_request_response(
+        &read_class_3(1),
+        &solicited(1, false, iin1::RESTART | iin1::CLASS_2, 0),
+    );
+    harness.transaction(|db| change_octet_string(db, 3));
+    harness.test_request_response(
+        &read_class_3(2),
+        &solicited(2, false, iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2, 0),
+    );
+}
+
 #[test]
 fn a_rejected_request_changes_nothing_and_is_not_reported() {
     let mut outstation = TestOutstation::new(get_default_config());
