@@ -531,8 +531,9 @@ class ExampleReadHandler implements ReadHandler {
   }
 
   @Override
-  public void endFragment(ReadType readType, ResponseHeader header) {
+  public ReadAction endFragment(ReadType readType, ResponseHeader header) {
     System.out.println("end fragment");
+    return ReadAction.CONTINUE_READING;
   }
 
   @Override

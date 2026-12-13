@@ -10,7 +10,7 @@ use crate::app::measurement::{
     AnalogInput, AnalogInputDeadBand, BinaryInput, DoubleBitBinaryInput,
 };
 use crate::app::ResponseHeader;
-use crate::master::{HeaderInfo, ReadHandler, ReadType};
+use crate::master::{HeaderInfo, ReadAction, ReadHandler, ReadType};
 
 use super::{Entry, Log};
 
@@ -52,9 +52,25 @@ impl ReadEventQueue {
     }
 }
 
-/// Records each ReadHandler callback as a [`ReadEvent`], and in its log if it has one
+/// What a [`ReadEventHandler`] returns from `end_fragment`, which a test changes between fragments
+#[derive(Clone, Default)]
+pub(crate) struct ReadActionSwitch(Arc<Mutex<ReadAction>>);
+
+impl ReadActionSwitch {
+    pub(crate) fn set(&self, action: ReadAction) {
+        *self.0.lock().unwrap() = action;
+    }
+
+    fn get(&self) -> ReadAction {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// Records each ReadHandler callback as a [`ReadEvent`], and in its log if it has one, and ends
+/// each fragment with the action its switch is set to, [`ReadAction::Continue`] at first
 pub(crate) struct ReadEventHandler {
     events: Arc<Mutex<Vec<ReadEvent>>>,
+    action: ReadActionSwitch,
     pub(super) log: Option<Log>,
 }
 
@@ -62,12 +78,18 @@ impl ReadEventHandler {
     pub(crate) fn new() -> Self {
         Self {
             events: Default::default(),
+            action: ReadActionSwitch::default(),
             log: None,
         }
     }
 
     pub(crate) fn events(&self) -> ReadEventQueue {
         ReadEventQueue(self.events.clone())
+    }
+
+    /// The switch that sets what `end_fragment` returns
+    pub(crate) fn action(&self) -> ReadActionSwitch {
+        self.action.clone()
     }
 
     fn push(&mut self, event: ReadEvent) {
@@ -83,8 +105,9 @@ impl ReadHandler for ReadEventHandler {
         self.push(ReadEvent::BeginFragment(read_type));
     }
 
-    async fn end_fragment(&mut self, read_type: ReadType, _header: ResponseHeader) {
+    async fn end_fragment(&mut self, read_type: ReadType, _header: ResponseHeader) -> ReadAction {
         self.push(ReadEvent::EndFragment(read_type));
+        self.action.get()
     }
 
     fn handle_binary_input(

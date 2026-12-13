@@ -225,9 +225,10 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
 
     /// Remove the association with `address`, failing its queued requests, and return its
     /// application, or `None` if the master has no such association. Before it returns, its task
-    /// in progress, if any, fails, unless its final response was processed with only the confirm
-    /// of it unsent: then it completes with what that response established, telling only its
-    /// requester. A transmission for it that wasn't all written is dropped,
+    /// in progress, if any, fails, unless its final response, or the fragment its read handler
+    /// aborted a read on, was processed with only the confirm of it unsent: then it ends with what
+    /// that response established, telling only its requester. A transmission for it that wasn't
+    /// all written is dropped,
     /// so the next poll offers what comes next: bytes of it already partly written should be
     /// finished, or the stream ended, first. A request already written keeps its response window:
     /// the master starts no request until that outstation answers with a response or a link

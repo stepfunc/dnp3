@@ -15,7 +15,8 @@ use crate::master::tests::harness::{
     AssocInfoEvent, AssocInfoEventQueue, ReadEventHandler, ReadEventQueue, TestFileReader,
 };
 use crate::master::{
-    HeaderInfo, MasterApplication, MasterChannel, ReadHandler, ReadType, TaskError, TaskType,
+    HeaderInfo, MasterApplication, MasterChannel, ReadAction, ReadHandler, ReadType, TaskError,
+    TaskType,
 };
 
 /// The system time an application with [`TestTime::Fixed`] reports
@@ -99,13 +100,14 @@ impl ReadHandler for TestApp {
         self.read.begin_fragment(read_type, header).await;
     }
 
-    async fn end_fragment(&mut self, read_type: ReadType, header: ResponseHeader) {
-        self.read.end_fragment(read_type, header).await;
+    async fn end_fragment(&mut self, read_type: ReadType, header: ResponseHeader) -> ReadAction {
+        let action = self.read.end_fragment(read_type, header).await;
         if let Some(gate) = self.gate.take() {
             gate.entered.send(()).unwrap();
             gate.gate.await.unwrap();
             gate.finished.send(()).unwrap();
         }
+        action
     }
 
     fn handle_analog_input(

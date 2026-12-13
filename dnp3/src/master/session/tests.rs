@@ -33,7 +33,7 @@ use crate::master::tests::harness::requests::{
 };
 use crate::master::{
     AssociationConfig, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig,
-    NoReader, ReadHandler, ReadType, TaskError, TaskErrorKind,
+    NoReader, ReadAction, ReadHandler, ReadType, TaskError, TaskErrorKind,
 };
 use crate::phys::PhysLayer;
 use crate::util::channel::{request_queue, RequestSender};
@@ -107,11 +107,12 @@ async fn a_stalled_ack_outlasts_a_handle_message_and_its_response_completes_the_
 struct DisablesAfterFragment(Arc<Mutex<Option<MasterChannel<DisablesAfterFragment>>>>);
 
 impl ReadHandler for DisablesAfterFragment {
-    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
+    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) -> ReadAction {
         let channel = self.0.lock().unwrap().take();
         if let Some(channel) = channel {
             channel.disable();
         }
+        ReadAction::Continue
     }
 }
 

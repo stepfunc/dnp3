@@ -725,6 +725,10 @@ fn define_read_callback(
             ExceptionType::CheckedException,
         )?
         .add_task_errors()?
+        .add_error(
+            "read_aborted",
+            "the read handler ended the read by returning {enum:read_action.abort} from {interface:read_handler.end_fragment()}",
+        )?
         .doc("Errors that can occur during a read operation")?
         .build()?;
 
@@ -793,6 +797,8 @@ fn define_association_config(
         TIMEOUT_VALUE,
         doc("Set the timeout for receiving a response (default: 5 seconds)").details(
             "An outstation waiting for the confirm of an unsolicited response holds a READ until the confirm arrives or its confirm timeout passes, and the master confirms no unsolicited response until its startup integrity poll completes. Set this above the outstation's unsolicited confirm timeout, or that poll may time out once and be retried when the outstation has events to report as the master connects.",
+        ).details(
+            "The timeout applies to each fragment of a response, not to the whole response. An outstation that keeps sending fragments that aren't the last can keep a READ, and every other task on the channel, waiting indefinitely. A {interface:read_handler} can end such a READ by returning {enum:read_action.abort} from {interface:read_handler.end_fragment()}.",
         ),
     )?;
     let set_disable_unsol_classes = setter(
@@ -1025,6 +1031,10 @@ fn define_master_application(
         .push(
             "system_time_not_available",
             "the master had no system time to synchronize the outstation with, because {interface:master_application.get_current_time()} returned an invalid timestamp",
+        )?
+        .push(
+            "read_aborted",
+            "the read handler ended the read by returning {enum:read_action.abort} from {interface:read_handler.end_fragment()}",
         )?
         .doc("Task error used in {interface:master_application}")?
         .build()?;

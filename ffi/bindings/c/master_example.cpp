@@ -501,7 +501,11 @@ class ReadHandler : public dnp3::ReadHandler {
                   << std::endl;
     }
 
-    void end_fragment(dnp3::ReadType read_type, const dnp3::ResponseHeader &header) override { std::cout << "end fragment" << std::endl; }
+    dnp3::ReadAction end_fragment(dnp3::ReadType read_type, const dnp3::ResponseHeader &header) override
+    {
+        std::cout << "end fragment" << std::endl;
+        return dnp3::ReadAction::continue_reading;
+    }
 
     void handle_binary_input(const dnp3::HeaderInfo &info, dnp3::BinaryInputIterator &it) override
     {

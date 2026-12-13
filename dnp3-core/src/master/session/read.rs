@@ -9,7 +9,7 @@ use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
 use crate::master::extract::Delivered;
 use crate::master::tasks::ReadTask;
-use crate::master::MasterApplication;
+use crate::master::{MasterApplication, ReadAction};
 
 /// What the fragments of a read reported and delivered, which decides its outcome when it completes
 #[derive(Default)]
@@ -20,13 +20,26 @@ pub(crate) struct ReadOutcome {
     iin1: Iin1,
     /// what the fragments delivered to the handler
     delivered: Delivered,
+    /// what the handler does with the read after the last fragment
+    action: ReadAction,
 }
 
 impl ReadOutcome {
-    pub(crate) fn add(&mut self, iin: Iin, delivered: Delivered) {
+    /// Add a fragment with `iin`, which delivered `delivered`, after which the handler decided
+    /// `action`
+    pub(crate) fn add(&mut self, iin: Iin, delivered: Delivered, action: ReadAction) {
         self.errors |= iin.bad_request_errors();
         self.iin1 = iin.iin1;
         self.delivered.merge(delivered);
+        self.action = action;
+    }
+
+    /// True if the handler ended the read after the last fragment
+    pub(crate) fn is_aborted(&self) -> bool {
+        match self.action {
+            ReadAction::Abort => true,
+            ReadAction::Continue => false,
+        }
     }
 
     /// True if the read returned events, and no fragment reported an IIN2 request error
@@ -35,11 +48,15 @@ impl ReadOutcome {
         self.delivered.events && self.errors == Iin2::default()
     }
 
-    /// A read with errors still succeeds if it delivered data, or if it's an automatic task
+    /// A read its handler aborted fails, whatever it delivered. A read with errors still succeeds
+    /// if it delivered data, or if it's an automatic task
     pub(crate) fn result<A: MasterApplication, S: Completions>(
         &self,
         task: &ReadTask<A, S>,
     ) -> Result<(), TaskErrorDetail> {
+        if self.is_aborted() {
+            return Err(TaskErrorDetail::ReadAborted);
+        }
         if self.errors == Iin2::default() {
             return Ok(());
         }

@@ -259,6 +259,15 @@ pub(crate) const fn analog_event(flags: u8, value: i16) -> [u8; 8] {
     [32, 2, 0x17, 1, 0, flags, low, high]
 }
 
+/// A read response fragment with one analog input event
+pub(crate) fn read_fragment(seq: Sequence, fir: bool, fin: bool, con: bool) -> Vec<u8> {
+    response(
+        ControlField::response(seq, fir, fin, con),
+        Iin::default(),
+        &analog_event(0x01, 7),
+    )
+}
+
 /// The same response with the CON bit set
 pub(crate) fn with_con(mut response: Vec<u8>) -> Vec<u8> {
     let control = ControlField::from(response[0]);

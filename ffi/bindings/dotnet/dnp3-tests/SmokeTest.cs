@@ -82,7 +82,7 @@ namespace dnp3_tests
             }
 
             public void BeginFragment(ReadType readType, ResponseHeader header) { }
-            public void EndFragment(ReadType readType, ResponseHeader header) { }
+            public ReadAction EndFragment(ReadType readType, ResponseHeader header) { return ReadAction.ContinueReading; }
             public void HandleDoubleBitBinaryInput(HeaderInfo info, ICollection<DoubleBitBinaryInput> values) { }
             public void HandleBinaryOutputStatus(HeaderInfo info, ICollection<BinaryOutputStatus> values) { }
             public void HandleCounter(HeaderInfo info, ICollection<Counter> values) { }

@@ -752,7 +752,11 @@ void begin_fragment(dnp3_read_type_t read_type, dnp3_response_header_t header, v
     printf("begin fragment: %s (broadcast: %s)\n", dnp3_read_type_to_string(read_type), header.iin.iin1.broadcast ? "true" : "false");
 }
 
-void end_fragment(dnp3_read_type_t read_type, dnp3_response_header_t header, void *context) { printf("end fragment\n"); }
+dnp3_read_action_t end_fragment(dnp3_read_type_t read_type, dnp3_response_header_t header, void *context)
+{
+    printf("end fragment\n");
+    return DNP3_READ_ACTION_CONTINUE_READING;
+}
 
 void handle_binary_input(dnp3_header_info_t info, dnp3_binary_input_iterator_t *it, void *context)
 {

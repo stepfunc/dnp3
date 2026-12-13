@@ -16,11 +16,14 @@ use crate::app::{FunctionCode, ResponseHeader, Sequence, Timestamp};
 use crate::master::test_fixtures::SYSTEM_TIME;
 use crate::master::tests::file::RecordingReader;
 use crate::master::{
-    FileAction, FileError, FileReader, HeaderInfo, MasterApplication, ReadHandler, ReadType,
-    TaskError, TaskType,
+    FileAction, FileError, FileReader, HeaderInfo, MasterApplication, ReadAction, ReadHandler,
+    ReadType, TaskError, TaskType,
 };
 
-use super::{AssocInfoEvent, AssocInfoEventQueue, ReadEvent, ReadEventHandler, ReadEventQueue};
+use super::{
+    AssocInfoEvent, AssocInfoEventQueue, ReadActionSwitch, ReadEvent, ReadEventHandler,
+    ReadEventQueue,
+};
 
 /// the address of a second outstation, for tests with two associations
 pub(crate) const OTHER: EndpointAddress = EndpointAddress::raw(2048);
@@ -80,6 +83,11 @@ impl TestApp {
         self.read.events()
     }
 
+    /// The switch that sets what its read handler returns from `end_fragment`
+    pub(crate) fn read_action(&self) -> ReadActionSwitch {
+        self.read.action()
+    }
+
     pub(crate) fn assoc_events(&self) -> AssocInfoEventQueue {
         AssocInfoEventQueue(self.info.clone())
     }
@@ -116,7 +124,7 @@ impl ReadHandler for TestApp {
         &mut self,
         read_type: ReadType,
         header: ResponseHeader,
-    ) -> impl Future<Output = ()> {
+    ) -> impl Future<Output = ReadAction> {
         self.read.end_fragment(read_type, header)
     }
 

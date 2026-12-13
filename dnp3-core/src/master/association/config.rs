@@ -65,6 +65,12 @@ impl AssociationConfig {
     /// response until its startup integrity poll completes. Set this above the outstation's
     /// unsolicited confirm timeout, or that poll may time out once and be retried when the
     /// outstation has events to report as the master connects.
+    ///
+    /// The timeout applies to each fragment of a response, not to the whole response. An
+    /// outstation that keeps sending fragments that aren't the last can keep a READ, and every
+    /// other task on the channel, waiting indefinitely. A read handler can end such a READ by
+    /// returning [`ReadAction::Abort`](crate::master::ReadAction::Abort) from
+    /// [`ReadHandler::end_fragment`](crate::master::ReadHandler::end_fragment).
     #[must_use]
     pub fn response_timeout(self, value: Period) -> Self {
         Self {

@@ -66,8 +66,9 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     }
 
     /// Settle the task wherever the phase holds it, as the session ends with `err`, ending its span
-    /// with it: a task whose final response was processed, with only the confirm of it unsent,
-    /// keeps the outcome that response established, and any other fails with `err`
+    /// with it: a task whose final response was processed, or a read whose handler aborted it on
+    /// a fragment, with only the confirm of it unsent, keeps the outcome that response
+    /// established, and any other fails with `err`
     pub(super) fn settle(&mut self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self.take() {
             State::Idle | State::Sent => {}
@@ -78,7 +79,8 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     }
 
     /// Settle what the phase holds for the association with `address`, which was removed: its task
-    /// fails, or completes if only the confirm of its final response is unsent, and a transmission
+    /// fails, or ends with the outcome of its final response, or of the fragment its read handler
+    /// aborted it on, if only the confirm of that is unsent, and a transmission
     /// for it is dropped, even partly written, so the peer drops a
     /// fragment it got part of. A request already written keeps its response window, without its
     /// task. Dropping the confirm of an unsolicited response leaves what the master was doing as
@@ -1042,7 +1044,7 @@ enum Then<A: MasterApplication, S: Completions> {
     Wait(Waiting<A, S>),
     /// a non-final read fragment: the next fragment has the next sequence
     Assemble(ReadProgress<A, S>),
-    /// the read's final fragment: the read completes
+    /// the read's final fragment, or the one its handler aborted it on: the read ends
     FinishRead(ReadProgress<A, S>),
     /// a non-read task sends its next request, or completes; its last request had this sequence
     NonRead(Started<NonReadStep<A, S>>, Sequence),
@@ -1102,8 +1104,9 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
     /// Settle what goes on after a confirm that won't be sent, because the session ended or the
     /// association was removed, and is dropped: what the master would do once the confirm is written, unless that
     /// is to wait for more of the task's responses or to send its next request, which fails it with
-    /// `err`. So a task the confirmed response finished keeps the outcome that response
-    /// established, and its requester isn't led to retry what already ran, such as an OPERATE
+    /// `err`. So a task the confirmed response finished, or a read its handler aborted on the
+    /// confirmed fragment, keeps the outcome that response established, and its requester isn't
+    /// led to retry what already ran, such as an OPERATE
     fn settle(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
             Self::Wait(waiting) => waiting.fail(associations, err),
@@ -1170,7 +1173,8 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
         let control = response.header.control;
         let confirm = control.con.then(|| ControlField::request(self.seq));
         let dest = self.read.meta.dest();
-        let then = if control.fin {
+        // a fragment the handler aborted the read on is confirmed like the final one
+        let then = if control.fin || self.outcome.is_aborted() {
             Then::FinishRead(self)
         } else {
             Then::Assemble(self)
@@ -1194,10 +1198,10 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
         let objects = ProcessableResponse::new(response.objects).inspect_err(|err| {
             warn!("discarding response: {err}");
         })?;
-        let delivered = association
+        let (delivered, action) = association
             .deliver_read_response(&mut self.read.task, response.header, objects)
             .await;
-        self.outcome.add(response.header.iin, delivered);
+        self.outcome.add(response.header.iin, delivered, action);
         Ok(())
     }
 

@@ -8,7 +8,7 @@
 
 use super::read::ReadOutcome;
 use crate::app::{FunctionCode, Sequence};
-use crate::master::association::{Association, AssociationMap};
+use crate::master::association::{Association, AssociationMap, ReadSchedule};
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{TaskError, TaskErrorDetail};
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
@@ -79,20 +79,23 @@ impl<A: MasterApplication, S: Completions> Started<SolicitedTask<A, S>> {
     }
 }
 
-/// When a periodic poll whose read ended runs next
+/// When a periodic poll whose read ended runs next, and from when an automatic scan that failed
+/// counts its retry
 #[derive(Copy, Clone)]
 pub(super) enum NextRun {
-    /// one period after the time the master has: no callback ran since it was entered
+    /// from the time the master has: no callback ran since it was entered
     FromEntry,
-    /// one period after the master's next entry: the read's callbacks ran since it was entered,
-    /// so the time it has is from before them
+    /// from the master's next entry: the read's callbacks ran since it was entered, so the time
+    /// it has is from before them
     FromNextEntry,
-    /// never: its request can't be formatted
+    /// a periodic poll never runs again: its request can't be formatted. A scan's retry counts
+    /// from the time the master has
     Never,
 }
 
 impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
-    /// Complete a read whose last fragment arrived, with the sequence of that fragment
+    /// Complete a read whose last fragment arrived, or whose handler aborted it on a fragment,
+    /// with the sequence of that fragment
     pub(super) fn complete(
         self,
         associations: &mut AssociationMap<A, S>,
@@ -117,8 +120,8 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
     }
 
     /// End the read with `result`, the sequence of its last fragment or the error that failed it,
-    /// and schedule a periodic poll's next run. Without its association, which was removed, only
-    /// its requester is told
+    /// and schedule a periodic poll's next run or a failed scan's retry. Without its association,
+    /// which was removed, only its requester is told
     fn end(
         self,
         associations: &mut AssociationMap<A, S>,
@@ -131,25 +134,27 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
         let Ok(assoc) = associations.get_mut(meta.dest.link) else {
             return task.report(result.map(|_| ()));
         };
-        let run = match result {
-            Ok(_) => assoc.complete_read(task, events_without_request_errors),
-            Err(err) => assoc.fail_read(now, task, err),
+        let schedule = match result {
+            Ok(_) => assoc
+                .complete_read(task, events_without_request_errors)
+                .map(ReadSchedule::Poll),
+            Err(err) => assoc.fail_read(task, err),
         };
-        let later = match (run, next_run) {
-            (Some(run), NextRun::FromEntry) => {
-                assoc.complete_poll(now, run);
-                None
-            }
-            (Some(run), NextRun::Never) => {
+        let later = match (schedule, next_run) {
+            (Some(ReadSchedule::Poll(run)), NextRun::Never) => {
                 assoc.disable_poll(run);
                 None
             }
-            (Some(run), NextRun::FromNextEntry) => Some(run),
+            (Some(schedule), NextRun::FromEntry | NextRun::Never) => {
+                assoc.schedule_read(now, schedule);
+                None
+            }
+            (Some(schedule), NextRun::FromNextEntry) => Some(schedule),
             (None, _) => None,
         };
         meta.notify_end(assoc, result);
-        if let Some(run) = later {
-            associations.complete_poll_later(meta.dest.link, run);
+        if let Some(schedule) = later {
+            associations.schedule_read_later(meta.dest.link, schedule);
         }
     }
 }
