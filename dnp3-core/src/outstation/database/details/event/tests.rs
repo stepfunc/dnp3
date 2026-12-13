@@ -649,6 +649,36 @@ fn a_type_read_changes_the_variation_within_a_group() {
     model.check(&buffer);
 }
 
+/// Evicting a selected event that is older than a written one of its class leaves the written
+/// one counted, so the confirm clears it. Catches an eviction that uncounts a selected event as a
+/// written one, which would leave the written event uncleared. The property reaches this order,
+/// a newer event written before an older one is selected, in only some runs.
+#[test]
+fn evicting_a_selected_event_leaves_a_written_one_to_clear() {
+    let config = EventBufferConfig::all_classes(2);
+    let mut buffer = EventBuffer::new(config);
+    let mut model = Model::new(config);
+    model.check(&buffer);
+    for op in [
+        Op::Insert(Kind::Binary, 0, EventClass::Class1),
+        Op::Insert(Kind::Counter, 1, EventClass::Class1),
+        Op::SelectType(Kind::Counter, false, None),
+        Op::Write(4096),
+        Op::SelectType(Kind::Binary, false, None),
+        // evicts the selected binary event, the oldest of its class
+        Op::Insert(Kind::Analog, 2, EventClass::Class1),
+        Op::ClearWritten,
+        Op::Reset,
+        Op::SelectClasses(EventClasses::all()),
+        Op::Write(4096),
+        Op::ClearWritten,
+    ] {
+        model.apply(&mut buffer, op);
+        model.check(&buffer);
+    }
+    assert!(model.records.is_empty());
+}
+
 /// Every class full at once, which fills the list that holds the records, then one more event in
 /// each class, which must evict the oldest event of that class, of another type, to make room
 #[test]

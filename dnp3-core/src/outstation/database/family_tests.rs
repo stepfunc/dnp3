@@ -2066,7 +2066,9 @@ fn static_octet_string_headers_at_exact_fit_and_one_byte_short() {
 
 /// A class holds at most 65,535 events, which is also the largest count of one object header. A
 /// type with points in two classes can have more: an all-objects READ of its group returns every
-/// one, the event past the first header's count in a second header
+/// one, the event past the first header's count in a second header, or in a second fragment when
+/// the first holds only one header. Catches a selection count that can't exceed a header's count,
+/// which would leave the last event out of the second fragment.
 #[test]
 fn a_type_with_more_events_than_one_header_holds_is_read_in_two() {
     let max = u16::MAX;
@@ -2112,6 +2114,17 @@ fn a_type_with_more_events_than_one_header_holds_is_read_in_two() {
     assert!(complete);
     assert_eq!(objects[..5], [2, 1, 0x28, 0xFF, 0xFF]);
     assert_eq!(objects[size..], [2, 1, 0x28, 0x01, 0x00, 4, 0, 0x81]);
+
+    // the same READ in fragments that hold one full header: the class 2 event is in the second
+    let fragments = read_fragments(&mut handle, &[2, 0, 0x06], size);
+    assert_eq!(fragments.len(), 2);
+    let (objects, complete) = &fragments[0];
+    assert!(!complete);
+    assert_eq!(objects.len(), size);
+    assert_eq!(
+        fragments[1],
+        (vec![2, 1, 0x28, 0x01, 0x00, 4, 0, 0x81], true)
+    );
 }
 
 #[test]

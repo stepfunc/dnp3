@@ -4,10 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use scursor::WriteCursor;
+
 use super::*;
 use crate::app::attr::AttrSet;
 use crate::app::measurement::*;
-use crate::app::Timestamp;
+use crate::app::{EventClasses, Timestamp};
+use crate::outstation::database::details::WriteProgress;
+use crate::outstation::ClassCount;
 
 // catches an attribute definition error classified as the wrong kind, which the FFI reports
 #[test]
@@ -140,6 +144,56 @@ fn returns_overflow_no_event_if_no_change() {
     assert_eq!(
         UpdateInfo::NoEvent,
         db.update(0, &binary(true), UpdateOptions::default())
+    );
+}
+
+/// An unsolicited selection starts from a reset even when its classes hold no events: after a
+/// partial unsolicited response of class 2 events and its confirm, with class 2 then disabled, the
+/// next selection, of class 1 alone, unselects the class 2 events the response left selected, so
+/// they can be discarded. Catches the check for unwritten events moved before the reset.
+#[test]
+fn an_unsolicited_selection_of_classes_without_events_unselects_the_leftovers() {
+    let mut db = Database::create(
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+        ClassZeroConfig::default(),
+        EventBufferConfig::all_classes(3),
+    );
+    db.add(0, Some(EventClass::Class2), BinaryInputConfig::default());
+    for (id, value) in [(0, true), (1, false), (2, true)] {
+        assert_eq!(
+            UpdateInfo::Created(id),
+            db.update(0, &binary(value), UpdateOptions::default())
+        );
+    }
+
+    // 8 bytes hold a g2v1 header and one event
+    let mut fragment = [0u8; 8];
+    assert_eq!(
+        db.write_unsolicited(
+            EventClasses::new(true, true, false),
+            &mut WriteCursor::new(&mut fragment)
+        ),
+        (1, WriteProgress::Partial)
+    );
+    let mut cleared = Vec::new();
+    db.inner.clear_written_events(|id| cleared.push(id));
+    assert_eq!(cleared, [0]);
+
+    let mut fragment = [0u8; 8];
+    assert_eq!(
+        db.write_unsolicited(
+            EventClasses::new(true, false, false),
+            &mut WriteCursor::new(&mut fragment)
+        ),
+        (0, WriteProgress::Complete)
+    );
+    assert_eq!(
+        db.discard_unselected_events(EventClasses::all()),
+        ClassCount {
+            num_class_1: 0,
+            num_class_2: 2,
+            num_class_3: 0
+        }
     );
 }
 

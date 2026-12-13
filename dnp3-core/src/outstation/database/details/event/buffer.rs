@@ -282,6 +282,11 @@ impl EventBuffer {
 
     /// select events of the classes, returning how many it selected
     pub(crate) fn select_by_class(&mut self, classes: EventClasses, limit: Option<usize>) -> usize {
+        // nothing to select, so an unsolicited check or a class READ doesn't walk the other
+        // classes' events
+        if !(classes & self.unwritten_classes()).any() {
+            return 0;
+        }
         self.events.select(limit, |class, event| {
             if classes.matches(class) {
                 event.select_default_variation();
@@ -346,10 +351,7 @@ impl EventBuffer {
     /// remove the written events, passing the id of each one to `cleared`, and return the events
     /// that remain
     pub(crate) fn clear_written<F: FnMut(u64)>(&mut self, mut cleared: F) -> BufferState {
-        self.events.remove_all(
-            |record| record.state() == EventState::Written,
-            |record| cleared(record.id()),
-        );
+        self.events.remove_written(|record| cleared(record.id()));
         self.update_overflow();
         BufferState::new(self.class_count(), self.events.types())
     }
