@@ -297,20 +297,21 @@ impl Target<'_> {
         }
     }
 
-    /// Process a frame sent here with `control`, which `info` describes as user data
+    /// Process a frame sent here from `source` with `control`, received from `addr`
     fn process<F: FnMut(Ignored)>(
         self,
         control: ControlField,
-        info: FrameInfo,
+        source: EndpointAddress,
+        addr: PhysAddr,
         ignore: &mut F,
     ) -> (Option<FrameInfo>, Option<Reply>) {
-        let (source, destination) = (info.source, info.destination);
-        let typed = |frame_type| Some(FrameInfo { frame_type, ..info });
+        let destination = self.destination();
+        let info = |frame_type| FrameInfo::new(source, destination, frame_type, addr);
         match (control.func, self) {
             (Function::PriUnconfirmedUserData, _) if control.fcv => {
                 ignored(ignore, Ignored::UnconfirmedWithFcv(destination))
             }
-            (Function::PriUnconfirmedUserData, _) => (Some(info), None),
+            (Function::PriUnconfirmedUserData, _) => (Some(info(FrameType::Data)), None),
             (Function::PriConfirmedUserData, _) if !control.fcv => {
                 ignored(ignore, Ignored::ConfirmedWithoutFcv(destination))
             }
@@ -320,7 +321,7 @@ impl Target<'_> {
                 | Self::Broadcast {
                     only: Some(entry), ..
                 },
-            ) => entry.process_confirmed_data(control, info, ignore),
+            ) => entry.process_confirmed_data(control, info(FrameType::Data), ignore),
             (Function::PriConfirmedUserData, Self::Broadcast { only: None, .. }) => {
                 ignored(ignore, Ignored::ConfirmedBroadcast)
             }
@@ -328,21 +329,21 @@ impl Target<'_> {
             (function, Self::Broadcast { .. }) => {
                 ignored(ignore, Ignored::BroadcastFunction(function))
             }
-            (Function::PriResetLinkStates, _) if control.fcv => {
+            (Function::PriResetLinkStates, Self::Entry(_)) if control.fcv => {
                 ignored(ignore, Ignored::ResetWithFcv(destination))
             }
             (Function::PriResetLinkStates, Self::Entry(entry)) => {
                 (None, Some(entry.reset_link_states(source)))
             }
-            (Function::PriRequestLinkStatus, _) if control.fcv => {
+            (Function::PriRequestLinkStatus, Self::Entry(_)) if control.fcv => {
                 ignored(ignore, Ignored::LinkStatusWithFcv(destination))
             }
             (Function::PriRequestLinkStatus, Self::Entry(entry)) => {
                 let reply = Reply::new(entry.local.address, source, Function::SecLinkStatus);
-                (typed(FrameType::LinkStatusRequest), Some(reply))
+                (Some(info(FrameType::LinkStatusRequest)), Some(reply))
             }
             (Function::SecLinkStatus, Self::Entry(_)) => {
-                (typed(FrameType::LinkStatusResponse), None)
+                (Some(info(FrameType::LinkStatusResponse)), None)
             }
             (
                 function @ (Function::PriTestLinkStates
@@ -380,10 +381,7 @@ impl Layer {
         }
 
         match self.validate_addresses(header) {
-            Ok((source, target)) => {
-                let info = FrameInfo::new(source, target.destination(), FrameType::Data, addr);
-                target.process(header.control, info, &mut ignore)
-            }
+            Ok((source, target)) => target.process(header.control, source, addr, &mut ignore),
             Err(reason) => ignored(&mut ignore, reason),
         }
     }
@@ -584,12 +582,11 @@ mod test {
         assert_eq!(processed.reply.as_deref(), Some(&ACK_FROM_OUTSTATION[..]));
     }
 
-    // catches the checks reordered, so that a frame breaking two rules reports the other one (the
-    // property accepts either): a broadcast RESET_LINK_STATES with FCV set breaks the broadcast
-    // rule first, and a confirmed broadcast without FCV, to an outstation with two addresses, the
-    // FCV rule first
+    // catches the FCV check and the check that a confirmed broadcast has one entry to act on
+    // swapped, which reports the other reason (the property accepts either): to an outstation
+    // with two addresses, a confirmed broadcast without FCV breaks both rules
     #[test]
-    fn a_frame_breaking_two_rules_reports_the_first_one_checked() {
+    fn confirmed_broadcast_without_fcv_reports_the_missing_fcv() {
         let mut layer = Layer::new(
             LinkConfig::test(),
             2048,
@@ -599,30 +596,20 @@ mod test {
                 Local::new(EndpointAddress::raw(1025)),
             ],
         );
-        let broadcast = AnyAddress::Broadcast(BroadcastConfirmMode::Optional);
-        let cases = [
-            (
-                Function::PriResetLinkStates,
-                true,
-                Ignored::BroadcastFunction(Function::PriResetLinkStates),
-            ),
-            (
-                Function::PriConfirmedUserData,
-                false,
-                Ignored::ConfirmedWithoutFcv(Destination::Broadcast(
-                    BroadcastConfirmMode::Optional,
-                )),
-            ),
-        ];
-        for (function, fcv, reason) in cases {
-            let mut header = header(true, function, broadcast);
-            header.control.fcv = fcv;
-            let mut reasons = Vec::new();
-            let (info, reply) = layer.process_header(header, PhysAddr::NONE, |x| reasons.push(x));
-            assert_eq!(info, None);
-            assert!(reply.is_none());
-            assert_eq!(reasons, [reason]);
-        }
+        let mode = BroadcastConfirmMode::Optional;
+        let header = header(
+            true,
+            Function::PriConfirmedUserData,
+            AnyAddress::Broadcast(mode),
+        );
+        let mut reasons = Vec::new();
+        let (info, reply) = layer.process_header(header, PhysAddr::NONE, |x| reasons.push(x));
+        assert_eq!(info, None);
+        assert!(reply.is_none());
+        assert_eq!(
+            reasons,
+            [Ignored::ConfirmedWithoutFcv(Destination::Broadcast(mode))]
+        );
     }
 
     #[test]

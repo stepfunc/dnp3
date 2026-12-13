@@ -69,14 +69,12 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 self.handle_direct_operate_no_ack(object_headers).await;
                 return None;
             }
-            FunctionCode::ImmediateFreezeNoResponse
-            | FunctionCode::FreezeClearNoResponse
-            | FunctionCode::FreezeAtTimeNoResponse => {
-                self.handle_header_only(function, seq, object_headers).await;
-                return None;
-            }
             _ => {
                 let header = self.handle_header_only(function, seq, object_headers).await;
+                // the freezes that aren't answered
+                if function.is_no_response() {
+                    return None;
+                }
                 sol.empty(header)
             }
         };
