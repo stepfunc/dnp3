@@ -7,7 +7,8 @@
 //! The bind, retry, disable and shutdown sequence of a UDP master and outstation
 //!
 //! UDP channels have no listener, so the tests observe whether the channel holds its local port
-//! by trying to bind it, and whether its task is still running. The master tests pause the clock;
+//! by trying to bind it, and whether its task is still running. [`reserve`] keeps other sockets
+//! off the port, so a failed bind is the channel's socket. The master tests pause the clock;
 //! the master has no associations, so its own retry wait is the only timer. With the clock paused,
 //! the outstation's session fails and starts its retry wait before the clock moves.
 //!
@@ -42,13 +43,28 @@ const fn millis(x: u64) -> Duration {
     Duration::from_millis(x)
 }
 
-/// A free local address, and the socket that holds it until the test drops it
+/// A free local address for the code under test, and a guard for the test to hold until it ends
 ///
-/// A test drops the socket just before the code under test binds the address, which leaves
-/// another socket only a short window to take the port.
-fn reserve() -> (SocketAddr, std::net::UdpSocket) {
-    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    (socket.local_addr().unwrap(), socket)
+/// On Linux, the address is on 127.0.0.2 and the guard holds the same port on 127.0.0.1. The guard
+/// doesn't conflict with a bind to the address, but does with a bind of the port on 127.0.0.1,
+/// 0.0.0.0 or a dual-stack `[::]`, and a bind to port 0 there never picks the port. So no other
+/// socket, of this process or another, takes the address: a failed bind to it shows that the code
+/// under test or the test holds it. Elsewhere 127.0.0.2 isn't always a local address, so the
+/// address is on 127.0.0.1 with no guard, and another socket can take the port while nothing
+/// holds it.
+fn reserve() -> (SocketAddr, Option<std::net::UdpSocket>) {
+    let guard = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = guard.local_addr().unwrap().port();
+    if cfg!(target_os = "linux") {
+        (SocketAddr::from(([127, 0, 0, 2], port)), Some(guard))
+    } else {
+        (SocketAddr::from(([127, 0, 0, 1], port)), None)
+    }
+}
+
+/// Hold the address, so the code under test fails to bind it until the test drops the socket
+fn hold(address: SocketAddr) -> std::net::UdpSocket {
+    std::net::UdpSocket::bind(address).unwrap()
 }
 
 /// Whether something holds the address, found by trying to bind it
@@ -99,7 +115,8 @@ async fn exchange_with_master(address: SocketAddr) {
 #[tokio::test(start_paused = true)]
 async fn master_binds_when_enabled_and_retries_a_failed_bind_after_the_delay() {
     watchdog(async {
-        let (address, blocker) = reserve();
+        let (address, _guard) = reserve();
+        let blocker = hold(address);
         let channel = spawn_master(address);
         // a disabled master doesn't bind: one that tried would fail against the blocker, and bind
         // when its retry delay ends, before the delay that the enable starts
@@ -127,9 +144,8 @@ async fn master_binds_when_enabled_and_retries_a_failed_bind_after_the_delay() {
 #[tokio::test(start_paused = true)]
 async fn master_disable_during_a_session_closes_the_socket_until_enabled() {
     watchdog(async {
-        let (address, reservation) = reserve();
+        let (address, _guard) = reserve();
         let channel = spawn_master(address);
-        drop(reservation);
         channel.enable();
         settle().await;
         assert!(is_bound(address));
@@ -151,7 +167,8 @@ async fn master_disable_during_a_session_closes_the_socket_until_enabled() {
 #[tokio::test(start_paused = true)]
 async fn master_disable_during_a_retry_wait_skips_the_rest_of_the_delay() {
     watchdog(async {
-        let (address, blocker) = reserve();
+        let (address, _guard) = reserve();
+        let blocker = hold(address);
         let channel = spawn_master(address);
         channel.enable();
         settle().await;
@@ -171,7 +188,8 @@ async fn master_disable_during_a_retry_wait_skips_the_rest_of_the_delay() {
 #[tokio::test(start_paused = true)]
 async fn master_shutdown_during_a_retry_wait_ends_the_task_at_once() {
     watchdog(async {
-        let (address, _blocker) = reserve();
+        let (address, _guard) = reserve();
+        let _blocker = hold(address);
         let channel = spawn_master(address);
         channel.enable();
         settle().await;
@@ -205,10 +223,9 @@ fn spawn_outstation_with(
 #[tokio::test(start_paused = true)]
 async fn outstation_binds_only_once_enabled() {
     watchdog(async {
-        let (local, reservation) = reserve();
-        let (remote, _remote) = reserve();
-        drop(reservation);
-        let udp_config = OutstationUdpConfig::new(local, remote);
+        let (local, _guard) = reserve();
+        let remote = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let udp_config = OutstationUdpConfig::new(local, remote.local_addr().unwrap());
         let (builder, handle, _) = outstation_builder(outstation_config(1024, 1));
         let task = builder.udp(udp_config);
         spawn_null_outstation(task);
@@ -224,9 +241,8 @@ async fn outstation_binds_only_once_enabled() {
 
 #[tokio::test]
 async fn outstation_binds_at_once_and_sends_to_the_remote_endpoint() {
-    let (local, reservation) = reserve();
+    let (local, _guard) = reserve();
     let remote = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    drop(reservation);
     let handle = spawn_outstation(local, remote.local_addr().unwrap());
 
     let mut buffer = [0; 64];
@@ -253,8 +269,7 @@ async fn outstation_binds_at_once_and_sends_to_the_remote_endpoint() {
 #[tokio::test(start_paused = true)]
 async fn outstation_closes_the_socket_before_waiting_to_retry_a_failed_session() {
     watchdog(async {
-        let (local, reservation) = reserve();
-        drop(reservation);
+        let (local, _guard) = reserve();
         let handle = spawn_outstation(local, "[::1]:20000".parse().unwrap());
         tokio::time::sleep(secs(1)).await;
         assert!(!is_bound(local));
@@ -270,9 +285,8 @@ async fn outstation_closes_the_socket_before_waiting_to_retry_a_failed_session()
 #[tokio::test]
 async fn outstation_keeps_answering_after_an_oversized_datagram() {
     watchdog(async {
-        let (local, reservation) = reserve();
+        let (local, _guard) = reserve();
         let master = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        drop(reservation);
         let _handle = spawn_outstation(local, master.local_addr().unwrap());
         let mut buffer = [0; 64];
         let (count, _) = master.recv_from(&mut buffer).await.unwrap();
@@ -299,17 +313,15 @@ async fn outstation_keeps_answering_after_an_oversized_datagram() {
     .await;
 }
 
-/// A UDP master enabled and bound at a free local address, which it returns
-async fn bound_master() -> (UdpMasterChannel<NullHandler>, SocketAddr) {
-    let (address, reservation) = reserve();
+/// A UDP master enabled and bound at `address`
+async fn bound_master(address: SocketAddr) -> UdpMasterChannel<NullHandler> {
     let (builder, channel) = UdpMasterBuilder::<NullHandler>::new(master_config());
     channel.enable();
-    drop(reservation);
     tokio::spawn(builder.udp(UdpEndpoint::new(address)).run());
     while !is_bound(address) {
         tokio::time::sleep(millis(1)).await;
     }
-    (channel, address)
+    channel
 }
 
 /// Expect the master at `master` to reply to `count` requests for link status on `socket`, in
@@ -331,7 +343,8 @@ async fn expect_master_replies(socket: &UdpSocket, master: SocketAddr, count: us
 #[tokio::test]
 async fn master_replies_to_each_sender_of_a_request_at_its_address() {
     watchdog(async {
-        let (_channel, master) = bound_master().await;
+        let (master, _guard) = reserve();
+        let _channel = bound_master(master).await;
         let rows: [(&str, &[u8]); 2] = [
             ("whole frames", &OUTSTATION_REQUEST),
             (
@@ -357,7 +370,8 @@ async fn master_replies_to_each_sender_of_a_request_at_its_address() {
 #[tokio::test]
 async fn master_replies_to_every_request_in_one_datagram_at_its_sender() {
     watchdog(async {
-        let (_channel, master) = bound_master().await;
+        let (master, _guard) = reserve();
+        let _channel = bound_master(master).await;
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         socket
             .send_to(&[OUTSTATION_REQUEST, OUTSTATION_REQUEST].concat(), master)
@@ -408,10 +422,9 @@ fn assert_nothing_received(socket: UdpSocket) {
 #[tokio::test]
 async fn outstation_by_default_ignores_datagrams_from_other_addresses() {
     watchdog(async {
-        let (local, reservation) = reserve();
+        let (local, _guard) = reserve();
         let master = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let other = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        drop(reservation);
         let udp_config = OutstationUdpConfig::new(local, master.local_addr().unwrap());
         let _handle = spawn_outstation_with(outstation_config(1024, 1), udp_config);
         expect_null_unsolicited(&master, local).await;
@@ -426,11 +439,10 @@ async fn outstation_by_default_ignores_datagrams_from_other_addresses() {
 #[tokio::test]
 async fn one_to_many_outstation_answers_each_requester_at_its_address() {
     watchdog(async {
-        let (local, reservation) = reserve();
+        let (local, _guard) = reserve();
         let remote = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let first = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let second = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        drop(reservation);
         let _handle = spawn_outstation(local, remote.local_addr().unwrap());
         expect_null_unsolicited(&remote, local).await;
 
@@ -446,7 +458,8 @@ async fn one_to_many_outstation_answers_each_requester_at_its_address() {
 #[tokio::test(start_paused = true)]
 async fn master_backs_off_failed_binds_and_starts_over_after_one_succeeds() {
     watchdog(async {
-        let (address, blocker) = reserve();
+        let (address, _guard) = reserve();
+        let blocker = hold(address);
         let channel = spawn_master_with(address, RetryStrategy::new(secs(1), secs(4)));
         channel.enable();
         let enabled = tokio::time::Instant::now();
@@ -462,7 +475,7 @@ async fn master_backs_off_failed_binds_and_starts_over_after_one_succeeds() {
 
         channel.disable();
         settle().await;
-        let blocker = std::net::UdpSocket::bind(address).unwrap();
+        let blocker = hold(address);
         channel.enable();
         let enabled = tokio::time::Instant::now();
         settle().await;
@@ -482,10 +495,11 @@ async fn master_backs_off_failed_binds_and_starts_over_after_one_succeeds() {
 #[tokio::test(start_paused = true)]
 async fn outstation_retries_failed_binds_as_its_config_says() {
     watchdog(async {
-        let (local, blocker) = reserve();
-        let (remote, _remote) = reserve();
+        let (local, _guard) = reserve();
+        let blocker = hold(local);
+        let remote = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let started = tokio::time::Instant::now();
-        let _handle = spawn_outstation(local, remote);
+        let _handle = spawn_outstation(local, remote.local_addr().unwrap());
         settle().await;
 
         // with 2 to 3 seconds, binds fail at 0 and 2 seconds and the next try, at 5 seconds, finds
@@ -504,9 +518,8 @@ async fn outstation_retries_failed_binds_as_its_config_says() {
 #[tokio::test]
 async fn master_udp_association_added_before_the_run_reads_from_its_destination() {
     watchdog(async {
-        let (master, master_reservation) = reserve();
-        let (outstation, outstation_reservation) = reserve();
-        drop((master_reservation, outstation_reservation));
+        let (master, _master_guard) = reserve();
+        let (outstation, _outstation_guard) = reserve();
         let _outstation = spawn_quiet_outstation(outstation, master);
 
         let (mut builder, channel) = UdpMasterBuilder::<NullHandler>::new(master_config());
@@ -561,9 +574,8 @@ fn class0_read() -> ReadRequest {
 #[tokio::test]
 async fn master_udp_association_reads_from_its_destination() {
     watchdog(async {
-        let (master, master_reservation) = reserve();
-        let (outstation, outstation_reservation) = reserve();
-        drop((master_reservation, outstation_reservation));
+        let (master, _master_guard) = reserve();
+        let (outstation, _outstation_guard) = reserve();
         let _outstation = spawn_quiet_outstation(outstation, master);
         let (_channel, association) = spawn_associated_master(master, outstation).await;
         assert_eq!(association.read(class0_read()).await, Ok(()));
@@ -576,11 +588,10 @@ async fn master_udp_association_reads_from_its_destination() {
 #[tokio::test]
 async fn master_udp_association_accepts_a_response_from_another_port() {
     watchdog(async {
-        let (master, master_reservation) = reserve();
-        let (outstation, outstation_reservation) = reserve();
+        let (master, _master_guard) = reserve();
+        let (outstation, _outstation_guard) = reserve();
         let destination = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        drop((master_reservation, outstation_reservation));
         let _outstation = spawn_quiet_outstation(outstation, relay.local_addr().unwrap());
         let (_channel, association) =
             spawn_associated_master(master, destination.local_addr().unwrap()).await;
