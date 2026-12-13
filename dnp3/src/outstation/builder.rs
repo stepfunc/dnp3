@@ -184,13 +184,7 @@ impl PhysLayerKind {
             let session = setup.into_task(self.transport());
             match self {
                 Self::TcpClient(client) => {
-                    let name = client.handler.endpoint_span_name();
-                    let span = if client.is_tls() {
-                        tracing::info_span!("dnp3-outstation-tls-client", "endpoint" = ?name)
-                    } else {
-                        tracing::info_span!("dnp3-outstation-tcp-client", "endpoint" = ?name)
-                    };
-
+                    let span = client_span(&client);
                     ClientTask::new(session, client)
                         .run()
                         .instrument(span)
@@ -229,6 +223,16 @@ impl PhysLayerKind {
             Self::Udp(config) => config.transport(),
             Self::Server(route) => OutstationTransport::stream(route.link_error_mode),
         }
+    }
+}
+
+/// The span of an outstation's TCP or TLS client
+fn client_span(client: &TcpClient) -> tracing::Span {
+    let name = client.handler.endpoint_span_name();
+    if client.is_tls() {
+        tracing::info_span!("dnp3-outstation-tls-client", "endpoint" = ?name)
+    } else {
+        tracing::info_span!("dnp3-outstation-tcp-client", "endpoint" = ?name)
     }
 }
 
