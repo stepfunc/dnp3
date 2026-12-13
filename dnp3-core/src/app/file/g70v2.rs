@@ -29,7 +29,7 @@ impl core::fmt::Debug for Group70Var2<'_> {
 }
 
 impl<'a> Group70Var2<'a> {
-    // the user name offset is always 12 octets because all the fields in front of it are fixed size
+    // the user name follows the fixed-size fields, which take 12 octets
     const USER_NAME_OFFSET: u16 = 12;
 
     pub(crate) fn format(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
@@ -40,8 +40,27 @@ impl<'a> Group70Var2<'a> {
 
     pub(crate) fn read(cursor: &mut ReadCursor<'a>) -> Result<Self, ReadError> {
         let user_name_offset = cursor.read_u16_le()?;
+        let user_name_length = cursor.read_u16_le()?;
+        let password_offset = cursor.read_u16_le()?;
+        let password_length = cursor.read_u16_le()?;
+        let auth_key = cursor.read_u32_le()?;
 
-        // since this is fixed length, we can validate it early
+        // a response carries no strings, and zeros in their offsets and sizes (IEEE 1815-2012
+        // 4.4.19)
+        let fields = [
+            user_name_offset,
+            user_name_length,
+            password_offset,
+            password_length,
+        ];
+        if fields == [0; 4] {
+            return Ok(Self {
+                auth_key,
+                user_name: "",
+                password: "",
+            });
+        }
+
         if user_name_offset != Self::USER_NAME_OFFSET {
             return Err(ReadError::BadOffset {
                 expected: Self::USER_NAME_OFFSET,
@@ -49,24 +68,15 @@ impl<'a> Group70Var2<'a> {
             });
         }
 
-        let user_name_length: u16 = cursor.read_u16_le()?;
-
-        let implied_password_offset = match Self::USER_NAME_OFFSET.checked_add(user_name_length) {
-            None => return Err(ReadError::Overflow),
-            Some(x) => x,
-        };
-
-        let password_offset = cursor.read_u16_le()?;
-
+        let implied_password_offset = Self::USER_NAME_OFFSET
+            .checked_add(user_name_length)
+            .ok_or(ReadError::Overflow)?;
         if password_offset != implied_password_offset {
             return Err(ReadError::BadOffset {
                 expected: implied_password_offset,
                 actual: password_offset,
             });
         }
-
-        let password_length: u16 = cursor.read_u16_le()?;
-        let auth_key = cursor.read_u32_le()?;
 
         let user_name_bytes = cursor.read_bytes(user_name_length.into())?;
         let password_bytes = cursor.read_bytes(password_length.into())?;
@@ -150,6 +160,23 @@ mod test {
 
         let mut cursor = ReadCursor::new(DATA);
         assert_eq!(Group70Var2::read(&mut cursor).unwrap(), OBJECT);
+        assert!(cursor.is_empty());
+    }
+
+    // catches the response the standard gives rejected for its zero offsets, or its auth key
+    // misplaced or left unread (IEEE 1815-2012 Example 4-34)
+    #[test]
+    fn decodes_a_response_without_strings() {
+        const RESPONSE: &[u8] = &[0, 0, 0, 0, 0, 0, 0, 0, 0xAA, 0xBB, 0xCC, 0xDD];
+        let mut cursor = ReadCursor::new(RESPONSE);
+        assert_eq!(
+            Group70Var2::read(&mut cursor).unwrap(),
+            Group70Var2 {
+                auth_key: 0xDDCCBBAA,
+                user_name: "",
+                password: "",
+            }
+        );
         assert!(cursor.is_empty());
     }
 }

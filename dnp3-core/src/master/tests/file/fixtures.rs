@@ -4,12 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var5, Group70Var6, Sequence};
+use crate::app::{
+    ControlField, FileStatus, FunctionCode, Group70Var4, Group70Var5, Group70Var6, Iin, Sequence,
+};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::session::core_harness::{create_association, MasterHarness, TestMaster};
 use crate::master::test_fixtures::Slot;
-use crate::master::tests::harness::requests::free_format_response;
+use crate::master::tests::harness::requests::{free_format_response, response};
 use crate::master::tests::harness::AssocInfoEvent;
 use crate::master::{FileError, TaskError, TaskType};
 use crate::util::test_support::named_case;
@@ -123,4 +125,15 @@ pub(crate) fn file_transport_status_response(
             text: "",
         },
     )
+}
+
+/// The response to AUTHENTICATE_FILE with `auth_key`, as the standard gives it: no strings, and
+/// zeros in their offsets and sizes
+pub(crate) fn auth_response(seq: u8, auth_key: u32) -> Vec<u8> {
+    // g70v2, free format, a count of one, a size of 12
+    let mut objects = vec![70, 2, 0x5B, 0x01, 12, 0];
+    objects.extend([0; 8]);
+    objects.extend(auth_key.to_le_bytes());
+    let control = ControlField::response(Sequence::new(seq), true, true, false);
+    response(control, Iin::default(), &objects)
 }

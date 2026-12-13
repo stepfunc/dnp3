@@ -4,14 +4,12 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{FileStatus, FunctionCode, Group70Var2, PermissionSet, Permissions, Sequence};
+use crate::app::{FileStatus, FunctionCode, PermissionSet, Permissions};
 use crate::master::OpenMode;
 
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
-use crate::master::tests::harness::requests::{
-    free_format_response, open_file_request, OpenFields,
-};
+use crate::master::tests::harness::requests::{open_file_request, OpenFields};
 use crate::master::{AuthKey, FileHandle, OpenFile, TaskType};
 
 // catches a request that misplaces any of its fields, and an open file taken from the wrong fields
@@ -76,14 +74,7 @@ fn open_fails_on_a_bad_status_or_an_unexpected_variation() {
         ),
         (
             "unexpected variation",
-            free_format_response(
-                Sequence::new(0),
-                &Group70Var2 {
-                    auth_key: 1,
-                    user_name: "",
-                    password: "",
-                },
-            ),
+            super::auth_response(0, 1),
             TaskErrorDetail::UnexpectedResponseHeaders.into(),
         ),
     ];

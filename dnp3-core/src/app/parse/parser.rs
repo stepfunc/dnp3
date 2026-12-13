@@ -1511,6 +1511,8 @@ mod test {
     fn badly_encoded_free_format_objects_are_rejected() {
         // a user name length that overflows the password offset; 12 + 0xFFFF wraps to 11
         const G70V2_OVERFLOW: &[u8] = &[12, 0, 0xFF, 0xFF, 11, 0, 0, 0, 0xFE, 0xCA, 0xAD, 0xDE];
+        // zero offsets, as an object without strings has, but a user name size of 2
+        const G70V2_ZERO_OFFSETS: &[u8] = &[0, 0, 2, 0, 0, 0, 0, 0, 0xFE, 0xCA, 0xAD, 0xDE];
 
         let cases: &[(u8, FunctionCode, Vec<u8>)] = &[
             // bytes left over inside the declared length
@@ -1524,6 +1526,8 @@ mod test {
             (7, FunctionCode::Response, with_byte(G70V7, 0, 21)),
             // overflow of the implied password offset
             (2, FunctionCode::AuthenticateFile, G70V2_OVERFLOW.to_vec()),
+            // zero offsets with a non-zero size
+            (2, FunctionCode::Response, G70V2_ZERO_OFFSETS.to_vec()),
             // strings that aren't UTF-8
             (
                 2,
