@@ -569,7 +569,6 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
                 | TaskErrorDetail::MalformedResponse(_)
                 | TaskErrorDetail::UnexpectedResponseHeaders
                 | TaskErrorDetail::NonFinWithoutCon
-                | TaskErrorDetail::NeverReceivedFir
                 | TaskErrorDetail::UnexpectedFir
                 | TaskErrorDetail::MultiFragmentResponse
                 | TaskErrorDetail::ResponseTimeout

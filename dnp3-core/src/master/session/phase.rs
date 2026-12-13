@@ -592,6 +592,13 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
                 let confirm = handle_unsolicited(associations, source, response).await;
                 Next::confirm_then(confirm, source, Then::Wait(waiting), associations)
             }
+            // A solicited fragment without FIR can't begin the response, whatever its sequence: it's
+            // a late continuation of an earlier one. It's discarded without a confirm, and the wait
+            // keeps its deadline (IEEE 1815-2012 Table 6-2 row 3).
+            waiting @ Self::AwaitFirst { .. } if !response.header.control.fir => {
+                warn!("ignoring a response fragment without FIR while awaiting the first fragment");
+                Next::Waiting(waiting)
+            }
             Self::AwaitFirst { task, seq, .. }
                 if is_response_to(task.meta.dest(), seq, source, response) =>
             {
@@ -1165,9 +1172,6 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
         let control = response.header.control;
         if control.fir && !first {
             return Err(TaskErrorDetail::UnexpectedFir);
-        }
-        if !control.fir && first {
-            return Err(TaskErrorDetail::NeverReceivedFir);
         }
         if !control.fin && !control.con {
             return Err(TaskErrorDetail::NonFinWithoutCon);
