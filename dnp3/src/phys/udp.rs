@@ -769,6 +769,8 @@ mod tests {
         );
     }
 
+    /// The datagrams fill the buffer, so this also catches checking for a full buffer before
+    /// the port, which returns the datagram from port 0
     #[tokio::test]
     async fn read_skips_a_datagram_from_port_0() {
         let (mut layer, remote) = UdpLayer::scripted(None, &[]);
@@ -776,7 +778,7 @@ mod tests {
         remote.received.send(Ok((vec![1], port_0))).unwrap();
         remote.received.send(Ok((vec![2], peer()))).unwrap();
 
-        let mut buffer = [0; 16];
+        let mut buffer = [0; 1];
         let (count, source) = tokio::time::timeout(Duration::from_secs(1), layer.read(&mut buffer))
             .await
             .unwrap()

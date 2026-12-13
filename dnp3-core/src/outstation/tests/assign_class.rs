@@ -98,6 +98,9 @@ fn buffered_events_keep_their_class_and_later_ones_take_the_new_one() {
     );
 }
 
+/// A point in no class still detects changes, so assigned a class later it reports only a change
+/// from its last value: catches detecting events against a value recorded only for points with a
+/// class
 #[test]
 fn points_assigned_to_no_class_generate_no_events() {
     let mut outstation = TestOutstation::new(get_default_config());
@@ -109,6 +112,12 @@ fn points_assigned_to_no_class_generate_no_events() {
 
     harness.transaction(|db| set_binary(db, 0, true));
     harness.test_request_response(&read_class_3(1), &empty_response(1, 0));
+
+    let request = assign_class(2, &[header::CLASS_1, ALL_BINARY]);
+    harness.test_request_response(&request, &empty_response(2, 0));
+    harness.check_events(&assigned_all_binary_inputs(Some(EventClass::Class1)));
+    harness.transaction(|db| set_binary(db, 0, true));
+    harness.test_request_response(&read_class_3(3), &empty_response(3, 0));
 }
 
 /// a point type's group in ASSIGN_CLASS, how to add its point 0 in class 1, and how to change it
