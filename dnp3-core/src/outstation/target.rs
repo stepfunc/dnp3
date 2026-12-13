@@ -115,7 +115,7 @@ impl Unsupported {
     /// How the log describes `header`, if the function doesn't support it
     fn of(header: &ObjectHeader<'_>) -> Self {
         match header {
-            ObjectHeader::Read(
+            ObjectHeader::HeaderOnly(
                 variation @ Variation::Group0(_),
                 ReadQualifier::Range(_, range),
             ) if AttrSet::from_range(*range).is_err() => Self::AttrRange {
@@ -390,7 +390,12 @@ impl Target for AssignClassTarget {
             (Self::Points(point_type), ObjectHeader::AllObjects(_)) => {
                 Some(AssignClassHeader::Points(point_type, PointIndices::All))
             }
-            (Self::Points(point_type), ObjectHeader::Range(_, range, _)) => {
+            // octet strings are named by a g110v0 range, which carries no values
+            (
+                Self::Points(point_type),
+                ObjectHeader::Range(_, range, _)
+                | ObjectHeader::HeaderOnly(_, ReadQualifier::Range(_, range)),
+            ) => {
                 let indices = PointIndices::Range(range.get_start(), range.get_stop());
                 Some(AssignClassHeader::Points(point_type, indices))
             }

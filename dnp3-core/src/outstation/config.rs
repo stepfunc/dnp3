@@ -331,10 +331,13 @@ impl OutstationConfig {
         }
     }
 
-    /// Parse zero-length octet strings, such as g110v0, instead of rejecting them (default: false)
+    /// Parse empty octet strings encoded as g110v0 or g111v0 (default: false)
     ///
-    /// Off by default: a g110v0 header with a range carries no value bytes, so a header of a few
-    /// bytes can describe 65,536 values.
+    /// The specification doesn't permit this encoding for values, but some legacy devices report or
+    /// write empty strings with it. Leave this off unless a device needs it: a g110v0 range carries
+    /// no value bytes, so a header of a few bytes names up to 65,536 empty values.
+    ///
+    /// An ASSIGN_CLASS of octet strings by range doesn't depend on this setting.
     #[must_use]
     pub fn parse_zero_length_strings(self, value: bool) -> Self {
         Self {

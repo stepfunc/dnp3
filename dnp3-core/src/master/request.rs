@@ -1406,7 +1406,7 @@ mod tests {
             let parsed = iter
                 .by_ref()
                 .map(|header| match header {
-                    ObjectHeader::Read(variation, qualifier) => {
+                    ObjectHeader::HeaderOnly(variation, qualifier) => {
                         (variation.to_group_and_var(), Qualifier::parsed(qualifier))
                     }
                     other => panic!("not a READ header: {other:?}"),

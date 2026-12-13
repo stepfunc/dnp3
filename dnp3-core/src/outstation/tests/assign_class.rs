@@ -252,6 +252,37 @@ fn each_point_type_is_assigned_in_its_own_points() {
     }
 }
 
+/// An ASSIGN_CLASS of a range of octet strings, named by g110v0, with the default parse options.
+/// Catches the range refused without the option to parse zero-length strings, or applied to other
+/// indices
+#[test]
+fn a_range_of_octet_strings_is_assigned_with_the_default_parse_options() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.transaction(|db| {
+        for index in 0..4 {
+            db.add(
+                index,
+                Some(EventClass::Class1),
+                OctetStringConfig::default(),
+            );
+        }
+    });
+
+    // g110v0, 8-bit start/stop, 1 to 2
+    let request = assign_class(0, &[header::CLASS_2, &[110, 0, 0, 1, 2]]);
+    harness.test_request_response(&request, &empty_response(0, 0));
+    harness.check_events(&[
+        Event::BeginAssignClass,
+        Event::AssignClass(
+            PointType::OctetString,
+            PointIndices::Range(1, 2),
+            Some(EventClass::Class2),
+        ),
+        Event::EndAssignClass,
+    ]);
+}
+
 #[test]
 fn a_rejected_request_changes_nothing_and_is_not_reported() {
     let mut outstation = TestOutstation::new(get_default_config());

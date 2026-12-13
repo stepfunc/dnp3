@@ -8,6 +8,9 @@
 //! and outside one, the variation and qualifier of each parsed header, and the error for each
 //! header the parser rejects or that is truncated
 //!
+//! Outside a READ, every function parses headers alike except one: an ASSIGN_CLASS g110v0 range
+//! names indices and carries no values, which `parser.rs` pins.
+//!
 //! Each header names one object (a range of index 0, or a count of 1) and its payload is found by
 //! trying zero-filled payloads of increasing length, so the probe needs no table of object sizes.
 //! Attributes and file objects, which zeros don't encode, get a valid encoding instead.
@@ -38,7 +41,8 @@ const QUALIFIERS: [QualifierCode; 8] = [
     Q::FreeFormat16,
 ];
 
-/// A response and requests other than READ, which all parse headers alike
+/// A response and requests other than READ, which all parse headers alike (unlike ASSIGN_CLASS,
+/// whose g110v0 range carries no values)
 const FUNCTIONS: [FunctionCode; 3] = [
     FunctionCode::Response,
     FunctionCode::Write,
@@ -377,7 +381,7 @@ fn each_qualifier_accepts_these_variations_outside_read() {
                     let header = headers.get_only_header().unwrap();
                     assert_eq!(header.variation(), *variation);
                     assert_eq!(header.qualifier(), *qualifier);
-                    assert!(!matches!(header, ObjectHeader::Read(..)));
+                    assert!(!matches!(header, ObjectHeader::HeaderOnly(..)));
                     assert_eq!(
                         header.count().is_some(),
                         matches!(qualifier, Q::Count8 | Q::Count16)

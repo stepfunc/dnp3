@@ -262,7 +262,7 @@ impl Width {
     }
 }
 
-/// The qualifier of an object header in a READ request, which carries no objects
+/// The qualifier of an object header that carries no objects, [`ObjectHeader::HeaderOnly`]
 #[derive(Copy, Clone, Debug)]
 pub(crate) enum ReadQualifier {
     AllObjects,
@@ -289,8 +289,10 @@ pub(crate) enum ObjectHeader<'a> {
     CountAndPrefix16(u16, PrefixedVariation<'a, u16>),
     /// the count of a free-format header is always 1
     FreeFormat(FreeFormatVariation<'a>),
-    /// a header of a READ request with an all-objects, range or count qualifier
-    Read(Variation, ReadQualifier),
+    /// a header that carries no objects, only its variation and an all-objects, range or count
+    /// qualifier: a READ request's header with one of those qualifiers, and an ASSIGN_CLASS
+    /// request's g110v0 range
+    HeaderOnly(Variation, ReadQualifier),
 }
 
 impl ObjectHeader<'_> {
@@ -302,7 +304,7 @@ impl ObjectHeader<'_> {
             ObjectHeader::CountAndPrefix8(_, objects) => objects.variation(),
             ObjectHeader::CountAndPrefix16(_, objects) => objects.variation(),
             ObjectHeader::FreeFormat(object) => object.variation(),
-            ObjectHeader::Read(variation, _) => *variation,
+            ObjectHeader::HeaderOnly(variation, _) => *variation,
         }
     }
 
@@ -314,7 +316,7 @@ impl ObjectHeader<'_> {
             ObjectHeader::CountAndPrefix8(_, _) => QualifierCode::CountAndPrefix8,
             ObjectHeader::CountAndPrefix16(_, _) => QualifierCode::CountAndPrefix16,
             ObjectHeader::FreeFormat(_) => QualifierCode::FreeFormat16,
-            ObjectHeader::Read(_, qualifier) => qualifier.qualifier(),
+            ObjectHeader::HeaderOnly(_, qualifier) => qualifier.qualifier(),
         }
     }
 
@@ -328,7 +330,7 @@ impl ObjectHeader<'_> {
     /// True if the header carries at least one object
     pub(crate) fn has_objects(&self) -> bool {
         match self {
-            ObjectHeader::AllObjects(_) | ObjectHeader::Read(..) => false,
+            ObjectHeader::AllObjects(_) | ObjectHeader::HeaderOnly(..) => false,
             // a range covers at least one index, and a free-format header holds one object
             ObjectHeader::Range(..) | ObjectHeader::FreeFormat(_) => true,
             ObjectHeader::Count(_, count, _) => *count > 0,
@@ -348,7 +350,7 @@ impl ObjectHeader<'_> {
             | ObjectHeader::Range(..)
             | ObjectHeader::Count(..)
             | ObjectHeader::FreeFormat(_)
-            | ObjectHeader::Read(..) => false,
+            | ObjectHeader::HeaderOnly(..) => false,
         };
         has_relative_time && self.has_objects()
     }
@@ -386,11 +388,13 @@ impl ObjectHeader<'_> {
             ObjectHeader::CountAndPrefix8(count, _) => write!(f, " - [{count}]")?,
             ObjectHeader::CountAndPrefix16(count, _) => write!(f, " - [{count}]")?,
             ObjectHeader::FreeFormat(_) => f.write_str(" - [1]")?,
-            ObjectHeader::Read(_, ReadQualifier::AllObjects) => return Ok(()),
-            ObjectHeader::Read(_, ReadQualifier::Range(_, range)) => {
+            ObjectHeader::HeaderOnly(_, ReadQualifier::AllObjects) => return Ok(()),
+            ObjectHeader::HeaderOnly(_, ReadQualifier::Range(_, range)) => {
                 write!(f, " - [{}, {}]", range.get_start(), range.get_stop())?
             }
-            ObjectHeader::Read(_, ReadQualifier::Count(_, count)) => write!(f, " - [{count}]")?,
+            ObjectHeader::HeaderOnly(_, ReadQualifier::Count(_, count)) => {
+                write!(f, " - [{count}]")?
+            }
         }
 
         if !format_values {
@@ -404,7 +408,7 @@ impl ObjectHeader<'_> {
             ObjectHeader::CountAndPrefix8(_, seq) => seq.format_objects(f),
             ObjectHeader::CountAndPrefix16(_, seq) => seq.format_objects(f),
             ObjectHeader::FreeFormat(var) => var.format_objects(f),
-            ObjectHeader::Read(..) => Ok(()),
+            ObjectHeader::HeaderOnly(..) => Ok(()),
         }
     }
 }
@@ -625,7 +629,7 @@ impl<'a> ObjectParser<'a> {
         qualifier: ReadQualifier,
     ) -> Result<ObjectHeader<'a>, ObjectParseError> {
         if qualifier.accepts(v) {
-            Ok(ObjectHeader::Read(v, qualifier))
+            Ok(ObjectHeader::HeaderOnly(v, qualifier))
         } else {
             Err(ObjectParseError::InvalidQualifierForVariation(
                 v,
@@ -671,6 +675,14 @@ impl<'a> ObjectParser<'a> {
         let range = Range::from(start, stop)?;
         if self.function == FunctionCode::Read {
             return Self::parse_read(v, ReadQualifier::Range(width, range));
+        }
+        // ASSIGN_CLASS names octet strings by a g110v0 range (IEEE 1815-2012 Table 4-12), which
+        // is indices, never values, so the option to parse zero-length strings doesn't apply
+        if self.function == FunctionCode::AssignClass && v == Variation::Group110(0) {
+            return Ok(ObjectHeader::HeaderOnly(
+                v,
+                ReadQualifier::Range(width, range),
+            ));
         }
         let data = RangedVariation::parse_non_read(
             v,
@@ -881,7 +893,10 @@ mod test {
             ]
         );
         for header in headers {
-            assert_matches!(header, ObjectHeader::Read(_, ReadQualifier::AllObjects));
+            assert_matches!(
+                header,
+                ObjectHeader::HeaderOnly(_, ReadQualifier::AllObjects)
+            );
         }
     }
 
@@ -981,14 +996,14 @@ mod test {
         assert_eq!(header.variation(), Variation::Group1Var2);
         assert_matches!(
             header,
-            ObjectHeader::Read(_, ReadQualifier::Range(Width::One, range)) if range == Range::from(2, 3).unwrap()
+            ObjectHeader::HeaderOnly(_, ReadQualifier::Range(Width::One, range)) if range == Range::from(2, 3).unwrap()
         );
 
         let header = headers.next().unwrap();
         assert_eq!(header.variation(), Variation::Group1Var2);
         assert_matches!(
             header,
-            ObjectHeader::Read(_, ReadQualifier::Range(Width::One, range)) if range == Range::from(7, 9).unwrap()
+            ObjectHeader::HeaderOnly(_, ReadQualifier::Range(Width::One, range)) if range == Range::from(7, 9).unwrap()
         );
 
         assert_matches!(headers.next(), None);
@@ -1060,9 +1075,47 @@ mod test {
         assert_eq!(header.variation(), Variation::Group110(0));
         assert_matches!(
             header,
-            ObjectHeader::Read(_, ReadQualifier::Range(Width::One, range)) if range == Range::from(2, 3).unwrap()
+            ObjectHeader::HeaderOnly(_, ReadQualifier::Range(Width::One, range)) if range == Range::from(2, 3).unwrap()
         );
         assert_matches!(headers.next(), None);
+    }
+
+    /// An ASSIGN_CLASS names octet strings by a g110v0 range, which is indices in either width
+    /// whatever the parse options say, while a g110v1 range keeps its values. Catches the range
+    /// parsed as zero-length values for some width or option, and the indices case reaching other
+    /// variations
+    #[test]
+    fn an_assign_class_g110v0_range_carries_no_values() {
+        let ranges: [(&[u8], Width); 2] = [
+            (&[0x6E, 0x00, 0x00, 0x02, 0x03], Width::One),
+            (&[0x6E, 0x00, 0x01, 0x02, 0x00, 0x03, 0x00], Width::Two),
+        ];
+        for options in [ParseOptions::default(), ParseOptions::parse_everything()] {
+            for (objects, width) in ranges {
+                let headers =
+                    HeaderCollection::parse(options, FunctionCode::AssignClass, objects).unwrap();
+                assert_matches!(
+                    headers.get_only_header().unwrap(),
+                    ObjectHeader::HeaderOnly(
+                        Variation::Group110(0),
+                        ReadQualifier::Range(w, range)
+                    ) if w == width && range == Range::from(2, 3).unwrap(),
+                    "{options:?} {width:?}"
+                );
+            }
+        }
+
+        let mut headers = parse_objects(
+            FunctionCode::AssignClass,
+            &[0x6E, 0x01, 0x00, 0x02, 0x02, 0xAA],
+        );
+        let values: Vec<(&[u8], u16)> = assert_matches!(
+            headers.next().unwrap(),
+            ObjectHeader::Range(Width::One, _, RangedVariation::Group110VarX(1, seq)) => {
+                seq.iter().collect()
+            }
+        );
+        assert_eq!(values, vec![([0xAA].as_slice(), 2)]);
     }
 
     #[test]
@@ -1184,7 +1237,7 @@ mod test {
         assert_eq!(first.variation(), Variation::Group0(0xCA));
         assert!(core::matches!(
             first,
-            ObjectHeader::Read(_, ReadQualifier::Range(Width::One, range)) if range == Range::from(0x07, 0x07).unwrap()
+            ObjectHeader::HeaderOnly(_, ReadQualifier::Range(Width::One, range)) if range == Range::from(0x07, 0x07).unwrap()
         ));
     }
 
@@ -1292,7 +1345,7 @@ mod test {
         assert_eq!(header.variation(), Variation::Group50Var1);
         assert_matches!(
             header,
-            ObjectHeader::Read(_, ReadQualifier::Count(Width::One, 1))
+            ObjectHeader::HeaderOnly(_, ReadQualifier::Count(Width::One, 1))
         );
         assert_matches!(headers.next(), None);
 
@@ -1301,7 +1354,7 @@ mod test {
         assert_eq!(header.variation(), Variation::Group50Var1);
         assert_matches!(
             header,
-            ObjectHeader::Read(_, ReadQualifier::Count(Width::Two, 1))
+            ObjectHeader::HeaderOnly(_, ReadQualifier::Count(Width::Two, 1))
         );
         assert_matches!(headers.next(), None);
     }
@@ -1314,14 +1367,20 @@ mod test {
         assert_eq!(header.variation(), Variation::Group50Var1);
         assert_matches!(
             header,
-            ObjectHeader::Read(_, ReadQualifier::Count(Width::One, 1))
+            ObjectHeader::HeaderOnly(_, ReadQualifier::Count(Width::One, 1))
         );
         let header = headers.next().unwrap();
         assert_eq!(header.variation(), Variation::Group60Var2);
-        assert_matches!(header, ObjectHeader::Read(_, ReadQualifier::AllObjects));
+        assert_matches!(
+            header,
+            ObjectHeader::HeaderOnly(_, ReadQualifier::AllObjects)
+        );
         let header = headers.next().unwrap();
         assert_eq!(header.variation(), Variation::Group60Var3);
-        assert_matches!(header, ObjectHeader::Read(_, ReadQualifier::AllObjects));
+        assert_matches!(
+            header,
+            ObjectHeader::HeaderOnly(_, ReadQualifier::AllObjects)
+        );
         assert_matches!(headers.next(), None);
     }
 
@@ -1371,19 +1430,19 @@ mod test {
         assert_eq!(header.variation(), Variation::Group2Var1);
         assert_matches!(
             header,
-            ObjectHeader::Read(_, ReadQualifier::Count(Width::One, 5))
+            ObjectHeader::HeaderOnly(_, ReadQualifier::Count(Width::One, 5))
         );
         let header = headers.next().unwrap();
         assert_eq!(header.variation(), Variation::Group32Var2);
         assert_matches!(
             header,
-            ObjectHeader::Read(_, ReadQualifier::Count(Width::Two, 10))
+            ObjectHeader::HeaderOnly(_, ReadQualifier::Count(Width::Two, 10))
         );
         let header = headers.next().unwrap();
         assert_eq!(header.variation(), Variation::Group111(1));
         assert_matches!(
             header,
-            ObjectHeader::Read(_, ReadQualifier::Count(Width::One, 1))
+            ObjectHeader::HeaderOnly(_, ReadQualifier::Count(Width::One, 1))
         );
         assert_matches!(headers.next(), None);
     }
@@ -1430,7 +1489,7 @@ mod test {
             assert_eq!(header.variation(), v);
             assert_matches!(
                 header,
-                ObjectHeader::Read(_, ReadQualifier::Count(w, 1)) if w == width
+                ObjectHeader::HeaderOnly(_, ReadQualifier::Count(w, 1)) if w == width
             );
         }
     }
