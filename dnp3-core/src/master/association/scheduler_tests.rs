@@ -91,7 +91,7 @@ use crate::master::MasterApplication;
 use crate::master::{NoReader, ReadAction, ReadHandler};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::test_support::WallClockBound;
-use core::num::NonZeroUsize;
+use core::num::NonZeroU16;
 use core::time::Duration;
 
 /// What the channel starts, as the model names it
@@ -215,7 +215,7 @@ impl Config {
             keep_alive: self.keep_alive.map(Period::saturating),
             auto_integrity_scan_on_buffer_overflow: self.integrity_on_overflow,
             event_scan_on_events_available: self.event_scan,
-            max_queued_user_requests: NonZeroUsize::new(1000).unwrap(),
+            max_queued_user_requests: NonZeroU16::new(1000).unwrap(),
         }
     }
 }

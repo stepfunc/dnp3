@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::num::NonZeroUsize;
+use core::num::NonZeroU16;
 
 use crate::app::EventClasses;
 use crate::app::Period;
@@ -25,14 +25,14 @@ pub struct AssociationConfig {
     pub(crate) keep_alive: Option<Period>,
     pub(crate) auto_integrity_scan_on_buffer_overflow: bool,
     pub(crate) event_scan_on_events_available: EventClasses,
-    pub(crate) max_queued_user_requests: NonZeroUsize,
+    pub(crate) max_queued_user_requests: NonZeroU16,
 }
 
 impl AssociationConfig {
-    const fn default_max_queued_user_requests() -> NonZeroUsize {
-        match NonZeroUsize::new(16) {
+    const fn default_max_queued_user_requests() -> NonZeroU16 {
+        match NonZeroU16::new(16) {
             Some(value) => value,
-            None => NonZeroUsize::MIN,
+            None => NonZeroU16::MIN,
         }
     }
 
@@ -160,8 +160,11 @@ impl AssociationConfig {
 
     /// Maximum number of user requests (commands, ad hoc reads, ...) queued before
     /// back-pressure fails additional requests with a [`crate::master::TaskError`] (default: 16)
+    ///
+    /// The association allocates its queue at this size when it's added, so a running master
+    /// doesn't allocate to queue a request.
     #[must_use]
-    pub fn max_queued_user_requests(self, value: NonZeroUsize) -> Self {
+    pub fn max_queued_user_requests(self, value: NonZeroU16) -> Self {
         Self {
             max_queued_user_requests: value,
             ..self

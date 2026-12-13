@@ -7,7 +7,7 @@
 use std::ffi::{CStr, CString};
 use std::future::{ready, Future};
 use std::net::SocketAddr;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU16, NonZeroUsize};
 use std::str::Utf8Error;
 use std::time::Duration;
 
@@ -504,7 +504,7 @@ pub(crate) unsafe fn association_config_set_max_queued_user_requests(
 ) -> Result<(), ParamError> {
     // a limit of 0 can't be represented, so it's clamped to 1, as the channel's request queue
     // size is
-    let value = NonZeroUsize::new(value.into()).unwrap_or(NonZeroUsize::MIN);
+    let value = NonZeroU16::new(value).unwrap_or(NonZeroU16::MIN);
     Config::update(instance, |x| x.max_queued_user_requests(value))
 }
 

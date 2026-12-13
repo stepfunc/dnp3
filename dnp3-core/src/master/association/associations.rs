@@ -34,6 +34,7 @@ use crate::master::tasks::time::{FailedStart, PendingTimeSync, TimeSyncSink};
 use crate::master::tasks::{AssociationTask, QueuedTask, ReadTask, Task};
 use crate::master::{MasterApplication, ReadAction, ReadType, TaskType};
 use crate::transport::FragmentAddr;
+use crate::util::bounded::{BoundedQueue, Full};
 use crate::util::clock::{MonotonicTime, Now};
 
 #[derive(Clone, Debug)]
@@ -301,7 +302,8 @@ pub(crate) struct Association<A: MasterApplication, S: Completions> {
     address: FragmentAddr,
     seq: Sequence,
     last_unsol_frag: Option<LastUnsolFragment>,
-    request_queue: VecDeque<QueuedTask<A, S>>,
+    /// the user requests waiting to run, allocated once at the configured maximum
+    request_queue: BoundedQueue<QueuedTask<A, S>>,
     auto_tasks: TaskStates,
     app: A,
     config: AssociationConfig,
@@ -323,7 +325,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             address,
             seq: Sequence::default(),
             last_unsol_frag: None,
-            request_queue: VecDeque::new(),
+            request_queue: BoundedQueue::new(config.max_queued_user_requests.get().into()),
             auto_tasks: TaskStates::new(),
             app,
             polls: PollMap::new(),
@@ -337,11 +339,6 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
     /// Where the association's requests go
     pub(crate) fn dest(&self) -> FragmentAddr {
         self.address
-    }
-
-    /// Whether the queue of user requests is full
-    fn is_full(&self) -> bool {
-        self.request_queue.len() >= self.config.max_queued_user_requests.get()
     }
 
     /// Fail the queued requests, in the order they were queued
@@ -978,33 +975,18 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         address: EndpointAddress,
         task: QueuedTask<A, S>,
     ) -> Result<(), TaskError> {
-        match self.admit(address) {
-            Ok(association) => {
-                association.request_queue.push_back(task);
-                Ok(())
-            }
-            Err(err) => {
-                task.on_task_error(err);
-                Err(err.into())
-            }
-        }
+        let (task, err) = match self.map.get_mut(&address) {
+            None => (task, TaskErrorDetail::NoSuchAssociation(address)),
+            Some(association) => match association.request_queue.try_push(task) {
+                Ok(()) => return Ok(()),
+                Err(Full(task)) => (task, TaskErrorDetail::TooManyRequests),
+            },
+        };
+        task.on_task_error(err);
+        Err(err.into())
     }
 
-    /// The association with `address`, if its queue has room for another user request
-    fn admit(
-        &mut self,
-        address: EndpointAddress,
-    ) -> Result<&mut Association<A, S>, TaskErrorDetail> {
-        let association = self
-            .map
-            .get_mut(&address)
-            .ok_or(TaskErrorDetail::NoSuchAssociation(address))?;
-        if association.is_full() {
-            return Err(TaskErrorDetail::TooManyRequests);
-        }
-        Ok(association)
-    }
-
+    /// The association with `address`
     pub(crate) fn get_mut(
         &mut self,
         address: EndpointAddress,
