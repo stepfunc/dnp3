@@ -1564,7 +1564,9 @@ fn define_file_read_config(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgSt
         .add(
             max_block_size.clone(),
             Primitive::U16,
-            "Maximum block size requested by the master during the file open",
+            doc("Maximum block size requested by the master during the file open").details(
+                "A longer block, or an empty block that isn't the last, fails the read with {enum:file_error.bad_block_size}.",
+            ),
         )?
         .add(
             max_file_size.clone(),
@@ -1597,7 +1599,9 @@ fn define_dir_read_config(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStr
         .add(
             max_block_size.clone(),
             Primitive::U16,
-            "Maximum block size requested by the master during the file open",
+            doc("Maximum block size requested by the master during the file open").details(
+                "A longer block, or an empty block that isn't the last, fails the read with {enum:file_error.bad_block_size}.",
+            ),
         )?
         .add(
             max_file_size.clone(),

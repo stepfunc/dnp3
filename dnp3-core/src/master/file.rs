@@ -90,6 +90,9 @@ impl FileReadConfig {
     }
 
     /// Maximum block size requested by the master during the file open (default: `u16::MAX`)
+    ///
+    /// A read fails with [`FileErrorKind::BadBlockSize`] when the outstation sends a block longer
+    /// than this, or an empty block that isn't the last.
     #[must_use]
     pub fn max_block_size(self, value: u16) -> Self {
         Self {
@@ -134,6 +137,9 @@ pub enum FileErrorKind {
     NoPermission,
     /// A block arrived with an unexpected number
     BadBlockNum,
+    /// A block arrived longer than the block size the master requested, or empty without being
+    /// the last block
+    BadBlockSize,
     /// The user aborted the transfer
     AbortByUser,
     /// The file exceeded the maximum length configured
@@ -158,6 +164,9 @@ pub(crate) enum FileErrorDetail {
     /// Received an unexpected block number
     #[error("bad block number")]
     BadBlockNum,
+    /// Received a block longer than the requested block size, or an empty block that isn't the last
+    #[error("bad block size")]
+    BadBlockSize,
     /// File transfer aborted by user
     #[error("aborted by user")]
     AbortByUser,
@@ -177,6 +186,7 @@ impl FileError {
             FileErrorDetail::WrongHandle => FileErrorKind::WrongHandle,
             FileErrorDetail::NoPermission => FileErrorKind::NoPermission,
             FileErrorDetail::BadBlockNum => FileErrorKind::BadBlockNum,
+            FileErrorDetail::BadBlockSize => FileErrorKind::BadBlockSize,
             FileErrorDetail::AbortByUser => FileErrorKind::AbortByUser,
             FileErrorDetail::MaxLengthExceeded => FileErrorKind::MaxLengthExceeded,
             FileErrorDetail::Task(err) => FileErrorKind::Task(err.kind()),

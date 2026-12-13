@@ -175,6 +175,10 @@ fn define_file_error(lib: &mut LibraryBuilder) -> BackTraced<ErrorType<Unvalidat
             "Outstation indicated no permission to access file",
         )?
         .add_error("bad_block_num", "Received an unexpected block number")?
+        .add_error(
+            "bad_block_size",
+            "Received a block longer than the requested maximum block size, or an empty block that isn't the last",
+        )?
         .add_error("abort_by_user", "File transfer aborted by user")?
         .add_error(
             "max_length_exceeded",

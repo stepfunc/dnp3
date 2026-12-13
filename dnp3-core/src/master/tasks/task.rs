@@ -264,6 +264,7 @@ impl RequestError for FileErrorDetail {
             | FileErrorDetail::WrongHandle
             | FileErrorDetail::NoPermission
             | FileErrorDetail::BadBlockNum
+            | FileErrorDetail::BadBlockSize
             | FileErrorDetail::AbortByUser
             | FileErrorDetail::MaxLengthExceeded => TaskErrorDetail::UnexpectedResponseHeaders,
         }

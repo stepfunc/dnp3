@@ -115,12 +115,18 @@ impl ReadState {
         }
     }
 
-    /// Check that `obj` is the block this state reads, and that the bytes received with it don't
-    /// exceed `max_size`, then record it as received
-    fn receive(&mut self, obj: &Group70Var5, max_size: usize) -> Result<(), FileErrorDetail> {
+    /// Check that `obj` is the block this state reads, that its size is one the master requested,
+    /// and that the bytes received with it don't exceed `max_size`, then record it as received
+    fn receive(
+        &mut self,
+        obj: &Group70Var5,
+        max_block_size: u16,
+        max_size: usize,
+    ) -> Result<(), FileErrorDetail> {
         check_handle(self.handle, obj.file_handle, "READ")?;
 
         let rx_block = check_block(self.block, obj.block_number, "READ")?;
+        check_block_size(rx_block, obj.file_data, max_block_size)?;
 
         let Some(total_rx) = self.total_rx.checked_add(obj.file_data.len()) else {
             error!("Total rx file data overflow");
@@ -145,6 +151,30 @@ impl ReadState {
             .map_err(|_| FileErrorDetail::BadBlockNum)?;
         Ok(Some(self))
     }
+}
+
+/// Check that `block`, holding `data`, is no longer than the `requested` block size, and is the
+/// last block if it's empty
+///
+/// An empty block that isn't the last adds nothing to the file, so the file size limit never ends
+/// a read of such blocks: only the block number's range does. The block size the outstation
+/// returned at OPEN isn't enforced: any block within the size the master requested fits its
+/// buffers.
+fn check_block_size(
+    block: BlockNumber,
+    data: &[u8],
+    requested: u16,
+) -> Result<(), FileErrorDetail> {
+    let len = data.len();
+    if len > usize::from(requested) || (len == 0 && !block.is_last()) {
+        warn!(
+            "File block {} has {len} bytes (requested block size {requested}, last block: {})",
+            block.number(),
+            block.is_last()
+        );
+        return Err(FileErrorDetail::BadBlockSize);
+    }
+    Ok(())
 }
 
 /// States of the file transfer
@@ -222,7 +252,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
         header: ObjectHeader<'_>,
     ) -> Result<Option<ReadState>, FileErrorDetail> {
         let obj = file_block(&rs, header)?;
-        rs.receive(&obj, settings.max_size)?;
+        rs.receive(&obj, settings.max_block_size, settings.max_size)?;
         if settings
             .reader
             .block_received(rs.block.number(), obj.file_data)
@@ -371,6 +401,7 @@ fn closed_early(
         | FileErrorDetail::WrongHandle
         | FileErrorDetail::NoPermission
         | FileErrorDetail::BadBlockNum
+        | FileErrorDetail::BadBlockSize
         | FileErrorDetail::Task(_) => Err(err),
     }
 }
