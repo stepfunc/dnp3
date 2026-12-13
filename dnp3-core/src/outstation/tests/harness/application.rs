@@ -108,10 +108,11 @@ impl MockOutstationApplication {
         (settings, app)
     }
 
-    /// Report the span the callback runs in, when the test tracks spans
-    fn send_span(&self) {
-        if let Some(name) = current_span() {
-            self.events.send(Event::InSpan(name));
+    /// Report the callback's `event`, then the span it runs in, when the test tracks spans
+    fn send_with_span(&self, event: Event) {
+        self.events.send(event);
+        if let Some(span) = current_span() {
+            self.events.send(Event::InSpan(span));
         }
     }
 
@@ -360,8 +361,7 @@ impl OutstationApplication for MockOutstationApplication {
 
     fn on_request_from_idle(&mut self, header: RequestHeader) {
         if self.requests_from_idle.load(Ordering::Relaxed) {
-            self.events.send(Event::RequestFromIdle(header));
-            self.send_span();
+            self.send_with_span(Event::RequestFromIdle(header));
         }
     }
 
@@ -385,8 +385,7 @@ impl OutstationApplication for MockOutstationApplication {
     }
 
     fn on_solicited_confirm_wait_new_request(&mut self) {
-        self.events.send(Event::SolicitedConfirmWaitNewRequest);
-        self.send_span();
+        self.send_with_span(Event::SolicitedConfirmWaitNewRequest);
     }
 
     fn on_unexpected_confirm(&mut self, unsolicited: bool, seq: Sequence) {

@@ -1032,8 +1032,10 @@ fn request_retained_from_the_solicited_confirm_wait_is_reported_to_the_informati
 }
 
 /// the request that ends the solicited confirm wait is noticed in the wait's span, and handled in
-/// the station's span as in idle. Catches handling the whole request in the span of the wait it
-/// ended, as the outstation did when it chose one span for an input before processing it
+/// the station's span alone, as in idle. Catches handling the whole request in the span of the
+/// wait it ended, as the outstation did when it chose one span for an input before processing
+/// it, and handling it in the station's span entered within the wait's, which a filter on the
+/// wait's span still matches
 #[cfg(all(feature = "std", feature = "tracing"))]
 #[test]
 fn request_that_ends_the_solicited_confirm_wait_is_handled_in_the_station_span() {
@@ -1049,9 +1051,15 @@ fn request_that_ends_the_solicited_confirm_wait_is_handled_in_the_station_span()
         );
         harness.check_events(&[
             Event::SolicitedConfirmWaitNewRequest,
-            Event::InSpan("SolConfirmWait"),
+            Event::InSpan(InSpan {
+                name: "SolConfirmWait",
+                entered: 1,
+            }),
             from_idle(FunctionCode::RecordCurrentTime, false, 1),
-            Event::InSpan("Outstation"),
+            Event::InSpan(InSpan {
+                name: "Outstation",
+                entered: 1,
+            }),
         ]);
     });
 }

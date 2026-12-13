@@ -154,7 +154,12 @@ impl Phase {
     ///
     /// Input arrives only while waiting, so a processed input stages whatever answers it, and an
     /// ignored one leaves the phase waiting. The future logs in the station's `span`: in the span
-    /// of the confirm the phase awaits, until a request ends the wait and is handled as in idle.
+    /// of the confirm the phase awaits, if any, and once a request ends the wait, or in idle, in
+    /// the span of the station's address alone.
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "as an `async fn` it adds 88 bytes to the future of `Input::handle`"
+    )]
     pub(super) fn input<'a, A: OutstationApplication, D: DatabaseAccess>(
         &'a mut self,
         slots: &'a mut Slots,
@@ -165,28 +170,27 @@ impl Phase {
         span: &'a StationSpan,
     ) -> impl Future<Output = ()> + 'a {
         async move {
-            let waiting = self.begin(slots, ctx).into_waiting();
-            let Some(intake) = ctx.receive(fragment, keep_alive, app_decode_level) else {
+            let (waiting, intake) = span.wait().in_scope(|| {
+                let waiting = self.begin(slots, ctx).into_waiting();
+                (waiting, ctx.receive(fragment, keep_alive, app_decode_level))
+            });
+            let Some(intake) = intake else {
                 self.state = State::Waiting(waiting);
                 return;
             };
-            let intake = match Active::on_input(waiting, slots, ctx, intake).await {
-                Handled::Done(next) => {
-                    self.state = next.into();
-                    return;
-                }
-                Handled::Idle(intake) => intake,
-                Handled::EndedSolWait(intake) => {
-                    span.address.in_scope(|| ctx.reset_database());
-                    intake
+            let next = match Active::on_input(waiting, slots, ctx, intake)
+                .instrument(span.wait())
+                .await
+            {
+                Handled::Done(next) => next,
+                Handled::Idle(intake) => {
+                    Active::idle_input(slots, ctx, intake)
+                        .instrument(span.address.clone())
+                        .await
                 }
             };
-            let next = Active::idle_input(slots, ctx, intake)
-                .instrument(span.address.clone())
-                .await;
             self.state = next.into();
         }
-        .instrument(span.current.clone())
     }
 
     /// The span [`Self::offer_staged`] or [`Self::run_timers`] offered was written at `now`.
@@ -382,15 +386,12 @@ impl SolTx {
     }
 }
 
-/// What [`Active::on_input`] leaves its caller: the next phase, or an intake to handle as in
-/// idle, in the station's address span
+/// What [`Active::on_input`] leaves its caller
 enum Handled<'a> {
     /// the next phase
     Done(Active),
-    /// input in idle
+    /// an intake to handle as in idle, in the span of the station's address
     Idle(Intake<'a>),
-    /// a request that ended the solicited confirm wait, whose events go back to the buffer first
-    EndedSolWait(Intake<'a>),
 }
 
 /// Active (non-in-flight) protocol phase.
@@ -450,7 +451,8 @@ impl Active {
 
     /// Process one incoming fragment or link-layer message from the wait phase `waiting`, or
     /// return the intake to handle as in idle: all of it in idle, and a request that ends the
-    /// solicited confirm wait, which this reports
+    /// solicited confirm wait, which this reports before it returns the wait's events to the
+    /// buffer
     async fn on_input<'a, A: OutstationApplication, D: DatabaseAccess>(
         waiting: Waiting,
         slots: &mut Slots,
@@ -473,7 +475,8 @@ impl Active {
                 intake @ (Intake::UnknownFunction(..) | Intake::Request(_)) => {
                     ctx.application.on_solicited_confirm_wait_new_request();
                     info!("aborting solicited response due to new request");
-                    Handled::EndedSolWait(intake)
+                    ctx.reset_database();
+                    Handled::Idle(intake)
                 }
             },
             Waiting::UnsolConfirmWait(wait) => Handled::Done(match intake {

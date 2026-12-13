@@ -166,7 +166,7 @@ pub(super) struct StationSpan {
     pub(super) address: Span,
     awaited: Option<ConfirmWaitInfo>,
     /// the span of the confirm the station awaits, or the address span if it awaits none
-    pub(super) current: Span,
+    current: Span,
 }
 
 impl StationSpan {
@@ -196,6 +196,14 @@ impl StationSpan {
         let output = self.current.in_scope(|| func(phase));
         self.update(phase.confirm_wait_info());
         output
+    }
+
+    /// The span of the confirm the station awaits, or no span if it awaits none
+    pub(super) fn wait(&self) -> Span {
+        match self.awaited {
+            Some(_) => self.current.clone(),
+            None => Span::none(),
+        }
     }
 
     /// The station awaits `awaited`, if anything
