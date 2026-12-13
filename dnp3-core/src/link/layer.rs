@@ -128,7 +128,7 @@ pub(crate) enum Ignored {
     ConfirmedBroadcast,
     /// confirmed user data or a link test from a source that does not own the secondary state of
     /// its destination, because the link was never reset or another source reset it since
-    NotReset(Destination),
+    NotReset(Function, Destination),
     /// confirmed user data that repeats the previous frame's FCB
     RepeatedFcb(Destination),
     LinkStatusWithFcv(Destination),
@@ -141,7 +141,7 @@ impl Ignored {
     pub(crate) fn log(self) {
         match self {
             Self::OtherDestination(_) => debug!("{self}"),
-            Self::NotReset(_) | Self::RepeatedFcb(_) => info!("{self}"),
+            Self::NotReset(..) | Self::RepeatedFcb(_) => info!("{self}"),
             _ => warn!("{self}"),
         }
     }
@@ -172,9 +172,9 @@ impl core::fmt::Display for Ignored {
             Self::ConfirmedBroadcast => f.write_str(
                 "ignoring confirmed user data sent to a broadcast address of several outstations",
             ),
-            Self::NotReset(x) => write!(
+            Self::NotReset(function, x) => write!(
                 f,
-                "ignoring confirmed user data or link test to {x} from a source that does not own its link secondary state",
+                "ignoring {function:?} to {x} from a source that does not own its link secondary state",
             ),
             Self::RepeatedFcb(x) => {
                 write!(f, "ignoring confirmed user data to {x} with non-matching fcb")
@@ -445,20 +445,33 @@ impl Entry {
         Reply::new(self.local.address, source, Function::SecAck)
     }
 
-    /// The FCB expected from `source`, if it owns the secondary state
-    fn expected_fcb(&self, source: EndpointAddress) -> Option<bool> {
-        match self.state {
-            SecondaryState::Reset {
-                source: owner,
-                expected_fcb,
-            } if owner == source => Some(expected_fcb),
-            SecondaryState::NotReset | SecondaryState::Reset { .. } => None,
+    /// Check the FCB of a confirmed frame from `source`: `None` if `source` doesn't own the
+    /// secondary state, otherwise whether the FCB is the expected one, which then toggles
+    fn take_fcb(&mut self, source: EndpointAddress, fcb: bool) -> Option<bool> {
+        let SecondaryState::Reset {
+            source: owner,
+            expected_fcb,
+        } = self.state
+        else {
+            return None;
+        };
+        if owner != source {
+            return None;
         }
+        let expected = fcb == expected_fcb;
+        if expected {
+            self.state = SecondaryState::Reset {
+                source,
+                expected_fcb: !expected_fcb,
+            };
+        }
+        Some(expected)
     }
 
-    /// Answer a link test from `source`, which uses the FCB like confirmed user data but carries
-    /// nothing to pass up: a repeat is acknowledged again (IEEE 1815-2012 Table 9-7 rows 15 to 17;
-    /// a link that isn't reset may stay silent, rows 4 and 5)
+    /// Acknowledge a link test from `source`, which uses the FCB as confirmed user data does but
+    /// carries nothing to pass up, so a repeat is acknowledged again (IEEE 1815-2012 Table 9-7
+    /// rows 16 and 17). One without the FCV bit, or from a source that doesn't own the link, is
+    /// ignored (rows 4, 5 and 15 allow silence).
     fn test_link_states<F: FnMut(Ignored)>(
         &mut self,
         control: ControlField,
@@ -470,15 +483,9 @@ impl Entry {
             ignore(Ignored::TestLinkWithoutFcv(destination));
             return None;
         }
-        let Some(expected) = self.expected_fcb(source) else {
-            ignore(Ignored::NotReset(destination));
+        if self.take_fcb(source, control.fcb).is_none() {
+            ignore(Ignored::NotReset(control.func, destination));
             return None;
-        };
-        if control.fcb == expected {
-            self.state = SecondaryState::Reset {
-                source,
-                expected_fcb: !expected,
-            };
         }
         Some(Reply::new(self.local.address, source, Function::SecAck))
     }
@@ -489,8 +496,8 @@ impl Entry {
         info: FrameInfo,
         ignore: &mut F,
     ) -> (Option<FrameInfo>, Option<Reply>) {
-        let Some(expected) = self.expected_fcb(info.source) else {
-            ignore(Ignored::NotReset(info.destination));
+        let Some(expected) = self.take_fcb(info.source, control.fcb) else {
+            ignore(Ignored::NotReset(control.func, info.destination));
             return (None, None);
         };
 
@@ -504,15 +511,10 @@ impl Entry {
             Destination::Broadcast(_) => None,
         };
 
-        if control.fcb != expected {
+        if !expected {
             ignore(Ignored::RepeatedFcb(info.destination));
             return (None, reply);
         }
-
-        self.state = SecondaryState::Reset {
-            source: info.source,
-            expected_fcb: !expected,
-        };
         (Some(info), reply)
     }
 }
@@ -982,6 +984,37 @@ mod test {
                 }
             }
 
+            /// The secondary state of `local` takes a confirmed frame from `source` with `fcb`:
+            /// `None` if `source` doesn't own it, otherwise whether the FCB was the expected one,
+            /// which it then toggles
+            fn take_fcb(
+                &mut self,
+                local: EndpointAddress,
+                source: EndpointAddress,
+                fcb: bool,
+            ) -> Option<bool> {
+                let State::Reset {
+                    owner,
+                    expected_fcb,
+                } = self.states[&local]
+                else {
+                    return None;
+                };
+                if owner != source {
+                    return None;
+                }
+                if fcb == expected_fcb {
+                    self.states.insert(
+                        local,
+                        State::Reset {
+                            owner,
+                            expected_fcb: !expected_fcb,
+                        },
+                    );
+                }
+                Some(fcb == expected_fcb)
+            }
+
             fn step(&mut self, setup: &Setup, header: Header, addr: PhysAddr) -> Expected {
                 let control = header.control;
                 // a frame from an endpoint of the same type is dropped without a reason
@@ -1041,7 +1074,10 @@ mod test {
                         (Function::PriRequestLinkStatus, true) => {
                             reasons.push(Ignored::LinkStatusWithFcv(destination))
                         }
-                        (Function::PriTestLinkStates, false) => {
+                        // a broadcast link test is ignored as a broadcast function
+                        (Function::PriTestLinkStates, false)
+                            if matches!(destination, Destination::Station(_)) =>
+                        {
                             reasons.push(Ignored::TestLinkWithoutFcv(destination))
                         }
                         _ => {}
@@ -1091,68 +1127,45 @@ mod test {
                             reasons,
                         }
                     }
-                    (Function::PriConfirmedUserData, Some(local)) => match self.states[&local] {
-                        State::Reset {
-                            owner,
-                            expected_fcb,
-                        } if owner == source => {
-                            let reply = match destination {
-                                Destination::Station(_) => Some((local, source, Function::SecAck)),
-                                Destination::Broadcast(_) => None,
-                            };
-                            if control.fcb == expected_fcb {
-                                self.states.insert(
-                                    local,
-                                    State::Reset {
-                                        owner,
-                                        expected_fcb: !expected_fcb,
-                                    },
-                                );
-                                Expected {
-                                    info: info(FrameType::Data),
-                                    reply,
-                                    reasons,
-                                }
-                            } else {
-                                Expected {
-                                    info: None,
-                                    reply,
-                                    reasons: vec![Ignored::RepeatedFcb(destination)],
-                                }
-                            }
+                    (Function::PriConfirmedUserData, Some(local)) => {
+                        let reply = match destination {
+                            Destination::Station(_) => Some((local, source, Function::SecAck)),
+                            Destination::Broadcast(_) => None,
+                        };
+                        match self.take_fcb(local, source, control.fcb) {
+                            Some(true) => Expected {
+                                info: info(FrameType::Data),
+                                reply,
+                                reasons,
+                            },
+                            Some(false) => Expected {
+                                info: None,
+                                reply,
+                                reasons: vec![Ignored::RepeatedFcb(destination)],
+                            },
+                            None => Expected::ignored(vec![Ignored::NotReset(
+                                control.func,
+                                destination,
+                            )]),
                         }
-                        State::NotReset | State::Reset { .. } => {
-                            Expected::ignored(vec![Ignored::NotReset(destination)])
-                        }
-                    },
+                    }
                     (Function::PriConfirmedUserData, None) => {
                         Expected::ignored(vec![Ignored::ConfirmedBroadcast])
                     }
                     // like confirmed user data, but a repeat is acknowledged again
-                    (Function::PriTestLinkStates, Some(local)) => match self.states[&local] {
-                        State::Reset {
-                            owner,
-                            expected_fcb,
-                        } if owner == source => {
-                            if control.fcb == expected_fcb {
-                                self.states.insert(
-                                    local,
-                                    State::Reset {
-                                        owner,
-                                        expected_fcb: !expected_fcb,
-                                    },
-                                );
-                            }
-                            Expected {
+                    (Function::PriTestLinkStates, Some(local)) => {
+                        match self.take_fcb(local, source, control.fcb) {
+                            Some(_) => Expected {
                                 info: None,
                                 reply: Some((local, source, Function::SecAck)),
                                 reasons,
-                            }
+                            },
+                            None => Expected::ignored(vec![Ignored::NotReset(
+                                control.func,
+                                destination,
+                            )]),
                         }
-                        State::NotReset | State::Reset { .. } => {
-                            Expected::ignored(vec![Ignored::NotReset(destination)])
-                        }
-                    },
+                    }
                     (Function::PriRequestLinkStatus, Some(local)) => Expected {
                         info: info(FrameType::LinkStatusRequest),
                         reply: Some((local, source, Function::SecLinkStatus)),
@@ -1532,10 +1545,12 @@ mod test {
             let [a, _, _] = PEERS;
             let mut fcb = false;
             let frames = BROADCASTS.map(|mode| {
-                let frames = REQUESTS
-                    .map(|func| Frame::new(func, a).fcb(fcb).to(AnyAddress::Broadcast(mode)));
+                let to = AnyAddress::Broadcast(mode);
+                let frames = REQUESTS.map(|func| Frame::new(func, a).fcb(fcb).to(to));
                 fcb = !fcb;
-                frames
+                // a broadcast that also lacks its FCV bit
+                let without_fcv = Frame::new(Function::PriTestLinkStates, a).fcv(false).to(to);
+                frames.into_iter().chain([without_fcv])
             });
             check_each_setup(&between_owner_frames(frames.into_iter().flatten()));
         }
@@ -1615,7 +1630,10 @@ mod test {
             assert!(expected.accepts(&Outcome {
                 info: None,
                 reply: None,
-                ignored: vec![Ignored::NotReset(Destination::Station(OUTSTATION))],
+                ignored: vec![Ignored::NotReset(
+                    Function::PriConfirmedUserData,
+                    Destination::Station(OUTSTATION),
+                )],
             }));
 
             // the owner's repeat is acked but not delivered again, and an ack from another
