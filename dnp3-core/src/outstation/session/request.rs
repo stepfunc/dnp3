@@ -292,7 +292,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         let header = match result {
             Ok(info) if !info.complete && !staged.has_objects() => {
                 error!("unable to make progress writing a READ response");
-                self.db.with_database(|db| db.reset());
+                self.reset_database();
                 ResponseHeader::new(
                     ControlField::response(seq, fir, true, false),
                     ResponseFunction::Response,

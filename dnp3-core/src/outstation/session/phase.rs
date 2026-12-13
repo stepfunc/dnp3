@@ -394,7 +394,7 @@ impl Active {
                 ctx.application
                     .on_solicited_confirm_timeout(wait.series.ecsn);
                 warn!("confirm timeout");
-                ctx.db.with_database(|db| db.reset());
+                ctx.reset_database();
                 Self::idle_poll(slots, ctx, keep_alive)
             }
 
@@ -444,7 +444,7 @@ impl Active {
                 intake @ (Intake::UnknownFunction(..) | Intake::Request(_)) => {
                     ctx.application.on_solicited_confirm_wait_new_request();
                     info!("aborting solicited response due to new request");
-                    ctx.db.with_database(|db| db.reset());
+                    ctx.reset_database();
                     intake
                 }
             },
@@ -502,7 +502,7 @@ impl Active {
             UnsolicitedWaitKind::Null => {
                 ctx.application
                     .on_unsolicited_confirm_timeout(wait.seq, false);
-                ctx.db.with_database(|db| db.reset());
+                ctx.reset_database();
                 ctx.state.unsolicited = UnsolicitedState::NullRequired;
                 Self::idle_poll(slots, ctx, keep_alive)
             }
@@ -518,7 +518,7 @@ impl Active {
                     return Self::stage_unsol(wait, UnsolTx::Retry);
                 }
 
-                ctx.db.with_database(|db| db.reset());
+                ctx.reset_database();
                 ctx.state.unsolicited =
                     UnsolicitedState::RetryDelay(ctx.new_unsolicited_retry_deadline());
                 Self::idle_poll(slots, ctx, keep_alive)
