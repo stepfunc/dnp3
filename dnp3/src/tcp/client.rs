@@ -210,7 +210,7 @@ impl ClientLink {
         let fut = connect(socket, addr);
         let result = match timeout {
             None => fut.await,
-            Some(timeout) => match deadline::timeout(timeout.into(), fut).await {
+            Some(timeout) => match deadline::timeout(timeout, fut).await {
                 Ok(x) => x,
                 Err(_) => {
                     tracing::warn!("unable to connect to {addr} within timeout of {timeout}");

@@ -4,15 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::Period;
+use crate::app::{Period, RetryStrategy};
 
 /// Parameterizes connection attempts
 #[derive(Copy, Clone, Debug)]
 pub struct ConnectStrategy {
-    /// Minimum delay between two connection attempts, doubles up to the maximum delay
-    pub(crate) min_connect_delay: Period,
-    /// Maximum delay between two connection attempts
-    pub(crate) max_connect_delay: Period,
+    /// Delays between two connection attempts: the minimum, doubling up to the maximum
+    pub(crate) connect_delay: RetryStrategy,
     /// Delay before attempting a connection after a disconnect
     pub(crate) reconnect_delay: Period,
 }
@@ -31,8 +29,7 @@ impl ConnectStrategy {
         reconnect_delay: Period,
     ) -> Self {
         ConnectStrategy {
-            min_connect_delay,
-            max_connect_delay,
+            connect_delay: RetryStrategy::new(min_connect_delay, max_connect_delay),
             reconnect_delay,
         }
     }

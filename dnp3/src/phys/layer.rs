@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::io::ErrorKind;
-use std::time::Duration;
 
 #[cfg(feature = "enable-tls")]
 use tokio::io::AsyncWrite;
@@ -170,11 +169,11 @@ impl PhysLayer {
 
         // a peer that stops reading would otherwise hold the session in this write for as long
         // as the connection lasts: nothing else is done while a write is underway
-        let limit = Duration::from(settings.write_timeout);
+        let limit = settings.write_timeout;
         match timeout(limit, self.write(frame, addr)).await {
             Ok(result) => result,
             Err(_) => {
-                tracing::warn!("write didn't complete within the write timeout of {limit:?}");
+                tracing::warn!("write didn't complete within the write timeout of {limit}");
                 Err(ErrorKind::TimedOut.into())
             }
         }
@@ -212,6 +211,7 @@ async fn write_flushed<S: AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use std::pin::pin;
+    use std::time::Duration;
 
     use tokio::time::Instant;
 

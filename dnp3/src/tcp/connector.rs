@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{Period, RetryStrategy};
+use crate::app::Period;
 use crate::link::EndpointAddress;
 use crate::session::SessionSettings;
 use crate::tcp::EndpointList;
@@ -200,10 +200,7 @@ impl SimpleConnectHandler {
             endpoints: list.endpoints(),
             local_endpoint,
             timeout,
-            backoff: ExponentialBackOff::new(RetryStrategy::new(
-                strategy.min_connect_delay,
-                strategy.max_connect_delay,
-            )),
+            backoff: ExponentialBackOff::new(strategy.connect_delay),
             reconnect_delay: strategy.reconnect_delay,
         })
     }

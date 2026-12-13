@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use tokio::time::{Instant, Timeout};
 
+use crate::app::Period;
+
 /// Delays longer than this are treated as this long, so a deadline can always be represented
 const MAX_DELAY: Duration = Duration::from_secs(946_080_000); // 30 years
 
@@ -21,8 +23,8 @@ pub(crate) fn deadline(now: Instant, delay: Duration) -> Instant {
 ///
 /// Tokio rounds a deadline up to its next millisecond without checking for overflow, so a limit
 /// that ends within a millisecond of the latest instant would panic when the timer starts.
-pub(crate) fn timeout<F: IntoFuture>(limit: Duration, future: F) -> Timeout<F::IntoFuture> {
-    tokio::time::timeout_at(deadline(Instant::now(), limit), future)
+pub(crate) fn timeout<F: IntoFuture>(limit: Period, future: F) -> Timeout<F::IntoFuture> {
+    tokio::time::timeout_at(deadline(Instant::now(), limit.into()), future)
 }
 
 #[cfg(test)]

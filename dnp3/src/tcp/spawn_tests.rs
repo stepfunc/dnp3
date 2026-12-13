@@ -610,6 +610,39 @@ mod lifecycle {
         .await;
     }
 
+    /// Catches the 1 ms floor of a configured reconnect delay applied to the delay a custom
+    /// handler returns, which would hold up a handler's immediate failover
+    #[tokio::test(start_paused = true)]
+    async fn a_handler_returning_a_zero_reconnect_delay_reconnects_at_once() {
+        watchdog(async {
+            let peer = Peer::new().await;
+            let endpoint = Endpoint::address(peer.listener.local_addr().unwrap());
+            let attempts = [
+                ConnectionInfo::new(endpoint.clone()),
+                ConnectionInfo::new(endpoint),
+            ];
+            let (listener, mut timeline) = Timeline::new();
+            let channel = spawn_master_on(
+                TcpClient::with_handler(Box::new(ScriptedHandler(attempts.into())))
+                    .listener(listener),
+            );
+            timeline.expect(secs(0), ClientState::Disabled).await;
+            channel.enable();
+            timeline.expect(secs(0), ClientState::Connecting).await;
+            drop(accept(&peer.listener).await);
+            timeline.expect(secs(0), ClientState::Connected).await;
+            timeline
+                .expect(secs(0), ClientState::WaitAfterDisconnect(Duration::ZERO))
+                .await;
+            timeline.expect(secs(0), ClientState::Connecting).await;
+            let _stream = accept(&peer.listener).await;
+            timeline.expect(secs(0), ClientState::Connected).await;
+            drop(channel);
+            timeline.expect(secs(0), ClientState::Shutdown).await;
+        })
+        .await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn disable_during_a_connect_retry_wait_stops_at_once_and_keeps_the_back_off() {
         watchdog(async {

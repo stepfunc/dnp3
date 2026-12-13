@@ -52,7 +52,7 @@ impl From<Period> for Duration {
 
 impl core::fmt::Display for Period {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        write!(f, "{} ms", self.0.as_millis())
+        write!(f, "{:?}", self.0)
     }
 }
 

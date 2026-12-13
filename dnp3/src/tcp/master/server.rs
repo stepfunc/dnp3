@@ -8,7 +8,6 @@ use std::future::Future;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
-use std::time::Duration;
 
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -611,7 +610,7 @@ fn spawn_identify_link(
         phys,
         config.decode_level,
         addr,
-        config.timeout.into(),
+        config.timeout,
     ));
 }
 
@@ -619,7 +618,7 @@ async fn identify_link(
     mut phys: PhysLayer,
     link_id_decode_level: PhysDecodeLevel,
     addr: SocketAddr,
-    timeout: Duration,
+    timeout: Period,
 ) -> LinkIdResult {
     let result = identify_or_timeout(&mut phys, link_id_decode_level, timeout).await;
     result.map(|x| (phys, addr, x))
@@ -628,7 +627,7 @@ async fn identify_link(
 async fn identify_or_timeout(
     layer: &mut PhysLayer,
     decode_level: PhysDecodeLevel,
-    timeout: Duration,
+    timeout: Period,
 ) -> std::io::Result<LinkIdentity> {
     match deadline::timeout(timeout, read_link_identity(layer, decode_level)).await {
         Ok(Ok(id)) => Ok(id),
@@ -667,6 +666,7 @@ async fn read_link_identity(
 #[cfg(test)]
 mod tests {
     use std::pin::pin;
+    use std::time::Duration;
 
     use super::*;
     use crate::app::Shutdown;
@@ -1402,8 +1402,9 @@ mod tests {
         watchdog(async {
             let (stream, _peer) = tokio::io::duplex(LINK_HEADER_LENGTH);
             let mut phys = PhysLayer::duplex(stream);
-            let timeout =
-                longest_delay_from(Instant::now()).saturating_sub(Duration::from_micros(500));
+            let timeout = Period::saturating(
+                longest_delay_from(Instant::now()).saturating_sub(Duration::from_micros(500)),
+            );
 
             let identify = identify_or_timeout(&mut phys, PhysDecodeLevel::Nothing, timeout);
             assert!(poll_once(pin!(identify)).is_pending());

@@ -12,8 +12,8 @@ use crate::app::Period;
 /// for a retry strategy based on exponential backoff
 #[derive(Copy, Clone, Debug)]
 pub struct RetryStrategy {
-    pub(crate) min_delay: Period,
-    pub(crate) max_delay: Period,
+    min_delay: Duration,
+    max_delay: Duration,
 }
 
 impl RetryStrategy {
@@ -24,16 +24,15 @@ impl RetryStrategy {
     ///
     /// If `min_delay` is greater than `max_delay`, the two are swapped.
     pub fn new(min_delay: Period, max_delay: Period) -> Self {
-        if Duration::from(min_delay) <= Duration::from(max_delay) {
-            Self {
-                min_delay,
-                max_delay,
-            }
+        let (min_delay, max_delay) = (Duration::from(min_delay), Duration::from(max_delay));
+        let (min_delay, max_delay) = if min_delay <= max_delay {
+            (min_delay, max_delay)
         } else {
-            Self {
-                min_delay: max_delay,
-                max_delay: min_delay,
-            }
+            (max_delay, min_delay)
+        };
+        Self {
+            min_delay,
+            max_delay,
         }
     }
 }
@@ -74,15 +73,14 @@ impl ExponentialBackOff {
     pub fn on_failure(&mut self) -> Duration {
         match self.last {
             Some(x) => {
-                let max = Duration::from(self.strategy.max_delay);
+                let max = self.strategy.max_delay;
                 let next = x.checked_mul(2).unwrap_or(max).min(max);
                 self.last = Some(next);
                 next
             }
             None => {
-                let min = Duration::from(self.strategy.min_delay);
-                self.last = Some(min);
-                min
+                self.last = Some(self.strategy.min_delay);
+                self.strategy.min_delay
             }
         }
     }
@@ -108,13 +106,17 @@ mod test {
         );
     }
 
-    /// Catches doubling that overflows: unchecked, it panics, and an overflow taken as zero or
-    /// as the minimum gives a delay below the maximum
+    /// Catches doubling that overflows: unchecked, it panics, and an overflow taken as zero, as
+    /// the minimum or as the delay before gives a delay below the maximum
     #[test]
-    fn doubling_past_the_longest_duration_holds_at_the_maximum() {
-        let longest = Period::saturating(Duration::MAX);
-        let strategy = RetryStrategy::new(longest, longest);
-        assert_eq!(delays(strategy), [Duration::MAX; 4].to_vec());
+    fn doubling_past_the_longest_duration_goes_to_the_maximum() {
+        let min = Duration::from_secs(u64::MAX / 2 + 1);
+        let strategy =
+            RetryStrategy::new(Period::saturating(min), Period::saturating(Duration::MAX));
+        assert_eq!(
+            delays(strategy),
+            [min, Duration::MAX, Duration::MAX, Duration::MAX].to_vec()
+        );
     }
 
     /// Catches a success that doesn't reset the delay, so failures after a reconnect keep
@@ -135,8 +137,8 @@ mod test {
     #[test]
     fn reversed_delays_are_swapped() {
         let strategy = RetryStrategy::new(Period::from_secs(10), Period::from_secs(1));
-        assert_eq!(strategy.min_delay, Period::from_secs(1));
-        assert_eq!(strategy.max_delay, Period::from_secs(10));
+        assert_eq!(strategy.min_delay, Duration::from_secs(1));
+        assert_eq!(strategy.max_delay, Duration::from_secs(10));
         assert_eq!(
             delays(strategy),
             [1, 2, 4, 8].map(Duration::from_secs).to_vec()

@@ -593,7 +593,11 @@ fn define_connect_strategy(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgSt
             DurationType::Milliseconds,
             "Delay before attempting a connection after a disconnect; a value below 1 ms is raised to 1 ms",
         )?
-        .doc("Timing parameters for connection attempts")?
+        .doc(
+            doc("Timing parameters for connection attempts").details(
+                "If the minimum connect delay is greater than the maximum connect delay, the two are swapped.",
+            ),
+        )?
         .end_fields()?
         .begin_initializer(
             "init",
