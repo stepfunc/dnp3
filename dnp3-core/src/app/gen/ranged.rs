@@ -136,6 +136,7 @@ pub(crate) enum RangedVariation<'a> {
 }
 
 impl<'a> RangedVariation<'a> {
+    #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn parse_non_read(v: Variation, qualifier: QualifierCode, range: Range, options: ParseOptions, cursor: &mut ReadCursor<'a>) -> Result<RangedVariation<'a>, ObjectParseError> {
         match v {
             Variation::Group0Var254 => Ok(RangedVariation::Group0Var254),
@@ -196,6 +197,7 @@ impl<'a> RangedVariation<'a> {
         }
     }
     
+    #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn variation(&self) -> Variation {
         match self {
             RangedVariation::Group0Var254 => Variation::Group0Var254,
@@ -253,6 +255,7 @@ impl<'a> RangedVariation<'a> {
         }
     }
     
+    #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn format_objects(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         match self {
             RangedVariation::Group0Var254 => Ok(()),
