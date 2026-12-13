@@ -310,7 +310,7 @@ enum Ending {
     BlockNumber,
     /// READ returns the last block of a file handle other than the one opened
     Handle,
-    /// READ is answered with an error status for a file handle other than the one opened
+    /// READ is answered with a status for a file handle other than the one opened
     StatusHandle,
     /// READ is answered with a success status, which isn't an answer to a READ
     StatusSuccess,
@@ -405,7 +405,7 @@ impl Ending {
                 super::file_transport_response(1, HANDLE + 1, super::last_block(0), b"data")
             }
             Self::StatusHandle => {
-                super::file_transport_status_response(1, HANDLE + 1, 0, FileStatus::Fatal)
+                super::file_transport_status_response(1, HANDLE + 1, 0, FileStatus::Success)
             }
             Self::StatusSuccess => {
                 super::file_transport_status_response(1, HANDLE, 0, FileStatus::Success)
@@ -568,8 +568,8 @@ const STATUS_ERRORS: [(FileStatus, u32); 3] = [
     (FileStatus::BlockSeq, 1),
     // not a status the standard lists for READ
     (FileStatus::HandleExpired, 0),
-    // unassigned
-    (FileStatus::Other(10), 0),
+    // unassigned, with a block number unrelated to the request
+    (FileStatus::Other(10), 7),
 ];
 
 // catches an error status lost behind a generic error, a CLOSE of the file the outstation already
