@@ -24,6 +24,7 @@ fn is_broadcast(function: FunctionCode) -> bool {
             | FunctionCode::RecordCurrentTime
             | FunctionCode::DisableUnsolicited
             | FunctionCode::EnableUnsolicited
+            | FunctionCode::AssignClass
     )
 }
 
