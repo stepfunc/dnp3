@@ -138,12 +138,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 // repeated READ. We deliberately answer it as a new READ instead: the fresh
                 // response carries current values, and events that were never confirmed are still
                 // buffered, so they are reported again.
-                let Ok(iin2) = self.select_read(objects) else {
-                    return Answer::Rejected(self.reject_over_budget(sol, info.addr, header, hash));
-                };
-                let tx = self.publish_read_response(sol, info.addr, true, seq, iin2);
-                self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
-                Answer::Respond(tx)
+                self.accept_read(sol, info.addr, header, hash, objects)
             }
             FragmentType::MalformedRequest(hash, err) => {
                 // IEEE 1815-2012 clause 6.1: a request whose objects don't parse is still the last
@@ -186,6 +181,21 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 Answer::Broadcast(self.process_broadcast(header, objects).await)
             }
         }
+    }
+
+    /// Answer a READ with the first fragment of its response, or reject it over budget
+    fn accept_read(
+        &mut self,
+        sol: &mut ResponseSlot,
+        to: FragmentAddr,
+        header: RequestHeader,
+        hash: u64,
+        objects: Priced<'_>,
+    ) -> Answer {
+        let Ok(iin2) = self.select_read(objects) else {
+            return Answer::Rejected(self.reject_over_budget(sol, to, header, hash));
+        };
+        Answer::Respond(self.respond_to_read(sol, to, header.control.seq, hash, iin2))
     }
 
     /// Answer a request rejected over budget by its function's normal response rule, with nothing
@@ -242,10 +252,28 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }
         let deferred = self.db.with_database(|db| deferred_read.select(db))?;
         info!("handling deferred READ request");
-        let tx =
-            self.publish_read_response(sol, deferred.info.addr, true, deferred.seq, deferred.iin2);
-        self.state.last_valid_request = Some(LastValidRequest::new(deferred.seq, deferred.hash));
-        Some(tx)
+        Some(self.respond_to_read(
+            sol,
+            deferred.info.addr,
+            deferred.seq,
+            deferred.hash,
+            deferred.iin2,
+        ))
+    }
+
+    /// Publish the first fragment of the response to the selected READ `seq`, which becomes the
+    /// last valid request
+    fn respond_to_read(
+        &mut self,
+        sol: &mut ResponseSlot,
+        to: FragmentAddr,
+        seq: Sequence,
+        hash: u64,
+        iin2: Iin2,
+    ) -> SolTx {
+        let tx = self.publish_read_response(sol, to, true, seq, iin2);
+        self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
+        tx
     }
 
     fn publish_read_response(
