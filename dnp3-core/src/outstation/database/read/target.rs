@@ -23,6 +23,7 @@ use crate::outstation::database::EventClass;
 use super::{EventTarget, ReadTarget, StaticTarget};
 
 /// What a READ of a variation selects, whatever its qualifier, or `None` if a READ can't name it
+#[expect(clippy::too_many_lines, reason = "one match arm per variation")]
 pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
     use AnalogInputDeadBandVariation::*;
     use EventAnalogInputVariation::*;

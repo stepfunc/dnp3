@@ -620,6 +620,7 @@ pub enum KnownAttribute<'a> {
 impl<'a> TryFrom<&Attribute<'a>> for AnyAttribute<'a> {
     type Error = TypeError;
 
+    #[expect(clippy::too_many_lines, reason = "one match arm per attribute")]
     fn try_from(attr: &Attribute<'a>) -> Result<Self, TypeError> {
         if let AttrSet::Private(_) = attr.set {
             return Ok(AnyAttribute::Other(*attr));
@@ -1378,6 +1379,7 @@ pub(crate) fn is_reserved_variation(variation: u8) -> bool {
     )
 }
 
+#[expect(clippy::too_many_lines, reason = "one match arm per attribute")]
 fn get_default_desc(var: u8) -> Option<&'static str> {
     let desc = match var {
         var::CONFIG_ID => "Configuration ID",

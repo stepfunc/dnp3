@@ -24,6 +24,7 @@ use crate::app::{QualifierCode, Variation};
 use crate::master::{HeaderInfo, ReadHandler};
 
 impl<'a> RangedVariation<'a> {
+    #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, qualifier: QualifierCode, handler: &mut H) -> bool {
         match self {
             RangedVariation::Group0Var254 => {
@@ -343,6 +344,7 @@ impl<'a> RangedVariation<'a> {
 }
 
 impl<'a, I> PrefixedVariation<'a, I> where I : Index {
+    #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, cto: Option<Time>, handler: &mut H) -> bool {
         match self {
             PrefixedVariation::Group0(attr) => {
@@ -733,6 +735,7 @@ impl<'a, I> PrefixedVariation<'a, I> where I : Index {
         }
     }
     
+    #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn get_header_info(&self) -> HeaderInfo {
         match self {
             PrefixedVariation::Group0(attr) => HeaderInfo::new(Variation::Group0(attr.variation), I::COUNT_AND_PREFIX_QUALIFIER, false, false),

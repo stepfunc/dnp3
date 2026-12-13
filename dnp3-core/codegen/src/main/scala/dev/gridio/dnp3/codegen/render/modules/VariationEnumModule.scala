@@ -67,7 +67,7 @@ object VariationEnumModule extends Module {
         }
       }
 
-      bracket("pub(crate) fn lookup(group: u8, var: u8) -> Option<Variation>") {
+      oneArmPerVariation ++ bracket("pub(crate) fn lookup(group: u8, var: u8) -> Option<Variation>") {
         bracket("match group") {
           ObjectGroup.all.iterator.flatMap(matchVariation) ++ "_ => None,".eol
         }
@@ -89,7 +89,7 @@ object VariationEnumModule extends Module {
         }
       }
 
-      bracket("pub(crate) fn to_group_and_var(self) -> (u8, u8)") {
+      oneArmPerVariation ++ bracket("pub(crate) fn to_group_and_var(self) -> (u8, u8)") {
         bracket("match self") {
           ObjectGroup.allVariations.iterator.flatMap(matcher)
         }
@@ -111,7 +111,7 @@ object VariationEnumModule extends Module {
         }
       }
 
-      bracket("pub(crate) fn description(self) -> &'static str") {
+      oneArmPerVariation ++ bracket("pub(crate) fn description(self) -> &'static str") {
         bracket("match self") {
           ObjectGroup.allVariations.iterator.flatMap(matcher)
         }

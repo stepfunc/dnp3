@@ -27,7 +27,7 @@ object OutstationReadTargetModule extends Module {
     "use super::{EventTarget, ReadTarget, StaticTarget};".eol ++
     space ++
     commented("What a READ of a variation selects, whatever its qualifier, or `None` if a READ can't name it").eol ++
-    bracket("pub(super) fn get(variation: Variation) -> Option<ReadTarget>") {
+    oneArmPerVariation ++ bracket("pub(super) fn get(variation: Variation) -> Option<ReadTarget>") {
       uses.iterator.map(u => s"use $u;") ++
       space ++
       bracketSemi("let target = match variation") {

@@ -172,3 +172,8 @@ disallowed-macros = [
 disallowed-types = [
     { path = "std::cell::RefCell", reason = "a conflicting borrow panics: use Cell, or restructure so the borrow checker proves exclusive access" },
 ]
+
+# the most code lines a library function may have, not counting blank lines and comments
+too-many-lines-threshold = 60
+# the deepest a library function may nest blocks
+excessive-nesting-threshold = 5
