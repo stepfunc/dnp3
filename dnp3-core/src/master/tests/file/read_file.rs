@@ -310,10 +310,9 @@ enum Ending {
     BlockNumber,
     /// READ returns the last block of a file handle other than the one opened
     Handle,
-    /// READ is answered with a success status for handle 0
-    StatusHandle,
-    /// READ is answered with an error status for a file handle other than the one opened or 0
-    ErrorStatusHandle,
+    /// READ is answered with this status for this handle, which isn't the one opened, and for an
+    /// error status isn't 0 either
+    StatusHandle(FileStatus, u32),
     /// READ is answered with a success status, which isn't an answer to a READ
     StatusSuccess,
     /// READ is answered without an object header
@@ -330,12 +329,13 @@ enum Ending {
     ReaderAbortOnLastBlock,
 }
 
-const ENDINGS: [Ending; 12] = [
+const ENDINGS: [Ending; 13] = [
     Ending::BlockVariation,
     Ending::BlockNumber,
     Ending::Handle,
-    Ending::StatusHandle,
-    Ending::ErrorStatusHandle,
+    Ending::StatusHandle(FileStatus::Success, 0),
+    Ending::StatusHandle(FileStatus::Success, HANDLE + 1),
+    Ending::StatusHandle(FileStatus::Fatal, HANDLE + 1),
     Ending::StatusSuccess,
     Ending::NoObjectHeader,
     Ending::Unparseable,
@@ -358,8 +358,7 @@ impl Ending {
             Self::BlockVariation
             | Self::BlockNumber
             | Self::Handle
-            | Self::StatusHandle
-            | Self::ErrorStatusHandle
+            | Self::StatusHandle(..)
             | Self::StatusSuccess
             | Self::NoObjectHeader
             | Self::Unparseable
@@ -374,8 +373,7 @@ impl Ending {
             Self::BlockVariation
             | Self::BlockNumber
             | Self::Handle
-            | Self::StatusHandle
-            | Self::ErrorStatusHandle
+            | Self::StatusHandle(..)
             | Self::StatusSuccess
             | Self::NoObjectHeader
             | Self::Unparseable
@@ -395,8 +393,7 @@ impl Ending {
             Self::BlockVariation
             | Self::BlockNumber
             | Self::Handle
-            | Self::StatusHandle
-            | Self::ErrorStatusHandle
+            | Self::StatusHandle(..)
             | Self::StatusSuccess
             | Self::NoObjectHeader => unexpected(),
             Self::Unparseable => unparseable(),
@@ -410,11 +407,8 @@ impl Ending {
             Self::Handle => {
                 super::file_transport_response(1, HANDLE + 1, super::last_block(0), b"data")
             }
-            Self::StatusHandle => {
-                super::file_transport_status_response(1, 0, 0, FileStatus::Success)
-            }
-            Self::ErrorStatusHandle => {
-                super::file_transport_status_response(1, HANDLE + 1, 0, FileStatus::Fatal)
+            Self::StatusHandle(status, handle) => {
+                super::file_transport_status_response(1, handle, 0, status)
             }
             Self::StatusSuccess => {
                 super::file_transport_status_response(1, HANDLE, 0, FileStatus::Success)
@@ -437,9 +431,7 @@ impl Ending {
                 TaskErrorDetail::UnexpectedResponseHeaders.into()
             }
             Self::BlockNumber => FileErrorDetail::BadBlockNum.into(),
-            Self::Handle | Self::StatusHandle | Self::ErrorStatusHandle => {
-                FileErrorDetail::WrongHandle.into()
-            }
+            Self::Handle | Self::StatusHandle(..) => FileErrorDetail::WrongHandle.into(),
             Self::Unparseable => UNPARSEABLE.into(),
             Self::MaxFileSize | Self::MaxFileSizeOnLastBlock => {
                 FileErrorDetail::MaxLengthExceeded.into()
@@ -582,8 +574,8 @@ const STATUS_ERRORS: [(FileStatus, u32, u32); 4] = [
     (FileStatus::HandleExpired, HANDLE, 0),
     // unassigned, with a block number unrelated to the request
     (FileStatus::Other(10), HANDLE, 7),
-    // the handle reserved for an invalid one
-    (FileStatus::InvalidHandle, 0, 0),
+    // the handle reserved for an invalid one, with a block number unrelated to the request
+    (FileStatus::Fatal, 0, 7),
 ];
 
 // catches an error status lost behind a generic error, a CLOSE of the file the outstation already
