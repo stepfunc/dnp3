@@ -193,24 +193,21 @@ impl Parser {
     ) -> Result<Option<Header>, ParseError> {
         loop {
             let mut frame = *cursor;
-            match Self::read_frame(&mut frame, payload) {
+            let err = match Self::read_frame(&mut frame, payload) {
                 Ok(header) => {
                     *cursor = frame;
                     return Ok(Some(header));
                 }
                 Err(NoFrame::NeedData) => return Ok(None),
-                Err(NoFrame::Bad(err)) => match self.mode {
-                    LinkErrorMode::Close => {
-                        *cursor = frame;
-                        return Err(err);
-                    }
-                    LinkErrorMode::Discard => {
-                        // skip the byte the invalid frame began on
-                        if cursor.read_u8().is_err() {
-                            return Ok(None);
-                        }
-                    }
-                },
+                Err(NoFrame::Bad(err)) => err,
+            };
+            if self.mode == LinkErrorMode::Close {
+                *cursor = frame;
+                return Err(err);
+            }
+            // skip the byte the invalid frame began on
+            if cursor.read_u8().is_err() {
+                return Ok(None);
             }
         }
     }
