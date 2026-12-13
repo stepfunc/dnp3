@@ -215,6 +215,9 @@ impl<A: MasterApplication> UdpMasterBuilder<A> {
     }
 
     /// A master on a UDP socket
+    ///
+    /// It matches a response to its request by the outstation's link address and sequence number,
+    /// not by the address the datagram came from, so an outstation may answer from another port.
     pub fn udp(self, endpoint: UdpEndpoint) -> MasterTask<A> {
         self.setup.into_task(PhysLayerKind::Udp(endpoint))
     }

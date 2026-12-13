@@ -68,3 +68,9 @@ remote endpoint.
 
 </TabItem>
 </Tabs>
+
+The master matches a response to its request by the outstation's link address and the request's sequence number, not by
+the address the datagram came from, so an outstation may answer from a port other than the one configured. As a result,
+if you remove an association and add another at the same link address with a different endpoint, a datagram the old
+endpoint sends late can be taken as the answer to the new association's request. Give a replacement a new link address
+if the old endpoint may still be answering.
