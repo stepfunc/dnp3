@@ -180,10 +180,13 @@ pub trait MasterApplication: ReadHandler {
         clock_time
     }
 
-    /// Called when a new task is started
+    /// Called when a new task is started, with the sequence number of its first request
     fn on_task_start(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {}
 
     /// Called when a task successfully completes
+    ///
+    /// `seq` is that of the response that completed it: the last fragment's, for a response to a
+    /// READ in several fragments.
     ///
     /// For [`TaskType::FileRead`], this doesn't mean that the transfer succeeded. See its
     /// documentation.
