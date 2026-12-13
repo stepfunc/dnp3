@@ -126,12 +126,13 @@ pub(crate) enum Ignored {
     /// confirmed user data sent to a broadcast address of a link layer with other than one local
     /// address, whose secondary states the broadcast can't all follow
     ConfirmedBroadcast,
-    /// confirmed user data from a source that does not own the secondary state of its destination,
-    /// because the link was never reset or another source reset it since
+    /// confirmed user data or a link test from a source that does not own the secondary state of
+    /// its destination, because the link was never reset or another source reset it since
     NotReset(Destination),
     /// confirmed user data that repeats the previous frame's FCB
     RepeatedFcb(Destination),
     LinkStatusWithFcv(Destination),
+    TestLinkWithoutFcv(Destination),
     Function(Function),
 }
 
@@ -173,13 +174,16 @@ impl core::fmt::Display for Ignored {
             ),
             Self::NotReset(x) => write!(
                 f,
-                "ignoring confirmed user data to {x} from a source that does not own its link secondary state",
+                "ignoring confirmed user data or link test to {x} from a source that does not own its link secondary state",
             ),
             Self::RepeatedFcb(x) => {
                 write!(f, "ignoring confirmed user data to {x} with non-matching fcb")
             }
             Self::LinkStatusWithFcv(x) => {
                 write!(f, "ignoring request link status to {x} with FCV bit set")
+            }
+            Self::TestLinkWithoutFcv(x) => {
+                write!(f, "ignoring test link states to {x} without FCV bit set")
             }
             Self::Function(x) => write!(f, "ignoring frame with function code: {x:?}"),
         }
@@ -345,9 +349,11 @@ impl Target<'_> {
             (Function::SecLinkStatus, Self::Entry(_)) => {
                 (Some(info(FrameType::LinkStatusResponse)), None)
             }
+            (Function::PriTestLinkStates, Self::Entry(entry)) => {
+                (None, entry.test_link_states(control, source, ignore))
+            }
             (
-                function @ (Function::PriTestLinkStates
-                | Function::SecAck
+                function @ (Function::SecAck
                 | Function::SecNack
                 | Function::SecNotSupported
                 | Function::Unknown(_)),
@@ -439,21 +445,53 @@ impl Entry {
         Reply::new(self.local.address, source, Function::SecAck)
     }
 
+    /// The FCB expected from `source`, if it owns the secondary state
+    fn expected_fcb(&self, source: EndpointAddress) -> Option<bool> {
+        match self.state {
+            SecondaryState::Reset {
+                source: owner,
+                expected_fcb,
+            } if owner == source => Some(expected_fcb),
+            SecondaryState::NotReset | SecondaryState::Reset { .. } => None,
+        }
+    }
+
+    /// Answer a link test from `source`, which uses the FCB like confirmed user data but carries
+    /// nothing to pass up: a repeat is acknowledged again (IEEE 1815-2012 Table 9-7 rows 15 to 17;
+    /// a link that isn't reset may stay silent, rows 4 and 5)
+    fn test_link_states<F: FnMut(Ignored)>(
+        &mut self,
+        control: ControlField,
+        source: EndpointAddress,
+        ignore: &mut F,
+    ) -> Option<Reply> {
+        let destination = Destination::Station(self.local.address);
+        if !control.fcv {
+            ignore(Ignored::TestLinkWithoutFcv(destination));
+            return None;
+        }
+        let Some(expected) = self.expected_fcb(source) else {
+            ignore(Ignored::NotReset(destination));
+            return None;
+        };
+        if control.fcb == expected {
+            self.state = SecondaryState::Reset {
+                source,
+                expected_fcb: !expected,
+            };
+        }
+        Some(Reply::new(self.local.address, source, Function::SecAck))
+    }
+
     fn process_confirmed_data<F: FnMut(Ignored)>(
         &mut self,
         control: ControlField,
         info: FrameInfo,
         ignore: &mut F,
     ) -> (Option<FrameInfo>, Option<Reply>) {
-        let expected = match self.state {
-            SecondaryState::Reset {
-                source,
-                expected_fcb,
-            } if source == info.source => expected_fcb,
-            SecondaryState::NotReset | SecondaryState::Reset { .. } => {
-                ignore(Ignored::NotReset(info.destination));
-                return (None, None);
-            }
+        let Some(expected) = self.expected_fcb(info.source) else {
+            ignore(Ignored::NotReset(info.destination));
+            return (None, None);
         };
 
         // a broadcast is never acknowledged
@@ -640,10 +678,9 @@ mod test {
     /// the lowest and highest reserved addresses
     const RESERVED: [u16; 2] = [0xFFF0, 0xFFFB];
 
-    /// the functions the link layer never acts on: test link states, the secondary functions
-    /// other than link status, and unknown primary and secondary codes
-    const IGNORED_FUNCTIONS: [Function; 6] = [
-        Function::PriTestLinkStates,
+    /// the functions the link layer never acts on: the secondary functions other than link status,
+    /// and unknown primary and secondary codes
+    const IGNORED_FUNCTIONS: [Function; 5] = [
         Function::SecAck,
         Function::SecNack,
         Function::SecNotSupported,
@@ -670,15 +707,17 @@ mod test {
     ///
     /// The generator draws a master, or an outstation with one to three of three candidate
     /// addresses in any order, each answering the self address or not; three peers, favoring the
-    /// first so it often sends again after its own reset; functions weighted toward reset and
-    /// confirmed user data, plus every function the layer never acts on; an FCV bit that is wrong
+    /// first so it often sends again after its own reset; functions weighted toward reset,
+    /// confirmed user data and link tests, which share the FCB, plus every function the layer
+    /// never acts on; an FCV bit that is wrong
     /// for the function now and then and any FCB; destinations that are mostly one of the layer's
     /// own addresses, and otherwise a candidate address the layer may not have, the self address,
     /// a broadcast address, the reserved bounds or another endpoint; sources that are mostly a peer
     /// and otherwise the self, broadcast or reserved addresses; a frame from the same type of
     /// endpoint now and then; and a UDP source address or none. It is built to reach ownership
     /// passing between peers, a reset to one address letting nothing through to another, repeated
-    /// FCBs (acknowledged, not delivered), confirmed broadcasts and every ignore reason. The fixed
+    /// FCBs (acknowledged, not delivered), link tests between confirmed user data, confirmed
+    /// broadcasts and every ignore reason. The fixed
     /// op lists below run particular histories through the same model on fixed tables. Not
     /// exercised: `Layer::next_frame`, which takes frames from the reader and formats their
     /// replies, and the transport reader's `step` and its async wrapper, which read frames and
@@ -767,7 +806,10 @@ mod test {
 
         /// whether a frame with `func` must have its FCV bit set
         fn needs_fcv(func: Function) -> bool {
-            matches!(func, Function::PriConfirmedUserData)
+            matches!(
+                func,
+                Function::PriConfirmedUserData | Function::PriTestLinkStates
+            )
         }
 
         #[derive(Copy, Clone, Debug)]
@@ -999,11 +1041,13 @@ mod test {
                         (Function::PriRequestLinkStatus, true) => {
                             reasons.push(Ignored::LinkStatusWithFcv(destination))
                         }
+                        (Function::PriTestLinkStates, false) => {
+                            reasons.push(Ignored::TestLinkWithoutFcv(destination))
+                        }
                         _ => {}
                     }
                 }
-                if let function @ (Function::PriTestLinkStates
-                | Function::SecAck
+                if let function @ (Function::SecAck
                 | Function::SecNack
                 | Function::SecNotSupported
                 | Function::Unknown(_)) = control.func
@@ -1084,6 +1128,31 @@ mod test {
                     (Function::PriConfirmedUserData, None) => {
                         Expected::ignored(vec![Ignored::ConfirmedBroadcast])
                     }
+                    // like confirmed user data, but a repeat is acknowledged again
+                    (Function::PriTestLinkStates, Some(local)) => match self.states[&local] {
+                        State::Reset {
+                            owner,
+                            expected_fcb,
+                        } if owner == source => {
+                            if control.fcb == expected_fcb {
+                                self.states.insert(
+                                    local,
+                                    State::Reset {
+                                        owner,
+                                        expected_fcb: !expected_fcb,
+                                    },
+                                );
+                            }
+                            Expected {
+                                info: None,
+                                reply: Some((local, source, Function::SecAck)),
+                                reasons,
+                            }
+                        }
+                        State::NotReset | State::Reset { .. } => {
+                            Expected::ignored(vec![Ignored::NotReset(destination)])
+                        }
+                    },
                     (Function::PriRequestLinkStatus, Some(local)) => Expected {
                         info: info(FrameType::LinkStatusRequest),
                         reply: Some((local, source, Function::SecLinkStatus)),
@@ -1095,10 +1164,14 @@ mod test {
                         reasons,
                     },
                     // a broadcast of any other function was ignored above
-                    (Function::PriResetLinkStates | Function::PriRequestLinkStatus, None)
+                    (
+                        Function::PriResetLinkStates
+                        | Function::PriRequestLinkStatus
+                        | Function::PriTestLinkStates,
+                        None,
+                    )
                     | (
-                        Function::PriTestLinkStates
-                        | Function::SecAck
+                        Function::SecAck
                         | Function::SecNack
                         | Function::SecNotSupported
                         | Function::Unknown(_),
@@ -1202,6 +1275,7 @@ mod test {
                 12 => Just(Function::PriConfirmedUserData),
                 2 => Just(Function::PriUnconfirmedUserData),
                 2 => Just(Function::PriRequestLinkStatus),
+                4 => Just(Function::PriTestLinkStates),
                 1 => Just(Function::SecLinkStatus),
                 1 => prop::sample::select(IGNORED_FUNCTIONS.to_vec()),
             ]
@@ -1305,11 +1379,12 @@ mod test {
         }
 
         /// the primary functions a peer sends
-        const REQUESTS: [Function; 4] = [
+        const REQUESTS: [Function; 5] = [
             Function::PriUnconfirmedUserData,
             Function::PriResetLinkStates,
             Function::PriConfirmedUserData,
             Function::PriRequestLinkStatus,
+            Function::PriTestLinkStates,
         ];
 
         fn reset(peer: EndpointAddress) -> Op {
