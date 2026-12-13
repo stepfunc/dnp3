@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var5, Sequence};
+use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var5, Group70Var6, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::session::core_harness::{create_association, MasterHarness, TestMaster};
@@ -104,6 +104,23 @@ pub(crate) fn file_transport_response(
             file_handle,
             block_number,
             file_data,
+        },
+    )
+}
+
+pub(crate) fn file_transport_status_response(
+    seq: u8,
+    file_handle: u32,
+    block_number: u32,
+    status_code: FileStatus,
+) -> Vec<u8> {
+    free_format_response(
+        Sequence::new(seq),
+        &Group70Var6 {
+            file_handle,
+            block_number,
+            status_code,
+            text: "",
         },
     )
 }

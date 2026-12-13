@@ -102,8 +102,8 @@ pub enum TaskType {
     /// Read a file or directory from the outstation
     ///
     /// The task fails when a response from the outstation ends the transfer: an unsuccessful OPEN
-    /// status, an authentication key of 0, an unexpected object variation, or an unexpected block
-    /// number. When the master ends the transfer itself, because the [`FileReader`] aborted it or
+    /// or READ status, an authentication key of 0, an unexpected object variation, or an
+    /// unexpected block number. When the master ends the transfer itself, because the [`FileReader`] aborted it or
     /// the file exceeded the configured maximum size, that doesn't by itself fail the task.
     ///
     /// Success therefore doesn't mean that the transfer succeeded. The [`FileReader`] is the source

@@ -310,6 +310,10 @@ enum Ending {
     BlockNumber,
     /// READ returns the last block of a file handle other than the one opened
     Handle,
+    /// READ is answered with an error status for a file handle other than the one opened
+    StatusHandle,
+    /// READ is answered with a success status, which isn't an answer to a READ
+    StatusSuccess,
     /// READ is answered without an object header
     NoObjectHeader,
     /// READ is answered with an object header that doesn't parse
@@ -324,10 +328,12 @@ enum Ending {
     ReaderAbortOnLastBlock,
 }
 
-const ENDINGS: [Ending; 9] = [
+const ENDINGS: [Ending; 11] = [
     Ending::BlockVariation,
     Ending::BlockNumber,
     Ending::Handle,
+    Ending::StatusHandle,
+    Ending::StatusSuccess,
     Ending::NoObjectHeader,
     Ending::Unparseable,
     Ending::MaxFileSize,
@@ -349,6 +355,8 @@ impl Ending {
             Self::BlockVariation
             | Self::BlockNumber
             | Self::Handle
+            | Self::StatusHandle
+            | Self::StatusSuccess
             | Self::NoObjectHeader
             | Self::Unparseable
             | Self::ReaderAbort
@@ -362,6 +370,8 @@ impl Ending {
             Self::BlockVariation
             | Self::BlockNumber
             | Self::Handle
+            | Self::StatusHandle
+            | Self::StatusSuccess
             | Self::NoObjectHeader
             | Self::Unparseable
             | Self::MaxFileSize
@@ -377,9 +387,12 @@ impl Ending {
             | Self::MaxFileSizeOnLastBlock
             | Self::ReaderAbort
             | Self::ReaderAbortOnLastBlock => closed,
-            Self::BlockVariation | Self::BlockNumber | Self::Handle | Self::NoObjectHeader => {
-                unexpected()
-            }
+            Self::BlockVariation
+            | Self::BlockNumber
+            | Self::Handle
+            | Self::StatusHandle
+            | Self::StatusSuccess
+            | Self::NoObjectHeader => unexpected(),
             Self::Unparseable => unparseable(),
         }
     }
@@ -390,6 +403,12 @@ impl Ending {
             Self::BlockNumber => super::file_transport_response(1, HANDLE, 1, b"data"),
             Self::Handle => {
                 super::file_transport_response(1, HANDLE + 1, super::last_block(0), b"data")
+            }
+            Self::StatusHandle => {
+                super::file_transport_status_response(1, HANDLE + 1, 0, FileStatus::Fatal)
+            }
+            Self::StatusSuccess => {
+                super::file_transport_status_response(1, HANDLE, 0, FileStatus::Success)
             }
             Self::NoObjectHeader => empty_response(Sequence::new(1)),
             Self::Unparseable => unparseable_response(1),
@@ -405,11 +424,11 @@ impl Ending {
     /// The error that ends the transfer
     fn error(self) -> FileError {
         match self {
-            Self::BlockVariation | Self::NoObjectHeader => {
+            Self::BlockVariation | Self::StatusSuccess | Self::NoObjectHeader => {
                 TaskErrorDetail::UnexpectedResponseHeaders.into()
             }
             Self::BlockNumber => FileErrorDetail::BadBlockNum.into(),
-            Self::Handle => FileErrorDetail::WrongHandle.into(),
+            Self::Handle | Self::StatusHandle => FileErrorDetail::WrongHandle.into(),
             Self::Unparseable => UNPARSEABLE.into(),
             Self::MaxFileSize | Self::MaxFileSizeOnLastBlock => {
                 FileErrorDetail::MaxLengthExceeded.into()
@@ -539,6 +558,46 @@ fn close_after_the_last_block_decides_the_task_and_never_reaches_the_reader() {
             harness.process_response(&close);
             expect_outcome(&mut harness, FunctionCode::OpenFile, closed);
             assert_eq!(reader.pop(), []);
+        });
+    }
+}
+
+/// Error statuses an outstation answers a READ of block 0 with, and the block number each reports
+const STATUS_ERRORS: [(FileStatus, u32); 3] = [
+    // the block the outstation expected
+    (FileStatus::BlockSeq, 1),
+    // not a status the standard lists for READ
+    (FileStatus::HandleExpired, 0),
+    // unassigned
+    (FileStatus::Other(10), 0),
+];
+
+// catches an error status lost behind a generic error, a CLOSE of the file the outstation already
+// closed, a status rejected for its block number, or one reported only if the standard lists it for
+// READ
+#[test]
+fn error_status_ends_the_read_with_the_status_without_a_close() {
+    for (status, block) in STATUS_ERRORS {
+        named_case(format!("{status:?}"), || {
+            let response = super::file_transport_status_response(1, HANDLE, block, status);
+            let error: FileError = FileErrorDetail::BadStatus(status).into();
+
+            let mut master = super::quiet_association();
+            let mut harness = master.begin();
+            let reader = start_read(&mut harness, read_config(), None);
+            open_file(&mut harness, &reader);
+            harness.process_response(&response);
+            assert_eq!(reader.pop(), [ReaderEvent::Aborted(error)]);
+            expect_outcome(&mut harness, FunctionCode::OpenFile, unexpected());
+            harness.expect_nothing_sent();
+
+            let mut master = super::quiet_association();
+            let mut harness = master.begin();
+            let reply = start_directory_read(&mut harness, read_config(), None);
+            open(&mut harness);
+            harness.process_response(&response);
+            assert_eq!(entries(&reply), Some(Err(error)));
+            harness.expect_nothing_sent();
         });
     }
 }

@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var6, Sequence};
+use crate::app::{FileStatus, FunctionCode, Group70Var4, Sequence};
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::MasterHarness;
@@ -86,13 +86,5 @@ fn write_block_fails_on_a_bad_status_or_an_unexpected_variation() {
 
 /// The status of the last block, 2, of [`HANDLE`]
 fn block_status_response(status_code: FileStatus) -> Vec<u8> {
-    free_format_response(
-        Sequence::new(0),
-        &Group70Var6 {
-            file_handle: HANDLE,
-            block_number: super::last_block(2),
-            status_code,
-            text: "",
-        },
-    )
+    super::file_transport_status_response(0, HANDLE, super::last_block(2), status_code)
 }
