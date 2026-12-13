@@ -7,7 +7,9 @@
 //! What a request costs the outstation, priced when it's parsed
 //!
 //! The parser prices a request's headers in the pass that validates them. A header outside a READ
-//! counts toward the maximum of such headers, since each may call the application. One rule,
+//! counts toward the maximum of such headers, since each may call the application; an
+//! ASSIGN_CLASS index list calls it once for each index, so those calls are bounded by the records
+//! the list names instead. One rule,
 //! [`names`], gives the database records a header names from its function and its parsed form, so
 //! a new function or header kind is priced where it's recognized and handlers have no budget code.
 //! The database counts those records when the outstation admits the request, before anything in

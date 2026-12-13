@@ -282,27 +282,40 @@ fn a_range_of_octet_strings_is_assigned_with_the_default_parse_options() {
 
 /// An index list assigns exactly its points, reported one call per index in its order, repeated
 /// ones included: the points it names report their events in the new class and the others keep
-/// theirs. Catches the list applied to a range spanning its indices, reported once or
-/// deduplicated, or refused
+/// theirs, and a later list to no class turns off the events of a point an earlier list named.
+/// Catches the list applied to a range spanning its indices, reported once or deduplicated,
+/// refused, or skipped when it assigns no class
 #[test]
 fn an_index_list_assigns_exactly_its_points() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
     harness.transaction(binary_inputs(4));
-    let request = assign_class(0, &[header::CLASS_2, &binary_list(&[3, 1, 3])]);
+    let request = assign_class(
+        0,
+        &[
+            header::CLASS_2,
+            &binary_list(&[3, 1, 3, 0]),
+            header::CLASS_0,
+            &binary_list(&[0, 0]),
+        ],
+    );
     harness.test_request_response(&request, &empty_response(0, 0));
-    let class_2 = |index| {
+    let assigned = |index, class| {
         Event::AssignClass(
             PointType::BinaryInput,
             PointIndices::Range(index, index),
-            Some(EventClass::Class2),
+            class,
         )
     };
+    let class_2 = |index| assigned(index, Some(EventClass::Class2));
     harness.check_events(&[
         Event::BeginAssignClass,
         class_2(3),
         class_2(1),
         class_2(3),
+        class_2(0),
+        assigned(0, None),
+        assigned(0, None),
         Event::EndAssignClass,
     ]);
 

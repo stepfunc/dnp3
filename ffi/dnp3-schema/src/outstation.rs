@@ -1097,7 +1097,7 @@ fn define_outstation_application(
             .end_callback()?
         .begin_callback("assign_class_all",
                         doc("Called for a point header of an accepted ASSIGN_CLASS request that names every point of a type")
-                            .details("Every point header is reported, even when headers name the same points, which are then in more than one call; the last header that names a point sets its class. The calls come after the whole request has been applied to the database, outside its lock, and report it: they can't reject it. This callback allows application code to persist the assignment; an outstation that doesn't reverts to its configured classes when it restarts. Replaying the calls in order reproduces the assignment.")
+                            .details("Headers are reported even when they name the same points, which are then in more than one call; the last header that names a point sets its class. The calls come after the whole request has been applied to the database, outside its lock, and report it: they can't reject it. This callback allows application code to persist the assignment; an outstation that doesn't reverts to its configured classes when it restarts. Replaying the calls in order reproduces the assignment.")
             )?
             .param("point_type", point_type.clone(), "Type of the points")?
             .param("point_class", shared.event_class.clone(), "Class the header assigns the points' events to, or none")?
@@ -1105,7 +1105,7 @@ fn define_outstation_application(
             .end_callback()?
         .begin_callback("assign_class_range",
                         doc("Called for a point header of an accepted ASSIGN_CLASS request that names a range of points of a type")
-                            .details("A header that names points by an index list is reported as one call for each index in the list's order, with the range of that one index; an index listed twice is reported twice.")
+                            .details("A header that names points by an index list is reported as one call for each index in the list's order, with the range of that one index; an index listed twice is reported twice, and an empty list isn't reported.")
                             .details("See {interface:outstation_application.assign_class_all()}.")
             )?
             .param("point_type", point_type, "Type of the points")?

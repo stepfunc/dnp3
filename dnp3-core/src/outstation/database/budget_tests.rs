@@ -405,9 +405,10 @@ fn binary_list(indices: &[u16]) -> Vec<u8> {
 }
 
 /// Catches an index list of an ASSIGN_CLASS charged once for the header, once for each distinct
-/// index, by its length whatever is installed, or not at all: each listed index whose point is
-/// installed is charged every time it appears, and one without a point names nothing (the check
-/// before applying the request rejects it)
+/// index, by its length whatever is installed, or not at all, and its count stopped at the limit
+/// before the indices without a point are left out: each listed index whose point is installed is
+/// charged every time it appears, and one without a point names nothing (the check before
+/// applying the request rejects it)
 #[test]
 fn an_assignment_by_index_list_names_each_listed_point_installed() {
     // one binary input allows the minimum of 4096 records
@@ -421,4 +422,9 @@ fn an_assignment_by_index_list_names_each_listed_point_installed() {
     );
     let uninstalled = [[0; 4096].as_slice(), &[1; 100]].concat();
     assert_eq!(admit(&mut db, assign, &request(&uninstalled)), Ok(()));
+    let uninstalled_first = [[1].as_slice(), &[0; 4097]].concat();
+    assert_eq!(
+        admit(&mut db, assign, &request(&uninstalled_first)),
+        over_static(4096)
+    );
 }

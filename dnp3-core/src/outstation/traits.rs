@@ -367,10 +367,11 @@ pub trait OutstationApplication {
     /// the class the header assigns its points' events to, or `None` for no events
     ///
     /// A header that names points by an index list is reported as one call for each index in the
-    /// list's order, with the range of that one index; an index listed twice is reported twice.
+    /// list's order, with the range of that one index; an index listed twice is reported twice,
+    /// and an empty list isn't reported.
     ///
-    /// Every point header is reported, even when headers name the same points, which are then in
-    /// more than one call; the last header that names a point sets its class. The calls come after
+    /// Headers are reported even when they name the same points, which are then in more than one
+    /// call; the last header that names a point sets its class. The calls come after
     /// the whole request has been applied to the database, outside its lock, and report it: they
     /// can't reject it. This callback allows application code to persist the assignment; an
     /// outstation that doesn't reverts to its configured classes when it restarts. Replaying the
