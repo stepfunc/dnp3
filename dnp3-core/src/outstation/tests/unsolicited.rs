@@ -304,8 +304,9 @@ fn broadcast_disable_unsolicited_with_bad_object_headers_leaves_the_retries() {
 }
 
 /// TB2015-002a rule 15 stops the retries whichever object headers a DISABLE_UNSOLICITED has, so a
-/// broadcast one that refused a header but disabled class 1 stops them. Catches retries stopped only
-/// by a broadcast reported processed
+/// broadcast one that refused a header but disabled class 1 stops them, and the event isn't
+/// reported unsolicited again. Catches retries stopped only by a broadcast reported processed, and
+/// headers after a refused one left unprocessed
 #[test]
 fn broadcast_disable_unsolicited_with_a_refused_object_header_stops_the_retries() {
     let mut outstation =
@@ -325,6 +326,32 @@ fn broadcast_disable_unsolicited_with_a_refused_object_header_stops_the_retries(
 
     harness.advance_to_next_deadline();
     harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, false)]);
-    harness.expect_nothing_sent();
+    assert_eq!(harness.elapsed(), CONFIRM_TIMEOUT);
+    harness.expect_silence_for(UNSOLICITED_SILENCE);
+}
+
+/// A broadcast DISABLE_UNSOLICITED rejected over budget isn't processed, so it leaves the
+/// unsolicited response's retries. Catches an over-budget broadcast that stops them
+#[test]
+fn broadcast_disable_unsolicited_over_budget_leaves_the_retries() {
+    let mut outstation = TestOutstation::with_database(
+        get_default_unsolicited_config().max_non_read_headers(3),
+        default_database(),
+    );
+    let mut harness = outstation.begin_unsolicited();
+    let unsolicited = harness.send_unsolicited_event();
+
+    // four class headers, one more than the budget allows
+    let mut request = disable_unsolicited(0, [true, true, true]);
+    request.extend_from_slice(&[60, 2, 0x06]);
+    harness.send_broadcast(BroadcastConfirmMode::NotRequired, &request);
+    harness.check_events(&[Event::BroadcastReceived(
+        FunctionCode::DisableUnsolicited,
+        BroadcastAction::OverBudget,
+    )]);
+
+    harness.advance_to_next_deadline();
+    harness.expect_response(&unsolicited);
+    harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, true)]);
     assert_eq!(harness.elapsed(), CONFIRM_TIMEOUT);
 }
