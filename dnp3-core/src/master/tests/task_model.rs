@@ -8,8 +8,9 @@
 //! of what the master writes, reports and delivers, and how the task ends. The model is written
 //! from the rules rather than from `task.rs`, so it is an independent oracle. It predicts exactly
 //! one outcome for every step: where a fragment breaks several rules, it expects the one error the
-//! master reports. A read fragment fails for a FIR rule before the FIN and CON rule, and the
-//! response of any other task for a request error before objects that don't parse.
+//! master reports. A fragment without FIR while a task awaits its first is discarded, a later read
+//! fragment with FIR fails for that before the FIN and CON rule, and the response of any other task
+//! fails for a request error before objects that don't parse.
 //!
 //! `read_tasks_match_the_model` covers a user read and the startup integrity scan;
 //! `non_read_tasks_match_the_model` covers controls (direct and select-before-operate), cold
@@ -20,7 +21,7 @@
 //!
 //! Not covered: time synchronization and directory reads, which take several requests. Several
 //! outcomes are reached in only part of the runs, such as a select-before-operate that succeeds,
-//! unsolicited duplicates, a read fragment that breaks both a FIR rule and the FIN and CON rule,
+//! unsolicited duplicates, a read fragment that breaks both the FIR rule and the FIN and CON rule,
 //! and a response that is both rejected and malformed. So the per-kind tables in `outcomes.rs`
 //! and the duplicate pins in `unsolicited.rs` stay, and fixed cases below pin which of the two
 //! broken rules a read reports and that a rejection wins over malformed objects.
@@ -742,10 +743,14 @@ impl Model {
         if seq != expected {
             return bytes;
         }
+        // nor is a fragment without FIR before the first: it continues an earlier response
+        if !fir && proper_fir {
+            return bytes;
+        }
         if self.task.is_read() {
             self.read_fragment(answer, seq, fir, iin1);
         } else {
-            self.response(answer, seq, fir, iin1);
+            self.response(answer, seq, iin1);
         }
         bytes
     }
@@ -754,11 +759,9 @@ impl Model {
         let State::Read { first, .. } = self.state else {
             return;
         };
-        // a fragment that breaks a FIR rule and the FIN and CON rule fails for the FIR rule
+        // a fragment that breaks the FIR rule and the FIN and CON rule fails for the FIR rule
         let broken = if fir && !first {
             Some(TaskErrorDetail::UnexpectedFir)
-        } else if !fir && first {
-            Some(TaskErrorDetail::NeverReceivedFir)
         } else if !answer.fin && !answer.con {
             Some(TaskErrorDetail::NonFinWithoutCon)
         } else {
@@ -827,11 +830,11 @@ impl Model {
         }
     }
 
-    fn response(&mut self, answer: Answer, seq: u8, fir: bool, iin1: u8) {
+    fn response(&mut self, answer: Answer, seq: u8, iin1: u8) {
         let State::Response { operating, .. } = self.state else {
             return;
         };
-        if !(fir && answer.fin) {
+        if !answer.fin {
             self.end(End::Failure(TaskErrorDetail::MultiFragmentResponse));
             return;
         }
@@ -1364,46 +1367,50 @@ fn the_model_accepts_the_master_and_rejects_known_wrong_outcomes() {
 }
 
 #[test]
-fn a_read_fragment_breaking_a_fir_rule_and_the_fin_con_rule_fails_for_the_fir_rule() {
+fn a_read_fragment_breaking_the_fir_rule_and_the_fin_con_rule_fails_for_the_fir_rule() {
     let task = Task::User(Kind::Read);
-    // the first fragment, without FIR, FIN or CON
-    let fragment = Step {
+    let fragment = |fir, fin, con| Step {
         input: Input::Answer(Answer {
             source: Source::Outstation,
             seq: SeqChoice::Expected,
-            fir: Fir::Flipped,
-            fin: false,
-            con: false,
+            fir,
+            fin,
+            con,
             restart: false,
             iin2: 0,
             objects: Objects::AnalogEvent,
         }),
         wait: TICK,
     };
-    let mut run = execute(task, &[fragment]);
+    // a proper first fragment, then a later one with FIR but without FIN or CON
+    let fragments = [
+        fragment(Fir::Proper, false, true),
+        fragment(Fir::Flipped, false, false),
+    ];
+    let mut run = execute(task, &fragments);
     run.check().unwrap();
 
     let failed = |err: TaskErrorDetail| AssocInfoEvent::TaskFailure(TaskType::UserRead, err.into());
     assert_eq!(
-        run.observed[1],
+        run.observed[2],
         StepObs {
-            info: vec![failed(TaskErrorDetail::NeverReceivedFir)],
+            info: vec![failed(TaskErrorDetail::UnexpectedFir)],
             ..StepObs::default()
         }
     );
     assert_eq!(
         run.reply,
         ReplyObs::Done(
-            Reply::Read(Err(TaskErrorDetail::NeverReceivedFir.into())),
-            millis(TICK)
+            Reply::Read(Err(TaskErrorDetail::UnexpectedFir.into())),
+            millis(2 * TICK)
         )
     );
 
     // failing it for the FIN and CON rule instead
-    run.observed[1].info = vec![failed(TaskErrorDetail::NonFinWithoutCon)];
+    run.observed[2].info = vec![failed(TaskErrorDetail::NonFinWithoutCon)];
     run.reply = ReplyObs::Done(
         Reply::Read(Err(TaskErrorDetail::NonFinWithoutCon.into())),
-        millis(TICK),
+        millis(2 * TICK),
     );
     run.check().unwrap_err();
 }

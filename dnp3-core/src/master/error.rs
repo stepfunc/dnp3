@@ -127,7 +127,6 @@ impl TaskErrorDetail {
             },
             Self::UnexpectedResponseHeaders
             | Self::NonFinWithoutCon
-            | Self::NeverReceivedFir
             | Self::UnexpectedFir
             | Self::MultiFragmentResponse => TaskErrorKind::BadResponse,
             Self::ResponseTimeout => TaskErrorKind::ResponseTimeout,
@@ -168,9 +167,6 @@ pub(crate) enum TaskErrorDetail {
     /// Non-final response not requesting confirmation
     #[error("outstation responses with FIN == 0 must request confirmation")]
     NonFinWithoutCon,
-    /// Received a non-FIR response when expecting the FIR bit
-    #[error("received non-FIR response before receiving FIR")]
-    NeverReceivedFir,
     /// Received FIR bit after already receiving FIR
     #[error("received FIR bit after already receiving FIR bit")]
     UnexpectedFir,
@@ -721,10 +717,6 @@ mod test {
             ),
             (
                 TaskErrorDetail::NonFinWithoutCon,
-                TaskErrorKind::BadResponse,
-            ),
-            (
-                TaskErrorDetail::NeverReceivedFir,
                 TaskErrorKind::BadResponse,
             ),
             (TaskErrorDetail::UnexpectedFir, TaskErrorKind::BadResponse),

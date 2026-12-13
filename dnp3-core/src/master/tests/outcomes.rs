@@ -639,6 +639,28 @@ fn every_task_fails_on_a_response_without_fin_or_con() {
     });
 }
 
+// catches a fragment without FIR that a task awaiting its response takes as that response, fails
+// on, confirms or answers, acts on its IIN, or that restarts its response timeout: whatever its
+// sequence, FIN and CON, it's discarded, and the task goes on waiting for its response
+#[test]
+fn every_task_discards_a_fragment_without_fir_while_awaiting_its_response() {
+    for_every_kind(|mut started| {
+        started.harness.advance(Duration::from_millis(500));
+        let deadline = started.harness.deadline();
+        // without FIR, with the request's sequence: FIN and CON, CON alone, FIN alone, neither;
+        // then FIN and CON with the next sequence. Each reports a restart, which isn't acted on.
+        for control in [0x60, 0x20, 0x40, 0x00, 0x61] {
+            started
+                .harness
+                .process_response(&[control, 0x81, 0x80, 0x00]);
+            started.expect_waiting();
+            assert_eq!(started.harness.read_events.pop(), []);
+            assert_eq!(started.harness.deadline(), deadline);
+        }
+        started.expect_success();
+    });
+}
+
 // catches a parseable response with the wrong objects that a task accepts, or doesn't confirm when
 // it asks for a confirm
 #[test]
@@ -1304,17 +1326,6 @@ fn read_callbacks_and_sequence_numbers_follow_the_fragments_in_order() {
     // nothing reached the harness association
     assert_eq!(harness.read_events.pop(), []);
     assert_eq!(harness.assoc_events.pop(), []);
-}
-
-// catches a read that takes a first fragment without FIR
-#[test]
-fn read_fails_if_the_first_fragment_is_not_fir() {
-    let mut owner = owner();
-    let mut started = start(&mut owner, Kind::Read);
-    started
-        .harness
-        .process_response(&read_fragment(Sequence::new(0), false, true, false));
-    started.expect_failure(TaskErrorDetail::NeverReceivedFir);
 }
 
 // catches a read that takes a later fragment with FIR

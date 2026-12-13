@@ -592,6 +592,17 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
                 let confirm = handle_unsolicited(associations, source, response).await;
                 Next::confirm_then(confirm, source, Then::Wait(waiting), associations)
             }
+            // A solicited fragment without FIR can't begin the response, whatever its sequence: it's
+            // a late continuation of an earlier one. It's discarded without a confirm, and the wait
+            // keeps its deadline (IEEE 1815-2012 Table 6-2 row 3).
+            waiting @ Self::AwaitFirst { .. } if !response.header.control.fir => {
+                warn!(
+                    "ignoring a response fragment without FIR from {} with seq: {} while awaiting the first fragment",
+                    source.link,
+                    response.header.control.seq.value()
+                );
+                Next::Waiting(waiting)
+            }
             Self::AwaitFirst { task, seq, .. }
                 if is_response_to(task.meta.dest(), seq, source, response) =>
             {
@@ -600,7 +611,11 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
             Self::Assembly { read, .. }
                 if is_response_to(read.read.meta.dest(), read.seq, source, response) =>
             {
-                read.on_fragment(associations, response, false).await
+                if response.header.control.fir {
+                    read.read.fail(associations, TaskErrorDetail::UnexpectedFir);
+                    return Next::Idle;
+                }
+                read.on_fragment(associations, response).await
             }
             Self::Unanswered { link, .. } if source.link == link => Next::Idle,
             // a response from another source, or with another sequence, leaves the wait as it was
@@ -694,7 +709,7 @@ impl<A: MasterApplication, S: Completions> Started<SolicitedTask<A, S>> {
                     outcome: ReadOutcome::default(),
                     seq,
                 };
-                read.on_fragment(associations, response, true).await
+                read.on_fragment(associations, response).await
             }
             SolicitedTask::NonRead(task) => {
                 Started { task, meta }
@@ -1134,14 +1149,13 @@ struct ReadProgress<A: MasterApplication, S: Completions> {
 }
 
 impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
-    /// Process a fragment with the expected sequence; `first` if it answers the request
+    /// Process a fragment with the expected sequence and the FIR it should have
     async fn on_fragment(
         mut self,
         associations: &mut AssociationMap<A, S>,
         response: Response<'_>,
-        first: bool,
     ) -> Next<A, S> {
-        if let Err(err) = self.process(associations, response, first).await {
+        if let Err(err) = self.process(associations, response).await {
             self.read.fail(associations, err);
             return Next::Idle;
         }
@@ -1160,15 +1174,8 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
         &mut self,
         associations: &mut AssociationMap<A, S>,
         response: Response<'_>,
-        first: bool,
     ) -> Result<(), TaskErrorDetail> {
         let control = response.header.control;
-        if control.fir && !first {
-            return Err(TaskErrorDetail::UnexpectedFir);
-        }
-        if !control.fir && first {
-            return Err(TaskErrorDetail::NeverReceivedFir);
-        }
         if !control.fin && !control.con {
             return Err(TaskErrorDetail::NonFinWithoutCon);
         }
@@ -1212,7 +1219,8 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
         associations: &mut AssociationMap<A, S>,
         response: Response<'_>,
     ) -> Next<A, S> {
-        if !response.header.control.is_fir_and_fin() {
+        // the response has FIR, since a fragment without it doesn't answer a request
+        if !response.header.control.fin {
             self.fail(associations, TaskErrorDetail::MultiFragmentResponse);
             return Next::Idle;
         }
