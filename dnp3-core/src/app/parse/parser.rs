@@ -337,7 +337,9 @@ impl ObjectHeader<'_> {
         }
     }
 
-    /// True if the header carries objects whose time is relative to a common time of occurrence
+    /// True if the header carries objects whose time is relative to a common time of occurrence.
+    /// Only prefixed headers can: the variations with relative time (g2v3, g4v3) parse with no
+    /// other qualifier that carries objects
     fn has_relative_time(&self) -> bool {
         let has_relative_time = match self {
             ObjectHeader::CountAndPrefix8(_, objects) => objects.has_relative_time(),
@@ -346,7 +348,7 @@ impl ObjectHeader<'_> {
             | ObjectHeader::Range(..)
             | ObjectHeader::Count(..)
             | ObjectHeader::FreeFormat(_)
-            | ObjectHeader::Read(..) => self.variation().has_relative_time(),
+            | ObjectHeader::Read(..) => false,
         };
         has_relative_time && self.has_objects()
     }
