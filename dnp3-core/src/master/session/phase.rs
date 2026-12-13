@@ -603,10 +603,13 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
                 );
                 Next::Waiting(waiting)
             }
-            Self::AwaitFirst { task, seq, .. }
-                if is_response_to(task.meta.dest(), seq, source, response) =>
-            {
-                task.on_first_response(seq, associations, response).await
+            Self::AwaitFirst {
+                task,
+                seq,
+                deadline,
+            } if is_response_to(task.meta.dest(), seq, source, response) => {
+                task.on_first_response(seq, deadline.timeout, associations, response)
+                    .await
             }
             Self::Assembly { read, .. }
                 if is_response_to(read.read.meta.dest(), read.seq, source, response) =>
@@ -694,10 +697,12 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
 }
 
 impl<A: MasterApplication, S: Completions> Started<SolicitedTask<A, S>> {
-    /// Handle the first response to the task's request with sequence `seq`
+    /// Handle the first response to the task's request with sequence `seq`, waiting `timeout` for
+    /// each further fragment of a read
     async fn on_first_response(
         self,
         seq: Sequence,
+        timeout: Period,
         associations: &mut AssociationMap<A, S>,
         response: Response<'_>,
     ) -> Next<A, S> {
@@ -708,6 +713,7 @@ impl<A: MasterApplication, S: Completions> Started<SolicitedTask<A, S>> {
                     read: Started { task: read, meta },
                     outcome: ReadOutcome::default(),
                     seq,
+                    timeout,
                 };
                 read.on_fragment(associations, response).await
             }
@@ -1050,7 +1056,7 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
         match self {
             Self::Idle => Next::Idle,
             Self::Wait(waiting) => Next::Waiting(waiting),
-            Self::Assemble(read) => read.await_next(associations),
+            Self::Assemble(read) => read.await_next(associations.now()),
             Self::FinishRead(read) => {
                 read.read
                     .complete(associations, &read.outcome, read.seq, next_run);
@@ -1146,6 +1152,8 @@ struct ReadProgress<A: MasterApplication, S: Completions> {
     read: Started<ReadTask<A, S>>,
     outcome: ReadOutcome,
     seq: Sequence,
+    /// how long to wait for each fragment, the association's response timeout
+    timeout: Period,
 }
 
 impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
@@ -1196,23 +1204,13 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
     /// Wait for the next fragment, with the next sequence. The fragment isn't a request, so the
     /// association's request sequence stays as it is: the next request follows this one's
     /// (IEEE 1815-2012 4.3 rule 14).
-    fn await_next(mut self, associations: &mut AssociationMap<A, S>) -> Next<A, S> {
-        let timeout = associations
-            .get_mut(self.read.meta.dest().link)
-            .map(|association| association.response_timeout());
-        match timeout {
-            Ok(timeout) => {
-                self.seq.increment();
-                Next::Waiting(Waiting::Assembly {
-                    read: self,
-                    deadline: Deadline::after_write(timeout, associations.now()),
-                })
-            }
-            Err(err) => {
-                self.read.fail(associations, err.into());
-                Next::Idle
-            }
-        }
+    fn await_next(mut self, now: Now) -> Next<A, S> {
+        self.seq.increment();
+        let deadline = Deadline::after_write(self.timeout, now);
+        Next::Waiting(Waiting::Assembly {
+            read: self,
+            deadline,
+        })
     }
 }
 

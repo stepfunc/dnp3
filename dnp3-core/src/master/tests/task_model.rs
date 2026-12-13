@@ -573,7 +573,7 @@ impl Model {
         };
         // the restart is cleared once the task ends
         let clear = self.restart;
-        // the next request continues from the task's last sequence number
+        // the next request follows the task's last request
         let (task_type, function) = if clear {
             (TaskType::ClearRestartBit, FunctionCode::Write)
         } else {

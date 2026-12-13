@@ -446,12 +446,8 @@ fn event_scan_is_not_repeated_after_a_response_without_events_or_with_a_request_
                 &event_fragment(first, true, false, parameter_error),
                 &solicited_confirm(first),
             );
-            harness.process_response(&event_fragment(
-                seq.increment(),
-                false,
-                true,
-                CLASS_1_EVENTS,
-            ));
+            // a continuation, which doesn't take a request's sequence number
+            harness.process_response(&event_fragment(*seq, false, true, CLASS_1_EVENTS));
         }),
     ];
     for (name, answer) in cases {
