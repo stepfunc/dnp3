@@ -369,10 +369,13 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
 
     /// Schedule what a read that ended left to schedule, from `now`
     pub(crate) fn schedule_read(&mut self, now: Now, schedule: ReadSchedule) {
+        let retry = self.config.auto_tasks_retry_strategy;
         match schedule {
             ReadSchedule::Poll(run) => self.polls.complete(run, now.monotonic),
-            ReadSchedule::RetryIntegrity => self.on_integrity_scan_failure(now),
-            ReadSchedule::RetryEvents => self.on_event_scan_failure(now),
+            ReadSchedule::RetryIntegrity => {
+                self.auto_tasks.integrity_scan.failure(retry, now.monotonic)
+            }
+            ReadSchedule::RetryEvents => self.auto_tasks.event_scan.failure(retry, now.monotonic),
         }
     }
 
@@ -450,12 +453,6 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         }
     }
 
-    fn on_integrity_scan_failure(&mut self, now: Now) {
-        self.auto_tasks
-            .integrity_scan
-            .failure(self.config.auto_tasks_retry_strategy, now.monotonic);
-    }
-
     /// The classes with events available that the automatic event scan reads
     fn events_to_scan(&self) -> EventClasses {
         self.events_available & self.config.event_scan_on_events_available
@@ -471,12 +468,6 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         } else {
             self.auto_tasks.event_scan.done();
         }
-    }
-
-    fn on_event_scan_failure(&mut self, now: Now) {
-        self.auto_tasks
-            .event_scan
-            .failure(self.config.auto_tasks_retry_strategy, now.monotonic);
     }
 
     pub(crate) fn on_auto_task_success(&mut self, task: &AutoTask) {

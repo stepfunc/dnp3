@@ -1015,7 +1015,7 @@ impl System {
                             .complete_read(read, events)
                             .map(ReadSchedule::Poll)
                     }
-                    Err(err) => association.fail_read(read, err),
+                    Err(err) => read.on_task_error(err),
                 };
                 if let Some(schedule) = schedule {
                     association.schedule_read(now, schedule);
@@ -1077,7 +1077,7 @@ fn fail_running(
 ) {
     match task {
         Task::Solicited(SolicitedTask::Read(task)) => {
-            if let Some(schedule) = association.fail_read(task, err) {
+            if let Some(schedule) = task.on_task_error(err) {
                 association.schedule_read(now, schedule);
             }
         }

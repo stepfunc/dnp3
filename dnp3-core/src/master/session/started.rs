@@ -138,7 +138,7 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
             Ok(_) => assoc
                 .complete_read(task, events_without_request_errors)
                 .map(ReadSchedule::Poll),
-            Err(err) => assoc.fail_read(task, err),
+            Err(err) => task.on_task_error(err),
         };
         let later = match (schedule, next_run) {
             (Some(ReadSchedule::Poll(run)), NextRun::Never) => {
