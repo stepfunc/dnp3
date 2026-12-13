@@ -88,7 +88,7 @@ use crate::master::tasks::{AssociationTask, ReadTask, Task};
 use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask};
 use crate::master::test_fixtures::{Slot, TestCompletions, TestSink};
 use crate::master::MasterApplication;
-use crate::master::{NoReader, ReadHandler};
+use crate::master::{NoReader, ReadAction, ReadHandler};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::test_support::WallClockBound;
 use core::num::NonZeroUsize;
@@ -1006,16 +1006,19 @@ impl System {
                         values: answer.events,
                         events: answer.events,
                     },
+                    ReadAction::Continue,
                 );
-                let run = match outcome.result(&read) {
+                let schedule = match outcome.result(&read) {
                     Ok(()) => {
                         let events = outcome.events_without_request_errors();
-                        association.complete_read(read, events)
+                        association
+                            .complete_read(read, events)
+                            .map(ReadSchedule::Poll)
                     }
-                    Err(err) => association.fail_read(now, read, err),
+                    Err(err) => read.on_task_error(err),
                 };
-                if let Some(run) = run {
-                    association.complete_poll(now, run);
+                if let Some(schedule) = schedule {
+                    association.schedule_read(now, schedule);
                 }
             }
             Task::Solicited(SolicitedTask::NonRead(task)) => {
@@ -1074,8 +1077,8 @@ fn fail_running(
 ) {
     match task {
         Task::Solicited(SolicitedTask::Read(task)) => {
-            if let Some(run) = association.fail_read(now, task, err) {
-                association.complete_poll(now, run);
+            if let Some(schedule) = task.on_task_error(err) {
+                association.schedule_read(now, schedule);
             }
         }
         Task::Solicited(SolicitedTask::NonRead(task)) => association.fail_non_read(now, task, err),

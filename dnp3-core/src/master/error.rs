@@ -103,6 +103,9 @@ pub enum TaskErrorKind {
     IinError,
     /// The master had no system time to synchronize the outstation with
     SystemTimeNotAvailable,
+    /// The read handler ended the read by returning
+    /// [`ReadAction::Abort`](crate::master::ReadAction::Abort)
+    ReadAborted,
 }
 
 impl TaskError {
@@ -136,6 +139,7 @@ impl TaskErrorDetail {
             Self::BadEncoding(_) => TaskErrorKind::BadEncoding,
             Self::RejectedByIin2(_) => TaskErrorKind::IinError,
             Self::SystemTimeNotAvailable => TaskErrorKind::SystemTimeNotAvailable,
+            Self::ReadAborted => TaskErrorKind::ReadAborted,
         }
     }
 }
@@ -199,6 +203,9 @@ pub(crate) enum TaskErrorDetail {
     /// didn't provide one
     #[error("system time not available")]
     SystemTimeNotAvailable,
+    /// The read handler ended the read
+    #[error("the read handler aborted the read")]
+    ReadAborted,
 }
 
 /// How a [`TaskErrorDetail::MalformedResponse`] describes the response, by the parse error's cause
@@ -745,6 +752,7 @@ mod test {
                 TaskErrorDetail::SystemTimeNotAvailable,
                 TaskErrorKind::SystemTimeNotAvailable,
             ),
+            (TaskErrorDetail::ReadAborted, TaskErrorKind::ReadAborted),
         ];
         for (detail, kind) in rows {
             assert_eq!(TaskError(detail).kind(), kind, "{detail:?}");

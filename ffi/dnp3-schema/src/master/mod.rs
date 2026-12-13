@@ -128,7 +128,7 @@ pub(crate) fn define(
         .define_method("disable", master_channel_class.clone())?
         .doc(
             doc("Disable communications")
-                .details("Ends whatever the master is doing: a session, a connection attempt, or the wait before the next one. A callback that is running completes first, and requests in progress fail, except one whose final response arrived and only awaits its confirm, which keeps that response's outcome. The call never waits, and does nothing if the master is disabled already or was shut down.")
+                .details("Ends whatever the master is doing: a session, a connection attempt, or the wait before the next one. A callback that is running completes first, and requests in progress fail, except one whose final response, or the fragment its read handler aborted a read on, arrived and only awaits its confirm, which keeps that response's outcome. The call never waits, and does nothing if the master is disabled already or was shut down.")
                 .details("Disabling and then enabling always reconnects. Enabling and then disabling before the master has started anything starts nothing.")
                 .details("A channel that a {class:master_server} started is the exception: it has one connection, so a disable that stops its session ends it for good, and its later calls fail with {enum:param_error.already_shutdown}."),
         )?
@@ -724,6 +724,11 @@ fn define_read_callback(
             "read_exception",
             ExceptionType::CheckedException,
         )?
+        // first, so an error added to the task errors can't change its value
+        .add_error(
+            "read_aborted",
+            "the read handler ended the read by returning {enum:read_action.abort} from {interface:read_handler.end_fragment()}",
+        )?
         .add_task_errors()?
         .doc("Errors that can occur during a read operation")?
         .build()?;
@@ -793,6 +798,8 @@ fn define_association_config(
         TIMEOUT_VALUE,
         doc("Set the timeout for receiving a response (default: 5 seconds)").details(
             "An outstation waiting for the confirm of an unsolicited response holds a READ until the confirm arrives or its confirm timeout passes, and the master confirms no unsolicited response until its startup integrity poll completes. Set this above the outstation's unsolicited confirm timeout, or that poll may time out once and be retried when the outstation has events to report as the master connects.",
+        ).details(
+            "The timeout applies to each fragment of a response, not to the whole response. An outstation that keeps sending fragments that aren't the last can keep a READ, and every other task on the channel, waiting indefinitely. A {interface:read_handler} can end such a READ by returning {enum:read_action.abort} from {interface:read_handler.end_fragment()}.",
         ),
     )?;
     let set_disable_unsol_classes = setter(
@@ -1021,11 +1028,16 @@ fn define_master_application(
 
     let task_error = lib
         .define_enum("task_error")?
-        .add_task_errors()?
+        // first, so an error added to the task errors can't change their values
+        .push(
+            "read_aborted",
+            "the read handler ended the read by returning {enum:read_action.abort} from {interface:read_handler.end_fragment()}",
+        )?
         .push(
             "system_time_not_available",
             "the master had no system time to synchronize the outstation with, because {interface:master_application.get_current_time()} returned an invalid timestamp",
         )?
+        .add_task_errors()?
         .doc("Task error used in {interface:master_application}")?
         .build()?;
 
@@ -1179,7 +1191,8 @@ const TASK_ERRORS: &[(&str, &str)] = &[
     ("shutdown", "master was shutdown"),
     ("association_removed", "association was removed mid-task"),
     ("bad_encoding", "request data could not be encoded"),
-    // appended rather than placed next to bad_response so that existing values keep their numbers
+    // appended rather than placed next to bad_response so that the values before them keep their
+    // numbers in the enums these errors start
     (
         "unsupported_response",
         "response contained objects that the library doesn't support, which may be valid DNP3 (e.g. an unknown group and variation)",

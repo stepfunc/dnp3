@@ -13,7 +13,7 @@ use crate::app::{ControlField, Iin, Iin1, Iin2, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::session::core_harness::create_association;
 use crate::master::tests::harness::requests::*;
-use crate::master::tests::harness::ReadEvent;
+use crate::master::tests::harness::{fragment_with_data, ReadEvent};
 use crate::master::ReadType;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -27,14 +27,6 @@ fn response_with_data(seq: Sequence) -> Vec<u8> {
         Iin::default(),
         &analog_event(0x00, 7),
     )
-}
-
-fn fragment_with_data(read_type: ReadType) -> Vec<ReadEvent> {
-    vec![
-        ReadEvent::BeginFragment(read_type),
-        ReadEvent::AnalogInput,
-        ReadEvent::EndFragment(read_type),
-    ]
 }
 
 // catches the startup integrity poll's response reported as another kind of read

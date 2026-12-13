@@ -65,8 +65,8 @@ use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
 };
 use crate::master::tests::harness::{
-    startup_events, AssocInfoEventQueue, ReadEvent, ReadEventQueue, TestApp, TestFileReader,
-    TestTime,
+    startup_events, AssocInfoEventQueue, ReadEvent, ReadEventHandler, ReadEventQueue, TestApp,
+    TestFileReader, TestTime,
 };
 use crate::master::{
     AuthKey, BlockNumber, CommandError, CommandHeaders, CommandMode, DeadBandHeader,
@@ -245,7 +245,7 @@ impl TestMaster {
 pub(crate) struct MasterHarness<'a> {
     /// the session, until a step ends it
     session: Option<TestSession<'a>>,
-    /// the association's read callbacks
+    /// the association's read callbacks, and the action its read handler ends each fragment with
     pub(crate) read_events: ReadEventQueue,
     /// the association's diagnostic callbacks
     pub(crate) assoc_events: AssocInfoEventQueue,
@@ -266,6 +266,15 @@ impl<'a> MasterHarness<'a> {
 
     pub(crate) fn read(&mut self, request: ReadRequest) -> Slot<Result<(), TaskError>> {
         self.request(|core, address, done| core.read(address, request, done))
+    }
+
+    /// Read with `reader`, which receives the response instead of the association's handler
+    pub(crate) fn read_with(
+        &mut self,
+        request: ReadRequest,
+        reader: ReadEventHandler,
+    ) -> Slot<Result<(), TaskError>> {
+        self.request(|core, address, done| core.read_with(address, request, reader, done))
     }
 
     pub(crate) fn operate(

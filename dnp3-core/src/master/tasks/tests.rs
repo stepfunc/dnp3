@@ -61,11 +61,17 @@ fn every_read_task_warns_with_the_cause() {
     }
 }
 
+// catches a user read whose own handler aborted it logged as a failure, or an automatic read
+// aborted by the association's handler that isn't
 #[test]
-fn only_user_reads_skip_shutdown_and_disable() {
+fn only_user_reads_skip_shutdown_disable_and_abort() {
     for task in read_tasks() {
         let user_read = matches!(task, ReadTask::SingleRead(_));
-        for cause in [TaskErrorDetail::Shutdown, TaskErrorDetail::Disabled] {
+        for cause in [
+            TaskErrorDetail::Shutdown,
+            TaskErrorDetail::Disabled,
+            TaskErrorDetail::ReadAborted,
+        ] {
             let expected = if user_read {
                 ReadFailureLog::Nothing
             } else {

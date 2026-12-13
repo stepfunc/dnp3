@@ -46,6 +46,7 @@ use crate::master::FileHandle;
 use crate::master::FileReadConfig;
 use crate::master::OpenFile;
 use crate::master::OpenMode;
+use crate::master::ReadAction;
 use crate::master::ReadRequest;
 use crate::master::ReadType;
 use crate::master::Request;
@@ -76,9 +77,9 @@ use crate::master::session::core_harness::{
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};
 use crate::master::tests::harness::requests::{
-    analog_event, class_0, class_0_request, disable_unsol_request, empty_response,
-    empty_response_custom_iin, integrity_poll_request, response, solicited_confirm, unsol_confirm,
-    unsol_null, unsol_with_data, with_con,
+    class_0, class_0_request, disable_unsol_request, empty_response, empty_response_custom_iin,
+    integrity_poll_request, read_fragment, solicited_confirm, unsol_confirm, unsol_null,
+    unsol_with_data, with_con,
 };
 use crate::util::end::EndReason;
 
@@ -881,10 +882,22 @@ where
 // processed, with only the confirm that response asked for unsent, with its own error: the task's
 // requester would be led to retry what already ran, such as an OPERATE. And one that drops the
 // task, settles it with another outcome than the response established, success or the error the
-// response carried, or tells a removed association's application
+// response carried, or tells a removed association's application. A read its handler aborted on a
+// fragment that isn't the last is settled the same way, with the abort
 #[test]
 fn every_task_settles_with_its_final_responses_outcome_when_its_confirm_is_left_unsent() {
     for unsent in UNSENT {
+        leave_confirm_unsent(Kind::Read, unsent, |started, _| {
+            started.harness.read_events.set_action(ReadAction::Abort);
+            // a first fragment that isn't the last
+            let response = read_fragment(Sequence::new(0), true, false, true);
+            let aborted = TaskErrorDetail::ReadAborted;
+            (
+                response,
+                Kind::Read.failed(aborted),
+                Kind::Read.failure_event(aborted),
+            )
+        });
         for kind in KINDS {
             leave_confirm_unsent(kind, unsent, |started, _| {
                 let (response, last) =
@@ -1257,15 +1270,6 @@ fn every_task_attributes_fragments_from_other_outstations_to_them() {
         started.expect_success();
         assert_eq!(other.pop(), []);
     });
-}
-
-/// A read response fragment with one analog input event
-fn read_fragment(seq: Sequence, fir: bool, fin: bool, con: bool) -> Vec<u8> {
-    response(
-        ControlField::response(seq, fir, fin, con),
-        Iin::default(),
-        &analog_event(0x01, 7),
-    )
 }
 
 // catches a read that doesn't expect the next sequence after each fragment, takes a repeated

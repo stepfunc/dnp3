@@ -745,8 +745,9 @@ impl ReadHandler for ExampleApplication {
         );
     }
 
-    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
+    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) -> ReadAction {
         println!("end fragment");
+        ReadAction::Continue
     }
 
     fn handle_binary_input(

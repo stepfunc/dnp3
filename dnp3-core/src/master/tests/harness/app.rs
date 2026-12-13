@@ -16,8 +16,8 @@ use crate::app::{FunctionCode, ResponseHeader, Sequence, Timestamp};
 use crate::master::test_fixtures::SYSTEM_TIME;
 use crate::master::tests::file::RecordingReader;
 use crate::master::{
-    FileAction, FileError, FileReader, HeaderInfo, MasterApplication, ReadHandler, ReadType,
-    TaskError, TaskType,
+    FileAction, FileError, FileReader, HeaderInfo, MasterApplication, ReadAction, ReadHandler,
+    ReadType, TaskError, TaskType,
 };
 
 use super::{AssocInfoEvent, AssocInfoEventQueue, ReadEvent, ReadEventHandler, ReadEventQueue};
@@ -116,7 +116,7 @@ impl ReadHandler for TestApp {
         &mut self,
         read_type: ReadType,
         header: ResponseHeader,
-    ) -> impl Future<Output = ()> {
+    ) -> impl Future<Output = ReadAction> {
         self.read.end_fragment(read_type, header)
     }
 

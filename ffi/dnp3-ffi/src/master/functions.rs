@@ -1250,7 +1250,7 @@ impl From<ffi::ConnectStrategy> for ConnectStrategy {
 }
 
 macro_rules! define_task_from_impl {
-    ($name:ident, $system_time_not_available:ident) => {
+    ($name:ident, $system_time_not_available:ident, $read_aborted:ident) => {
         impl From<TaskErrorKind> for ffi::$name {
             fn from(err: TaskErrorKind) -> Self {
                 match err {
@@ -1266,6 +1266,7 @@ macro_rules! define_task_from_impl {
                     TaskErrorKind::BadEncoding => Self::BadEncoding,
                     TaskErrorKind::IinError => Self::IinError,
                     TaskErrorKind::SystemTimeNotAvailable => Self::$system_time_not_available,
+                    TaskErrorKind::ReadAborted => Self::$read_aborted,
                     // a kind added before the bindings have a value for it
                     _ => Self::NoConnection,
                 }
@@ -1281,15 +1282,16 @@ macro_rules! define_task_from_impl {
 }
 
 // only a time sync reports SystemTimeNotAvailable; the other errors keep the mapping it had before it
-// was a separate variant
-define_task_from_impl!(CommandError, BadResponse);
-define_task_from_impl!(TimeSyncError, SystemTimeNotAvailable);
-define_task_from_impl!(RestartError, BadResponse);
-define_task_from_impl!(ReadError, BadResponse);
-define_task_from_impl!(LinkStatusError, BadResponse);
-define_task_from_impl!(TaskError, SystemTimeNotAvailable);
-define_task_from_impl!(EmptyResponseError, BadResponse);
-define_task_from_impl!(FileError, BadResponse);
+// was a separate variant. Only a read reports ReadAborted; the errors of other tasks never see it,
+// and map it as an unknown kind
+define_task_from_impl!(CommandError, BadResponse, NoConnection);
+define_task_from_impl!(TimeSyncError, SystemTimeNotAvailable, NoConnection);
+define_task_from_impl!(RestartError, BadResponse, NoConnection);
+define_task_from_impl!(ReadError, BadResponse, ReadAborted);
+define_task_from_impl!(LinkStatusError, BadResponse, NoConnection);
+define_task_from_impl!(TaskError, SystemTimeNotAvailable, ReadAborted);
+define_task_from_impl!(EmptyResponseError, BadResponse, NoConnection);
+define_task_from_impl!(FileError, BadResponse, NoConnection);
 
 impl From<ffi::FileReadConfig> for FileReadConfig {
     fn from(value: ffi::FileReadConfig) -> Self {

@@ -19,12 +19,13 @@
 //! of objects, with unsolicited responses from the outstation, another outstation and an unknown
 //! address, malformed fragments and silence in between.
 //!
-//! Not covered: time synchronization and directory reads, which take several requests. Several
-//! outcomes are reached in only part of the runs, such as a select-before-operate that succeeds,
-//! unsolicited duplicates, a read fragment that breaks both the FIR rule and the FIN and CON rule,
-//! and a response that is both rejected and malformed. So the per-kind tables in `outcomes.rs`
-//! and the duplicate pins in `unsolicited.rs` stay, and fixed cases below pin which of the two
-//! broken rules a read reports and that a rejection wins over malformed objects.
+//! Not covered: time synchronization and directory reads, which take several requests, and a read
+//! handler that aborts a read, whose cases are in `read_abort.rs`. Several outcomes are reached in
+//! only part of the runs, such as a select-before-operate that succeeds, unsolicited duplicates, a
+//! read fragment that breaks both the FIR rule and the FIN and CON rule, and a response that is
+//! both rejected and malformed. So the per-kind tables in `outcomes.rs` and the duplicate pins in
+//! `unsolicited.rs` stay, and fixed cases below pin which of the two broken rules a read reports
+//! and that a rejection wins over malformed objects.
 //!
 //! The cases run on the synchronous core harness, which polls the core after every input and at
 //! each deadline it returns. Every input is followed by a wait on the test clock. Waits are

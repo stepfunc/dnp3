@@ -432,13 +432,14 @@ impl ReadHandler for TestHandler {
         self.mismatch = false;
     }
 
-    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
+    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) -> ReadAction {
         let delivered = if self.mismatch {
             Delivered::Mismatch
         } else {
             Delivered::Values(self.count)
         };
         let _ = self.tx.send(delivered).await;
+        ReadAction::Continue
     }
 
     fn handle_binary_input(

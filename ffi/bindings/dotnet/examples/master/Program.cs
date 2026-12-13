@@ -507,9 +507,10 @@ class ExampleMaster
             Console.WriteLine($"begin fragment: {readType} (broadcast: {FormatBool(header.Iin.Iin1.Broadcast)})");
         }
 
-        public void EndFragment(ReadType readType, ResponseHeader header)
+        public ReadAction EndFragment(ReadType readType, ResponseHeader header)
         {
             Console.WriteLine("end fragment");
+            return ReadAction.ContinueReading;
         }
 
         public void HandleBinaryInput(HeaderInfo info, ICollection<BinaryInput> values)

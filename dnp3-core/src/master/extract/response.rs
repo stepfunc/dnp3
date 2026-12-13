@@ -10,20 +10,21 @@ use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::variations::*;
 use crate::app::{ObjectParseError, ResponseHeader};
 use crate::master::error::TaskErrorDetail;
-use crate::master::{HeaderInfo, ReadHandler, ReadType};
+use crate::master::{HeaderInfo, ReadAction, ReadHandler, ReadType};
 use crate::util::skipped::Skipped;
 
-/// Pass the measurements of a processable response to a handler, between its fragment callbacks
+/// Pass the measurements of a processable response to a handler, between its fragment callbacks,
+/// returning what was delivered and what the handler does with the read next
 pub(crate) async fn extract_measurements<H: ReadHandler>(
     read_type: ReadType,
     header: ResponseHeader,
     objects: ProcessableResponse<'_>,
     handler: &mut H,
-) -> Delivered {
+) -> (Delivered, ReadAction) {
     handler.begin_fragment(read_type, header).await;
     let delivered = extract_measurements_inner(objects, handler);
-    handler.end_fragment(read_type, header).await;
-    delivered
+    let action = handler.end_fragment(read_type, header).await;
+    (delivered, action)
 }
 
 /// Extract measurements from a processable response, through `dyn` so that one copy serves every

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::app::measurement::AnalogInput;
 use crate::app::ResponseHeader;
-use crate::master::{HeaderInfo, ReadHandler, ReadType};
+use crate::master::{HeaderInfo, ReadAction, ReadHandler, ReadType};
 
 /// A ReadHandler callback, in the order the handler received it
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -63,8 +63,9 @@ impl ReadHandler for ReadEventHandler {
         self.push(ReadEvent::BeginFragment(read_type));
     }
 
-    async fn end_fragment(&mut self, read_type: ReadType, _header: ResponseHeader) {
+    async fn end_fragment(&mut self, read_type: ReadType, _header: ResponseHeader) -> ReadAction {
         self.push(ReadEvent::EndFragment(read_type));
+        ReadAction::Continue
     }
 
     fn handle_analog_input(

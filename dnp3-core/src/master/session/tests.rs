@@ -31,8 +31,8 @@ use crate::app::gen::count::CountVariation;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::app::{
-    BufferSize, FileStatus, FunctionCode, Group70Var4, Group70Var5, Period, ResponseHeader,
-    RetryStrategy, Sequence, Timestamp, Variation,
+    BufferSize, EventClasses, FileStatus, FunctionCode, Group70Var4, Group70Var5, Iin, Iin1, Iin2,
+    Period, ResponseHeader, RetryStrategy, Sequence, Timestamp, Variation,
 };
 use crate::driver::token::Action;
 use crate::driver::PhysAddr;
@@ -55,7 +55,7 @@ use crate::master::tests::harness::requests::{
 };
 use crate::master::{
     BlockNumber, FileAction, FileError, FileHandle, FileReadConfig, FileReader, MasterApplication,
-    MasterConfig, NoReader, ReadHandler, ReadType, TaskError, TaskType,
+    MasterConfig, NoReader, ReadAction, ReadHandler, ReadType, TaskError, TaskType,
 };
 use crate::transport::sequence::Sequence as TransportSequence;
 use crate::transport::writer::{Chunk, Transmission};
@@ -267,11 +267,12 @@ struct LocalApplication<'a> {
 }
 
 impl ReadHandler for LocalApplication<'_> {
-    async fn end_fragment(&mut self, read_type: ReadType, _header: ResponseHeader) {
+    async fn end_fragment(&mut self, read_type: ReadType, _header: ResponseHeader) -> ReadAction {
         let fragments = self.fragments.clone();
         core::future::ready(()).await;
         fragments.set(fragments.get().saturating_add(1));
         self.log.push(read_type);
+        ReadAction::Continue
     }
 }
 
@@ -736,15 +737,18 @@ fn a_dropped_unsolicited_delivery_drops_the_task_and_is_delivered_again() {
     assert_eq!(duplicate.get(), Some(false));
 }
 
-/// An application whose read callbacks take `delay` on the master's clock
+/// An application whose read callbacks take `delay` on the master's clock, and end each fragment
+/// with `action`
 struct SlowReads<'a> {
     clock: &'a TestClock,
     delay: Duration,
+    action: ReadAction,
 }
 
 impl ReadHandler for SlowReads<'_> {
-    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
+    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) -> ReadAction {
         self.clock.advance(self.delay);
+        self.action
     }
 }
 
@@ -783,6 +787,7 @@ fn after_a_poll_with_slow_reads(response: &[u8]) -> Polled {
     let app = SlowReads {
         clock: &clock,
         delay: Duration::from_secs(5),
+        action: ReadAction::Continue,
     };
     let period = Duration::from_secs(10);
     let mut master = core_with_polls(app, [class0_poll(period)]);
@@ -818,6 +823,62 @@ fn a_periodic_poll_rejected_by_iin2_runs_again_one_period_after_its_read_callbac
     assert_eq!(
         after_a_poll_with_slow_reads(&[0xC0, 0x81, 0x00, 0x02]),
         Polled::Wait(Some(after(Duration::from_secs(25)).monotonic))
+    );
+}
+
+/// Run the automatic scan `config` starts once the outstation reports `iin1`, with a one-second
+/// retry, whose read callbacks take five seconds and abort it on its response, which has `iin1`
+/// and no CON. Returns the time the scan's retry is due at, as the master waits for it
+fn retry_of_a_scan_aborted_by_slow_reads(config: AssociationConfig, iin1: Iin1) -> Polled {
+    let clock = TestClock::new();
+    let app = SlowReads {
+        clock: &clock,
+        delay: Duration::from_secs(5),
+        action: ReadAction::Abort,
+    };
+    let retry = Period::saturating(Duration::from_secs(1));
+    let config = config.auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
+    let mut master: Master<_, TestCompletions> = core_with(app, config);
+    let mut session = master.begin_session(None);
+    let Ok(association) = session.associations().get_mut(OUTSTATION) else {
+        panic!("no association");
+    };
+    association.process_iin(Iin::new(iin1, Iin2::default()));
+
+    assert_eq!(
+        send_request(&mut session, clock.now()),
+        (FunctionCode::Read, None)
+    );
+    // FIR and FIN, without CON
+    receive(&mut session, &[0xC0, 0x81, iin1.value, 0x00], clock.now());
+    poll(&mut session, clock.now())
+}
+
+// catches a startup integrity scan its read handler aborts, on a response without CON, whose retry
+// counts from the time its response arrived, before its read callbacks, rather than from after
+// them
+#[test]
+fn an_integrity_scan_aborted_by_its_handler_retries_from_after_its_read_callbacks() {
+    let _bound = WallClockBound::new();
+    let config = AssociationConfig::quiet().startup_integrity_classes(Classes::class0());
+    assert_eq!(
+        retry_of_a_scan_aborted_by_slow_reads(config, Iin1::default()),
+        Polled::Wait(Some(after(Duration::from_secs(6)).monotonic))
+    );
+}
+
+// catches an automatic event scan its read handler aborts, on a response without CON, whose retry
+// counts from the time its response arrived, before its read callbacks, rather than from after
+// them
+#[test]
+fn an_event_scan_aborted_by_its_handler_retries_from_after_its_read_callbacks() {
+    let _bound = WallClockBound::new();
+    let classes = EventClasses::new(true, false, false);
+    let config = AssociationConfig::quiet().event_scan_on_events_available(classes);
+    // the response reports class 1 events still available, so the scan retries
+    assert_eq!(
+        retry_of_a_scan_aborted_by_slow_reads(config, Iin1::CLASS_1_EVENTS),
+        Polled::Wait(Some(after(Duration::from_secs(6)).monotonic))
     );
 }
 
@@ -1174,8 +1235,9 @@ impl FileReader for LoggedReader {
 struct Logged<F = NoReader>(Log, PhantomData<F>);
 
 impl<F> ReadHandler for Logged<F> {
-    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
+    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) -> ReadAction {
         self.0.push(Event::Fragment);
+        ReadAction::Continue
     }
 }
 

@@ -16,8 +16,8 @@ namespace dnp3_tests
     // Smoke test of the .NET bindings: outstations and a master in one process, talking over TCP
     // loopback. It checks that the library loads and that calls, callbacks and async completions
     // cross the boundary: a class 0 read returns the outstation's values, to the association's
-    // read handler or to a read's own, and a direct operate reaches the outstation's application,
-    // on a channel of one outstation and of two.
+    // read handler or to a read's own, a read handler can abort its read, and a direct operate
+    // reaches the outstation's application, on a channel of one outstation and of two.
     [TestClass]
     public class SmokeTest
     {
@@ -51,10 +51,12 @@ namespace dnp3_tests
             }
         }
 
-        // records binary input 0 and analog input 0; the read completes after the handler runs
+        // records binary input 0 and analog input 0, and ends each fragment with EndAction; the read
+        // completes after the handler runs
         internal class ReadHandler : IReadHandler
         {
             readonly object mutex = new object();
+            public ReadAction EndAction = ReadAction.ContinueReading;
             bool? binaryValue;
             double? analogValue;
 
@@ -82,7 +84,7 @@ namespace dnp3_tests
             }
 
             public void BeginFragment(ReadType readType, ResponseHeader header) { }
-            public void EndFragment(ReadType readType, ResponseHeader header) { }
+            public ReadAction EndFragment(ReadType readType, ResponseHeader header) { return EndAction; }
             public void HandleDoubleBitBinaryInput(HeaderInfo info, ICollection<DoubleBitBinaryInput> values) { }
             public void HandleBinaryOutputStatus(HeaderInfo info, ICollection<BinaryOutputStatus> values) { }
             public void HandleCounter(HeaderInfo info, ICollection<Counter> values) { }
@@ -112,10 +114,13 @@ namespace dnp3_tests
         {
             int readsStarted;
             readonly TaskCompletionSource<FunctionCode> readSucceeded = new TaskCompletionSource<FunctionCode>(TaskCreationOptions.RunContinuationsAsynchronously);
+            readonly TaskCompletionSource<TaskError> readFailed = new TaskCompletionSource<TaskError>(TaskCreationOptions.RunContinuationsAsynchronously);
 
             public int ReadsStarted => Volatile.Read(ref readsStarted);
             // the function code of the first read that succeeded
             public Task<FunctionCode> ReadSucceeded => readSucceeded.Task;
+            // the error of the first read that failed
+            public Task<TaskError> ReadFailed => readFailed.Task;
 
             public UtcTimestamp GetCurrentTime() => UtcTimestamp.Invalid();
 
@@ -127,6 +132,11 @@ namespace dnp3_tests
             public void TaskSuccess(TaskType taskType, FunctionCode functionCode, byte seq)
             {
                 if (taskType == TaskType.UserRead) readSucceeded.TrySetResult(functionCode);
+            }
+
+            public void TaskFail(TaskType taskType, TaskError error)
+            {
+                if (taskType == TaskType.UserRead) readFailed.TrySetResult(error);
             }
         }
 
@@ -199,6 +209,15 @@ namespace dnp3_tests
                 Assert.IsNull(readHandler.AnalogValue);
                 Assert.AreEqual(FunctionCode.Read, await masterApplication.ReadSucceeded.WaitAsync(WaitTimeout));
                 Assert.AreEqual(1, masterApplication.ReadsStarted);
+
+                // a read whose handler aborts it fails with ReadAborted, and so does its task:
+                // catches either error mapped to another value on its way across the boundary
+                var aborting = new ReadHandler { EndAction = ReadAction.Abort };
+                var aborted = await Assert.ThrowsExceptionAsync<ReadException>(
+                    () => channel.ReadWithHandler(association, Class0(), aborting).WaitAsync(WaitTimeout)
+                );
+                Assert.AreEqual(ReadError.ReadAborted, aborted.error);
+                Assert.AreEqual(TaskError.ReadAborted, await masterApplication.ReadFailed.WaitAsync(WaitTimeout));
 
                 // a class 0 read returns the outstation's values to the association's handler: catches
                 // a read's own handler that replaces the association's for later reads

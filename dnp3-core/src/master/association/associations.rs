@@ -32,7 +32,7 @@ use crate::master::request::{Classes, PollRequest, TimeSyncProcedure};
 use crate::master::tasks::auto::AutoTask;
 use crate::master::tasks::time::{FailedStart, PendingTimeSync, TimeSyncSink};
 use crate::master::tasks::{AssociationTask, QueuedTask, ReadTask, Task};
-use crate::master::{MasterApplication, ReadType, TaskType};
+use crate::master::{MasterApplication, ReadAction, ReadType, TaskType};
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
 
@@ -367,8 +367,16 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         self.app.current_time(clock_time)
     }
 
-    pub(crate) fn complete_poll(&mut self, now: Now, run: PollRun) {
-        self.polls.complete(run, now.monotonic)
+    /// Schedule what a read that ended left to schedule, from `now`
+    pub(crate) fn schedule_read(&mut self, now: Now, schedule: ReadSchedule) {
+        let retry = self.config.auto_tasks_retry_strategy;
+        match schedule {
+            ReadSchedule::Poll(run) => self.polls.complete(run, now.monotonic),
+            ReadSchedule::RetryIntegrity => {
+                self.auto_tasks.integrity_scan.failure(retry, now.monotonic)
+            }
+            ReadSchedule::RetryEvents => self.auto_tasks.event_scan.failure(retry, now.monotonic),
+        }
     }
 
     /// Disable the periodic poll of `run`, whose request can't be formatted, so it can't be run
@@ -445,12 +453,6 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         }
     }
 
-    pub(crate) fn on_integrity_scan_failure(&mut self, now: Now) {
-        self.auto_tasks
-            .integrity_scan
-            .failure(self.config.auto_tasks_retry_strategy, now.monotonic);
-    }
-
     /// The classes with events available that the automatic event scan reads
     fn events_to_scan(&self) -> EventClasses {
         self.events_available & self.config.event_scan_on_events_available
@@ -466,12 +468,6 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         } else {
             self.auto_tasks.event_scan.done();
         }
-    }
-
-    pub(crate) fn on_event_scan_failure(&mut self, now: Now) {
-        self.auto_tasks
-            .event_scan
-            .failure(self.config.auto_tasks_retry_strategy, now.monotonic);
     }
 
     pub(crate) fn on_auto_task_success(&mut self, task: &AutoTask) {
@@ -538,7 +534,8 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             }
         };
 
-        extract_measurements(
+        // the handler can't end an unsolicited response, so what it would do next is ignored
+        let _: (Delivered, ReadAction) = extract_measurements(
             ReadType::Unsolicited,
             response.header,
             objects,
@@ -558,7 +555,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         read_type: ReadType,
         header: ResponseHeader,
         objects: ProcessableResponse<'_>,
-    ) -> Delivered {
+    ) -> (Delivered, ReadAction) {
         extract_measurements(read_type, header, objects, &mut self.app).await
     }
 
@@ -770,12 +767,25 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for AssociationSetup
     }
 }
 
+/// What a read that ended leaves to schedule from a time: the next run of a periodic poll, or the
+/// retry of an automatic scan that failed
+#[derive(Copy, Clone)]
+pub(crate) enum ReadSchedule {
+    /// the next run of a periodic poll, one period later
+    Poll(PollRun),
+    /// the retry of the startup integrity scan, after its backoff
+    RetryIntegrity,
+    /// the retry of the automatic event scan, after its backoff
+    RetryEvents,
+}
+
 /// What a task leaves for the master's next entry to do at that entry's time, because the
 /// application's callbacks ran since the time the master has: the next run of a periodic poll
-/// counts from after its read's callbacks, and the retry of an automatic time sync from after
-/// the callbacks that reported its failure
+/// and the retry of an automatic scan count from after their read's callbacks, and the retry of
+/// an automatic time sync from after the callbacks that reported its failure
 enum Deferred<D> {
-    PollRun(EndpointAddress, PollRun),
+    /// what a read left to schedule
+    Read(EndpointAddress, ReadSchedule),
     /// a time sync that failed to start: its requester is told at the next entry
     TimeSyncStart(EndpointAddress, FailedStart<D>),
     /// an automatic time sync that failed on a response
@@ -786,7 +796,7 @@ impl<D: Complete<Result<(), TimeSyncError>>> Deferred<D> {
     /// The association it's for
     fn address(&self) -> EndpointAddress {
         match self {
-            Self::PollRun(address, _)
+            Self::Read(address, _)
             | Self::TimeSyncStart(address, _)
             | Self::TimeSyncFailure(address, _) => *address,
         }
@@ -797,7 +807,7 @@ impl<D: Complete<Result<(), TimeSyncError>>> Deferred<D> {
     fn remove(self) {
         match self {
             Self::TimeSyncStart(_, failed) => failed.fail_removed(),
-            Self::PollRun(..) | Self::TimeSyncFailure(..) => {}
+            Self::Read(..) | Self::TimeSyncFailure(..) => {}
         }
     }
 }
@@ -841,9 +851,9 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     pub(crate) fn enter(&mut self, now: Now) {
         self.now = now;
         match self.deferred.take() {
-            Some(Deferred::PollRun(id, run)) => {
+            Some(Deferred::Read(id, schedule)) => {
                 if let Ok(association) = self.get_mut(id) {
-                    association.complete_poll(now, run);
+                    association.schedule_read(now, schedule);
                 }
             }
             Some(Deferred::TimeSyncStart(id, failed)) => match self.get_mut(id) {
@@ -864,9 +874,9 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         self.now
     }
 
-    /// Schedule the next run of a periodic poll whose run completed, at the next entry
-    pub(crate) fn complete_poll_later(&mut self, id: EndpointAddress, run: PollRun) {
-        self.deferred = Some(Deferred::PollRun(id, run));
+    /// Schedule what a read that ended left to schedule, from the next entry
+    pub(crate) fn schedule_read_later(&mut self, id: EndpointAddress, schedule: ReadSchedule) {
+        self.deferred = Some(Deferred::Read(id, schedule));
     }
 
     /// Retry an automatic time sync that failed on a response, after a delay from the next entry

@@ -77,6 +77,15 @@ pub(crate) fn define(
 
     let read_type = define_read_type_enum(lib)?;
 
+    let read_action = lib
+        .define_enum("read_action")?
+        .push("continue_reading", "Go on with the read")?
+        .push("abort", "End the read after this fragment, failing it")?
+        .doc(
+            doc("What the master does with a read after a fragment of its response, as {interface:read_handler.end_fragment()} decides")
+        )?
+        .build()?;
+
     let iterator_doc = "{iterator} of values from the response";
 
     let read_handler_interface = lib
@@ -84,7 +93,7 @@ pub(crate) fn define(
             "read_handler",
             doc("Receives the measurement values from an outstation")
                 .details("The {interface:read_handler} an association is added with receives the responses to its polls, scans and reads, and its unsolicited responses, except the response to a read made with {class:master_channel.read_with_handler()}: all of its callbacks go to the handler of that read.")
-                .details("Methods are always invoked in the following order. {interface:read_handler.begin_fragment()} is called first, followed by one or more of the measurement handlers, and finally {interface:read_handler.end_fragment()} is called."),
+                .details("Methods are always invoked in the following order. {interface:read_handler.begin_fragment()} is called first, followed by the measurement handlers, one for each object header with values (none for an empty fragment), and finally {interface:read_handler.end_fragment()} is called."),
         )?
         .begin_callback("begin_fragment", "Called when a valid response fragment is received, but before any measurements are processed")?
         .param(
@@ -95,14 +104,21 @@ pub(crate) fn define(
         .param("header", response_header.clone(), "Header of the fragment")?
         .returns_nothing_by_default()?
         .end_callback()?
-        .begin_callback("end_fragment", "Called when all the data from a response fragment has been processed")?
+        .begin_callback(
+            "end_fragment",
+            doc("Called when all the data from a response fragment has been processed")
+                .details("Returning {enum:read_action.abort} ends the read after this fragment: the master still confirms the fragment if the outstation asked for a confirmation, then fails the read with {enum:read_error.read_aborted}. The values already passed to the handler stay delivered. The returned value is ignored for an unsolicited response."),
+        )?
         .param(
             "read_type",
             read_type,
             "Describes what triggered the read event",
         )?
         .param("header", response_header, "Header of the fragment")?
-        .returns_nothing_by_default()?
+        .returns_with_default(
+            read_action.value("continue_reading")?,
+            "Whether the master goes on with the read",
+        )?
         .end_callback()?
         .begin_callback("handle_binary_input", "Handle binary input data")?
         .param(

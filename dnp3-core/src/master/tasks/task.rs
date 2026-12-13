@@ -11,7 +11,7 @@ use crate::app::parse::parser::Response;
 use crate::app::EventClasses;
 use crate::app::FunctionCode;
 use crate::app::ResponseHeader;
-use crate::master::association::Association;
+use crate::master::association::{Association, ReadSchedule};
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{
     CommandError, CommandErrorDetail, TaskError, TaskErrorDetail, TimeSyncError,
@@ -27,7 +27,7 @@ use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::restart::RestartType;
 use crate::master::tasks::time::{FailedStart, PendingTimeSync, TimeSyncSink, TimeSyncTask};
-use crate::master::{MasterApplication, ReadType, TaskType};
+use crate::master::{MasterApplication, ReadAction, ReadType, TaskType};
 
 use crate::master::tasks::deadbands::DeadBandsRequest;
 use crate::master::tasks::empty_response::EmptyResponseRequest;
@@ -126,7 +126,9 @@ impl<A: MasterApplication, S: Completions> SolicitedTask<A, S> {
     pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
         match self {
             Self::NonRead(task) => task.on_task_error(err),
-            Self::Read(task) => task.on_task_error(err),
+            Self::Read(task) => {
+                task.on_task_error(err);
+            }
         }
     }
 }
@@ -554,14 +556,16 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
     }
 
     /// How a failure of this task is logged. User reads don't log a shutdown or disable, which
-    /// fails every queued read
+    /// fails every queued read, or an abort, which their own handler chose
     pub(super) fn failure_log(&self, err: TaskErrorDetail) -> ReadFailureLog {
         match self {
             ReadTask::StartupIntegrity(_) | ReadTask::PeriodicPoll(_) | ReadTask::EventScan(_) => {
                 ReadFailureLog::Warn(err)
             }
             ReadTask::SingleRead(_) => match err {
-                TaskErrorDetail::Shutdown | TaskErrorDetail::Disabled => ReadFailureLog::Nothing,
+                TaskErrorDetail::Shutdown
+                | TaskErrorDetail::Disabled
+                | TaskErrorDetail::ReadAborted => ReadFailureLog::Nothing,
                 TaskErrorDetail::TooManyRequests
                 | TaskErrorDetail::Link(_)
                 | TaskErrorDetail::Io(_)
@@ -603,7 +607,9 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
     pub(crate) fn report(self, result: Result<(), TaskErrorDetail>) {
         match (self, result) {
             (ReadTask::SingleRead(task), Ok(())) => task.on_complete(),
-            (task, Err(err)) => task.on_task_error(err),
+            (task, Err(err)) => {
+                task.on_task_error(err);
+            }
             (
                 ReadTask::StartupIntegrity(_) | ReadTask::PeriodicPoll(_) | ReadTask::EventScan(_),
                 Ok(()),
@@ -611,11 +617,20 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
         }
     }
 
-    /// Fail the read, reporting to its requester. An automatic read has none, so it's only logged
-    pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
+    /// Fail the read, reporting to its requester. An automatic read has none, so it's only logged.
+    /// Returns what the read leaves to schedule, the retry of an automatic scan or a periodic
+    /// poll's next run, for a caller with its association to apply with
+    /// [`Association::schedule_read`], or to disable the poll
+    pub(crate) fn on_task_error(self, err: TaskErrorDetail) -> Option<ReadSchedule> {
         self.log_failure(err);
-        if let ReadTask::SingleRead(task) = self {
-            task.on_task_error(err);
+        match self {
+            ReadTask::StartupIntegrity(_) => Some(ReadSchedule::RetryIntegrity),
+            ReadTask::PeriodicPoll(poll) => Some(ReadSchedule::Poll(poll.run())),
+            ReadTask::EventScan(_) => Some(ReadSchedule::RetryEvents),
+            ReadTask::SingleRead(task) => {
+                task.on_task_error(err);
+                None
+            }
         }
     }
 
@@ -643,13 +658,13 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
     }
 
     /// Pass a read response's measurements to the read's own handler, if it has one, or to the
-    /// association's, returning what was delivered
+    /// association's, returning what was delivered and what that handler does with the read next
     pub(crate) async fn deliver_read_response(
         &mut self,
         task: &mut ReadTask<A, S>,
         header: ResponseHeader,
         objects: ProcessableResponse<'_>,
-    ) -> Delivered {
+    ) -> (Delivered, ReadAction) {
         let read_type = task.read_type();
         match task {
             ReadTask::SingleRead(SingleReadTask {
@@ -662,7 +677,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
 
     /// Complete a read, given whether it returned events without an IIN2 request error. Returns
     /// the run of a periodic poll, for the caller to schedule its next run with
-    /// [`Self::complete_poll`]
+    /// [`Self::schedule_read`]
     pub(crate) fn complete_read(
         &mut self,
         task: ReadTask<A, S>,
@@ -673,25 +688,6 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             ReadTask::PeriodicPoll(poll) => return Some(poll.run()),
             ReadTask::EventScan(_) => self.on_event_scan_complete(events_without_request_errors),
             ReadTask::SingleRead(task) => task.on_complete(),
-        }
-        None
-    }
-
-    /// Fail a read that ran: an automatic scan reschedules, a user read reports to its requester.
-    /// Returns the run of a periodic poll, for the caller to schedule its next run with
-    /// [`Self::complete_poll`] or to disable it
-    pub(crate) fn fail_read(
-        &mut self,
-        now: Now,
-        task: ReadTask<A, S>,
-        err: TaskErrorDetail,
-    ) -> Option<PollRun> {
-        task.log_failure(err);
-        match task {
-            ReadTask::StartupIntegrity(_) => self.on_integrity_scan_failure(now),
-            ReadTask::PeriodicPoll(poll) => return Some(poll.run()),
-            ReadTask::EventScan(_) => self.on_event_scan_failure(now),
-            ReadTask::SingleRead(task) => task.on_task_error(err),
         }
         None
     }

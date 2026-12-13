@@ -12,6 +12,7 @@ mod controls;
 mod link_frames;
 mod outcomes;
 mod parse_options;
+mod read_abort;
 mod read_errors;
 mod read_types;
 mod restart;

@@ -58,11 +58,11 @@ impl<A: MasterApplication> Driver<A> {
     }
 
     /// Run `session` until an error or a stop ends it, then end it: settle the task in progress, as
-    /// `Session::end` does, failing it with what stopped it unless its final response was
-    /// processed, then fail the queued requests. Returns what stopped it. An I/O or link
-    /// failure becomes a shutdown if one is pending once the session has ended, as when the
-    /// failed task's callbacks requested it, so the connection doesn't wait to retry.
-    /// [`Self::close_and_drain`] fails the handles' requests
+    /// `Session::end` does, failing it with what stopped it unless its final response, or the
+    /// fragment its read handler aborted a read on, was processed, then fail the queued requests.
+    /// Returns what stopped it. An I/O or link failure becomes a shutdown if one is pending once
+    /// the session has ended, as when the failed task's callbacks requested it, so the connection
+    /// doesn't wait to retry. [`Self::close_and_drain`] fails the handles' requests
     pub(super) async fn run(
         &mut self,
         io: &mut PhysLayer,

@@ -10,7 +10,9 @@ use std::future::{ready, Future};
 use dnp3::app::attr::*;
 use dnp3::app::measurement::*;
 use dnp3::app::*;
-use dnp3::master::{HeaderInfo, MasterApplication, ReadHandler, ReadType, TaskError, TaskType};
+use dnp3::master::{
+    HeaderInfo, MasterApplication, ReadAction, ReadHandler, ReadType, TaskError, TaskType,
+};
 
 use crate::attr::FfiAttrValue;
 
@@ -115,7 +117,7 @@ impl ReadHandler for Application {
         &mut self,
         read_type: ReadType,
         header: ResponseHeader,
-    ) -> impl Future<Output = ()> {
+    ) -> impl Future<Output = ReadAction> {
         ReadHandler::end_fragment(&mut self.read, read_type, header)
     }
 
@@ -245,9 +247,11 @@ impl ReadHandler for ffi::ReadHandler {
         &mut self,
         read_type: ReadType,
         header: ResponseHeader,
-    ) -> impl Future<Output = ()> {
-        ffi::ReadHandler::end_fragment(self, read_type.into(), header.into());
-        ready(())
+    ) -> impl Future<Output = ReadAction> {
+        // a null callback goes on with the read
+        let action = ffi::ReadHandler::end_fragment(self, read_type.into(), header.into())
+            .map_or(ReadAction::Continue, ReadAction::from);
+        ready(action)
     }
 
     fn handle_binary_input(
@@ -620,6 +624,15 @@ impl From<ReadType> for ffi::ReadType {
             ReadType::StartupIntegrity => ffi::ReadType::StartupIntegrity,
             ReadType::PeriodicPoll => ffi::ReadType::PeriodicPoll,
             ReadType::SinglePoll => ffi::ReadType::SinglePoll,
+        }
+    }
+}
+
+impl From<ffi::ReadAction> for ReadAction {
+    fn from(x: ffi::ReadAction) -> Self {
+        match x {
+            ffi::ReadAction::ContinueReading => ReadAction::Continue,
+            ffi::ReadAction::Abort => ReadAction::Abort,
         }
     }
 }

@@ -54,15 +54,22 @@ pub trait ReadHandler {
     /// A typical use of an `async fn` here is to publish the fragment's values to an async
     /// channel. Don't await a request on the same master from it: the master awaits the callback
     /// before it reads its request queue again, so such a request never completes.
+    ///
+    /// The returned [`ReadAction`] decides whether the master goes on with the read.
+    /// [`ReadAction::Abort`] ends it after this fragment: the master still confirms the fragment
+    /// if the outstation asked for a confirmation, then fails the read with
+    /// [`TaskErrorKind::ReadAborted`](crate::master::TaskErrorKind::ReadAborted). The values
+    /// already passed to the handler stay delivered. The action is ignored for an unsolicited
+    /// response.
     fn end_fragment(
         &mut self,
         read_type: ReadType,
         header: ResponseHeader,
-    ) -> impl Future<Output = ()>
+    ) -> impl Future<Output = ReadAction>
     where
         Self: Sized,
     {
-        ready(())
+        ready(ReadAction::Continue)
     }
 
     /// Process an object header of `BinaryInput` values
@@ -259,6 +266,18 @@ impl HeaderInfo {
             has_flags,
         }
     }
+}
+
+/// What the master does with a read after a fragment of its response, as
+/// [`ReadHandler::end_fragment`] decides
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReadAction {
+    /// Go on with the read
+    #[default]
+    Continue,
+    /// End the read after this fragment, failing it
+    Abort,
 }
 
 /// Describes the source of a read event
