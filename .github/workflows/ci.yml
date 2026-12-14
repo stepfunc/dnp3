@@ -258,7 +258,9 @@ jobs:
   # the link without any change to the code. dnp3-core links with fat LTO: with thin LTO, whether a
   # call into core::str::from_utf8 is known not to unwind depends on what else the binary holds, and
   # core's smaller test binary doesn't get that. After each link the script lists the binary's tests
-  # and compares them with the expected harnesses, since a link without them would also pass.
+  # and compares them with the expected harnesses, since a link without them would also pass. Then
+  # it requires the canary to fail to link, since a check that no longer detects panics would pass
+  # too.
   no-panic:
     runs-on: ubuntu-latest
     steps:

@@ -21,7 +21,8 @@
 //!
 //! The job links through `.github/scripts/no-panic-check.sh`, which then lists the binary's tests
 //! and compares them with its own list of these harnesses, so a harness added or renamed here goes
-//! in that list too.
+//! in that list too. It also links the canary in `tests/no_panic_canary.rs`, which must fail, so
+//! that a check that has stopped detecting panics doesn't pass.
 //!
 //! [`format_rfc3339`]: rfc3339::format_rfc3339
 
