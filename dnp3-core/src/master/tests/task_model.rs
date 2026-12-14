@@ -37,6 +37,14 @@
 //! deadline expires. Once the task ends, a read requested through the API shows which
 //! sequence number the association continues from.
 //!
+//! Then the session ends with that read unanswered, and another begins. The model expects the
+//! association to forget the startup integrity scan, which starts again, and the unsolicited
+//! fragments it accepted, which are sent again and accepted as new, and to accept no unsolicited
+//! data from the outstation until the scan completes. It also expects the keep-alive, which the
+//! association has, to be due one period after the outstation's last fragment that is a response,
+//! from either session: the next session ends with a malformed fragment from the outstation and a
+//! wait until the keep-alive's link status request.
+//!
 //! What only dnp3's Tokio I/O loop does is pinned over the real link and transport in
 //! `link_frames.rs`: that it reads each fragment as it arrives, even one a task ignores, and that
 //! handle messages processed while a task waits neither end the task nor move its deadline.
@@ -60,6 +68,7 @@ use crate::master::tests::harness::requests::{analog_event, response};
 use crate::master::tests::harness::{AssocInfoEvent, Entry, Log, ReadEvent, TestApp, TestTime};
 use crate::master::tests::outcomes::{Kind, Pending, Reply, MALFORMED, OUTSTATION, UNKNOWN};
 use crate::master::{Classes, ReadType, TaskType};
+use crate::util::end::EndReason;
 use crate::util::test_support::Sent;
 
 /// The response timeout the harness configures, in milliseconds
@@ -68,6 +77,9 @@ const TIMEOUT: u64 = 1000;
 const TICK: u64 = 7;
 /// A wait longer than a response timeout, which ends any task still waiting
 const FINAL_WAIT: u64 = 143 * TICK;
+/// The keep-alive period of the association under test, in milliseconds, longer than any case
+/// runs before its session ends
+const KEEP_ALIVE: u64 = 60_000;
 
 const RESTART: u8 = 0x80;
 
@@ -472,7 +484,14 @@ struct Model {
     /// to another request, or a solicited fragment that breaks the FIR, FIN or CON rules
     restart: bool,
     /// the last unsolicited fragment accepted from the outstation and from the other one
-    accepted: [Option<Vec<u8>>; 2],
+    accepted: [Option<Unsolicited>; 2],
+    /// when the last fragment that is a response came from the outstation, or the clock started:
+    /// the keep-alive is due [`KEEP_ALIVE`] after it. A fragment that isn't a response isn't link
+    /// activity
+    last_activity: u64,
+    /// the sequence number of the startup integrity scan the next session starts, until it's
+    /// answered
+    scan: Option<u8>,
     /// the last unsolicited fragment sent from each source
     sent: [Option<Unsolicited>; 3],
     obs: StepObs,
@@ -515,6 +534,8 @@ impl Model {
             state,
             restart: false,
             accepted: [None, None],
+            last_activity: 0,
+            scan: None,
             sent: [None, None, None],
             obs,
             end: None,
@@ -568,6 +589,63 @@ impl Model {
             }
         }
         self.now = until;
+    }
+
+    /// What ending the session with the request after the task unanswered does: that request
+    /// fails, and the read requested after it, if clearing the restart went first, is dropped
+    /// from the queue without starting
+    fn end_session(&mut self) -> StepObs {
+        let task_type = if self.restart {
+            TaskType::ClearRestartBit
+        } else {
+            TaskType::UserRead
+        };
+        StepObs {
+            info: vec![AssocInfoEvent::TaskFailure(
+                task_type,
+                TaskErrorDetail::NoConnection.into(),
+            )],
+            ..StepObs::default()
+        }
+    }
+
+    /// What beginning the next session does: the association forgets the unsolicited fragments
+    /// it accepted, and the startup integrity scan, which starts again. Its request follows the
+    /// request after the task.
+    fn begin_session(&mut self) -> StepObs {
+        self.accepted = [None, None];
+        let mut obs = StepObs::default();
+        if let Task::StartupIntegrity = self.task {
+            let seq = next_seq(self.next_seq);
+            obs.writes.push(Write::Request(FunctionCode::Read, seq));
+            obs.info.push(AssocInfoEvent::TaskStart(
+                TaskType::StartupIntegrity,
+                FunctionCode::Read,
+                Sequence::new(seq),
+            ));
+            self.scan = Some(seq);
+        }
+        obs
+    }
+
+    /// The response that completes the startup integrity scan the next session started, if it
+    /// did: one fragment without objects
+    fn answer_scan(&mut self) -> Option<Vec<u8>> {
+        let seq = self.scan.take()?;
+        self.last_activity = self.now;
+        self.obs
+            .main
+            .extend(delivery(ReadType::StartupIntegrity, None));
+        self.obs.info.push(AssocInfoEvent::TaskSuccess(
+            TaskType::StartupIntegrity,
+            FunctionCode::Read,
+            Sequence::new(seq),
+        ));
+        Some(response(
+            ControlField::response(Sequence::new(seq), true, true, false),
+            Iin::default(),
+            &[],
+        ))
     }
 
     /// The expected outcome of the step that just ended
@@ -625,6 +703,9 @@ impl Model {
                 Some((source.address(), bytes.to_vec()))
             }
             Input::Unsolicited(unsolicited) => {
+                if unsolicited.source == Source::Outstation {
+                    self.last_activity = self.now;
+                }
                 let mut unsolicited = match self.sent[unsolicited.source.index()] {
                     Some(last) if unsolicited.repeat => last,
                     _ => unsolicited,
@@ -638,6 +719,9 @@ impl Model {
                 Some((unsolicited.source.address(), bytes))
             }
             Input::Answer(answer) => {
+                if answer.source == Source::Outstation {
+                    self.last_activity = self.now;
+                }
                 let bytes = self.answer(answer, request);
                 Some((answer.source.address(), bytes))
             }
@@ -654,7 +738,7 @@ impl Model {
         let seq = Sequence::new(unsolicited.seq);
         let content = unsolicited.objects.content();
         let null = unsolicited.objects.measurement_bytes().is_empty();
-        let is_duplicate = accepted.as_deref() == Some(bytes);
+        let is_duplicate = accepted.map(Unsolicited::bytes).as_deref() == Some(bytes);
 
         // the IIN of an unsolicited response from an association is acted on even if the response
         // is a duplicate, comes before the startup integrity scan, or has objects it can't process
@@ -680,13 +764,13 @@ impl Model {
         };
         match unsolicited.source {
             Source::Outstation => {
-                self.accepted[0] = Some(bytes.to_vec());
+                self.accepted[0] = Some(unsolicited);
                 self.obs
                     .main
                     .extend(delivery(ReadType::Unsolicited, measurement));
             }
             Source::Other => {
-                self.accepted[1] = Some(bytes.to_vec());
+                self.accepted[1] = Some(unsolicited);
                 self.obs.other.extend(
                     delivery(ReadType::Unsolicited, measurement)
                         .into_iter()
@@ -919,6 +1003,9 @@ struct Run {
     reply: ReplyObs,
     /// what the master did after a read was requested through the API, once the task ended
     probe: StepObs,
+    /// what the model expects in each step of [`reconnect`], and what the master did
+    reconnect: Vec<StepObs>,
+    reconnected: Vec<StepObs>,
 }
 
 impl Run {
@@ -936,6 +1023,11 @@ impl Run {
         };
         prop_assert_eq!(&self.reply, &expected);
         prop_assert_eq!(&self.probe, &ending.probe);
+        prop_assert_eq!(self.reconnect.len(), self.reconnected.len());
+        for (step, (expected, observed)) in self.reconnect.iter().zip(&self.reconnected).enumerate()
+        {
+            prop_assert_eq!(expected, observed, "reconnect step {}", step);
+        }
         Ok(())
     }
 }
@@ -967,6 +1059,7 @@ fn owner(task: Task) -> TestMaster {
             ..AssociationConfig::quiet()
         },
     };
+    let config = config.keep_alive(Some(Period::from_millis(KEEP_ALIVE)));
     create_association_with_time(config, TestTime::Fixed)
 }
 
@@ -996,6 +1089,18 @@ impl<'a> Master<'a> {
         };
         master.note_reply();
         master
+    }
+
+    /// The next session of `owner`, after [`Master::start`]'s ended, whose other association's
+    /// callbacks go to `other`
+    fn resume(owner: &'a mut TestMaster, other: Log) -> Self {
+        Self {
+            harness: owner.begin(),
+            other,
+            last_request: vec![],
+            pending: None,
+            reply: ReplyObs::None,
+        }
     }
 
     /// Hand the master `bytes` from `source`
@@ -1082,15 +1187,100 @@ fn execute(task: Task, steps: &[Step]) -> Run {
     // a read requested now is the next request, unless clearing the restart is
     drop(Kind::Read.request(&mut master.harness));
     master.wait(TICK);
+    model.now = model.now.saturating_add(TICK);
     let probe = master.observe();
+    let reply = core::mem::replace(&mut master.reply, ReplyObs::None);
+
+    // the session ends with that request unanswered, and another begins
+    master.harness.end_session(EndReason::Disconnected);
+    let mut reconnect = vec![model.end_session()];
+    let mut reconnected = vec![master.observe()];
+    let other = master.other.clone();
+    drop(master);
+    let (expected_next, observed_next) =
+        next_session(&mut model, Master::resume(&mut owner, other));
+    reconnect.extend(expected_next);
+    reconnected.extend(observed_next);
 
     Run {
         task,
         expected,
         observed,
-        reply: master.reply,
+        reply,
         probe,
+        reconnect,
+        reconnected,
     }
+}
+
+/// An unsolicited response with data from the outstation, which the session after the task's
+/// sends
+const WITH_DATA: Unsolicited = Unsolicited {
+    source: Source::Outstation,
+    seq: 0,
+    con: true,
+    restart: false,
+    objects: Objects::AnalogStatic,
+    repeat: false,
+};
+
+/// The session after the task's, which must start the startup integrity scan again and accept no
+/// unsolicited data from the outstation until it completes, forget the unsolicited fragments it
+/// accepted, and keep the keep-alive deadline. The outstation and the other outstation each send
+/// the last unsolicited fragment the master accepted from them, except one that reports a restart,
+/// which would start other tasks; the outstation sends [`WITH_DATA`], answers the scan, if it
+/// started again, then sends a malformed fragment, and the master waits until the keep-alive is
+/// due. The scan is answered because the keep-alive waits for the automatic tasks to complete.
+/// Returns what the model expects of each step, and what the master did.
+fn next_session(model: &mut Model, mut master: Master) -> (Vec<StepObs>, Vec<StepObs>) {
+    let replay = |accepted: Option<Unsolicited>| {
+        accepted
+            .filter(|unsolicited| !unsolicited.restart)
+            .map_or(Input::Silence, |unsolicited| {
+                Input::Unsolicited(Unsolicited {
+                    repeat: false,
+                    ..unsolicited
+                })
+            })
+    };
+    let inputs = [
+        replay(model.accepted[0]),
+        replay(model.accepted[1]),
+        Input::Unsolicited(WITH_DATA),
+    ];
+
+    let mut expected = vec![model.begin_session()];
+    let mut observed = vec![master.observe()];
+    let mut step = |model: &mut Model, master: &mut Master, wait: u64| {
+        model.now = model.now.saturating_add(wait);
+        master.wait(wait);
+        expected.push(model.take_step().obs);
+        observed.push(master.observe());
+    };
+    for input in inputs {
+        if let Some((source, bytes)) = model.input(input, &[]) {
+            master.receive(source, &bytes);
+        }
+        step(model, &mut master, TICK);
+    }
+    if let Some(bytes) = model.answer_scan() {
+        master.receive(OUTSTATION, &bytes);
+        step(model, &mut master, TICK);
+    }
+
+    // a fragment that isn't a response doesn't put the keep-alive off
+    if let Some(bytes) = MALFORMED.first() {
+        master.receive(OUTSTATION, bytes);
+    }
+    let due = model.last_activity.saturating_add(KEEP_ALIVE);
+    step(
+        model,
+        &mut master,
+        due.saturating_sub(model.now).saturating_sub(1),
+    );
+    model.obs.writes.push(Write::Other(OUTSTATION, None));
+    step(model, &mut master, 1);
+    (expected, observed)
 }
 
 fn source() -> impl Strategy<Value = Source> {
