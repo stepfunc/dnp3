@@ -52,7 +52,8 @@
 //! begins idle or in the READ's wait. Then 2 to 8 steps: broadcasts, often ENABLE or
 //! DISABLE_UNSOLICITED of the event's class or another, repeats of the last one, READs of classes
 //! 1 to 3, confirms (the one awaited or the one before it, of either kind), advances to the next
-//! deadline and pauses halfway to it. Some steps are runs:
+//! deadline and pauses halfway to it. Some steps are runs, and half the cases start with one of the
+//! first two in the situation's wait:
 //! - a pause, a broadcast (often a DISABLE_UNSOLICITED, processed, refused, over the maximum or of
 //!   another class) and an advance to the deadline, where a wait the broadcast restarted or whose
 //!   retries it changed would show;
@@ -1270,7 +1271,7 @@ fn assign_class_headers(max: u16) -> BoxedStrategy<Vec<Header>> {
     let records = prop_oneof![
         1 => Just(RECORD_ALLOWANCE - 1),
         2 => Just(RECORD_ALLOWANCE),
-        2 => Just(RECORD_ALLOWANCE + 1),
+        3 => Just(RECORD_ALLOWANCE + 1),
     ];
     prop_oneof![
         // a class, then assignments
@@ -1278,7 +1279,7 @@ fn assign_class_headers(max: u16) -> BoxedStrategy<Vec<Header>> {
             [vec![Header::Class(class)], rest].concat()
         }),
         // one record less than the budget allows, as many, or one more
-        3 => ((0..=3u8), records).prop_map(|(class, records)| assign_records(class, records)),
+        5 => ((0..=3u8), records).prop_map(|(class, records)| assign_records(class, records)),
         // perhaps no class first, or no headers
         1 => prop::collection::vec(item, 0..=2),
     ]
@@ -1336,11 +1337,11 @@ fn supported(setup: Setup) -> BoxedStrategy<(FunctionCode, Vec<Header>)> {
             1..=2,
         ),
         1 => Just(vec![Header::Control; usize::from(max)]),
-        1 => Just(vec![Header::Control; usize::from(max) + 1]),
+        2 => Just(vec![Header::Control; usize::from(max) + 1]),
     ];
     prop_oneof![
         1 => write.prop_map(|h| (FunctionCode::Write, h)),
-        1 => controls.prop_map(|h| (FunctionCode::DirectOperateNoResponse, h)),
+        2 => controls.prop_map(|h| (FunctionCode::DirectOperateNoResponse, h)),
         1 => freeze().prop_map(|h| (FunctionCode::ImmediateFreezeNoResponse, h)),
         1 => freeze().prop_map(|h| (FunctionCode::FreezeClearNoResponse, h)),
         1 => freeze_at_time.prop_map(|h| (FunctionCode::FreezeAtTimeNoResponse, h)),
@@ -1360,16 +1361,16 @@ fn unsupported(setup: Setup) -> BoxedStrategy<(FunctionCode, Vec<Header>)> {
     let classes = headers_of(class(), max);
     let counters = || headers_of(counter_header(), max);
     prop_oneof![
-        classes.prop_map(|h| (FunctionCode::Read, h)),
-        Just((FunctionCode::DelayMeasure, Vec::new())),
-        Just((FunctionCode::ColdRestart, Vec::new())),
-        counters().prop_map(|h| (FunctionCode::ImmediateFreeze, h)),
-        counters().prop_map(|h| (FunctionCode::FreezeClear, h)),
-        counters().prop_map(|h| (
+        1 => classes.prop_map(|h| (FunctionCode::Read, h)),
+        1 => Just((FunctionCode::DelayMeasure, Vec::new())),
+        1 => Just((FunctionCode::ColdRestart, Vec::new())),
+        1 => counters().prop_map(|h| (FunctionCode::ImmediateFreeze, h)),
+        2 => counters().prop_map(|h| (FunctionCode::FreezeClear, h)),
+        2 => counters().prop_map(|h| (
             FunctionCode::FreezeAtTime,
             [vec![Header::FreezeTime], h].concat()
         )),
-        prop::collection::vec(Just(Header::Control), 1..=2)
+        1 => prop::collection::vec(Just(Header::Control), 1..=2)
             .prop_map(|h| (FunctionCode::DirectOperate, h)),
     ]
     .boxed()
@@ -1397,11 +1398,11 @@ fn disable(setup: Setup) -> impl Strategy<Value = Request> {
     let class = Header::Class(setup.class);
     request_of(
         prop_oneof![
-            Just(vec![class]),
-            Just(vec![Header::AllBinary, class]),
-            Just(vec![class; usize::from(setup.max_headers) + 1]),
-            Just(vec![Header::Class(setup.other_class())]),
-            unsolicited_headers(setup),
+            1 => Just(vec![class]),
+            1 => Just(vec![Header::AllBinary, class]),
+            1 => Just(vec![class; usize::from(setup.max_headers) + 1]),
+            2 => Just(vec![Header::Class(setup.other_class())]),
+            1 => unsolicited_headers(setup),
         ]
         .prop_map(|headers| (Code::Known(FunctionCode::DisableUnsolicited), headers))
         .boxed(),
@@ -1511,17 +1512,22 @@ fn after_deferral(setup: Setup) -> impl Strategy<Value = Op> {
 }
 
 /// Runs of steps that reach what single steps rarely do
-fn run_of_steps(setup: Setup) -> impl Strategy<Value = Vec<Op>> {
+/// A broadcast part way through a wait, often a DISABLE_UNSOLICITED, which stops the retries
+/// only if it runs, then the wait's timeout; or a READ, deferred in the unsolicited confirm wait,
+/// what does or doesn't discard it, and the end of the wait
+fn run_in_a_wait(setup: Setup) -> impl Strategy<Value = Vec<Op>> {
     let end = prop_oneof![Just(Op::Advance), Just(CONFIRM_NULL)];
     prop_oneof![
-        // a broadcast part way through a wait, then its timeout
         2 => broadcast_op(setup).prop_map(|op| vec![Op::Pause, op, Op::Advance]),
-        // the same with a DISABLE_UNSOLICITED, which stops the retries only if it runs
-        2 => (broadcast_mode(), disable(setup))
+        3 => (broadcast_mode(), disable(setup))
             .prop_map(|(mode, request)| vec![Op::Pause, Op::Broadcast(mode, request), Op::Advance]),
-        // a READ deferred, what does or doesn't discard it, and the end of the wait
-        3 => (after_deferral(setup), end)
-            .prop_map(|(op, end)| vec![Op::Read, op, end]),
+        3 => (after_deferral(setup), end).prop_map(|(op, end)| vec![Op::Read, op, end]),
+    ]
+}
+
+fn run_of_steps(setup: Setup) -> impl Strategy<Value = Vec<Op>> {
+    prop_oneof![
+        8 => run_in_a_wait(setup),
         2 => (broadcast_op(setup), awaited_confirm()).prop_map(|(op, confirm)| vec![op, confirm]),
         1 => (broadcast_op(setup), broadcast_op(setup), awaited_confirm()).prop_map(
             |(first, second, confirm)| vec![first, Op::Advance, second, confirm]
@@ -1542,10 +1548,13 @@ fn case() -> impl Strategy<Value = (Setup, Vec<Step>)> {
         (
             Just(setup),
             situation(setup),
+            // in half the cases, a run in the situation's wait, while it lasts
+            prop::option::of(run_in_a_wait(setup)),
             prop::collection::vec(steps(setup), 2..=8),
         )
-            .prop_map(|(setup, situation, steps)| {
+            .prop_map(|(setup, situation, lead, steps)| {
                 let mut all: Vec<Step> = situation.into_iter().map(Step::Op).collect();
+                all.extend(lead.into_iter().flatten().map(Step::Op));
                 all.extend(steps.into_iter().flatten());
                 // the answers that show what's left: the retries, and the IIN1.0 before and after
                 // the confirms of the responses that reported it
