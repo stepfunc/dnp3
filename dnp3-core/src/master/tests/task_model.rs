@@ -17,15 +17,19 @@
 //! restart, the empty-response and deadband writes, and the five single-request file tasks. The
 //! answers mix sequence numbers, FIR, FIN, CON, the restart and request-error bits and a few kinds
 //! of objects, with unsolicited responses from the outstation, another outstation and an unknown
-//! address, malformed fragments and silence in between.
+//! address, malformed fragments and silence in between. A tenth of the read cases are a response of
+//! 17 to 20 fragments, so their sequence numbers wrap from 15 to 0, ending with its last fragment or
+//! a malformed fragment from the outstation; another tenth start with two to four unsolicited
+//! responses from one outstation with the same header, whose objects change or repeat exactly.
 //!
 //! Not covered: time synchronization and directory reads, which take several requests, and a read
 //! handler that aborts a read, whose cases are in `read_abort.rs`. Several outcomes are reached in
-//! only part of the runs, such as a select-before-operate that succeeds, unsolicited duplicates, a
-//! read fragment that breaks both the FIR rule and the FIN and CON rule, and a response that is
-//! both rejected and malformed. So the per-kind tables in `outcomes.rs` and the duplicate pins in
-//! `unsolicited.rs` stay, and fixed cases below pin which of the two broken rules a read reports
-//! and that a rejection wins over malformed objects.
+//! only part of the runs, such as a select-before-operate that succeeds, a read fragment that
+//! breaks both the FIR rule and the FIN and CON rule, and a response that is both rejected and
+//! malformed. So the per-kind tables in `outcomes.rs` and the duplicate pins in `unsolicited.rs`
+//! stay, and fixed cases below pin which of the two broken rules a read reports, that a rejection
+//! wins over malformed objects, the wrap of a 17-fragment read and a malformed fragment in the
+//! middle of a read.
 //!
 //! The cases run on the synchronous core harness, which polls the core after every input and at
 //! each deadline it returns. Every input is followed by a wait on the test clock. Waits are
@@ -1240,6 +1244,100 @@ fn steps(read: bool) -> impl Strategy<Value = Vec<Step>> {
     )
 }
 
+/// Objects a read or unsolicited fragment carries that the master processes
+fn valid_objects() -> impl Strategy<Value = Objects> {
+    prop_oneof![
+        Just(Objects::None),
+        Just(Objects::AnalogEvent),
+        Just(Objects::AnalogStatic),
+        Just(Objects::CtoRelative),
+    ]
+}
+
+/// A read's fragment from the outstation that the master expects, which it confirms and continues
+/// from unless it's the last
+fn expected_fragment(fin: bool, con: bool, iin2: u8, objects: Objects) -> Step {
+    Step {
+        input: Input::Answer(Answer {
+            source: Source::Outstation,
+            seq: SeqChoice::Expected,
+            fir: Fir::Proper,
+            fin,
+            con,
+            restart: false,
+            iin2,
+            objects,
+        }),
+        wait: TICK,
+    }
+}
+
+/// A response of 17 to 20 fragments, more than the 16 sequence numbers, so they wrap. The last
+/// fragment ends it, or more often a malformed fragment from the outstation after it fails the
+/// read, which other steps rarely do in the middle of a response.
+fn long_read() -> impl Strategy<Value = Vec<Step>> {
+    let fragment = || {
+        (iin2(), valid_objects())
+            .prop_map(|(iin2, objects)| expected_fragment(false, true, iin2, objects))
+    };
+    let last = (any::<bool>(), iin2(), valid_objects())
+        .prop_map(|(con, iin2, objects)| expected_fragment(true, con, iin2, objects));
+    let malformed = (0..MALFORMED.len()).prop_map(|which| Step {
+        input: Input::Malformed(Source::Outstation, which),
+        wait: TICK,
+    });
+    let ending = prop_oneof![
+        1 => last.prop_map(|last| vec![last]),
+        2 => (fragment(), malformed).prop_map(|(fragment, malformed)| vec![fragment, malformed]),
+    ];
+    (prop::collection::vec(fragment(), 16..=19), ending).prop_map(|(mut fragments, ending)| {
+        fragments.extend(ending);
+        fragments
+    })
+}
+
+/// Unsolicited responses from one source with the same header, whose objects change or repeat
+/// exactly, before the steps [`steps`] makes. Fragments the outstation sends are random enough
+/// otherwise that a header repeats with other objects in only a few runs.
+fn same_header_unsolicited() -> impl Strategy<Value = Vec<Step>> {
+    let source = prop_oneof![Just(Source::Outstation), Just(Source::Other)];
+    (
+        source,
+        0u8..16,
+        any::<bool>(),
+        prop::collection::vec(valid_objects(), 2..=4),
+        steps(true),
+    )
+        .prop_map(|(source, seq, con, objects, rest)| {
+            let mut steps: Vec<Step> = objects
+                .into_iter()
+                .map(|objects| Step {
+                    input: Input::Unsolicited(Unsolicited {
+                        source,
+                        seq,
+                        con,
+                        restart: false,
+                        objects,
+                        repeat: false,
+                    }),
+                    wait: TICK,
+                })
+                .collect();
+            steps.extend(rest);
+            steps
+        })
+}
+
+/// Mostly [`steps`], and sometimes a long read or unsolicited responses with the same header,
+/// which they rarely make
+fn read_steps() -> impl Strategy<Value = Vec<Step>> {
+    prop_oneof![
+        8 => steps(true),
+        1 => long_read(),
+        1 => same_header_unsolicited(),
+    ]
+}
+
 proptest! {
     // more cases than the other tasks, since few of them read several fragments
     #![proptest_config(crate::util::test_support::proptest_config(128))]
@@ -1247,7 +1345,7 @@ proptest! {
     #[test]
     fn read_tasks_match_the_model(
         task in prop_oneof![Just(Task::User(Kind::Read)), Just(Task::StartupIntegrity)],
-        steps in steps(true),
+        steps in read_steps(),
     ) {
         execute(task, &steps).check()?;
     }
@@ -1454,6 +1552,72 @@ fn a_rejected_response_with_malformed_objects_fails_as_rejected() {
     run.observed[1].info = vec![failed(malformed)];
     run.reply = ReplyObs::Done(Reply::Restart(Err(malformed)), millis(TICK));
     run.check().unwrap_err();
+}
+
+// catches a read whose fragment sequence numbers don't wrap from 15 to 0, which would ignore the
+// 17th fragment and time out
+#[test]
+fn a_read_of_17_fragments_wraps_their_sequence_numbers() {
+    let task = Task::User(Kind::Read);
+    let mut fragments = vec![expected_fragment(false, true, 0, Objects::AnalogEvent); 16];
+    fragments.push(expected_fragment(true, true, 0, Objects::AnalogEvent));
+    let run = execute(task, &fragments);
+    run.check().unwrap();
+
+    // the 16th fragment has sequence number 15, and the 17th 0
+    assert_eq!(run.observed[16].writes, vec![Write::Confirm(15)]);
+    assert_eq!(run.observed[17].writes, vec![Write::Confirm(0)]);
+    assert_eq!(
+        run.observed[17].info,
+        vec![AssocInfoEvent::TaskSuccess(
+            TaskType::UserRead,
+            FunctionCode::Read,
+            Sequence::new(0)
+        )]
+    );
+    assert_eq!(
+        run.reply,
+        ReplyObs::Done(Reply::Read(Ok(())), millis(17 * TICK))
+    );
+    assert_eq!(
+        run.probe.writes,
+        vec![Write::Request(FunctionCode::Read, 1)]
+    );
+}
+
+// catches a malformed fragment from the outstation that a read ignores once its first fragment has
+// arrived, which the property reaches only in some of its long reads
+#[test]
+fn a_malformed_fragment_from_the_outstation_fails_a_read_in_progress() {
+    let task = Task::User(Kind::Read);
+    for which in 0..MALFORMED.len() {
+        let steps = [
+            expected_fragment(false, true, 0, Objects::AnalogEvent),
+            Step {
+                input: Input::Malformed(Source::Outstation, which),
+                wait: TICK,
+            },
+        ];
+        let run = execute(task, &steps);
+        run.check().unwrap();
+        assert_eq!(
+            run.observed[2],
+            StepObs {
+                info: vec![AssocInfoEvent::TaskFailure(
+                    TaskType::UserRead,
+                    TaskErrorDetail::Transport.into()
+                )],
+                ..StepObs::default()
+            }
+        );
+        assert_eq!(
+            run.reply,
+            ReplyObs::Done(
+                Reply::Read(Err(TaskErrorDetail::Transport.into())),
+                millis(2 * TICK)
+            )
+        );
+    }
 }
 
 #[test]
