@@ -47,7 +47,12 @@
 //! overlap, and so do its events' ids. Runs of inputs start an outstation's unsolicited responses,
 //! have two outstations answer READs at the same instant and wait for their timeouts, and send a
 //! READ in an unsolicited confirm wait, where it's deferred, then its confirm to another
-//! outstation and to its own. A case ends by draining each outstation in turn.
+//! outstation and to its own. Two of the addresses differ only in their high byte. In one case in
+//! eight, the first two outstations start with a fixed history that reaches a solicited confirm's
+//! deadline earlier than the unsolicited confirm wait's it's nested in, after an unsolicited
+//! retry, and starts a new session while a READ's confirm is awaited. A random advance while the
+//! next deadline is 1 ms away goes at most 32 ms, so a short repeating timer isn't visited
+//! thousands of times. A case ends by draining each outstation in turn.
 //!
 //! Not modelled: the unsolicited hold, whose early sends the session model accepts only within a
 //! window, so it can't predict the deadline exactly (`unsolicited_hold.rs` and the session model
@@ -56,6 +61,19 @@
 //! READ's answer (`multi_drop.rs` pins a keep-alive due during its unsolicited confirm wait). Link
 //! status requests from the master, the self address, other masters and dropped input futures are
 //! left to the examples in `multi_drop.rs`.
+//!
+//! Not observed: each outstation's callbacks are checked on their own, so their order across
+//! outstations, such as the order a broadcast reaches them in, is left to
+//! `a_dropped_broadcast_goes_no_further` in `multi_drop.rs`. Every step runs the channel until it
+//! waits, so input never competes with other work: input handed over before a staged
+//! transmission's next frame is left to
+//! `a_response_goes_out_whole_before_the_next_request_is_taken` in `multi_drop.rs`, and timers run
+//! before input read in time to
+//! `a_confirm_read_before_its_timeout_is_accepted_by_a_poll_that_comes_after_it` in
+//! `session/receive_tests.rs`. The callback for a request or CONFIRM in idle isn't recorded in a
+//! channel of several, so it's left to
+//! `requests_and_confirms_in_idle_are_reported_to_the_information_callback` in
+//! `request_intake.rs`.
 
 #![expect(
     clippy::arithmetic_side_effects,
