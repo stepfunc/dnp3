@@ -24,8 +24,8 @@ use crate::master::tests::file::file_transport_response;
 use crate::master::tests::file::file_transport_status_response;
 use crate::master::tests::file::last_block;
 use crate::master::tests::harness::requests::{
-    close_file_request, free_format_response, get_file_info_request, latch_on_3_request,
-    open_file_request, write_file_block_request, OpenFields, AUTH_REQUEST,
+    close_file_request, credentials, free_format_response, get_file_info_request,
+    latch_on_3_request, open_file_request, write_file_block_request, OpenFields, AUTH_REQUEST,
 };
 use crate::master::tests::harness::AssocInfoEvent;
 use crate::master::tests::harness::Entry;
@@ -43,7 +43,6 @@ use crate::master::CommandHeaders;
 use crate::master::CommandMode;
 use crate::master::DeadBandHeader;
 use crate::master::EmptyResponseFunction;
-use crate::master::FileCredentials;
 use crate::master::FileError;
 use crate::master::FileHandle;
 use crate::master::FileReadConfig;
@@ -114,14 +113,6 @@ fn immediate_freeze() -> Request {
 /// The headers of [`Kind::DeadBands`]
 fn dead_bands() -> Vec<DeadBandHeader> {
     vec![DeadBandHeader::group34_var1_u8(vec![(1, 100)])]
-}
-
-/// The credentials of [`Kind::AuthFile`]
-fn credentials() -> FileCredentials {
-    FileCredentials {
-        user_name: "user".to_string(),
-        password: "pass".to_string(),
-    }
 }
 
 // The arguments of the file requests. Each request has its own path, and none of the arguments is
