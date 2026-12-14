@@ -1654,9 +1654,9 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
 // catches a session end, or drop, that fails the queued requests in another order than the one
 // documented: the task in progress first, then each association's queued requests in the order of
 // their addresses, first in first out within each, whatever kind they are. Requests are queued in
-// another order than their associations' addresses, so an end that fails them in the order the
-// associations were added, or take turns, or in reverse, or that fails one kind after the other,
-// shows
+// another order than their associations' addresses, and the line the associations take turns in
+// isn't in address order either, so an end that fails them in the order they were queued, in the
+// order of the line, in reverse, or one kind after the other, shows
 #[test]
 fn ending_a_session_fails_the_running_task_then_each_associations_queue_in_address_order() {
     let _bound = WallClockBound::new();
@@ -1674,7 +1674,10 @@ fn ending_a_session_fails_the_running_task_then_each_associations_queue_in_addre
             .manage()
             .add_association(higher, PhysAddr::NONE, config, app, START.monotonic)
             .unwrap();
-        session.read(higher, class0(), log.read_done(0)).unwrap();
+        // started, it sends its association to the back of the line, behind the higher address
+        session
+            .read(OUTSTATION, class0(), log.read_done(0))
+            .unwrap();
         send(&mut session, START);
         session.check_link_status(higher, log.read_done(1)).unwrap();
         session
