@@ -17,7 +17,7 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::EventClasses;
 use crate::app::{ControlField, FunctionCode, Iin, Iin1, Iin2, Sequence};
 use crate::master::test_fixtures::{g50_count_of_one, SYSTEM_TIME};
-use crate::master::{Classes, ReadRequest};
+use crate::master::{Classes, FileCredentials, ReadRequest};
 
 /// A request from the master with sequence `seq`, in one fragment, with `function` and `objects`
 fn request(seq: Sequence, function: FunctionCode, objects: &[u8]) -> Vec<u8> {
@@ -180,6 +180,14 @@ pub(crate) const AUTH_REQUEST: &[u8] = &[
     0x00, 0x00, 0x00, 0x00, // auth key
     b'u', b's', b'e', b'r', b'p', b'a', b's', b's',
 ];
+
+/// The credentials [`AUTH_REQUEST`] sends
+pub(crate) fn credentials() -> FileCredentials {
+    FileCredentials {
+        user_name: "user".to_string(),
+        password: "pass".to_string(),
+    }
+}
 
 /// CLOSE_FILE of `handle` with the control field `control`, written out literally
 pub(crate) fn close_file_request(control: u8, handle: u32) -> Vec<u8> {
