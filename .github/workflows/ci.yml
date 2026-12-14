@@ -257,7 +257,8 @@ jobs:
   # depends on the toolchain rust-toolchain.toml pins: a new one can lose an optimization and fail
   # the link without any change to the code. dnp3-core links with fat LTO: with thin LTO, whether a
   # call into core::str::from_utf8 is known not to unwind depends on what else the binary holds, and
-  # core's smaller test binary doesn't get that.
+  # core's smaller test binary doesn't get that. After each link the script lists the binary's tests
+  # and compares them with the expected harnesses, since a link without them would also pass.
   no-panic:
     runs-on: ubuntu-latest
     steps:
@@ -274,14 +275,14 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Link the parsers, encoders and responses with the no-panic check
         if: (github.event_name != 'pull_request' || github.base_ref != '2.0')
-        run: cargo test -p dnp3-core --features std,tracing --lib --release --no-run
+        run: .github/scripts/no-panic-check.sh
         env:
           RUSTFLAGS: --cfg dnp3_no_panic
           CARGO_PROFILE_RELEASE_LTO: fat
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
       - name: Link them again with overflow checks on
         if: (github.event_name != 'pull_request' || github.base_ref != '2.0')
-        run: cargo test -p dnp3-core --features std,tracing --lib --release --no-run
+        run: .github/scripts/no-panic-check.sh
         env:
           RUSTFLAGS: --cfg dnp3_no_panic
           CARGO_PROFILE_RELEASE_LTO: fat
