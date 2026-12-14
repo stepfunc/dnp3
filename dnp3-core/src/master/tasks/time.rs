@@ -1480,9 +1480,10 @@ mod tests {
             }
         }
 
-        // catches a propagation delay narrowed to 16 bits of milliseconds, a zero wall-clock
-        // time taken for none, a reported delay a microsecond too long accepted, rounding at a
-        // microsecond short of a millisecond, and a write one past the 48-bit maximum accepted
+        // catches a propagation delay narrowed to 16 bits of milliseconds or halved in floating
+        // point, a zero wall-clock time taken for none, a reported delay a microsecond too long
+        // accepted, rounding at a microsecond short of a millisecond, and a write one past the
+        // 48-bit maximum accepted
         #[test]
         fn boundaries_follow_the_procedure_model() {
             let _bound = WallClockBound::new();
@@ -1496,6 +1497,8 @@ mod tests {
                 // a microsecond short of 1 ms of propagation, and 1 ms
                 (DELAY_US + 1_999, Some(SYSTEM_TIME.raw_value())),
                 (DELAY_US + 2_000, Some(SYSTEM_TIME.raw_value())),
+                // 18 ms, from 36 ms, which single-precision floating point can't hold exactly
+                (DELAY_US + 36_000, Some(SYSTEM_TIME.raw_value())),
                 // 65,536 ms of propagation, past 16 bits
                 (DELAY_US + 131_072_000, Some(SYSTEM_TIME.raw_value())),
                 // a wall-clock time of zero
