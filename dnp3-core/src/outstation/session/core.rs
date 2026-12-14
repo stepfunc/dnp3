@@ -368,7 +368,7 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>
             };
             // one place awaits a station's input, so its future is built once
             for station in recipients {
-                station.input(keep_alive, fragment, level).await;
+                station.input(keep_alive, &fragment, level).await;
             }
         }
     }

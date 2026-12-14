@@ -23,6 +23,8 @@ use crate::outstation::traits::OutstationApplication;
 use crate::outstation::traits::{FreezeType, RestartDelay};
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
+    /// Run a request other than a READ, returning the response it prepared in `sol`, or none for
+    /// a request that isn't answered, which clears `sol`
     pub(super) async fn handle_non_read<'a>(
         &mut self,
         sol: &'a mut ResponseSlot,
@@ -67,12 +69,14 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             }
             FunctionCode::DirectOperateNoResponse => {
                 self.handle_direct_operate_no_ack(object_headers).await;
+                sol.clear();
                 return None;
             }
             _ => {
                 let header = self.handle_header_only(function, seq, object_headers).await;
                 // the freezes that aren't answered
                 if function.is_no_response() {
+                    sol.clear();
                     return None;
                 }
                 sol.empty(header)

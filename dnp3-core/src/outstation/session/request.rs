@@ -4,12 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use core::future::Future;
+
 use xxhash_rust::xxh64::xxh64;
 
 use super::admission::{Admitted, Priced};
 use super::context::SessionContext;
 use super::phase::{Answer, SolTx};
-use super::response::ResponseSlot;
+use super::response::{Prepared, ResponseSlot};
 use super::state::{FragmentType, Intake, KeepAlive, LastValidRequest, Received, SessionState};
 use crate::app::parse::parser::{parse_fragment, Request};
 use crate::app::{
@@ -118,67 +120,72 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     ///
     /// Always discards any deferred READ (IEEE 1815-2012 Table 6-1 rows 4-9 and 24-29); READs
     /// during `UnsolConfirmWait` are deferred by `Phase` before calling this method.
-    pub(super) async fn accept_request(
+    // an `async fn` would add 136 bytes to the future of the outstation's `Input::handle`
+    pub(super) fn accept_request<'a>(
+        &'a mut self,
+        sol: &'a mut ResponseSlot,
+        received: Received<'a>,
+    ) -> impl Future<Output = Answer> + 'a {
+        async move {
+            let header = received.header;
+            let seq = header.control.seq;
+
+            self.state.deferred_read.clear();
+
+            match received.fragment {
+                FragmentType::NewRead(hash, objects) | FragmentType::RepeatRead(hash, objects) => {
+                    // IEEE 1815-2012 Table 6-1 (Idle, row 8) says to resend the previous response
+                    // to a repeated READ. We deliberately answer it as a new READ instead: the
+                    // fresh response carries current values, and events that were never confirmed
+                    // are still buffered, so they are reported again.
+                    self.accept_read(sol, received.info.addr, header, hash, objects)
+                }
+                FragmentType::MalformedRequest(hash, err) => {
+                    // IEEE 1815-2012 clause 6.1: a request whose objects don't parse is still the
+                    // last request, answered with IIN2, except that a no-response function is never
+                    // answered (TB2016-001 4.5.10 and 4.5.11 notes)
+                    Answer::Rejected(self.reject(sol, received.info.addr, header, hash, err.into()))
+                }
+                FragmentType::NewNonRead {
+                    hash,
+                    objects,
+                    selection,
+                } => {
+                    let objects = match self.admit(objects) {
+                        Ok(objects) => objects,
+                        Err(_) => return self.reject_over_budget(sol, received, hash),
+                    };
+                    let last = LastValidRequest::new(seq, hash);
+                    let result = self
+                        .handle_non_read(sol, header.function, last, selection, objects.headers())
+                        .await;
+                    self.state.last_valid_request = Some(last);
+                    self.answer(received.info.addr, result)
+                }
+                FragmentType::Resend => resend(sol, received.info.addr),
+                FragmentType::Broadcast(objects) => {
+                    Answer::Broadcast(self.process_broadcast(header, objects).await)
+                }
+            }
+        }
+    }
+
+    /// Reject `received`, with `hash`, over budget
+    fn reject_over_budget(
         &mut self,
         sol: &mut ResponseSlot,
         received: Received<'_>,
+        hash: u64,
     ) -> Answer {
-        let Received {
-            info,
-            header,
-            fragment,
-        } = received;
-        let seq = header.control.seq;
+        let (to, header) = (received.info.addr, received.header);
+        Answer::Rejected(self.reject(sol, to, header, hash, Iin2::PARAMETER_ERROR))
+    }
 
-        self.state.deferred_read.clear();
-
-        match fragment {
-            FragmentType::NewRead(hash, objects) | FragmentType::RepeatRead(hash, objects) => {
-                // IEEE 1815-2012 Table 6-1 (Idle, row 8) says to resend the previous response to a
-                // repeated READ. We deliberately answer it as a new READ instead: the fresh
-                // response carries current values, and events that were never confirmed are still
-                // buffered, so they are reported again.
-                self.accept_read(sol, info.addr, header, hash, objects)
-            }
-            FragmentType::MalformedRequest(hash, err) => {
-                // IEEE 1815-2012 clause 6.1: a request whose objects don't parse is still the last
-                // request, answered with IIN2, except that a no-response function is never
-                // answered (TB2016-001 4.5.10 and 4.5.11 notes)
-                Answer::Rejected(self.reject(sol, info.addr, header, hash, err.into()))
-            }
-            FragmentType::NewNonRead {
-                hash,
-                objects,
-                selection,
-            } => {
-                let Ok(objects) = self.admit(objects) else {
-                    let iin2 = Iin2::PARAMETER_ERROR;
-                    return Answer::Rejected(self.reject(sol, info.addr, header, hash, iin2));
-                };
-                let last = LastValidRequest::new(seq, hash);
-                let result = self
-                    .handle_non_read(sol, header.function, last, selection, objects.headers())
-                    .await;
-                self.state.last_valid_request = Some(last);
-                match result {
-                    Some(response) => Answer::Respond(self.publish_solicited(info.addr, response)),
-                    None => {
-                        sol.clear();
-                        Answer::Silent
-                    }
-                }
-            }
-            FragmentType::Resend => {
-                // IEEE 1815-2012 Table 6-1: send the same response, byte for byte, which waits for
-                // its confirm again if it asked for one.
-                match sol.header() {
-                    Some(header) => Answer::Respond(SolTx::new(info.addr, header)),
-                    None => Answer::Silent,
-                }
-            }
-            FragmentType::Broadcast(objects) => {
-                Answer::Broadcast(self.process_broadcast(header, objects).await)
-            }
+    /// Answer a request to `to` with the response it prepared, or with silence if none
+    fn answer(&mut self, to: FragmentAddr, response: Option<Prepared<'_>>) -> Answer {
+        match response {
+            Some(response) => Answer::Respond(self.publish_solicited(to, response)),
+            None => Answer::Silent,
         }
     }
 
@@ -397,5 +404,15 @@ impl From<ObjectParseError> for Iin2 {
             ObjectParseError::BadEncoding => Iin2::PARAMETER_ERROR,
             ObjectParseError::UnsupportedFreeFormatCount(_) => Iin2::PARAMETER_ERROR,
         }
+    }
+}
+
+/// Answer a request to `to` that repeats the last one with the same response, byte for byte, which
+/// waits for its confirm again if it asked for one (IEEE 1815-2012 Table 6-1), or with silence if
+/// there was none
+fn resend(sol: &ResponseSlot, to: FragmentAddr) -> Answer {
+    match sol.header() {
+        Some(header) => Answer::Respond(SolTx::new(to, header)),
+        None => Answer::Silent,
     }
 }

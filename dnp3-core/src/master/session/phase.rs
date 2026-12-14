@@ -236,7 +236,16 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             let Some((waiting, span)) = self.take_waiting() else {
                 return;
             };
-            self.state = waiting.on_input(associations, input).await.with(span);
+            let next = match input {
+                TransportResponse::Response(source, response) => {
+                    waiting.on_response(associations, source, response).await
+                }
+                TransportResponse::LinkLayerMessage(msg) => waiting.on_link_message(msg),
+                TransportResponse::Error(source, err) => {
+                    waiting.on_malformed(associations, source, err)
+                }
+            };
+            self.state = next.with(span);
         }
         .instrument(span)
     }
@@ -566,68 +575,69 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
         }
     }
 
-    async fn on_input(
+    /// Process `response` from `source` for the task waiting. The response is handled here, at
+    /// one level, and not by a function this one awaits, whose future would hold the task and the
+    /// response again
+    // an `async fn` would add 224 bytes to the future of `Input::handle`
+    fn on_response<'a>(
         self,
-        associations: &mut AssociationMap<A, S>,
-        input: TransportResponse<'_>,
-    ) -> Next<A, S> {
-        match input {
-            TransportResponse::Response(source, response) => {
-                self.on_response(associations, source, response).await
-            }
-            TransportResponse::LinkLayerMessage(msg) => self.on_link_message(msg),
-            TransportResponse::Error(source, err) => self.on_malformed(associations, source, err),
-        }
-    }
-
-    async fn on_response(
-        self,
-        associations: &mut AssociationMap<A, S>,
+        associations: &'a mut AssociationMap<A, S>,
         source: FragmentAddr,
-        response: Response<'_>,
-    ) -> Next<A, S> {
-        match self {
-            // A fragment without FIR can't begin the response, whatever its sequence: it's a late
-            // continuation of an earlier one, such as a read its handler aborted. It's discarded
-            // without a confirm, and the wait keeps its deadline (IEEE 1815-2012 Table 6-2 row 3).
-            // It's solicited: an unsolicited one without FIR is malformed and never gets here
-            waiting @ (Self::AwaitFirst { .. } | Self::AwaitLinkStatus { .. })
-                if !response.header.control.fir =>
-            {
-                warn!(
-                    "ignoring a response fragment without FIR from {} with seq: {} while awaiting a response",
-                    source.link,
-                    response.header.control.seq.value()
-                );
-                Next::Waiting(waiting)
-            }
-            Self::AwaitLinkStatus { check, deadline } => {
-                Self::on_link_check_fragment(check, deadline, associations, source, response).await
-            }
-            waiting if response.header.function.is_unsolicited() => {
-                let confirm = handle_unsolicited(associations, source, response).await;
-                Next::confirm_then(confirm, source, Then::Wait(waiting), associations)
-            }
-            Self::AwaitFirst {
-                task,
-                seq,
-                deadline,
-            } if is_response_to(task.meta.dest(), seq, source, response) => {
-                task.on_first_response(seq, deadline.timeout, associations, response)
-                    .await
-            }
-            Self::Assembly { read, .. }
-                if is_response_to(read.read.meta.dest(), read.seq, source, response) =>
-            {
-                if response.header.control.fir {
-                    read.read.fail(associations, TaskErrorDetail::UnexpectedFir);
-                    return Next::Idle;
+        response: Response<'a>,
+    ) -> impl Future<Output = Next<A, S>> + 'a {
+        async move {
+            match self {
+                // A fragment without FIR can't begin the response, whatever its sequence: it's a
+                // late continuation of an earlier one, such as a read its handler aborted. It's
+                // discarded without a confirm, and the wait keeps its deadline (IEEE 1815-2012
+                // Table 6-2 row 3). It's solicited: an unsolicited one without FIR is malformed
+                // and never gets here
+                waiting @ (Self::AwaitFirst { .. } | Self::AwaitLinkStatus { .. })
+                    if !response.header.control.fir =>
+                {
+                    warn!(
+                        "ignoring a response fragment without FIR from {} with seq: {} while awaiting a response",
+                        source.link,
+                        response.header.control.seq.value()
+                    );
+                    Next::Waiting(waiting)
                 }
-                read.on_fragment(associations, response).await
+                Self::AwaitLinkStatus { check, deadline } => {
+                    Self::on_link_check_fragment(check, deadline, associations, source, response)
+                        .await
+                }
+                waiting if response.header.function.is_unsolicited() => {
+                    let confirm = handle_unsolicited(associations, source, response).await;
+                    Next::confirm_then(confirm, source, Then::Wait(waiting), associations)
+                }
+                // the first response to the task's request
+                Self::AwaitFirst {
+                    task: Started { task, meta },
+                    seq,
+                    deadline,
+                } if is_response_to(meta.dest(), seq, source, response) => match task {
+                    SolicitedTask::Read(read) => {
+                        let read = ReadProgress::new(Started { task: read, meta }, seq, deadline);
+                        read.on_fragment(associations, response).await
+                    }
+                    SolicitedTask::NonRead(task) => {
+                        let task = Started { task, meta };
+                        task.on_response(seq, associations, response).await
+                    }
+                },
+                Self::Assembly { read, .. }
+                    if is_response_to(read.read.meta.dest(), read.seq, source, response) =>
+                {
+                    match read.continued_by(associations, response) {
+                        Some(read) => read.on_fragment(associations, response).await,
+                        None => Next::Idle,
+                    }
+                }
+                Self::Unanswered { link, .. } if source.link == link => Next::Idle,
+                // a response from another source, or with another sequence, leaves the wait as it
+                // was
+                waiting => Next::Waiting(waiting),
             }
-            Self::Unanswered { link, .. } if source.link == link => Next::Idle,
-            // a response from another source, or with another sequence, leaves the wait as it was
-            waiting => Next::Waiting(waiting),
         }
     }
 
@@ -697,36 +707,6 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
             }
             Self::Unanswered { link, .. } if source.link == link => Next::Idle,
             waiting => Next::Waiting(waiting),
-        }
-    }
-}
-
-impl<A: MasterApplication, S: Completions> Started<SolicitedTask<A, S>> {
-    /// Handle the first response to the task's request with sequence `seq`, waiting `timeout` for
-    /// each further fragment of a read
-    async fn on_first_response(
-        self,
-        seq: Sequence,
-        timeout: Period,
-        associations: &mut AssociationMap<A, S>,
-        response: Response<'_>,
-    ) -> Next<A, S> {
-        let Started { task, meta } = self;
-        match task {
-            SolicitedTask::Read(read) => {
-                let read = ReadProgress {
-                    read: Started { task: read, meta },
-                    outcome: ReadOutcome::default(),
-                    seq,
-                    timeout,
-                };
-                read.on_fragment(associations, response).await
-            }
-            SolicitedTask::NonRead(task) => {
-                Started { task, meta }
-                    .on_response(seq, associations, response)
-                    .await
-            }
         }
     }
 }
@@ -1164,26 +1144,53 @@ struct ReadProgress<A: MasterApplication, S: Completions> {
 }
 
 impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
-    /// Process a fragment with the expected sequence and the FIR it should have
-    async fn on_fragment(
-        mut self,
+    /// A read whose first response, with `seq`, arrived before `deadline`, whose timeout each
+    /// further fragment has
+    fn new(read: Started<ReadTask<A, S>>, seq: Sequence, deadline: Deadline) -> Self {
+        Self {
+            read,
+            outcome: ReadOutcome::default(),
+            seq,
+            timeout: deadline.timeout,
+        }
+    }
+
+    /// The read, unless `response`, a fragment that continues it, has FIR, which fails it
+    fn continued_by(
+        self,
         associations: &mut AssociationMap<A, S>,
         response: Response<'_>,
-    ) -> Next<A, S> {
-        if let Err(err) = self.process(associations, response).await {
-            self.read.fail(associations, err);
-            return Next::Idle;
+    ) -> Option<Self> {
+        if response.header.control.fir {
+            self.read.fail(associations, TaskErrorDetail::UnexpectedFir);
+            return None;
         }
-        let control = response.header.control;
-        let confirm = control.con.then(|| ControlField::request(self.seq));
-        let dest = self.read.meta.dest();
-        // a fragment the handler aborted the read on is confirmed like the final one
-        let then = if control.fin || self.outcome.is_aborted() {
-            Then::FinishRead(self)
-        } else {
-            Then::Assemble(self)
-        };
-        Next::confirm_then(confirm, dest, then, associations)
+        Some(self)
+    }
+
+    /// Process a fragment with the expected sequence and the FIR it should have
+    // an `async fn` would add 64 bytes to the future of `Input::handle`
+    fn on_fragment<'a>(
+        mut self,
+        associations: &'a mut AssociationMap<A, S>,
+        response: Response<'a>,
+    ) -> impl Future<Output = Next<A, S>> + 'a {
+        async move {
+            if let Err(err) = self.process(associations, response).await {
+                self.read.fail(associations, err);
+                return Next::Idle;
+            }
+            let control = response.header.control;
+            let confirm = control.con.then(|| ControlField::request(self.seq));
+            let dest = self.read.meta.dest();
+            // a fragment the handler aborted the read on is confirmed like the final one
+            let then = if control.fin || self.outcome.is_aborted() {
+                Then::FinishRead(self)
+            } else {
+                Then::Assemble(self)
+            };
+            Next::confirm_then(confirm, dest, then, associations)
+        }
     }
 
     async fn process(
@@ -1196,7 +1203,8 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
             return Err(TaskErrorDetail::NonFinWithoutCon);
         }
 
-        // a response with IIN2 errors is still processed, and the errors decide the outcome at the end
+        // a response with IIN2 errors is still processed, and the errors decide the outcome at the
+        // end
         let association = associations.get_mut(self.read.meta.dest().link)?;
         association.process_iin(response.header.iin);
         let objects = ProcessableResponse::new(response.objects).inspect_err(|err| {
@@ -1224,38 +1232,40 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
 
 impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
     /// Handle the response to the task's request with sequence `seq`
-    async fn on_response(
+    // an `async fn` would add 200 bytes to the future of `Input::handle`
+    fn on_response<'a>(
         self,
         seq: Sequence,
-        associations: &mut AssociationMap<A, S>,
-        response: Response<'_>,
-    ) -> Next<A, S> {
-        // the response has FIR, since a fragment without it doesn't answer a request
-        if !response.header.control.fin {
-            self.fail(associations, TaskErrorDetail::MultiFragmentResponse);
-            return Next::Idle;
-        }
-
-        let now = associations.now();
-        let association = match associations.get_mut(self.meta.dest().link) {
-            Ok(association) => association,
-            Err(err) => {
-                self.fail(associations, err.into());
+        associations: &'a mut AssociationMap<A, S>,
+        response: Response<'a>,
+    ) -> impl Future<Output = Next<A, S>> + 'a {
+        async move {
+            // the response has FIR, since a fragment without it doesn't answer a request
+            if !response.header.control.fin {
+                self.fail(associations, TaskErrorDetail::MultiFragmentResponse);
                 return Next::Idle;
             }
-        };
 
-        let Started { task, meta } = self;
-        let iin = response.header.iin;
-        association.process_iin(iin);
-        // dispatched here, where the time sync's clock reading isn't held across the callbacks the
-        // other tasks await. A response with IIN2 bits that reject the request fails the task
-        use NonReadDone as D;
-        use NonReadTask as T;
-        let step = if iin.has_bad_request_error() {
-            NonReadStep::Done(D::Failed(task, TaskErrorDetail::RejectedByIin2(iin)))
-        } else {
-            match task {
+            let now = associations.now();
+            let association = match associations.get_mut(self.meta.dest().link) {
+                Ok(association) => association,
+                Err(err) => {
+                    self.fail(associations, err.into());
+                    return Next::Idle;
+                }
+            };
+
+            let iin = response.header.iin;
+            association.process_iin(iin);
+            // dispatched here, where the time sync's clock reading isn't held across the callbacks
+            // the other tasks await. A response with IIN2 bits that reject the request fails the
+            // task
+            use NonReadDone as D;
+            use NonReadTask as T;
+            let step = match self.task {
+                task if iin.has_bad_request_error() => {
+                    NonReadStep::Done(D::Failed(task, TaskErrorDetail::RejectedByIin2(iin)))
+                }
                 T::Auto(task) => {
                     // an automatic task takes one request
                     let result = task.check_response(response);
@@ -1278,13 +1288,14 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
                     respond(task, response, T::WriteFileBlock, D::WriteFileBlock).await
                 }
                 T::AuthFile(task) => respond(task, response, T::AuthFile, D::AuthFile).await,
-            }
-        };
+            };
 
-        let then = Then::NonRead(Started { task: step, meta }, seq);
-        let confirm = (response.header.control.con && response.objects.is_ok())
-            .then(|| ControlField::request(seq));
-        Next::confirm_then(confirm, meta.dest(), then, associations)
+            let meta = self.meta;
+            let then = Then::NonRead(Started { task: step, meta }, seq);
+            let confirm = (response.header.control.con && response.objects.is_ok())
+                .then(|| ControlField::request(seq));
+            Next::confirm_then(confirm, meta.dest(), then, associations)
+        }
     }
 }
 

@@ -126,7 +126,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Station<A, D> {
     pub(super) fn input<'a>(
         &'a mut self,
         keep_alive: &'a mut KeepAlive,
-        fragment: Fragment<'a>,
+        fragment: &'a Fragment<'a>,
         level: AppDecodeLevel,
     ) -> impl Future<Output = ()> + 'a {
         let Self {

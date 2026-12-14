@@ -107,7 +107,7 @@ impl TlsServerConfig {
         let acceptor = tokio_rustls::TlsAcceptor::from(self.config.clone());
         let timeout = super::handshake_timeout();
         async move {
-            let stream = super::handshake(timeout, acceptor.accept(socket)).await?;
+            let stream = super::handshake(timeout, || acceptor.accept(socket)).await?;
             Ok(S::into_tls_phys(tokio_rustls::TlsStream::from(stream)))
         }
     }

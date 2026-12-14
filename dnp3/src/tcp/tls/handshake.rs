@@ -42,14 +42,19 @@ pub(super) fn handshake_timeout() -> Sleep {
     tokio::time::sleep(TLS_HANDSHAKE_TIMEOUT)
 }
 
-/// Run a handshake, giving up if it doesn't complete before `timeout`
-pub(super) async fn handshake<S, F: Future<Output = std::io::Result<S>>>(
-    timeout: Sleep,
-    handshake: F,
-) -> Result<S, HandshakeError> {
+/// Run the handshake `start` begins, giving up if it doesn't complete before `timeout`
+///
+/// It takes the function that begins the handshake, not the handshake's future: a future passed
+/// in would be held twice while it runs, as the argument and in the race, which adds about 1,000
+/// bytes to the future of every channel that can use TLS.
+pub(super) async fn handshake<S, F, H>(timeout: Sleep, start: H) -> Result<S, HandshakeError>
+where
+    F: Future<Output = std::io::Result<S>>,
+    H: FnOnce() -> F,
+{
     tokio::select! {
         biased;
-        result = handshake => result.map_err(HandshakeError::Failed),
+        result = start() => result.map_err(HandshakeError::Failed),
         () = timeout => Err(HandshakeError::Timeout),
     }
 }
