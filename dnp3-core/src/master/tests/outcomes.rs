@@ -23,7 +23,10 @@ use crate::master::tests::file::file_status_response;
 use crate::master::tests::file::file_transport_response;
 use crate::master::tests::file::file_transport_status_response;
 use crate::master::tests::file::last_block;
-use crate::master::tests::harness::requests::free_format_response;
+use crate::master::tests::harness::requests::{
+    close_file_request, free_format_response, get_file_info_request, latch_on_3_request,
+    open_file_request, write_file_block_request, OpenFields, AUTH_REQUEST,
+};
 use crate::master::tests::harness::AssocInfoEvent;
 use crate::master::tests::harness::Entry;
 use crate::master::tests::harness::Log;
@@ -68,8 +71,10 @@ use crate::app::{
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::error::{
-    AssociationErrorDetail, BadEncoding, CommandResponseError, PollErrorDetail, TaskErrorDetail,
+    AssociationErrorDetail, BadEncoding, CommandErrorDetail, CommandResponseError, PollErrorDetail,
+    TaskErrorDetail, TimeSyncErrorDetail,
 };
+use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::{
     create_association, create_association_as_configured, create_association_with_time,
     MasterHarness, TestMaster, Transmission,
@@ -86,7 +91,7 @@ use crate::util::end::EndReason;
 pub(super) const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 pub(super) const UNKNOWN: EndpointAddress = EndpointAddress::raw(3000);
 
-pub(super) const HANDLE: u32 = 0xDEADCAFE;
+const HANDLE: u32 = 0xDEADCAFE;
 
 const REJECTED: Iin = Iin::new(Iin1::new(0x00), Iin2::NO_FUNC_CODE_SUPPORT);
 
@@ -122,11 +127,11 @@ fn credentials() -> FileCredentials {
 // The arguments of the file requests. Each request has its own path, and none of the arguments is
 // a default, so a handle or I/O loop that drops one, or replaces it with a constant, makes another
 // request than the core harness does
-pub(super) const OPEN_PATH: &str = "open.txt";
-pub(super) const OPEN_AUTH_KEY: u32 = 0x01020304;
-pub(super) const OPEN_FILE_SIZE: u32 = 0x0A0B0C0D;
-pub(super) const OPEN_MAX_BLOCK_SIZE: u16 = 0x0E0F;
-pub(super) const INFO_PATH: &str = "info.txt";
+const OPEN_PATH: &str = "open.txt";
+const OPEN_AUTH_KEY: u32 = 0x01020304;
+const OPEN_FILE_SIZE: u32 = 0x0A0B0C0D;
+const OPEN_MAX_BLOCK_SIZE: u16 = 0x0E0F;
+const INFO_PATH: &str = "info.txt";
 const DIRECTORY_PATH: &str = "dir";
 
 /// The permissions of [`Kind::OpenFile`]
@@ -329,19 +334,58 @@ impl Kind {
         }
     }
 
+    /// The reply of a task that failed with `err`, each error built as the requester gets it
     pub(super) fn failed(self, err: TaskErrorDetail) -> Reply {
+        let file = FileError(FileErrorDetail::Task(err));
         match self {
-            Kind::Read => Reply::Read(Err(err.into())),
-            Kind::DirectOperate | Kind::SelectBeforeOperate => Reply::Command(Err(err.into())),
-            Kind::ColdRestart => Reply::Restart(Err(err.into())),
-            Kind::EmptyResponse | Kind::DeadBands => Reply::Write(Err(err.into())),
-            Kind::TimeSync => Reply::TimeSync(Err(err.into())),
-            Kind::AuthFile => Reply::AuthKey(Err(err.into())),
-            Kind::OpenFile => Reply::Open(Err(err.into())),
-            Kind::CloseFile | Kind::WriteFileBlock => Reply::File(Err(err.into())),
-            Kind::GetFileInfo => Reply::Info(Err(err.into())),
-            Kind::ReadDirectory => Reply::Directory(Err(err.into())),
+            Kind::Read => Reply::Read(Err(TaskError(err))),
+            Kind::DirectOperate | Kind::SelectBeforeOperate => {
+                Reply::Command(Err(CommandError(CommandErrorDetail::Task(err))))
+            }
+            Kind::ColdRestart => Reply::Restart(Err(TaskError(err))),
+            Kind::EmptyResponse | Kind::DeadBands => Reply::Write(Err(TaskError(err))),
+            Kind::TimeSync => Reply::TimeSync(Err(TimeSyncError(TimeSyncErrorDetail::Task(err)))),
+            Kind::AuthFile => Reply::AuthKey(Err(file)),
+            Kind::OpenFile => Reply::Open(Err(file)),
+            Kind::CloseFile | Kind::WriteFileBlock => Reply::File(Err(file)),
+            Kind::GetFileInfo => Reply::Info(Err(file)),
+            Kind::ReadDirectory => Reply::Directory(Err(file)),
         }
+    }
+
+    /// The objects of the request [`Self::request`] makes, written out literally. Time
+    /// synchronization and directory reads aren't written out: they take several requests
+    pub(super) fn request_objects(self) -> Vec<u8> {
+        let request = match self {
+            Kind::Read => class_0_request(Sequence::new(0)),
+            Kind::DirectOperate | Kind::SelectBeforeOperate => {
+                latch_on_3_request(FunctionCode::DirectOperate, 0)
+            }
+            Kind::ColdRestart => return vec![],
+            // all counters
+            Kind::EmptyResponse => return vec![20, 0, 0x06],
+            // g34v1, a deadband of 100 at index 1
+            Kind::DeadBands => return vec![34, 1, 0x17, 1, 1, 100, 0],
+            Kind::AuthFile => AUTH_REQUEST.to_vec(),
+            Kind::OpenFile => open_file_request(
+                0,
+                OPEN_PATH,
+                OpenFields {
+                    auth_key: OPEN_AUTH_KEY,
+                    file_size: OPEN_FILE_SIZE,
+                    // append
+                    mode: 3,
+                    max_block_size: OPEN_MAX_BLOCK_SIZE,
+                    permissions: 0x01FF,
+                },
+            ),
+            Kind::CloseFile => close_file_request(0xC0, HANDLE),
+            // block 2, the last
+            Kind::WriteFileBlock => write_file_block_request(0, HANDLE, 0x8000_0002, &[1, 2, 3]),
+            Kind::GetFileInfo => get_file_info_request(0, INFO_PATH),
+            Kind::TimeSync | Kind::ReadDirectory => panic!("{self:?} takes several requests"),
+        };
+        request[2..].to_vec()
     }
 
     fn start_event(self) -> AssocInfoEvent {

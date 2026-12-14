@@ -23,12 +23,10 @@ use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::test_fixtures::Slot;
-use crate::master::tests::file::auth_file::AUTH_REQUEST;
-use crate::master::tests::file::close_file::close_request_bytes_for;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};
 use crate::master::tests::harness::requests::{
-    empty_response, empty_response_custom_iin, open_file_request, read_file_block_request,
-    OpenFields,
+    close_file_request, empty_response, empty_response_custom_iin, open_file_request,
+    read_file_block_request, OpenFields, AUTH_REQUEST,
 };
 use crate::util::end::EndReason;
 
@@ -82,6 +80,7 @@ fn open_request(seq: u8, auth_key: u32) -> Vec<u8> {
         file_size: 0,
         mode: 1,
         max_block_size: 256,
+        permissions: 0,
     };
     open_file_request(seq, "f.txt", open)
 }
@@ -129,7 +128,7 @@ fn read_to_close(harness: &mut MasterHarness, reader: &RecordingReader, data: &[
         reader.pop(),
         [ReaderEvent::Block(0, data.to_vec()), ReaderEvent::Completed]
     );
-    harness.expect_write(&close_request_bytes_for(0xC2, HANDLE));
+    harness.expect_write(&close_file_request(0xC2, HANDLE));
 }
 
 /// How a read task ends, as the application's diagnostics see it: on success, the sequence of
@@ -187,7 +186,7 @@ fn full_transfer_with_credentials() {
     );
 
     harness.expect_write_and_respond(
-        &close_request_bytes_for(0xC4, HANDLE),
+        &close_file_request(0xC4, HANDLE),
         &super::file_status_response(4, HANDLE, 0, 0, FileStatus::Success),
     );
     assert_eq!(reader.pop(), []);
@@ -512,7 +511,7 @@ fn end_file_read(harness: &mut MasterHarness, ending: Ending) -> RecordingReader
         reader.set_action(FileAction::Abort);
     }
     harness.process_response(&ending.response());
-    harness.expect_write(&close_request_bytes_for(0xC2, HANDLE));
+    harness.expect_write(&close_file_request(0xC2, HANDLE));
     assert_eq!(reader.pop(), ending.events());
     reader
 }
@@ -551,7 +550,7 @@ fn reader_abort_on_open_closes_the_file_without_another_callback() {
                 &open_request(0, 0),
                 &open_response(0, FileStatus::Success),
             );
-            harness.expect_write(&close_request_bytes_for(0xC1, HANDLE));
+            harness.expect_write(&close_file_request(0xC1, HANDLE));
             assert_eq!(
                 reader.pop(),
                 [
@@ -616,7 +615,7 @@ fn a_block_longer_than_requested_after_a_full_block_ends_the_transfer() {
         reader.pop(),
         [ReaderEvent::Aborted(FileErrorDetail::BadBlockSize.into())]
     );
-    harness.expect_write_and_respond(&close_request_bytes_for(0xC3, HANDLE), &close_success(3));
+    harness.expect_write_and_respond(&close_file_request(0xC3, HANDLE), &close_success(3));
     expect_outcome(&mut harness, FunctionCode::OpenFile, unexpected());
     assert_eq!(reader.pop(), []);
     harness.expect_nothing_sent();
@@ -758,7 +757,7 @@ fn end_directory_read(harness: &mut MasterHarness, ending: Ending) {
     let reply = start_directory_read(harness, ending.config(), None);
     open(harness);
     harness.process_response(&ending.response());
-    harness.expect_write(&close_request_bytes_for(0xC2, HANDLE));
+    harness.expect_write(&close_file_request(0xC2, HANDLE));
     assert_eq!(entries(&reply), Some(Err(ending.error())));
 }
 
@@ -816,10 +815,7 @@ fn directory_read_with_unparseable_entries_fails_the_read_but_not_the_task() {
                 entries(&reply),
                 Some(Err(ObjectParseError::InsufficientBytes.into()))
             );
-            harness.expect_write_and_respond(
-                &close_request_bytes_for(0xC2, HANDLE),
-                &close_success(2),
-            );
+            harness.expect_write_and_respond(&close_file_request(0xC2, HANDLE), &close_success(2));
             expect_outcome(&mut harness, FunctionCode::OpenFile, Ok(2));
         });
     }

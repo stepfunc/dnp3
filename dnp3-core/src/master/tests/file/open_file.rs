@@ -105,6 +105,7 @@ fn write_request() -> Vec<u8> {
         file_size: 42,
         mode: 2,
         max_block_size: 512,
+        permissions: 0,
     };
     open_file_request(0, "test.txt", open)
 }

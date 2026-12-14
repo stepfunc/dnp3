@@ -12,20 +12,8 @@ use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::test_fixtures::Slot;
-use crate::master::tests::harness::requests::free_format_response;
+use crate::master::tests::harness::requests::{free_format_response, get_file_info_request};
 use crate::master::{FileError, FileInfo, TaskType};
-
-/// GET_FILE_INFO of "f.txt" with sequence 0
-const GET_INFO_REQUEST: &[u8] = &[
-    0xC0, 0x1C, 70, 7, 0x5B, 0x01, 0x19, 0x00, // header, length = 25
-    0x14, 0x00, 0x05, 0x00, // file name offset and size
-    0x00, 0x00, // file type
-    0x00, 0x00, 0x00, 0x00, // file size
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // time of creation
-    0x00, 0x00, // permissions
-    0xFE, 0xCA, // request id
-    b'f', b'.', b't', b'x', b't', // file name
-];
 
 /// Ask for the information of "f.txt", expecting the request, and answer it with `response`
 fn get_info_with_response(
@@ -33,7 +21,7 @@ fn get_info_with_response(
     response: &[u8],
 ) -> Slot<Result<FileInfo, FileError>> {
     let info = harness.get_file_info("f.txt");
-    harness.expect_write_and_respond(GET_INFO_REQUEST, response);
+    harness.expect_write_and_respond(&get_file_info_request(0, "f.txt"), response);
     info
 }
 
