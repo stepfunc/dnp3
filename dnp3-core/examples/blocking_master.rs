@@ -309,6 +309,7 @@ fn print_point<V: Display>(
 /// a channel or a shared cell
 impl Completions for NoRequests {
     type Sink<T: 'static> = Discard;
+    type ReadSink<R> = Discard;
 }
 
 /// A sink that drops the result it's completed with

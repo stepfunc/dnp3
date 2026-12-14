@@ -492,18 +492,89 @@ impl<A: MasterApplication> AssociationHandle<A> {
     }
 
     /// Perform an asynchronous READ request whose measurements go to `reader` instead of the
-    /// association's application
+    /// association's application, returning the reader when the read succeeds
     ///
-    /// The application still receives the task's `on_` notifications.
+    /// When it returns `Ok`, every callback of the read has run and the master no longer holds
+    /// the reader. If the read fails, the reader is dropped before this returns. The application
+    /// still receives the task's `on_` notifications.
+    ///
+    /// The master passes the response to the reader one fragment at a time, each at most
+    /// [`MasterConfig::rx_buffer_size`] bytes, and doesn't limit the number of fragments: the
+    /// outstation decides when the response ends. So a reader that collects values needs a limit
+    /// of its own. Once it's reached, end the read from [`ReadHandler::end_fragment`](crate::master::ReadHandler::end_fragment), which fails
+    /// it with [`TaskErrorKind::ReadAborted`] rather than returning part of the response:
+    ///
+    /// ```no_run
+    /// use dnp3::app::measurement::AnalogInput;
+    /// use dnp3::app::ResponseHeader;
+    /// use dnp3::master::*;
+    ///
+    /// /// Collects the analog inputs of a read, up to a limit
+    /// struct CollectAnalogs {
+    ///     limit: usize,
+    ///     values: Vec<(u16, AnalogInput)>,
+    ///     exceeded: bool,
+    /// }
+    ///
+    /// impl ReadHandler for CollectAnalogs {
+    ///     fn handle_analog_input(
+    ///         &mut self,
+    ///         _info: HeaderInfo,
+    ///         iter: &mut dyn Iterator<Item = (AnalogInput, u16)>,
+    ///     ) {
+    ///         for (value, index) in iter {
+    ///             if self.values.len() == self.limit {
+    ///                 self.exceeded = true;
+    ///                 return;
+    ///             }
+    ///             self.values.push((index, value));
+    ///         }
+    ///     }
+    ///
+    ///     async fn end_fragment(&mut self, _: ReadType, _: ResponseHeader) -> ReadAction {
+    ///         if self.exceeded {
+    ///             ReadAction::Abort
+    ///         } else {
+    ///             ReadAction::Continue
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// struct App;
+    ///
+    /// impl ReadHandler for App {}
+    ///
+    /// impl MasterApplication for App {
+    ///     type RequestReader = CollectAnalogs;
+    ///     type FileReader = NoReader;
+    /// }
+    ///
+    /// async fn read_analogs(
+    ///     association: &AssociationHandle<App>,
+    ///     limit: usize,
+    /// ) -> Result<Vec<(u16, AnalogInput)>, TaskError> {
+    ///     let reader = CollectAnalogs {
+    ///         limit,
+    ///         values: Vec::new(),
+    ///         exceeded: false,
+    ///     };
+    ///     let request = ReadRequest::new().add_classes(Classes::class0());
+    ///     let reader = association.read_with(request, reader).await?;
+    ///     Ok(reader.values)
+    /// }
+    /// ```
+    ///
+    /// [`MasterConfig::rx_buffer_size`]: crate::master::MasterConfig::rx_buffer_size
+    /// [`TaskErrorKind::ReadAborted`]: crate::master::TaskErrorKind::ReadAborted
     pub async fn read_with(
         &self,
         request: ReadRequest,
         reader: A::RequestReader,
-    ) -> Result<(), TaskError> {
+    ) -> Result<A::RequestReader, TaskError> {
         let (promise, rx) = Promise::one_shot();
         self.send_request(RequestMsg::ReadWith(request, Box::new(reader), promise))
             .await?;
-        self.channel.sender.reply(rx).await
+        self.channel.sender.reply(rx).await.map(|reader| *reader)
     }
 
     /// Perform an asynchronous operate request
@@ -643,8 +714,16 @@ impl<A: MasterApplication> AssociationHandle<A> {
         self.channel.sender.reply(rx).await
     }
 
-    /// Start an operation to READ a file from the outstation using a
-    /// [`FileReader`](crate::master::FileReader) to receive data
+    /// Queue a READ of a file from the outstation, whose data goes to `reader`
+    ///
+    /// `Ok` means the read was queued, not that it finished: the reader's
+    /// [`FileReader::completed`] or [`FileReader::aborted`] reports how it ends. A reader that
+    /// keeps the file in memory should set [`FileReadConfig::max_file_size`], since a file's size
+    /// is unlimited by default.
+    ///
+    /// [`FileReader::completed`]: crate::master::FileReader::completed
+    /// [`FileReader::aborted`]: crate::master::FileReader::aborted
+    /// [`FileReadConfig::max_file_size`]: crate::master::FileReadConfig::max_file_size
     pub async fn read_file<T: ToString>(
         &self,
         remote_file_path: T,

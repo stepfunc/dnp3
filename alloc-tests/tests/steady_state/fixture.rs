@@ -238,6 +238,7 @@ pub(crate) struct NoRequests;
 
 impl Completions for NoRequests {
     type Sink<T: 'static> = Self;
+    type ReadSink<R> = Self;
 }
 
 impl<T> Complete<T> for NoRequests {

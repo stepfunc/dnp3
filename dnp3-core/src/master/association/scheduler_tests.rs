@@ -913,7 +913,7 @@ impl System {
             UserTask::Read => {
                 let (done, reply) = TestSink::kept();
                 let read = ReadRequest::new().add_classes(Classes::all());
-                let task = Task::from(SingleReadTask::new(read, done)).into();
+                let task = Task::from(SingleReadTask::Application(read, done)).into();
                 (task, Reply::Read(reply))
             }
             UserTask::TimeSync => {

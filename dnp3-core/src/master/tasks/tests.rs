@@ -34,7 +34,7 @@ fn read_tasks() -> [ReadTask<NullHandler, TestCompletions>; 4] {
         ReadTask::StartupIntegrity(Classes::all()),
         ReadTask::PeriodicPoll(active_poll()),
         ReadTask::EventScan(EventClasses::all()),
-        ReadTask::SingleRead(SingleReadTask::new(
+        ReadTask::SingleRead(SingleReadTask::Application(
             ReadRequest::new().add_classes(Classes::all()),
             TestSink::discard(),
         )),

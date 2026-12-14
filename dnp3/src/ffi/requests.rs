@@ -63,7 +63,7 @@ fn try_queue<A: MasterApplication, B: FnOnce() -> Message<A>>(
         })
 }
 
-fn promise<T: Send + 'static, C: Completion<T>, M: FnOnce() -> C>(make: M) -> Promise<T> {
+fn promise<T, C: Completion<T>, M: FnOnce() -> C>(make: M) -> Promise<T> {
     Promise::callback(make())
 }
 
@@ -102,7 +102,7 @@ pub fn read<A: MasterApplication, C: Completion<Result<(), TaskError>>, M: FnOnc
 /// See [`AssociationHandle::read_with`](crate::master::AssociationHandle::read_with)
 pub fn read_with_handler<
     A: MasterApplication,
-    C: Completion<Result<(), TaskError>>,
+    C: Completion<Result<Box<A::RequestReader>, TaskError>>,
     M: FnOnce() -> C,
 >(
     channel: &Requests<A>,

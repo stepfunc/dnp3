@@ -17,8 +17,8 @@ use crate::util::test_support::watchdog;
 
 // catches a read with its own handler whose response also, or only, reaches the association's
 // handler, or is reported as another kind of read, and a handler the handle or the driver drops, so
-// the response reaches the association's handler instead. On the Tokio driver, since the handle
-// and the driver choose the request the core makes
+// the response reaches the association's handler instead, or doesn't return. On the Tokio driver,
+// since the handle and the driver choose the request the core makes
 #[tokio::test(start_paused = true)]
 async fn single_read_with_custom_handler_reports_single_poll_to_that_handler_only() {
     watchdog(async {
@@ -40,7 +40,6 @@ async fn single_read_with_custom_handler_reports_single_poll_to_that_handler_onl
         app_events.pop();
 
         let handler = ReadEventHandler::new();
-        let mut custom_events = handler.events();
         let association = harness.association.clone();
         let read = tokio::spawn(async move { association.read_with(class_0(), handler).await });
         harness.expect_request(3, &class_0_request(3)).await;
@@ -48,9 +47,9 @@ async fn single_read_with_custom_handler_reports_single_poll_to_that_handler_onl
             .read(&fragment(OUTSTATION, &response_with_data(3)))
             .await;
 
-        assert_eq!(read.await.unwrap(), Ok(()));
+        let handler = read.await.unwrap().unwrap();
         assert_eq!(
-            custom_events.pop(),
+            handler.events().pop(),
             [
                 ReadEvent::BeginFragment(ReadType::SinglePoll),
                 ReadEvent::AnalogInput,

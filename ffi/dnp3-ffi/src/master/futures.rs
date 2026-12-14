@@ -67,12 +67,14 @@ impl sfio_promise::FutureType<Result<(), FileError>> for ffi::FileOperationCallb
     }
 }
 
-impl sfio_promise::FutureType<Result<(), TaskError>> for crate::ffi::ReadTaskCallback {
-    fn on_drop() -> Result<(), TaskError> {
+/// A read with a handler of its own gets the handler back when it succeeds, which the bindings
+/// drop
+impl<T> sfio_promise::FutureType<Result<T, TaskError>> for crate::ffi::ReadTaskCallback {
+    fn on_drop() -> Result<T, TaskError> {
         Err(Shutdown::default().into())
     }
 
-    fn complete(self, result: Result<(), TaskError>) {
+    fn complete(self, result: Result<T, TaskError>) {
         match result {
             Ok(_) => {
                 self.on_complete(crate::ffi::Nothing::Nothing);

@@ -166,7 +166,7 @@ pub(crate) enum ReadTask<A: MasterApplication, S: Completions> {
     /// Event scan when IIN bit is detected
     EventScan(EventClasses),
     /// One-time read request
-    SingleRead(SingleReadTask<A::RequestReader, TaskSink<S>>),
+    SingleRead(SingleReadTask<A::RequestReader, S>),
 }
 
 /// How a failed read task is logged
@@ -670,10 +670,9 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
     ) -> (Delivered, ReadAction) {
         let read_type = task.read_type();
         match task {
-            ReadTask::SingleRead(SingleReadTask {
-                custom_handler: Some(reader),
-                ..
-            }) => extract_measurements(read_type, header, objects, reader.as_mut()).await,
+            ReadTask::SingleRead(SingleReadTask::Reader(_, reader, _)) => {
+                extract_measurements(read_type, header, objects, reader.as_mut()).await
+            }
             _ => self.handle_read_response(read_type, header, objects).await,
         }
     }

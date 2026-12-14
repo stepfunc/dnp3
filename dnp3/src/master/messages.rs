@@ -60,7 +60,7 @@ pub(crate) enum RequestMsg<A: MasterApplication> {
     ReadWith(
         ReadRequest,
         Box<A::RequestReader>,
-        Promise<Result<(), TaskError>>,
+        Promise<Result<Box<A::RequestReader>, TaskError>>,
     ),
     ExpectEmptyResponse(FunctionCode, Request, Promise<Result<(), TaskError>>),
     Operate(
@@ -120,8 +120,14 @@ impl<A: MasterApplication> RequestMsg<A> {
                 }
                 done.complete(Err(err));
             }
-            R::Read(_, done) | R::ReadWith(_, _, done) => {
+            R::Read(_, done) => {
                 tracing::warn!("read failed: {err}");
+                done.complete(Err(err));
+            }
+            R::ReadWith(_, reader, done) => {
+                tracing::warn!("read failed: {err}");
+                // dropped first, as the core does when a read fails
+                drop(reader);
                 done.complete(Err(err));
             }
             R::OperateNoAck(_, done) | R::WriteDeadBands(_, done) | R::CheckLinkStatus(done) => {
