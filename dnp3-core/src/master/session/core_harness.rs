@@ -159,23 +159,17 @@ pub(crate) fn master() -> MasterConfig {
 /// each reason
 pub(crate) fn session_ends() -> Vec<(Option<EndReason>, TaskErrorDetail)> {
     let link = LinkFault::from(ParseError::BadFrame(FrameError::BadHeaderCrc));
-    let ends = vec![
+    #[cfg(feature = "std")]
+    let io = IoFault::from(std::io::ErrorKind::ConnectionReset);
+    vec![
         (None, TaskErrorDetail::Shutdown),
         (Some(EndReason::Disconnected), TaskErrorDetail::NoConnection),
         (Some(EndReason::Disabled), TaskErrorDetail::Disabled),
         (Some(EndReason::Shutdown), TaskErrorDetail::Shutdown),
         (Some(EndReason::Link(link)), TaskErrorDetail::Link(link)),
-    ];
-    #[cfg(feature = "std")]
-    let ends = {
-        let io = IoFault::from(std::io::ErrorKind::ConnectionReset);
-        [
-            ends,
-            vec![(Some(EndReason::Io(io)), TaskErrorDetail::Io(io))],
-        ]
-        .concat()
-    };
-    ends
+        #[cfg(feature = "std")]
+        (Some(EndReason::Io(io)), TaskErrorDetail::Io(io)),
+    ]
 }
 
 /// A transmission: what it was, the outstation it went to, and when on the test clock

@@ -20,7 +20,7 @@ use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 
 use crate::app::control::{Group12Var1, OpType};
-use crate::app::{ControlField, Iin, Period, Sequence};
+use crate::app::{ControlField, Iin, Iin1, Iin2, Period, Sequence};
 use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
@@ -35,12 +35,15 @@ use crate::master::tests::harness::requests::*;
 use crate::master::tests::harness::{AssocInfoEventQueue, ReadEventQueue, TestApp, OTHER};
 use crate::master::tests::outcomes::OUTSTATION;
 use crate::master::{CommandBuilder, CommandHeaders, CommandMode, TaskError};
+use crate::util::clock::MonotonicTime;
 use crate::util::end::EndReason;
 use crate::util::test_support::{named_case, proptest_config, Sent};
 
 // catches a removal that leaves the removed association's read waiting: the response to it would
 // complete it successfully, and reach the application added at that address since, which never
-// asked for it
+// asked for it. And a response for the removed read that reaches the replacement anyway, whose
+// DEVICE_RESTART would start a WRITE to clear it, or that doesn't end the read's response window
+// because it asks for a confirm, which would leave the window's deadline
 #[test]
 fn a_response_for_a_removed_association_never_reaches_one_added_at_its_address() {
     let mut master = create_association(AssociationConfig::default());
@@ -57,7 +60,10 @@ fn a_response_for_a_removed_association_never_reaches_one_added_at_its_address()
     harness
         .add_association(OUTSTATION, AssociationConfig::quiet(), replacement)
         .unwrap();
-    harness.process_response(&empty_response(read_seq));
+    // FIR, FIN and CON, with DEVICE_RESTART
+    let control = ControlField::response(read_seq, true, true, true);
+    let restart = Iin::new(Iin1::new(0x80), Iin2::new(0x00));
+    harness.process_response(&response(control, restart, &[]));
 
     assert_eq!(
         read.take(),
@@ -66,6 +72,7 @@ fn a_response_for_a_removed_association_never_reaches_one_added_at_its_address()
     assert_eq!(read_events.pop(), []);
     assert_eq!(assoc_events.pop(), []);
     harness.expect_nothing_sent();
+    assert_eq!(harness.deadline(), None);
 }
 
 /// A CROB that latches output 3 on
@@ -461,6 +468,28 @@ fn a_removed_tasks_response_window_lasts_past_link_messages_that_are_not_its_ans
     }
 }
 
+// catches a removed task's response window that a malformed fragment from another outstation
+// ends: the request of the association added at the removed one's address would go out while the
+// removed outstation may still answer
+#[test]
+fn a_removed_tasks_response_window_lasts_past_another_outstations_malformed_fragment() {
+    let mut master = quiet();
+    let mut harness = master.begin();
+    let read = harness.read(class_0());
+    harness.expect_write(&class_0_request(Sequence::default()));
+    replaced(&mut harness, AssociationConfig::quiet());
+    assert_eq!(read.take(), Some(Err(removed())));
+    let waiting = harness.read(class_0());
+
+    // a response cut short before its IIN
+    harness.process_response_from(OTHER, &[0xC0, 0x81]);
+    // the harness's response timeout of 1 s from the removed read's request
+    harness.expect_silence_for(Duration::from_millis(999));
+    harness.advance(Duration::from_millis(1));
+    harness.expect_write(&class_0_request(Sequence::default()));
+    assert_eq!(waiting.take(), None);
+}
+
 /// A session of `master`, from [`quiet`], with a second association at [`OTHER`]
 fn with_other(master: &mut TestMaster) -> MasterHarness<'_> {
     let mut harness = master.begin();
@@ -594,32 +623,38 @@ fn quiet() -> TestMaster {
 // late answer never completes the request of an association added at that address since, which
 // starts only after it. Ending the session for any reason, or dropping it, fails the running
 // request and every association's queued ones with the reason's error, and the next session
-// begins with nothing queued or waited for.
+// begins with nothing queued or waited for. After every step, and as each session begins, the
+// master waits for the deadline the model has: the running request's, or the removed request's,
+// which neither its removal, the removal of the association added since, nor another outstation's
+// input moves.
 //
 // The model is keyed by slot, one address each: removing an association ends its generation, and
 // a re-add starts another with an empty queue and its sequence from zero. The model is written
 // from the rules above, not from the core, and builds its errors directly. It doesn't predict
 // which association goes next when several have requests queued: the scheduler property covers
-// that order. It takes what the master sent and checks it is the oldest request of an association
-// with one. Completions are compared per step as sets, ordered by request; the examples above and
-// the queue property in `master/session/tests.rs` pin their order where it matters.
+// that order, and `scheduling.rs` an association added again at a removed one's address. It takes
+// what the master sent and checks it is the oldest request of an association with one.
+// Completions are compared per step as sets, ordered by request; the order a session end fails
+// them in is the example beside `ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next`
+// in `master/session/tests.rs`.
 //
 // It catches a removal that fails the running or queued work of the association with another
 // error, or never, or leaves the request it had written without a response window, so the next
 // request goes out before the late answer; a window that ends on another outstation's answer or
-// not on its own; an answer credited to the wrong association or sequence; a session end that
-// skips an association's queue, or the request running; and a link status check that completes on
-// another outstation's reply, or not at all.
+// not on its own, or whose deadline moves; an answer credited to the wrong association or
+// sequence; a session end that skips an association's queue, or the request running, or keeps a
+// window; and a link status check that completes on another outstation's reply, or not at all.
 //
 // Its limits: 64 cases of 8 to 32 operations, over sessions that end by a drop or by each
 // `EndReason`. Requests are class 0 reads and link status checks, every response is a single
 // empty fragment, and the harness runs the core until it waits after every operation, so the
-// removal of a staged or partly written transmission, unsolicited responses and their confirms
-// are left to the examples above. Response timeouts are 1, 2 and 1.5 s and waits 0.3 to 2.5 s.
-// A quarter of the cases begin by replacing the first association partway through a read's
-// timeout, after input the master takes the time from, with a read of the new association queued:
-// generated freely, a window whose deadline restarts at the removal was caught in about half the
-// runs. The order across associations, and fairness, is the scheduler property's.
+// removal of a staged or partly written transmission, unsolicited responses and their confirms,
+// IIN bits and malformed fragments are left to the examples above. Response timeouts are 1, 2 and
+// 1.5 s, the queues hold 3, 1 and 2 requests, and waits are 0.3 to 2.5 s. A quarter of the cases
+// begin with a fixed history, in which the first association is replaced partway through its
+// request's timeout, after input the master takes the time from, with a request of the new
+// association queued: half after a read, half after a link status check, whose replacement is
+// replaced in turn. Generated freely, windows whose deadline moves were caught in only some runs.
 
 /// The outstation of a third association
 const THIRD: EndpointAddress = EndpointAddress::raw(3072);
@@ -634,8 +669,8 @@ const TIMEOUTS: [Duration; 3] = [
     Duration::from_millis(1500),
 ];
 
-/// How many requests each association queues
-const CAPACITY: u16 = 3;
+/// How many requests the association in each slot queues
+const CAPACITIES: [u16; 3] = [3, 1, 2];
 
 /// The silences the cases wait through
 const WAITS: [Duration; 4] = [
@@ -649,7 +684,7 @@ const WAITS: [Duration; 4] = [
 fn slot_config(slot: usize) -> AssociationConfig {
     AssociationConfig::quiet()
         .response_timeout(Period::saturating(TIMEOUTS[slot]))
-        .max_queued_user_requests(NonZeroU16::new(CAPACITY).unwrap())
+        .max_queued_user_requests(NonZeroU16::new(CAPACITIES[slot]).unwrap())
 }
 
 /// What a case does, to the association, or the outstation, in a slot
@@ -660,10 +695,8 @@ enum LifeOp {
     /// a link status check
     CheckLink(usize),
     /// an empty response from the outstation, with the sequence of the last request the master
-    /// sent it, from any association
-    Answer(usize),
-    /// the same, with the sequence after that one
-    WrongSeq(usize),
+    /// sent it, from any association, or the sequence after that one
+    Answer { slot: usize, wrong_seq: bool },
     /// a link status reply from the outstation
     LinkStatus(usize),
     /// silence for this long
@@ -679,18 +712,11 @@ enum LifeOp {
     End(Option<EndReason>, TaskErrorDetail),
 }
 
-/// What a request is
-#[derive(Copy, Clone, Debug, PartialEq)]
-enum Kind {
-    Read,
-    LinkCheck,
-}
-
-/// A request, by the order it was made in
+/// A queued request, by the order it was made in, and whether it's a read or a link status check
 #[derive(Copy, Clone, Debug)]
 struct Request {
     id: usize,
-    kind: Kind,
+    read: bool,
 }
 
 /// One generation of the association in a slot, from its add to its removal
@@ -705,11 +731,11 @@ struct Assoc {
 #[derive(Copy, Clone, Debug)]
 enum Phase {
     Idle,
-    /// a request of the slot's association was written, and waits until `deadline`: a read with
-    /// its sequence, or a link status check
+    /// the request with `id` of the slot's association was written, and waits until `deadline`:
+    /// a read with its sequence, or a link status check
     Running {
         slot: usize,
-        request: Request,
+        id: usize,
         seq: Option<Sequence>,
         deadline: Duration,
     },
@@ -747,15 +773,15 @@ impl LifecycleModel {
         }
     }
 
-    fn complete(&mut self, request: Request, result: Result<(), TaskErrorDetail>) {
-        self.expected.push((request.id, result));
+    fn complete(&mut self, id: usize, result: Result<(), TaskErrorDetail>) {
+        self.expected.push((id, result));
     }
 
     /// A request of the association in `slot`: queued, or refused at once
     fn request(&mut self, slot: usize, request: Request) {
         let refused = match &mut self.assocs[slot] {
             None => Some(TaskErrorDetail::NoSuchAssociation(ADDRESSES[slot])),
-            Some(assoc) if assoc.queue.len() >= usize::from(CAPACITY) => {
+            Some(assoc) if assoc.queue.len() >= usize::from(CAPACITIES[slot]) => {
                 Some(TaskErrorDetail::TooManyRequests)
             }
             Some(assoc) => {
@@ -764,7 +790,7 @@ impl LifecycleModel {
             }
         };
         if let Some(err) = refused {
-            self.complete(request, Err(err));
+            self.complete(request.id, Err(err));
         }
     }
 
@@ -782,10 +808,10 @@ impl LifecycleModel {
         let started = slot.and_then(|slot| {
             let assoc = self.assocs[slot].as_mut()?;
             let request = assoc.queue.pop_front()?;
-            let seq = (request.kind == Kind::Read).then(|| assoc.seq.increment());
-            Some((slot, request, seq))
+            let seq = request.read.then(|| assoc.seq.increment());
+            Some((slot, request.id, seq))
         });
-        let (Some(sent), Some((slot, request, seq))) = (sent, started) else {
+        let (Some(sent), Some((slot, id, seq))) = (sent, started) else {
             return Err(TestCaseError::fail(
                 "the master didn't start a queued request".to_string(),
             ));
@@ -807,7 +833,7 @@ impl LifecycleModel {
         }
         self.phase = Phase::Running {
             slot,
-            request,
+            id,
             seq,
             deadline: self.now.saturating_add(TIMEOUTS[slot]),
         };
@@ -819,20 +845,20 @@ impl LifecycleModel {
         self.phase = match self.phase {
             Phase::Running {
                 slot: running,
-                request,
+                id,
                 seq: Some(awaited),
                 ..
             } if running == slot && awaited == seq => {
-                self.complete(request, Ok(()));
+                self.complete(id, Ok(()));
                 Phase::Idle
             }
             Phase::Running {
                 slot: running,
-                request,
+                id,
                 seq: None,
                 ..
             } if running == slot => {
-                self.complete(request, Err(TaskErrorDetail::UnexpectedResponseHeaders));
+                self.complete(id, Err(TaskErrorDetail::UnexpectedResponseHeaders));
                 Phase::Idle
             }
             Phase::Unanswered { slot: removed, .. } if removed == slot => Phase::Idle,
@@ -845,11 +871,11 @@ impl LifecycleModel {
         self.phase = match self.phase {
             Phase::Running {
                 slot: running,
-                request,
+                id,
                 seq: None,
                 ..
             } if running == slot => {
-                self.complete(request, Ok(()));
+                self.complete(id, Ok(()));
                 Phase::Idle
             }
             Phase::Unanswered { slot: removed, .. } if removed == slot => Phase::Idle,
@@ -866,8 +892,8 @@ impl LifecycleModel {
         let target = self.now.saturating_add(duration);
         while let Some(deadline) = self.deadline().filter(|at| *at <= target) {
             self.now = deadline;
-            if let Phase::Running { request, .. } = self.phase {
-                self.complete(request, Err(TaskErrorDetail::ResponseTimeout));
+            if let Phase::Running { id, .. } = self.phase {
+                self.complete(id, Err(TaskErrorDetail::ResponseTimeout));
             }
             self.phase = Phase::Idle;
             self.start(harness)?;
@@ -876,6 +902,7 @@ impl LifecycleModel {
         Ok(())
     }
 
+    /// When the master stops waiting for the response it waits for, if it waits for one
     fn deadline(&self) -> Option<Duration> {
         match self.phase {
             Phase::Idle => None,
@@ -891,18 +918,18 @@ impl LifecycleModel {
         let err = TaskErrorDetail::NoSuchAssociation(ADDRESSES[slot]);
         if let Phase::Running {
             slot: running,
-            request,
+            id,
             deadline,
             ..
         } = self.phase
         {
             if running == slot {
-                self.complete(request, Err(err));
+                self.complete(id, Err(err));
                 self.phase = Phase::Unanswered { slot, deadline };
             }
         }
         for request in assoc.queue {
-            self.complete(request, Err(err));
+            self.complete(request.id, Err(err));
         }
     }
 
@@ -917,8 +944,8 @@ impl LifecycleModel {
 
     /// End the session: its unfinished work fails with `err`
     fn end(&mut self, err: TaskErrorDetail) {
-        if let Phase::Running { request, .. } = self.phase {
-            self.complete(request, Err(err));
+        if let Phase::Running { id, .. } = self.phase {
+            self.complete(id, Err(err));
         }
         self.phase = Phase::Idle;
         for assoc in self.assocs.iter_mut().flatten() {
@@ -929,37 +956,34 @@ impl LifecycleModel {
     }
 }
 
-/// The requests not yet completed, each with the slot its sink completes into
-#[derive(Default)]
-struct Ledger {
-    ids: usize,
-    open: Vec<(usize, Slot<Result<(), TaskError>>)>,
+/// Where each request's sink completes, its id the request's place in order
+type Ledger = Vec<Slot<Result<(), TaskError>>>;
+
+/// Check the requests completed since the last check against those `model` completed, and that
+/// the master waits for the deadline the model has
+fn check(
+    harness: &MasterHarness,
+    ledger: &Ledger,
+    model: &mut LifecycleModel,
+) -> Result<(), TestCaseError> {
+    prop_assert_eq!(
+        harness.deadline(),
+        model.deadline().map(MonotonicTime::from_elapsed)
+    );
+    check_completions(ledger, model)
 }
 
-impl Ledger {
-    /// Track the request whose sink completes into `done`, returning its id
-    fn track(&mut self, done: Slot<Result<(), TaskError>>) -> usize {
-        let id = self.ids;
-        self.ids = id.saturating_add(1);
-        self.open.push((id, done));
-        id
-    }
-
-    /// Check the requests completed since the last check against those `model` completed
-    fn check(&mut self, model: &mut LifecycleModel) -> Result<(), TestCaseError> {
-        let mut told = Vec::new();
-        self.open.retain(|(id, done)| match done.take() {
-            Some(result) => {
-                told.push((*id, result.map_err(|err| err.0)));
-                false
-            }
-            None => true,
-        });
-        let mut expected = core::mem::take(&mut model.expected);
-        expected.sort_by_key(|(id, _)| *id);
-        prop_assert_eq!(told, expected);
-        Ok(())
-    }
+/// Check the requests completed since the last check against those `model` completed
+fn check_completions(ledger: &Ledger, model: &mut LifecycleModel) -> Result<(), TestCaseError> {
+    let told: Vec<_> = ledger
+        .iter()
+        .enumerate()
+        .filter_map(|(id, done)| Some((id, done.take()?.map_err(|err| err.0))))
+        .collect();
+    let mut expected = core::mem::take(&mut model.expected);
+    expected.sort_by_key(|(id, _)| *id);
+    prop_assert_eq!(told, expected);
+    Ok(())
 }
 
 /// Do `op`, which doesn't end the session, then check what the master sent and completed
@@ -971,27 +995,22 @@ fn lifecycle_step(
 ) -> Result<(), TestCaseError> {
     match *op {
         LifeOp::Read(slot) => {
-            let id = ledger.track(harness.association(ADDRESSES[slot]).read(class_0()));
-            model.request(
-                slot,
-                Request {
-                    id,
-                    kind: Kind::Read,
-                },
-            );
+            ledger.push(harness.association(ADDRESSES[slot]).read(class_0()));
+            let id = ledger.len().saturating_sub(1);
+            model.request(slot, Request { id, read: true });
         }
         LifeOp::CheckLink(slot) => {
-            let id = ledger.track(harness.association(ADDRESSES[slot]).check_link_status());
-            let kind = Kind::LinkCheck;
-            model.request(slot, Request { id, kind });
+            ledger.push(harness.association(ADDRESSES[slot]).check_link_status());
+            let id = ledger.len().saturating_sub(1);
+            model.request(slot, Request { id, read: false });
         }
-        LifeOp::Answer(slot) => {
-            let seq = model.last_sent[slot];
-            harness.process_response_from(ADDRESSES[slot], &empty_response(seq));
-            model.answer(slot, seq);
-        }
-        LifeOp::WrongSeq(slot) => {
-            let seq = Sequence::new(model.last_sent[slot].next());
+        LifeOp::Answer { slot, wrong_seq } => {
+            let last = model.last_sent[slot];
+            let seq = if wrong_seq {
+                Sequence::new(last.next())
+            } else {
+                last
+            };
             harness.process_response_from(ADDRESSES[slot], &empty_response(seq));
             model.answer(slot, seq);
         }
@@ -1022,7 +1041,7 @@ fn lifecycle_step(
     }
     model.start(harness)?;
     prop_assert_eq!(harness.next_transmission(), None);
-    ledger.check(model)
+    check(harness, ledger, model)
 }
 
 /// Run `ops` on a master whose first `count` slots have an association, a session for each
@@ -1030,7 +1049,7 @@ fn lifecycle_step(
 fn run_lifecycle_case(count: usize, ops: &[LifeOp]) -> Result<(), TestCaseError> {
     let mut master = create_association(slot_config(0));
     let mut model = LifecycleModel::new(count);
-    let mut ledger = Ledger::default();
+    let mut ledger = Ledger::new();
     let sessions = ops.split_inclusive(|op| matches!(op, LifeOp::End(..)));
     for (index, session) in sessions.enumerate() {
         let (steps, reason, err) = match session.split_last() {
@@ -1039,6 +1058,7 @@ fn run_lifecycle_case(count: usize, ops: &[LifeOp]) -> Result<(), TestCaseError>
         };
         let mut harness = master.begin();
         prop_assert_eq!(harness.next_transmission(), None);
+        check(&harness, &ledger, &mut model)?;
         if index == 0 {
             for (slot, address) in ADDRESSES.iter().enumerate().take(count).skip(1) {
                 let config = slot_config(slot);
@@ -1056,10 +1076,8 @@ fn run_lifecycle_case(count: usize, ops: &[LifeOp]) -> Result<(), TestCaseError>
         }
         drop(harness);
         model.end(err);
-        ledger.check(&mut model)?;
+        check_completions(&ledger, &mut model)?;
     }
-    // every request completed
-    prop_assert_eq!(ledger.open.len(), 0);
     Ok(())
 }
 
@@ -1068,8 +1086,8 @@ fn lifecycle_op() -> impl Strategy<Value = LifeOp> {
     prop_oneof![
         4 => slot().prop_map(LifeOp::Read),
         2 => slot().prop_map(LifeOp::CheckLink),
-        3 => slot().prop_map(LifeOp::Answer),
-        1 => slot().prop_map(LifeOp::WrongSeq),
+        3 => slot().prop_map(|slot| LifeOp::Answer { slot, wrong_seq: false }),
+        1 => slot().prop_map(|slot| LifeOp::Answer { slot, wrong_seq: true }),
         2 => slot().prop_map(LifeOp::LinkStatus),
         3 => prop::sample::select(WAITS.to_vec()).prop_map(LifeOp::Wait),
         2 => slot().prop_map(LifeOp::Remove),
@@ -1086,18 +1104,42 @@ fn replaced_mid_read() -> Vec<LifeOp> {
     vec![
         LifeOp::Read(0),
         LifeOp::Wait(WAITS[0]),
-        LifeOp::WrongSeq(0),
+        LifeOp::Answer {
+            slot: 0,
+            wrong_seq: true,
+        },
         LifeOp::Replace(0),
         LifeOp::Read(0),
     ]
 }
 
-/// 8 to 32 operations, a quarter of them after [`replaced_mid_read`]
+/// A link status check of the first association sent, the association replaced partway through
+/// its response timeout, after another outstation's response, which the master takes as the time,
+/// and a read of the new one queued behind the check's response window; then the new one replaced
+/// in turn, and another read queued
+fn replaced_mid_link_check() -> Vec<LifeOp> {
+    vec![
+        LifeOp::CheckLink(0),
+        LifeOp::Wait(WAITS[0]),
+        LifeOp::Answer {
+            slot: 1,
+            wrong_seq: false,
+        },
+        LifeOp::Replace(0),
+        LifeOp::Read(0),
+        LifeOp::Replace(0),
+        LifeOp::Read(0),
+    ]
+}
+
+/// 8 to 32 operations, an eighth of them after [`replaced_mid_read`] and an eighth after
+/// [`replaced_mid_link_check`]
 fn lifecycle_ops() -> impl Strategy<Value = Vec<LifeOp>> {
+    let ops = |range| prop::collection::vec(lifecycle_op(), range);
     prop_oneof![
-        3 => prop::collection::vec(lifecycle_op(), 8..=32),
-        1 => prop::collection::vec(lifecycle_op(), 3..=27)
-            .prop_map(|ops| [replaced_mid_read(), ops].concat()),
+        6 => ops(8..=32),
+        1 => ops(3..=27).prop_map(|ops| [replaced_mid_read(), ops].concat()),
+        1 => ops(1..=25).prop_map(|ops| [replaced_mid_link_check(), ops].concat()),
     ]
 }
 

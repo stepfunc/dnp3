@@ -1523,7 +1523,8 @@ fn class0() -> ReadRequest {
 
 // catches a request refused when it's queued that is reported to the application as a task, not
 // reported to its requester at once, or refused for another reason than the first of: no such
-// association, a full queue
+// association, a full queue. And a link status check refused for an association that was removed
+// whose call returns success, though its requester is told why it was refused
 #[test]
 fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
     let _bound = WallClockBound::new();
@@ -1557,6 +1558,15 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
             TaskErrorDetail::NoSuchAssociation(unknown)
         )]
     );
+
+    let removed = TaskErrorDetail::NoSuchAssociation(OUTSTATION);
+    drop(session.manage().remove_association(OUTSTATION));
+    assert_eq!(log.take(), [Event::Failed("queued", removed)]);
+    assert_eq!(
+        session.check_link_status(OUTSTATION, log.task_sink("removed")),
+        Err(removed.into())
+    );
+    assert_eq!(log.take(), [Event::Failed("removed", removed)]);
 }
 
 // catches a file or directory read whose reader is built only once the read is queued: refused,
@@ -1639,6 +1649,59 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
         poll(&mut session, resumed),
         Polled::Wait(Some(after(Duration::from_secs(10)).monotonic))
     );
+}
+
+// catches a session end, or drop, that fails the queued requests in another order than the one
+// documented: the task in progress first, then each association's queued requests in the order of
+// their addresses, first in first out within each, whatever kind they are. Requests are queued in
+// another order than their associations' addresses, so an end that fails them in the order the
+// associations were added, or take turns, or in reverse, or that fails one kind after the other,
+// shows
+#[test]
+fn ending_a_session_fails_the_running_task_then_each_associations_queue_in_address_order() {
+    let _bound = WallClockBound::new();
+    let higher = EndpointAddress::raw(2048);
+    for (end, err) in [
+        (Some(EndReason::Disabled), TaskErrorDetail::Disabled),
+        (None, TaskErrorDetail::Shutdown),
+    ] {
+        let log = Log::default();
+        let mut master = logged_core(&log, AssociationConfig::quiet());
+        let mut session = master.begin_session(None);
+        let app = Logged(log.clone(), PhantomData);
+        let config = AssociationConfig::quiet();
+        session
+            .manage()
+            .add_association(higher, PhysAddr::NONE, config, app, START.monotonic)
+            .unwrap();
+        session.read(higher, class0(), log.read_done(0)).unwrap();
+        send(&mut session, START);
+        session.check_link_status(higher, log.read_done(1)).unwrap();
+        session
+            .read(OUTSTATION, class0(), log.read_done(2))
+            .unwrap();
+        session.read(higher, class0(), log.read_done(3)).unwrap();
+        session
+            .check_link_status(OUTSTATION, log.read_done(4))
+            .unwrap();
+        session
+            .read(OUTSTATION, class0(), log.read_done(5))
+            .unwrap();
+        log.take();
+
+        match end {
+            Some(reason) => drop(session.end(reason)),
+            None => drop(session),
+        }
+        let told: Vec<_> = log
+            .take()
+            .into_iter()
+            .filter(|event| matches!(event, Event::ReadDone(..)))
+            .collect();
+        let failed = |id| Event::ReadDone(id, Err(TaskError(err)));
+        // the read in progress, then the lower address's queue, then the higher's
+        assert_eq!(told, [0, 2, 4, 5, 1, 3].map(failed), "ended: {end:?}");
+    }
 }
 
 // catches a session that starts the timers again when it begins: the keep-alive would wait a full
