@@ -6,8 +6,12 @@
 
 //! What the functions an outstation accepts in a broadcast request do, what each reports to the
 //! application (what a direct copy of the request would be told), and the broadcasts it discards.
-//! A broadcast never gets a response, but a broadcast request sets IIN1.0 in the next one. When IIN1.0 ends, broadcasts in the confirm waits and broadcast ENABLE and
-//! DISABLE_UNSOLICITED are checked by the session property in `session_model.rs`.
+//! A broadcast never gets a response, but a broadcast request sets IIN1.0 in the next one. When
+//! IIN1.0 ends, broadcasts in the confirm waits and broadcast ENABLE and DISABLE_UNSOLICITED are
+//! checked by the session property in `session_model.rs`, and the action each broadcast reports
+//! and its effects by the property in `broadcast_model.rs`.
+
+use core::time::Duration;
 
 use crate::app::FreezeInterval;
 use crate::app::{FunctionCode, Timestamp};
@@ -332,6 +336,29 @@ fn broadcast_record_current_time_with_an_object_header_records_the_time() {
         &solicited(1, false, iin1::RESTART | iin1::BROADCAST, 0),
     );
     harness.check_events(&[Event::WriteAbsoluteTime(Timestamp::new(0x0177_DA0E_24C0))]);
+}
+
+/// A processed broadcast RECORD_CURRENT_TIME records the time it arrived, which a later WRITE of
+/// the last recorded time adds to the time it writes. Catches a broadcast reported processed
+/// without recording the time, which leaves the WRITE refused, and one that records it late
+#[test]
+fn broadcast_record_current_time_records_the_time_a_later_write_uses() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+
+    harness.send_broadcast(BroadcastConfirmMode::NotRequired, &record_current_time(0));
+    harness.check_events(&[processed(FunctionCode::RecordCurrentTime)]);
+
+    harness.advance(Duration::from_millis(1500));
+    // WRITE of one g50v3, the time the master recorded when it sent the broadcast
+    harness.test_request_response(
+        &[
+            0xC1, 0x02, 50, 3, 0x07, 1, 0xC0, 0x24, 0x0E, 0xDA, 0x77, 0x01,
+        ],
+        &solicited(1, false, iin1::RESTART | iin1::BROADCAST, 0),
+    );
+    // 1500 ms after the time it wrote
+    harness.check_events(&[Event::WriteAbsoluteTime(Timestamp::new(0x0177_DA0E_2A9C))]);
 }
 
 /// A broadcast ASSIGN_CLASS changes the class of its points in the database, then calls the

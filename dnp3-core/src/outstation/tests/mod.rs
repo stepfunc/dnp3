@@ -13,6 +13,9 @@ mod assign_class;
 /// device attributes (group 0)
 mod attributes;
 mod broadcast;
+/// broadcasts against a decision table of their actions and a model of the confirm waits,
+/// unsolicited retries and deferred READ they meet
+mod broadcast_model;
 /// every control object and index width, handler statuses and the control limit
 mod control_objects;
 /// control functionality
