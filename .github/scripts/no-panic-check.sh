@@ -8,7 +8,9 @@
 # Link dnp3-core's no-panic check with the settings in the environment (RUSTFLAGS and the release
 # profile, as the no-panic job in ci.yml sets them), then list the linked binary's tests, which
 # starts it without running any, and compare them with the harnesses below. Without the listing, a
-# misspelled cfg or a dropped harness module links nothing and passes.
+# misspelled cfg or a dropped harness module links nothing and passes. Then link the canary
+# (dnp3-core/tests/no_panic_canary.rs) the same way, which must fail on its known panic: if it
+# links, the check no longer detects panics and the harnesses' clean link proves nothing.
 #
 # usage: RUSTFLAGS="--cfg dnp3_no_panic" CARGO_PROFILE_RELEASE_LTO=fat \
 #   CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 .github/scripts/no-panic-check.sh
@@ -26,3 +28,16 @@ cargo test -p dnp3-core --features std,tracing --lib --release \
   -- --list --format terse no_panic_check:: |
   LC_ALL=C sort |
   diff -u <(printf '%s\n' "$expected") -
+
+# the canary must fail to link, and on its own panic rather than for some other reason
+log=$(mktemp)
+if cargo test -p dnp3-core --features std,tracing --release --test no_panic_canary --no-run \
+  >"$log" 2>&1; then
+  echo "the no-panic canary linked, so the check no longer detects panics" >&2
+  exit 1
+fi
+if ! grep -q 'detected panic in function `canary`' "$log"; then
+  cat "$log" >&2
+  echo "the no-panic canary failed to link for a reason other than its panic" >&2
+  exit 1
+fi
