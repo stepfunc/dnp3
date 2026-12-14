@@ -20,8 +20,7 @@ use crate::master::session::task::MasterTask;
 use crate::master::{MasterApplication, MasterChannel, MasterChannelConfig};
 use crate::phys::{PhysLayer, Socket};
 use crate::session::wait_for_enabled;
-use crate::tcp::accept::{Acceptor, Listen};
-use crate::tcp::no_delay::configure_no_delay;
+use crate::tcp::accept::{Acceptor, Listen, ServerEvent};
 use crate::tcp::task_pool::TaskPool;
 use crate::tcp::{ServerHandle, TcpServer};
 use crate::util::deadline;
@@ -390,11 +389,6 @@ struct AcceptTask<C: ConnectionHandler, L: Listen> {
     link_id_tasks: TaskPool<LinkIdResult>,
 }
 
-enum TaskEvent<S> {
-    Accept(S, SocketAddr),
-    LinkId(LinkIdResult),
-}
-
 impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
     fn new(
         listener: L,
@@ -427,18 +421,18 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         }
     }
 
-    async fn process_event(&mut self, event: TaskEvent<L::Stream>) {
+    async fn process_event(&mut self, event: ServerEvent<L::Stream, LinkIdResult>) {
         match event {
-            TaskEvent::Accept(stream, addr) => {
+            ServerEvent::Accepted(stream, addr) => {
                 tracing::info!("accepted connection from {addr:?}");
                 self.handle_accept(stream, addr).await;
             }
-            TaskEvent::LinkId(res) => self.handle_link_id_result(res).await,
+            ServerEvent::Completed(res) => self.handle_link_id_result(res).await,
         }
     }
 
-    async fn handle_link_id_result(&mut self, res: LinkIdResult) {
-        match res {
+    async fn handle_link_id_result(&mut self, res: Result<LinkIdResult, JoinError>) {
+        match flatten(res) {
             Ok((phys, addr, id)) => self.handle_link_identity(phys, addr, id).await,
             Err(err) => {
                 tracing::warn!("unable to identify remote link: {err}");
@@ -452,20 +446,14 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         ret
     }
 
-    async fn next_event(&mut self) -> Result<TaskEvent<L::Stream>, Shutdown> {
-        // biased, so a shutdown wins over connections and identified links that are ready
-        tokio::select! {
-            biased;
-            _ = self.shutdown_listener.wait() => {
-                Err(Shutdown::default())
-            }
-            // reaping first frees slots, and can't starve accepts since the tasks are bounded
-            res = self.link_id_tasks.join_next() => Ok(TaskEvent::LinkId(flatten(res))),
-            (stream, addr) = self.acceptor.accept() => {
-                configure_no_delay(self.no_delay, &stream);
-                Ok(TaskEvent::Accept(stream, addr))
-            }
-        }
+    async fn next_event(&mut self) -> Result<ServerEvent<L::Stream, LinkIdResult>, Shutdown> {
+        self.acceptor
+            .next_event(
+                &mut self.shutdown_listener,
+                &mut self.link_id_tasks,
+                self.no_delay,
+            )
+            .await
     }
 
     async fn handle_link_identity(
@@ -503,7 +491,7 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
                     spawn_identify_link(&mut self.link_id_tasks, &self.link_id_config, phys, addr);
                 // an identification that finished while the handler decided made room
                 if let Some(res) = finished {
-                    self.handle_link_id_result(flatten(res)).await;
+                    self.handle_link_id_result(res).await;
                 }
             }
         }
@@ -868,7 +856,7 @@ mod tests {
             .await
             .unwrap();
         match task.next_event().await {
-            Ok(TaskEvent::Accept(accepted, _)) => (accepted, stream, handle),
+            Ok(ServerEvent::Accepted(accepted, _)) => (accepted, stream, handle),
             _ => panic!("no connection accepted"),
         }
     }

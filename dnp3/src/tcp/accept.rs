@@ -10,9 +10,14 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinError;
 use tokio::time::Instant;
 
+use crate::app::Shutdown;
 use crate::phys::Socket;
+use crate::tcp::no_delay::configure_no_delay;
+use crate::tcp::task_pool::TaskPool;
+use crate::util::shutdown::ShutdownListener;
 
 /// How long a server waits before accepting again after `accept()` fails for a reason other
 /// than the incoming connection itself
@@ -85,6 +90,14 @@ fn is_pending_network_error(_: &std::io::Error) -> bool {
     false
 }
 
+/// What a server's accept loop waits for
+pub(crate) enum ServerEvent<S, T> {
+    /// a connection, with the server's no-delay setting applied
+    Accepted(S, SocketAddr),
+    /// a task of the server's pool finished, freeing its place
+    Completed(Result<T, JoinError>),
+}
+
 /// Accepts connections, treating every accept error as transient
 pub(crate) struct Acceptor<L> {
     listener: L,
@@ -99,12 +112,32 @@ impl<L: Listen> Acceptor<L> {
         }
     }
 
+    /// The next event of a server: a shutdown wins over everything that is ready, and a finished
+    /// task, which frees its place and can't starve accepts since the tasks are bounded, over a
+    /// connection
+    pub(crate) async fn next_event<T: Send + 'static>(
+        &mut self,
+        shutdown: &mut ShutdownListener,
+        tasks: &mut TaskPool<T>,
+        no_delay: bool,
+    ) -> Result<ServerEvent<L::Stream, T>, Shutdown> {
+        tokio::select! {
+            biased;
+            _ = shutdown.wait() => Err(Shutdown::default()),
+            result = tasks.join_next() => Ok(ServerEvent::Completed(result)),
+            (stream, addr) = self.accept() => {
+                configure_no_delay(no_delay, &stream);
+                Ok(ServerEvent::Accepted(stream, addr))
+            }
+        }
+    }
+
     /// Accept the next connection. After an error, retry at once if it belonged to one incoming
     /// connection, and otherwise after [`ACCEPT_ERROR_DELAY`].
     ///
     /// This future is cancel-safe: a pending delay survives cancellation and the next call
     /// waits until its original deadline.
-    pub(crate) async fn accept(&mut self) -> (L::Stream, SocketAddr) {
+    async fn accept(&mut self) -> (L::Stream, SocketAddr) {
         loop {
             if let Some(retry_at) = self.retry_at {
                 tokio::time::sleep_until(retry_at).await;

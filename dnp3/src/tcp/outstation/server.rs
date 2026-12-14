@@ -18,8 +18,7 @@ use crate::outstation::{
     ConnectionState, OutstationApplication, OutstationBuilder, OutstationChannel, OutstationTask,
 };
 use crate::phys::Socket;
-use crate::tcp::accept::{Acceptor, Listen};
-use crate::tcp::no_delay::configure_no_delay;
+use crate::tcp::accept::{Acceptor, Listen, ServerEvent};
 use crate::tcp::server_task::{NewSession, ServerRoute};
 use crate::tcp::session_slot::SessionOffer;
 use crate::tcp::task_pool::TaskPool;
@@ -125,12 +124,6 @@ enum ServerConnectionHandler {
     Tcp,
     #[cfg(feature = "enable-tls")]
     Tls(crate::tcp::tls::TlsServerConfig),
-}
-
-/// What the accept loop waits for
-enum Event<S> {
-    Accepted(S, SocketAddr),
-    Handshake(Result<Handshake, JoinError>),
 }
 
 impl Server {
@@ -278,8 +271,8 @@ impl Router {
         let mut acceptor = Acceptor::new(listener);
         while let Ok(event) = self.next_event(&mut acceptor, &mut shutdown_rx).await {
             match event {
-                Event::Accepted(stream, addr) => self.process_connection(stream, addr),
-                Event::Handshake(result) => self.complete_handshake(result),
+                ServerEvent::Accepted(stream, addr) => self.process_connection(stream, addr),
+                ServerEvent::Completed(result) => self.complete_handshake(result),
             }
         }
 
@@ -300,18 +293,10 @@ impl Router {
         &mut self,
         acceptor: &mut Acceptor<L>,
         shutdown: &mut ShutdownListener,
-    ) -> Result<Event<L::Stream>, Shutdown> {
-        // biased, so a shutdown wins over everything that is ready, and a finished handshake,
-        // which frees its place, over a connection
-        tokio::select! {
-            biased;
-            _ = shutdown.wait() => Err(Shutdown::default()),
-            result = self.handshakes.join_next() => Ok(Event::Handshake(result)),
-            (stream, addr) = acceptor.accept() => {
-                configure_no_delay(self.no_delay, &stream);
-                Ok(Event::Accepted(stream, addr))
-            }
-        }
+    ) -> Result<ServerEvent<L::Stream, Handshake>, Shutdown> {
+        acceptor
+            .next_event(shutdown, &mut self.handshakes, self.no_delay)
+            .await
     }
 
     /// Route a connection: hand it to the outstation whose filter matches it, or start its TLS
@@ -1104,7 +1089,7 @@ mod tests {
             .await
             .unwrap();
         match router.next_event(&mut acceptor, &mut shutdown_rx).await {
-            Ok(Event::Accepted(accepted, _)) => accepted.nodelay().unwrap(),
+            Ok(ServerEvent::Accepted(accepted, _)) => accepted.nodelay().unwrap(),
             _ => panic!("no connection accepted"),
         }
     }
