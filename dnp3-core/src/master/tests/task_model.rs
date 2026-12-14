@@ -10,7 +10,10 @@
 //! one outcome for every step: where a fragment breaks several rules, it expects the one error the
 //! master reports. A fragment without FIR while a task awaits its first is discarded, a later read
 //! fragment with FIR fails for that before the FIN and CON rule, and the response of any other task
-//! fails for a request error before objects that don't parse.
+//! fails for a request error before objects that don't parse. Each request the master writes is
+//! compared with its function, sequence number and objects, which the model writes out from the
+//! arguments the task was requested with, so a control's echo, built from the request written, is
+//! of the objects intended.
 //!
 //! `read_tasks_match_the_model` covers a user read and the startup integrity scan;
 //! `non_read_tasks_match_the_model` covers controls (direct and select-before-operate), cold
@@ -64,9 +67,12 @@ use crate::master::error::{CommandResponseError, TaskErrorDetail};
 use crate::master::session::core_harness::{
     create_association_with_time, MasterHarness, TestMaster, Transmission,
 };
-use crate::master::tests::harness::requests::{analog_event, response};
+use crate::master::tests::harness::requests::{analog_event, free_format, response};
 use crate::master::tests::harness::{AssocInfoEvent, Entry, Log, ReadEvent, TestApp, TestTime};
-use crate::master::tests::outcomes::{Kind, Pending, Reply, MALFORMED, OUTSTATION, UNKNOWN};
+use crate::master::tests::outcomes::{
+    Kind, Pending, Reply, HANDLE, INFO_PATH, MALFORMED, OPEN_AUTH_KEY, OPEN_FILE_SIZE,
+    OPEN_MAX_BLOCK_SIZE, OPEN_PATH, OUTSTATION, UNKNOWN,
+};
 use crate::master::{Classes, ReadType, TaskType};
 use crate::util::end::EndReason;
 use crate::util::test_support::Sent;
@@ -141,7 +147,83 @@ impl Task {
             Task::User(Kind::DirectOperate | Kind::SelectBeforeOperate)
         )
     }
+
+    /// The objects of the task's request, written out from the arguments `outcomes.rs` requests
+    /// it with, and of an OPERATE after a SELECT
+    fn request_objects(self) -> Vec<u8> {
+        let kind = match self {
+            Task::StartupIntegrity => return CLASS_0.to_vec(),
+            Task::User(kind) => kind,
+        };
+        match kind {
+            Kind::Read => CLASS_0.to_vec(),
+            // one CROB: LATCH_ON, count 1, 1000 ms on and off, at index 3
+            Kind::DirectOperate | Kind::SelectBeforeOperate => vec![
+                12, 1, 0x28, 1, 0, 3, 0, 0x03, 1, 0xE8, 0x03, 0, 0, 0xE8, 0x03, 0, 0, 0x00,
+            ],
+            Kind::ColdRestart => vec![],
+            // all frozen counters
+            Kind::EmptyResponse => vec![20, 0, 0x06],
+            // g34v1, a deadband of 100 at index 1
+            Kind::DeadBands => vec![34, 1, 0x17, 1, 1, 100, 0],
+            // user name and password at offsets 12 and 16, four bytes each, and no auth key
+            Kind::AuthFile => free_format(
+                70,
+                2,
+                &[
+                    [12, 0, 4, 0, 16, 0, 4, 0, 0, 0, 0, 0].as_slice(),
+                    b"user",
+                    b"pass",
+                ]
+                .concat(),
+            ),
+            Kind::OpenFile => {
+                let mut object = vec![26, 0];
+                object.extend_from_slice(&u16::try_from(OPEN_PATH.len()).unwrap().to_le_bytes());
+                // no time of creation, and every permission
+                object.extend_from_slice(&[0; 6]);
+                object.extend_from_slice(&[0xFF, 0x01]);
+                object.extend_from_slice(&OPEN_AUTH_KEY.to_le_bytes());
+                object.extend_from_slice(&OPEN_FILE_SIZE.to_le_bytes());
+                // append
+                object.extend_from_slice(&[3, 0]);
+                object.extend_from_slice(&OPEN_MAX_BLOCK_SIZE.to_le_bytes());
+                // the master's request ID
+                object.extend_from_slice(b"SF");
+                object.extend_from_slice(OPEN_PATH.as_bytes());
+                free_format(70, 3, &object)
+            }
+            // the handle, no file size or block size, the request ID and a status of success
+            Kind::CloseFile => {
+                let mut object = HANDLE.to_le_bytes().to_vec();
+                object.extend_from_slice(&[0, 0, 0, 0, 0, 0, b'S', b'F', 0]);
+                free_format(70, 4, &object)
+            }
+            // the handle, block 2 with the last bit set, and the data
+            Kind::WriteFileBlock => {
+                let mut object = HANDLE.to_le_bytes().to_vec();
+                object.extend_from_slice(&[2, 0, 0, 0x80, 1, 2, 3]);
+                free_format(70, 5, &object)
+            }
+            // the name at offset 20, no type, size, time of creation or permissions, and the
+            // request ID
+            Kind::GetFileInfo => {
+                let mut object = vec![20, 0];
+                object.extend_from_slice(&u16::try_from(INFO_PATH.len()).unwrap().to_le_bytes());
+                object.extend_from_slice(&[0; 14]);
+                object.extend_from_slice(&[0xFE, 0xCA]);
+                object.extend_from_slice(INFO_PATH.as_bytes());
+                free_format(70, 7, &object)
+            }
+            Kind::TimeSync | Kind::ReadDirectory => panic!("{kind:?} isn't modelled"),
+        }
+    }
 }
+
+/// The objects of a class 0 read
+const CLASS_0: [u8; 3] = [60, 1, 0x06];
+/// The objects of the write that clears the restart bit: g80v1 index 7, cleared
+const CLEAR_RESTART: [u8; 6] = [80, 1, 0x00, 7, 7, 0x00];
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum Source {
@@ -355,8 +437,9 @@ fn previous_seq(seq: u8) -> u8 {
 /// What the master wrote
 #[derive(Clone, Debug, PartialEq)]
 enum Write {
-    /// a request to the outstation with FIR and FIN, its function code and sequence number
-    Request(FunctionCode, u8),
+    /// a request to the outstation with FIR and FIN, its function code, sequence number and
+    /// objects
+    Request(FunctionCode, u8, Vec<u8>),
     /// a solicited confirm to the outstation, and its sequence number
     Confirm(u8),
     /// an unsolicited confirm, the outstation it went to and its sequence number
@@ -381,7 +464,7 @@ impl Write {
                     return Write::Confirm(seq)
                 }
                 (0xC0, Some(function)) if function != FunctionCode::Confirm && to_outstation => {
-                    return Write::Request(function, seq)
+                    return Write::Request(function, seq, rest.to_vec())
                 }
                 _ => {}
             }
@@ -519,7 +602,7 @@ impl Model {
             }
         };
         let obs = StepObs {
-            writes: vec![Write::Request(task.function(), 0)],
+            writes: vec![Write::Request(task.function(), 0, task.request_objects())],
             info: vec![AssocInfoEvent::TaskStart(
                 task.task_type(),
                 task.function(),
@@ -617,7 +700,8 @@ impl Model {
         let mut obs = StepObs::default();
         if let Task::StartupIntegrity = self.task {
             let seq = next_seq(self.next_seq);
-            obs.writes.push(Write::Request(FunctionCode::Read, seq));
+            obs.writes
+                .push(Write::Request(FunctionCode::Read, seq, CLASS_0.to_vec()));
             obs.info.push(AssocInfoEvent::TaskStart(
                 TaskType::StartupIntegrity,
                 FunctionCode::Read,
@@ -657,14 +741,18 @@ impl Model {
         // the restart is cleared once the task ends
         let clear = self.restart;
         // the next request follows the task's last request
-        let (task_type, function) = if clear {
-            (TaskType::ClearRestartBit, FunctionCode::Write)
+        let (task_type, function, objects) = if clear {
+            (
+                TaskType::ClearRestartBit,
+                FunctionCode::Write,
+                CLEAR_RESTART.to_vec(),
+            )
         } else {
-            (TaskType::UserRead, FunctionCode::Read)
+            (TaskType::UserRead, FunctionCode::Read, CLASS_0.to_vec())
         };
         obs.info.push(end.event(self.task));
         let next = StepObs {
-            writes: vec![Write::Request(function, self.next_seq)],
+            writes: vec![Write::Request(function, self.next_seq, objects)],
             info: vec![AssocInfoEvent::TaskStart(
                 task_type,
                 function,
@@ -953,9 +1041,11 @@ impl Model {
                     if selected {
                         // then the operate, with the next sequence number
                         let seq = self.next_seq;
-                        self.obs
-                            .writes
-                            .push(Write::Request(FunctionCode::Operate, seq));
+                        self.obs.writes.push(Write::Request(
+                            FunctionCode::Operate,
+                            seq,
+                            self.task.request_objects(),
+                        ));
                         self.state = State::Response {
                             operating: true,
                             seq,
@@ -1625,7 +1715,7 @@ fn the_model_accepts_the_master_and_rejects_known_wrong_outcomes() {
     assert_eq!(
         run.probe,
         StepObs {
-            writes: vec![Write::Request(FunctionCode::Read, 1)],
+            writes: vec![Write::Request(FunctionCode::Read, 1, CLASS_0.to_vec())],
             info: vec![AssocInfoEvent::TaskStart(
                 TaskType::UserRead,
                 FunctionCode::Read,
@@ -1643,7 +1733,7 @@ fn the_model_accepts_the_master_and_rejects_known_wrong_outcomes() {
 
     // continuing the request sequence numbers from the last fragment rather than the request
     let probe = run.probe.clone();
-    run.probe.writes = vec![Write::Request(FunctionCode::Read, 2)];
+    run.probe.writes = vec![Write::Request(FunctionCode::Read, 2, CLASS_0.to_vec())];
     run.check().unwrap_err();
     run.probe = probe;
 
@@ -1771,7 +1861,7 @@ fn a_read_of_17_fragments_wraps_their_sequence_numbers() {
     );
     assert_eq!(
         run.probe.writes,
-        vec![Write::Request(FunctionCode::Read, 1)]
+        vec![Write::Request(FunctionCode::Read, 1, CLASS_0.to_vec())]
     );
 }
 

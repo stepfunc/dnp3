@@ -86,7 +86,7 @@ use crate::util::end::EndReason;
 pub(super) const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 pub(super) const UNKNOWN: EndpointAddress = EndpointAddress::raw(3000);
 
-const HANDLE: u32 = 0xDEADCAFE;
+pub(super) const HANDLE: u32 = 0xDEADCAFE;
 
 const REJECTED: Iin = Iin::new(Iin1::new(0x00), Iin2::NO_FUNC_CODE_SUPPORT);
 
@@ -122,11 +122,11 @@ fn credentials() -> FileCredentials {
 // The arguments of the file requests. Each request has its own path, and none of the arguments is
 // a default, so a handle or I/O loop that drops one, or replaces it with a constant, makes another
 // request than the core harness does
-const OPEN_PATH: &str = "open.txt";
-const OPEN_AUTH_KEY: u32 = 0x01020304;
-const OPEN_FILE_SIZE: u32 = 0x0A0B0C0D;
-const OPEN_MAX_BLOCK_SIZE: u16 = 0x0E0F;
-const INFO_PATH: &str = "info.txt";
+pub(super) const OPEN_PATH: &str = "open.txt";
+pub(super) const OPEN_AUTH_KEY: u32 = 0x01020304;
+pub(super) const OPEN_FILE_SIZE: u32 = 0x0A0B0C0D;
+pub(super) const OPEN_MAX_BLOCK_SIZE: u16 = 0x0E0F;
+pub(super) const INFO_PATH: &str = "info.txt";
 const DIRECTORY_PATH: &str = "dir";
 
 /// The permissions of [`Kind::OpenFile`]
