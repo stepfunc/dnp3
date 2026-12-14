@@ -475,45 +475,42 @@ impl StaticDatabase {
 
     /// The points of the types class 0 includes
     pub(crate) fn class_zero_points(&self) -> usize {
-        let class_zero = &self.class_zero;
-        [
-            (class_zero.binary, self.binary.inner.len()),
-            (
-                class_zero.double_bit_binary,
-                self.double_bit_binary.inner.len(),
-            ),
-            (
-                class_zero.binary_output_status,
-                self.binary_output_status.inner.len(),
-            ),
-            (class_zero.counter, self.counter.inner.len()),
-            (class_zero.frozen_counter, self.frozen_counter.inner.len()),
-            (class_zero.analog, self.analog.inner.len()),
-            (
-                class_zero.analog_output_status,
-                self.analog_output_status.inner.len(),
-            ),
-            (class_zero.octet_string, self.octet_strings.inner.len()),
-        ]
-        .into_iter()
-        .filter_map(|(included, points)| included.then_some(points))
-        .fold(0, usize::saturating_add)
+        self.type_counts()
+            .into_iter()
+            .filter_map(|(in_class_zero, points)| in_class_zero.then_some(points))
+            .fold(0, usize::saturating_add)
     }
 
     /// the number of installed points of every type
     pub(crate) fn point_count(&self) -> usize {
+        self.type_counts()
+            .into_iter()
+            .map(|(_, points)| points)
+            .fold(0, usize::saturating_add)
+    }
+
+    /// For each stored type, whether class 0 includes it and how many of its points are installed
+    fn type_counts(&self) -> [(bool, usize); 8] {
         [
-            self.binary.inner.len(),
-            self.double_bit_binary.inner.len(),
-            self.binary_output_status.inner.len(),
-            self.counter.inner.len(),
-            self.frozen_counter.inner.len(),
-            self.analog.inner.len(),
-            self.analog_output_status.inner.len(),
-            self.octet_strings.inner.len(),
+            self.type_count::<BinaryInput>(),
+            self.type_count::<DoubleBitBinaryInput>(),
+            self.type_count::<BinaryOutputStatus>(),
+            self.type_count::<Counter>(),
+            self.type_count::<FrozenCounter>(),
+            self.type_count::<AnalogInput>(),
+            self.type_count::<AnalogOutputStatus>(),
+            self.type_count::<OctetString>(),
         ]
-        .into_iter()
-        .fold(0, usize::saturating_add)
+    }
+
+    fn type_count<T>(&self) -> (bool, usize)
+    where
+        T: Family,
+    {
+        (
+            T::in_class_zero(&self.class_zero),
+            self.get_map::<T>().inner.len(),
+        )
     }
 
     pub(crate) fn add<T>(&mut self, index: u16, config: PointConfig<T>) -> bool
@@ -986,6 +983,7 @@ pub(crate) fn write_dead_bands<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::outstation::database::{EventOctetStringVariation, StaticOctetStringVariation};
 
     #[test]
     fn float_deadband_treats_nan_as_a_value() {
@@ -1909,6 +1907,116 @@ mod tests {
         );
         // class 0 leaves out the counters
         assert_eq!(db.class_zero_points(), 10);
+    }
+
+    fn double_bit_binary_config(
+        var: StaticDoubleBitBinaryInputVariation,
+    ) -> PointConfig<DoubleBitBinaryInput> {
+        PointConfig::new(
+            Some(EventClass::Class1),
+            FlagsDetector,
+            var,
+            EventDoubleBitBinaryInputVariation::Group4Var1,
+        )
+    }
+
+    fn binary_output_status_config(
+        var: StaticBinaryOutputStatusVariation,
+    ) -> PointConfig<BinaryOutputStatus> {
+        PointConfig::new(
+            Some(EventClass::Class1),
+            FlagsDetector,
+            var,
+            EventBinaryOutputStatusVariation::Group11Var1,
+        )
+    }
+
+    fn analog_output_status_config(
+        var: StaticAnalogOutputStatusVariation,
+    ) -> PointConfig<AnalogOutputStatus> {
+        PointConfig::new(
+            Some(EventClass::Class1),
+            Deadband::analog(0.0).unwrap(),
+            var,
+            EventAnalogOutputStatusVariation::Group42Var1,
+        )
+    }
+
+    fn octet_string_config() -> PointConfig<OctetString> {
+        PointConfig::new(
+            Some(EventClass::Class1),
+            OctetStringDetector,
+            StaticOctetStringVariation,
+            EventOctetStringVariation,
+        )
+    }
+
+    /// Install points 0 through `count - 1` of a type
+    fn install<T: Family>(db: &mut StaticDatabase, count: u16, config: fn() -> PointConfig<T>) {
+        for index in 0..count {
+            assert!(db.add(index, config()));
+        }
+    }
+
+    /// 1, 2, 4 .. 128 points of the eight stored types, so each type is one bit of a count
+    fn one_bit_per_type() -> StaticDatabase {
+        let mut db = StaticDatabase::default();
+        install(&mut db, 1, || {
+            binary_config(StaticBinaryInputVariation::Group1Var2)
+        });
+        install(&mut db, 2, || {
+            double_bit_binary_config(StaticDoubleBitBinaryInputVariation::Group3Var2)
+        });
+        install(&mut db, 4, || {
+            binary_output_status_config(StaticBinaryOutputStatusVariation::Group10Var2)
+        });
+        install(&mut db, 8, || {
+            counter_config(StaticCounterVariation::Group20Var1)
+        });
+        install(&mut db, 16, || {
+            frozen_counter_config(StaticFrozenCounterVariation::Group21Var1)
+        });
+        install(&mut db, 32, || {
+            analog_config(StaticAnalogInputVariation::Group30Var1)
+        });
+        install(&mut db, 64, || {
+            analog_output_status_config(StaticAnalogOutputStatusVariation::Group40Var1)
+        });
+        install(&mut db, 128, octet_string_config);
+        db
+    }
+
+    #[test]
+    fn counts_include_every_type_once_and_class_zero_the_types_it_includes() {
+        let none = ClassZeroConfig {
+            binary: false,
+            double_bit_binary: false,
+            binary_output_status: false,
+            counter: false,
+            frozen_counter: false,
+            analog: false,
+            analog_output_status: false,
+            octet_string: false,
+        };
+        let mut db = one_bit_per_type();
+        db.class_zero = none;
+        assert_eq!(db.point_count(), 255);
+        assert_eq!(db.class_zero_points(), 0);
+        // a type alone in class 0 counts its own points and no other type's
+        let only = [
+            (none.binary(true), 1),
+            (none.double_bit_binary(true), 2),
+            (none.binary_output_status(true), 4),
+            (none.counter(true), 8),
+            (none.frozen_counter(true), 16),
+            (none.analog(true), 32),
+            (none.analog_output_status(true), 64),
+            (none.octet_string(true), 128),
+        ];
+        for (class_zero, points) in only {
+            db.class_zero = class_zero;
+            assert_eq!(db.class_zero_points(), points);
+        }
     }
 
     #[test]
