@@ -78,7 +78,7 @@ use crate::master::session::core_harness::{
     create_association_with_time, MasterHarness, TestMaster, Transmission,
 };
 use crate::master::tests::harness::requests::{
-    analog_event, class_0_request, clear_restart_iin, response,
+    analog_event, analog_static, class_0_request, clear_restart_iin, response,
 };
 use crate::master::tests::harness::{AssocInfoEvent, Entry, Log, ReadEvent, TestApp, TestTime};
 use crate::master::tests::outcomes::{Kind, Pending, Reply, MALFORMED, OUTSTATION, UNKNOWN};
@@ -269,7 +269,7 @@ impl Objects {
             }
             Objects::AnalogEvent => analog_event(0x01, 7).to_vec(),
             Objects::AnalogEventChanged => analog_event(0x01, 8).to_vec(),
-            Objects::AnalogStatic => vec![30, 2, 0x00, 0, 0, 0x01, 7, 0],
+            Objects::AnalogStatic => analog_static(0x01, 7).to_vec(),
             Objects::CtoRelative => vec![
                 51, 1, 0x07, 1, 0, 0, 0, 0, 0, 0, 2, 3, 0x17, 1, 0, 0x81, 0x10, 0x00,
             ],

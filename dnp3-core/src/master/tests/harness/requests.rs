@@ -319,6 +319,12 @@ pub(crate) const fn analog_event(flags: u8, value: i16) -> [u8; 8] {
     [32, 2, 0x17, 1, 0, flags, low, high]
 }
 
+/// g30v2 with a one-byte range: one static analog input at index 0
+pub(crate) const fn analog_static(flags: u8, value: i16) -> [u8; 8] {
+    let [low, high] = value.to_le_bytes();
+    [30, 2, 0x00, 0, 0, flags, low, high]
+}
+
 /// A read response fragment with one analog input event
 pub(crate) fn read_fragment(seq: Sequence, fir: bool, fin: bool, con: bool) -> Vec<u8> {
     response(

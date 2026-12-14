@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use crate::app::measurement::{
     AnalogInput, AnalogInputDeadBand, BinaryInput, DoubleBitBinaryInput,
 };
-use crate::app::ResponseHeader;
+use crate::app::{ControlField, ResponseHeader};
 use crate::master::{HeaderInfo, ReadAction, ReadHandler, ReadType};
 
 use super::{Entry, Log};
@@ -39,6 +39,8 @@ pub(crate) fn fragment_with_data(read_type: ReadType) -> [ReadEvent; 3] {
 #[derive(Default)]
 struct Recorded {
     events: Vec<ReadEvent>,
+    /// the control field of the header each `end_fragment` received
+    ends: Vec<ControlField>,
     action: ReadAction,
 }
 
@@ -67,6 +69,11 @@ impl ReadEventQueue {
             .iter()
             .filter(|x| **x == event)
             .count()
+    }
+
+    /// The control field of the header each `end_fragment` received since the last call
+    pub(crate) fn pop_ends(&mut self) -> Vec<ControlField> {
+        core::mem::take(&mut self.0.lock().unwrap().ends)
     }
 
     /// End each fragment from now on with `action`
@@ -107,9 +114,11 @@ impl ReadHandler for ReadEventHandler {
         self.push(ReadEvent::BeginFragment(read_type));
     }
 
-    async fn end_fragment(&mut self, read_type: ReadType, _header: ResponseHeader) -> ReadAction {
+    async fn end_fragment(&mut self, read_type: ReadType, header: ResponseHeader) -> ReadAction {
         self.push(ReadEvent::EndFragment(read_type));
-        self.recorded.lock().unwrap().action
+        let mut recorded = self.recorded.lock().unwrap();
+        recorded.ends.push(header.control);
+        recorded.action
     }
 
     fn handle_binary_input(

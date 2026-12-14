@@ -309,6 +309,24 @@ impl<'a> MasterHarness<'a> {
         slot
     }
 
+    /// Poll the core once, expecting it to offer a transmission, and call `offered` while it's
+    /// offered but not yet written; then write it, recording it as [`Self::run`] does, and run the
+    /// core until it waits
+    pub(crate) fn write_offered_after<F: FnOnce()>(&mut self, offered: F) {
+        let now = self.now();
+        let Action::Transmit { tx, .. } = self.session().poll(now) else {
+            panic!("expected a transmission");
+        };
+        offered();
+        let (to, sent) = write_transmission(tx, now);
+        self.sent.push_back(Transmission {
+            to,
+            at: self.elapsed(),
+            sent,
+        });
+        self.run_until_idle(&mut Progress::new("write_offered_after"));
+    }
+
     /// Poll the core once and drop the transmission it offers before writing any of it, as an I/O
     /// loop whose write was cut short before its first byte, returning the frame it offered
     pub(crate) fn offer_unwritten(&mut self) -> Vec<u8> {
