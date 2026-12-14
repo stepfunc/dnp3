@@ -30,7 +30,9 @@ use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 
 use super::core::{Master, Session};
-use super::core_harness::{link_status_from, read_input, response_frames, write_transmission};
+use super::core_harness::{
+    link_status_from, read_input, response_frames, session_ends, write_transmission,
+};
 use crate::app::control::{Group12Var1, OpType};
 use crate::app::gen::count::CountVariation;
 use crate::app::parse::options::ParseOptions;
@@ -41,7 +43,6 @@ use crate::app::{
 };
 use crate::driver::token::Action;
 use crate::driver::PhysAddr;
-use crate::link::error::{FrameError, LinkFault, ParseError};
 use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkErrorMode};
 use crate::master::association::AssociationConfig;
@@ -68,8 +69,6 @@ use crate::transport::sequence::Sequence as TransportSequence;
 use crate::transport::writer::{Chunk, Transmission};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
-#[cfg(feature = "std")]
-use crate::util::end::IoFault;
 use crate::util::test_support::{
     feed, fill, poll_once, proptest_config, Sent, WallClockBound, MASTER_REPLY, MASTER_REQUEST,
     OUTSTATION_REQUEST,
@@ -1920,29 +1919,6 @@ fn refill_and_complete() -> Vec<QueueStep> {
     ];
     let complete = [QueueStep::Poll, QueueStep::Answer].repeat(5);
     [&refill[..], &complete].concat()
-}
-
-/// How a session can end, and the error its unfinished requests fail with: dropped, or ended for
-/// each reason
-fn session_ends() -> Vec<(Option<EndReason>, TaskErrorDetail)> {
-    let link = LinkFault::from(ParseError::BadFrame(FrameError::BadHeaderCrc));
-    let ends = vec![
-        (None, TaskErrorDetail::Shutdown),
-        (Some(EndReason::Disconnected), TaskErrorDetail::NoConnection),
-        (Some(EndReason::Disabled), TaskErrorDetail::Disabled),
-        (Some(EndReason::Shutdown), TaskErrorDetail::Shutdown),
-        (Some(EndReason::Link(link)), TaskErrorDetail::Link(link)),
-    ];
-    #[cfg(feature = "std")]
-    let ends = {
-        let io = IoFault::from(std::io::ErrorKind::ConnectionReset);
-        [
-            ends,
-            vec![(Some(EndReason::Io(io)), TaskErrorDetail::Io(io))],
-        ]
-        .concat()
-    };
-    ends
 }
 
 fn queue_session() -> impl Strategy<Value = QueueSession> {

@@ -54,10 +54,12 @@ use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecod
 use crate::driver::token::{Action, Input, Transmit};
 use crate::driver::PhysAddr;
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
+use crate::link::error::{FrameError, LinkFault, ParseError};
 use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkRole};
 use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
+use crate::master::error::TaskErrorDetail;
 use crate::master::poll::PollId;
 use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::test_fixtures::{Slot, TestCompletions, TestSink};
@@ -79,6 +81,8 @@ use crate::transport::writer::fragment_frames;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
 use crate::util::end::EndReason;
+#[cfg(feature = "std")]
+use crate::util::end::IoFault;
 use crate::util::test_support::{
     feed, fill, is_reply, poll_once, FrameCollector, Progress, Sent, WallClockBound,
 };
@@ -149,6 +153,29 @@ pub(crate) fn create_association_with_master(
 /// The master's settings: its address, and the smallest transmit buffer
 pub(crate) fn master() -> MasterConfig {
     MasterConfig::new(MASTER).tx_buffer_size(BufferSize::min())
+}
+
+/// How a session can end, and the error its unfinished requests fail with: dropped, or ended for
+/// each reason
+pub(crate) fn session_ends() -> Vec<(Option<EndReason>, TaskErrorDetail)> {
+    let link = LinkFault::from(ParseError::BadFrame(FrameError::BadHeaderCrc));
+    let ends = vec![
+        (None, TaskErrorDetail::Shutdown),
+        (Some(EndReason::Disconnected), TaskErrorDetail::NoConnection),
+        (Some(EndReason::Disabled), TaskErrorDetail::Disabled),
+        (Some(EndReason::Shutdown), TaskErrorDetail::Shutdown),
+        (Some(EndReason::Link(link)), TaskErrorDetail::Link(link)),
+    ];
+    #[cfg(feature = "std")]
+    let ends = {
+        let io = IoFault::from(std::io::ErrorKind::ConnectionReset);
+        [
+            ends,
+            vec![(Some(EndReason::Io(io)), TaskErrorDetail::Io(io))],
+        ]
+        .concat()
+    };
+    ends
 }
 
 /// A transmission: what it was, the outstation it went to, and when on the test clock
