@@ -41,6 +41,9 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy -- -D warnings
+      # the workspace clippy above and the tests skip bench targets
+      - name: Clippy the benchmarks
+        run: cargo clippy -p dnp3-benches --all-targets -- -D warnings
       - name: Clippy the core crate and its tests with all features (ring)
         run: cargo clippy -p dnp3 --all-targets --features ffi,unstable -- -D warnings
       - name: Clippy the core crate with all features (AWS-LC)
