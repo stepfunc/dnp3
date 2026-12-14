@@ -26,7 +26,7 @@ features = ["std"]
 log = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 xxhash-rust = { version = "0.8", features = ["xxh64"] }
-scursor = "0.2.0"
+scursor = "0.5.1"
 thiserror = { version = "2", default-features = false }
 
 # only for the no-panic check, which sets --cfg dnp3_no_panic
