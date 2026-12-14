@@ -1379,9 +1379,9 @@ dependencies = [
 
 [[package]]
 name = "scursor"
-version = "0.5.1"
+version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "263e30e171170737a8a5248a2176757b35dad556620a587f1f64e894caaf656c"
+checksum = "af492a1695447556c7bfaf1c39c3e2970aaf0684eb7bd3b4215d77f3633330cd"
 
 [[package]]
 name = "semver"
