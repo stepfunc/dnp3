@@ -87,6 +87,7 @@ impl<A: MasterApplication> MasterTask<A> {
         let Self { core, driver } = self;
         async move {
             driver.close_and_drain().await;
+            // the core drops after the queue drains, as it did
             drop(core);
         }
     }

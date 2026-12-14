@@ -123,7 +123,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
 
     /// Run a session that arrived, if the outstation is enabled, returning the connection that
     /// replaced it, if one did
-    // an `async fn` would add 136 bytes to the future of a TCP server's outstation channel
+    // an `async fn` would add 136 bytes to the future of `SessionAdapter::run`
     pub(crate) fn run_new_session(
         &mut self,
         mut session: NewSession,

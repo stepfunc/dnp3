@@ -414,7 +414,8 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         }
     }
 
-    // an `async fn` would hold `self` twice: 224 more bytes
+    // an `async fn` would hold `self` twice: 224 more bytes with the tests' `Handler`, 168 with
+    // `AcceptAll`
     fn run(mut self) -> impl Future<Output = Shutdown> {
         async move {
             loop {

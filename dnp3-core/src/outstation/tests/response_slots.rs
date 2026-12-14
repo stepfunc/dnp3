@@ -11,8 +11,10 @@ use crate::app::control::CommandStatus;
 use crate::app::{BufferSize, FunctionCode};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;
+use crate::outstation::tests::harness::header::ALL_COUNTERS;
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::OperateType;
+use crate::outstation::{FreezeType, PointIndices};
 
 /// the response, with the restart IIN and `iin2`, that echoes a g41v2 control at index 7 with
 /// `status`
@@ -241,6 +243,31 @@ fn no_ack_request_clears_the_response_and_the_next_request_rebuilds_it() {
 
     set_processing_delay(&harness, 0x9ABC);
     harness.test_request_response(&delay_measure(0), &rebuilt);
+}
+
+/// a freeze without a response leaves nothing to repeat either: its repeat isn't answered with the
+/// response before it
+#[test]
+fn no_response_freeze_clears_the_response() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    set_processing_delay(&harness, 0x1234);
+
+    harness.test_request_response(
+        &delay_measure(0),
+        &with_objects(empty_response(0, 0), &g52v2(0x1234)),
+    );
+
+    let freeze = app_request(FunctionCode::ImmediateFreezeNoResponse, 1, &[ALL_COUNTERS]);
+    harness.send_and_process(&freeze);
+    harness.check_events(&[Event::Freeze(
+        PointIndices::All,
+        FreezeType::ImmediateFreeze,
+    )]);
+    harness.expect_nothing_sent();
+    harness.send_and_process(&freeze);
+    harness.check_no_events();
+    harness.expect_nothing_sent();
 }
 
 /// a new connection keeps neither response: the unsolicited events go in a new series, and the

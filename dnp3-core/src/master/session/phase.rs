@@ -575,9 +575,9 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
         }
     }
 
-    /// Process `response` from `source` for the task waiting. The response is handled here, at
-    /// one level, and not by a function this one awaits, whose future would hold the task and the
-    /// response again
+    /// Process `response` from `source` for the task waiting. The first response is dispatched to
+    /// its handler here, not through a function that only forwards it, whose future would hold the
+    /// task and the response once more
     // an `async fn` would add 224 bytes to the future of `Input::handle`
     fn on_response<'a>(
         self,
