@@ -357,9 +357,9 @@ impl ControlVisitor for Echo<'_, '_> {
         &mut self,
         seq: &CountSequence<Prefix<I, V>>,
     ) -> Self::Output {
-        let mut writer = PrefixWriter::new();
+        let mut writer = PrefixWriter::new(self.cursor);
         for item in seq.iter() {
-            writer.write(self.cursor, item.value.with_status(self.status), item.index)?;
+            writer.write(item.value.with_status(self.status), item.index)?;
         }
         Ok(())
     }
@@ -413,14 +413,14 @@ impl<A: OutstationApplication, D: DatabaseAccess> AsyncControlVisitor
         &mut self,
         seq: &CountSequence<'_, Prefix<I, V>>,
     ) -> Self::Output {
-        let mut writer = PrefixWriter::new();
+        let mut writer = PrefixWriter::new(self.cursor);
         let mut ret = CommandStatus::Success;
         for item in seq.iter() {
             let status = self
                 .executor
                 .execute(item.value, item.index.widen_to_u16())
                 .await;
-            writer.write(self.cursor, item.value.with_status(status), item.index)?;
+            writer.write(item.value.with_status(status), item.index)?;
             ret = ret.first_error(status);
         }
         Ok(ret)

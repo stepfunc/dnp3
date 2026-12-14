@@ -12,94 +12,116 @@ use crate::outstation::database::details::event::traits::{Encoder, EventVariatio
 use crate::outstation::database::details::event::write_fn::{
     write_cto, write_cto_first, write_fixed_size, write_octet_string, Continue, ToVariationCto,
 };
+use crate::outstation::patch::Patch;
 
 use crate::util::BadWrite;
 use scursor::{WriteCursor, WriteError};
 
-/// The object header that events are written in
-#[derive(Copy, Clone, PartialEq)]
-enum EventHeader {
-    /// a variation whose events don't depend on each other
-    Plain(Variation),
-    /// a variation whose event times are relative to the common time object before the header
-    Cto(Variation, Time),
+/// Writes events in count-and-prefix headers, starting a new header when an event can't join the
+/// one in progress. A header's count is written once, when the next header starts or the writer
+/// is dropped.
+pub(crate) struct EventWriter<'a, 'b> {
+    cursor: &'a mut WriteCursor<'b>,
+    header: Option<Header>,
 }
 
-impl EventHeader {
-    fn variation(self) -> Variation {
-        match self {
-            Self::Plain(variation) => variation,
-            Self::Cto(variation, _) => variation,
+impl<'a, 'b> EventWriter<'a, 'b> {
+    pub(crate) fn new(cursor: &'a mut WriteCursor<'b>) -> Self {
+        Self {
+            cursor,
+            header: None,
+        }
+    }
+
+    /// Write `event` at `index` in `variation`, or the variation it takes for the event, failing
+    /// if it doesn't fit
+    pub(crate) fn write<T, V>(
+        &mut self,
+        event: &T,
+        index: u16,
+        variation: V,
+    ) -> Result<(), BadWrite>
+    where
+        V: EventVariation<T>,
+    {
+        let variation = variation.for_event(event);
+        match self.append(event, index, variation)? {
+            Continue::Ok => Ok(()),
+            Continue::NewHeader => self.start_header(event, index, variation),
+        }
+    }
+
+    /// Write `event` after the others of the header in progress, if it can join it
+    fn append<T, V>(&mut self, event: &T, index: u16, variation: V) -> Result<Continue, BadWrite>
+    where
+        V: EventVariation<T>,
+    {
+        let Some(header) = &mut self.header else {
+            return Ok(Continue::NewHeader);
+        };
+        // a header whose count is full needs a new header
+        let Some(count) = header.count.value.checked_add(1) else {
+            return Ok(Continue::NewHeader);
+        };
+        let kind = header.kind;
+        let append = self.cursor.transaction(|cursor| {
+            variation.encode(Append {
+                cursor,
+                event,
+                index,
+                header: kind,
+            })
+        })?;
+        if let Continue::Ok = append {
+            header.count.value = count;
+        }
+        Ok(append)
+    }
+
+    /// Finish the header in progress and start one with `event` as its first
+    fn start_header<T, V>(&mut self, event: &T, index: u16, variation: V) -> Result<(), BadWrite>
+    where
+        V: EventVariation<T>,
+    {
+        let kind = variation.encode(StartHeader(event))?;
+        self.finish_header();
+        let count = self.cursor.transaction(|cursor| {
+            if let EventHeader::Cto(_, cto) = kind {
+                write_cto_header(cursor, cto)?;
+            }
+            kind.variation().write(cursor)?;
+            QualifierCode::CountAndPrefix16.write(cursor)?;
+            let count = Patch::reserve(cursor, 1)?;
+            variation.encode(WriteFirst {
+                cursor,
+                event,
+                index,
+            })?;
+            Ok(count)
+        })?;
+        self.header = Some(Header { kind, count });
+        Ok(())
+    }
+
+    fn finish_header(&mut self) {
+        if let Some(header) = self.header.take() {
+            header.count.finish(self.cursor);
         }
     }
 }
 
-/// the header an event starts
-struct StartHeader<'a, T>(&'a T);
-
-impl<T> Encoder<T> for StartHeader<'_, T> {
-    type Output = Result<EventHeader, WriteError>;
-
-    fn fixed<V>(self) -> Self::Output
-    where
-        V: FixedSizeVariation,
-        T: ToVariation<V>,
-    {
-        Ok(EventHeader::Plain(V::VARIATION))
-    }
-
-    fn cto<V>(self) -> Self::Output
-    where
-        V: FixedSizeVariation,
-        T: ToVariationCto<V>,
-    {
-        Ok(EventHeader::Cto(
-            V::VARIATION,
-            Time::or_epoch(self.0.get_time()),
-        ))
-    }
-
-    fn octet_string(self) -> Self::Output
-    where
-        T: AsRef<[u8]>,
-    {
-        let len = u8::try_from(self.0.as_ref().len()).map_err(|_| WriteError::NumericOverflow)?;
-        Ok(EventHeader::Plain(Variation::Group111(len)))
+impl Drop for EventWriter<'_, '_> {
+    fn drop(&mut self) {
+        self.finish_header();
     }
 }
 
-/// write an event as the first in the header it started
-struct WriteFirst<'a, 'b, T> {
-    cursor: &'a mut WriteCursor<'b>,
-    event: &'a T,
-    index: u16,
-}
-
-impl<T> Encoder<T> for WriteFirst<'_, '_, T> {
-    type Output = Result<(), WriteError>;
-
-    fn fixed<V>(self) -> Self::Output
-    where
-        V: FixedSizeVariation,
-        T: ToVariation<V>,
-    {
-        write_fixed_size::<V, T>(self.cursor, self.event, self.index)
-    }
-
-    fn cto<V>(self) -> Self::Output
-    where
-        V: FixedSizeVariation,
-        T: ToVariationCto<V>,
-    {
-        write_cto_first::<V, T>(self.cursor, self.event, self.index)
-    }
-
-    fn octet_string(self) -> Self::Output
-    where
-        T: AsRef<[u8]>,
-    {
-        write_octet_string(self.cursor, self.event.as_ref(), self.index)
-    }
+/// A header in progress
+struct Header {
+    /// how its events are written
+    kind: EventHeader,
+    /// the number of events written
+    count: Patch<u16>,
 }
 
 /// write an event after others in a header, if the header can hold it
@@ -154,168 +176,109 @@ impl<T> Encoder<T> for Append<'_, '_, T> {
     }
 }
 
-#[derive(Copy, Clone)]
-pub(crate) struct HeaderState {
-    /// number of events that have been written
-    count: u16,
-    /// position where the final 2-byte count must be written
-    count_position: usize,
+/// The object header that events are written in
+#[derive(Copy, Clone, PartialEq)]
+enum EventHeader {
+    /// a variation whose events don't depend on each other
+    Plain(Variation),
+    /// a variation whose event times are relative to the common time object before the header
+    Cto(Variation, Time),
 }
 
-impl HeaderState {
-    fn new(count_position: usize) -> Self {
-        Self {
-            count: 1,
-            count_position,
+impl EventHeader {
+    fn variation(self) -> Variation {
+        match self {
+            Self::Plain(variation) => variation,
+            Self::Cto(variation, _) => variation,
         }
-    }
-
-    /// the state after one more event, or `None` if the count is full
-    fn increment(self) -> Option<Self> {
-        Some(Self {
-            count: self.count.checked_add(1)?,
-            ..self
-        })
     }
 }
 
-#[derive(Copy, Clone)]
-enum State {
-    Start,
-    InProgress(HeaderState, EventHeader),
-    Full,
+/// the header an event starts
+struct StartHeader<'a, T>(&'a T);
+
+impl<T> Encoder<T> for StartHeader<'_, T> {
+    type Output = Result<EventHeader, WriteError>;
+
+    fn fixed<V>(self) -> Self::Output
+    where
+        V: FixedSizeVariation,
+        T: ToVariation<V>,
+    {
+        Ok(EventHeader::Plain(V::VARIATION))
+    }
+
+    fn cto<V>(self) -> Self::Output
+    where
+        V: FixedSizeVariation,
+        T: ToVariationCto<V>,
+    {
+        Ok(EventHeader::Cto(
+            V::VARIATION,
+            Time::or_epoch(self.0.get_time()),
+        ))
+    }
+
+    fn octet_string(self) -> Self::Output
+    where
+        T: AsRef<[u8]>,
+    {
+        let len = u8::try_from(self.0.as_ref().len()).map_err(|_| WriteError::NumericOverflow)?;
+        Ok(EventHeader::Plain(Variation::Group111(len)))
+    }
 }
 
-pub(crate) struct EventWriter {
-    state: State,
+fn write_cto_header(cursor: &mut WriteCursor, cto: Time) -> Result<(), WriteError> {
+    let time = cto.timestamp();
+    if cto.is_synchronized() {
+        write_cto_object(cursor, &Group51Var1 { time })
+    } else {
+        write_cto_object(cursor, &Group51Var2 { time })
+    }
 }
 
-impl EventWriter {
-    pub(crate) fn new() -> Self {
-        Self {
-            state: State::Start,
-        }
-    }
+fn write_cto_object<C>(cursor: &mut WriteCursor, cto: &C) -> Result<(), WriteError>
+where
+    C: FixedSize + FixedSizeVariation,
+{
+    C::VARIATION.write(cursor)?;
+    cursor.write_u8(QualifierCode::Count8.as_u8())?;
+    cursor.write_u8(1)?;
+    cto.write(cursor)?;
+    Ok(())
+}
 
-    pub(crate) fn write<T, V>(
-        &mut self,
-        cursor: &mut WriteCursor,
-        event: &T,
-        index: u16,
-        variation: V,
-    ) -> Result<(), BadWrite>
+/// write an event as the first in the header it started
+struct WriteFirst<'a, 'b, T> {
+    cursor: &'a mut WriteCursor<'b>,
+    event: &'a T,
+    index: u16,
+}
+
+impl<T> Encoder<T> for WriteFirst<'_, '_, T> {
+    type Output = Result<(), WriteError>;
+
+    fn fixed<V>(self) -> Self::Output
     where
-        V: EventVariation<T>,
+        V: FixedSizeVariation,
+        T: ToVariation<V>,
     {
-        // we don't have to worry about setting state to FULL on errors since this traps all errors
-        let result = self.try_write(cursor, event, index, variation.for_event(event));
-        if result.is_err() {
-            self.state = State::Full;
-        }
-        result
+        write_fixed_size::<V, T>(self.cursor, self.event, self.index)
     }
 
-    fn try_write<T, V>(
-        &mut self,
-        cursor: &mut WriteCursor,
-        event: &T,
-        index: u16,
-        variation: V,
-    ) -> Result<(), BadWrite>
+    fn cto<V>(self) -> Self::Output
     where
-        V: EventVariation<T>,
+        V: FixedSizeVariation,
+        T: ToVariationCto<V>,
     {
-        let (state, header) = match self.state {
-            State::Full => return Err(BadWrite),
-            State::Start => return self.start_new_header(cursor, event, index, variation),
-            State::InProgress(state, header) => (state, header),
-        };
-
-        // a header whose count is full needs a new header
-        let Some(new_state) = state.increment() else {
-            return self.start_new_header(cursor, event, index, variation);
-        };
-
-        let result = cursor.transaction(|cursor| {
-            variation.encode(Append {
-                cursor,
-                event,
-                index,
-                header,
-            })
-        })?;
-
-        match result {
-            Continue::Ok => {
-                // write the new count at the count position
-                cursor.at_pos(state.count_position, |cur| {
-                    cur.write_u16_le(new_state.count)
-                })?;
-                self.state = State::InProgress(new_state, header);
-                Ok(())
-            }
-            Continue::NewHeader => self.start_new_header(cursor, event, index, variation),
-        }
+        write_cto_first::<V, T>(self.cursor, self.event, self.index)
     }
 
-    fn write_event_header(
-        cursor: &mut WriteCursor,
-        variation: Variation,
-    ) -> Result<usize, WriteError> {
-        variation.write(cursor)?;
-        cursor.write_u8(QualifierCode::CountAndPrefix16.as_u8())?;
-        let count_pos = cursor.position();
-        cursor.write_u16_le(1)?;
-        Ok(count_pos)
-    }
-
-    fn write_cto_header(cursor: &mut WriteCursor, cto: Time) -> Result<(), WriteError> {
-        let time = cto.timestamp();
-        if cto.is_synchronized() {
-            Self::write_cto_object(cursor, &Group51Var1 { time })
-        } else {
-            Self::write_cto_object(cursor, &Group51Var2 { time })
-        }
-    }
-
-    fn write_cto_object<C>(cursor: &mut WriteCursor, cto: &C) -> Result<(), WriteError>
+    fn octet_string(self) -> Self::Output
     where
-        C: FixedSize + FixedSizeVariation,
+        T: AsRef<[u8]>,
     {
-        C::VARIATION.write(cursor)?;
-        cursor.write_u8(QualifierCode::Count8.as_u8())?;
-        cursor.write_u8(1)?;
-        cto.write(cursor)?;
-        Ok(())
-    }
-
-    fn start_new_header<T, V>(
-        &mut self,
-        cursor: &mut WriteCursor,
-        event: &T,
-        index: u16,
-        variation: V,
-    ) -> Result<(), BadWrite>
-    where
-        V: EventVariation<T>,
-    {
-        let header = variation.encode(StartHeader(event))?;
-
-        let count_pos: usize = cursor.transaction(|cursor| {
-            if let EventHeader::Cto(_, cto) = header {
-                Self::write_cto_header(cursor, cto)?;
-            }
-            let count_pos = Self::write_event_header(cursor, header.variation())?;
-            variation.encode(WriteFirst {
-                cursor,
-                event,
-                index,
-            })?;
-            Ok(count_pos)
-        })?;
-
-        self.state = State::InProgress(HeaderState::new(count_pos), header);
-        Ok(())
+        write_octet_string(self.cursor, self.event.as_ref(), self.index)
     }
 }
 
@@ -326,39 +289,54 @@ mod tests {
 
     use super::*;
 
+    /// the bytes `write` writes with a writer over a buffer of `size` bytes
+    fn written<F>(size: usize, write: F) -> Vec<u8>
+    where
+        F: FnOnce(&mut EventWriter),
+    {
+        let mut buffer = vec![0u8; size];
+        let mut cursor = WriteCursor::new(&mut buffer);
+        let mut writer = EventWriter::new(&mut cursor);
+        write(&mut writer);
+        drop(writer);
+        cursor.written().to_vec()
+    }
+
+    fn write_binary(
+        writer: &mut EventWriter,
+        index: u16,
+        time: Option<Time>,
+        variation: EventBinaryInputVariation,
+    ) {
+        let value = BinaryInput {
+            value: true,
+            flags: Flags::ONLINE,
+            time,
+        };
+        writer.write(&value, index, variation).unwrap();
+    }
+
+    /// a g2v1 event at `index`
+    fn write_g2v1(writer: &mut EventWriter, index: u16) {
+        let time = Some(Time::synchronized(0));
+        write_binary(writer, index, time, EventBinaryInputVariation::Group2Var1);
+    }
+
     #[test]
     fn can_write_g2v1_x2() {
-        let mut buffer = [0u8; 32];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        let mut writer = EventWriter::new();
-
-        let value = BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0));
-        writer
-            .write(
-                &mut cursor,
-                &value,
-                6,
-                EventBinaryInputVariation::Group2Var1,
-            )
-            .unwrap();
         assert_eq!(
-            cursor.written(),
+            written(32, |writer| write_g2v1(writer, 6)),
             &[
                 // g2v3 (count == 1) (index == 6) (flags == 0x81)
                 2, 1, 0x28, 0x01, 0x00, 0x06, 0x00, 0x81
             ]
         );
 
-        writer
-            .write(
-                &mut cursor,
-                &value,
-                7,
-                EventBinaryInputVariation::Group2Var1,
-            )
-            .unwrap();
         assert_eq!(
-            cursor.written(),
+            written(32, |writer| {
+                write_g2v1(writer, 6);
+                write_g2v1(writer, 7);
+            }),
             &[
                 // same as before but with count == 2
                 2, 1, 0x28, 0x02, 0x00, 0x06, 0x00, 0x81, // next index and value
@@ -369,83 +347,36 @@ mod tests {
 
     #[test]
     fn rolls_back_cursor_when_out_of_space() {
-        let mut buffer = [0u8; 9];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        let mut writer = EventWriter::new();
-
-        let expected = [
-            // g2v3 (count == 1) (index == 6) (flags == 0x81)
-            2, 1, 0x28, 0x01, 0x00, 0x06, 0x00, 0x81,
-        ];
-
-        {
-            let value = BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0));
-            writer
-                .write(
-                    &mut cursor,
-                    &value,
-                    6,
-                    EventBinaryInputVariation::Group2Var1,
-                )
-                .unwrap();
-            assert_eq!(cursor.written(), &expected);
-        }
-
-        {
-            let value = AnalogInput::new(32.0, Flags::ONLINE, Time::synchronized(0));
+        let analog = AnalogInput::new(32.0, Flags::ONLINE, Time::synchronized(0));
+        let bytes = written(9, |writer| {
+            write_g2v1(writer, 6);
             // not enough space to write analog header
             assert!(writer
-                .write(
-                    &mut cursor,
-                    &value,
-                    7,
-                    EventAnalogInputVariation::Group32Var1
-                )
+                .write(&analog, 7, EventAnalogInputVariation::Group32Var1)
                 .is_err());
-            // written data should be the same
-            assert_eq!(cursor.written(), &expected);
-        }
+        });
+        // written data should be the g2v1 event alone
+        assert_eq!(
+            bytes,
+            &[
+                // g2v3 (count == 1) (index == 6) (flags == 0x81)
+                2, 1, 0x28, 0x01, 0x00, 0x06, 0x00, 0x81,
+            ]
+        );
     }
 
     #[test]
     fn can_write_g2v1_then_g32v1() {
-        let mut buffer = [0u8; 32];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        let mut writer = EventWriter::new();
-
-        let binary = BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0));
         let analog = AnalogInput::new(27.0, Flags::ONLINE, Time::synchronized(27));
-
-        writer
-            .write(
-                &mut cursor,
-                &binary,
-                6,
-                EventBinaryInputVariation::Group2Var1,
-            )
-            .unwrap();
-
         assert_eq!(
-            cursor.written(),
+            written(32, |writer| {
+                write_g2v1(writer, 6);
+                writer
+                    .write(&analog, 7, EventAnalogInputVariation::Group32Var1)
+                    .unwrap();
+            }),
             &[
-                // g1v2 count == 1
-                2, 1, 0x28, 0x01, 0x00, 0x06, 0x00, 0x81
-            ]
-        );
-
-        writer
-            .write(
-                &mut cursor,
-                &analog,
-                7,
-                EventAnalogInputVariation::Group32Var1,
-            )
-            .unwrap();
-
-        assert_eq!(
-            cursor.written(),
-            &[
-                // same as before
+                // g2v1 count == 1
                 2, 1, 0x28, 0x01, 0x00, 0x06, 0x00, 0x81,
                 // g32v1 (count == 1) (index == 7) (flags == 0x01) (value == 27)
                 32, 1, 0x28, 0x01, 0x00, 7, 0, 0x01, 27, 0, 0, 0
@@ -455,73 +386,57 @@ mod tests {
 
     #[test]
     fn can_write_multiple_g2v3() {
-        let mut buffer = [0u8; 32];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        let mut writer = EventWriter::new();
-
-        {
-            let value = BinaryInput::new(true, Flags::ONLINE, Time::synchronized(1));
+        let first = BinaryInput::new(true, Flags::ONLINE, Time::synchronized(1));
+        let write_first = |writer: &mut EventWriter| {
             writer
-                .write(
-                    &mut cursor,
-                    &value,
-                    6,
-                    EventBinaryInputVariation::Group2Var3,
-                )
+                .write(&first, 6, EventBinaryInputVariation::Group2Var3)
                 .unwrap();
-            assert_eq!(
-                cursor.written(),
-                &[
-                    // synchronized CTO header
-                    51, 1, 0x07, 0x01, 1, 0, 0, 0, 0, 0,
-                    // g2v3 (count of 1) with relative timestamp of zero
-                    2, 3, 0x28, 0x01, 0x00, 6, 00, 0x81, 0, 0,
-                ]
-            );
-        }
+        };
 
-        {
-            let value = BinaryInput::new(false, Flags::ONLINE, Time::synchronized(28));
-            writer
-                .write(
-                    &mut cursor,
-                    &value,
-                    7,
-                    EventBinaryInputVariation::Group2Var3,
-                )
-                .unwrap();
+        assert_eq!(
+            written(32, write_first),
+            &[
+                // synchronized CTO header
+                51, 1, 0x07, 0x01, 1, 0, 0, 0, 0, 0,
+                // g2v3 (count of 1) with relative timestamp of zero
+                2, 3, 0x28, 0x01, 0x00, 6, 00, 0x81, 0, 0,
+            ]
+        );
 
-            assert_eq!(
-                cursor.written(),
-                &[
-                    // same CTO
-                    51, 1, 0x07, 0x01, 1, 0, 0, 0, 0, 0, // count updated to 2
-                    2, 3, 0x28, 0x02, 0x00, 6, 0, 0x81, 0, 0,
-                    // new index, value, and relative timestamp of 27
-                    7, 0, 0x01, 27, 0
-                ]
-            );
-        }
+        let second = BinaryInput::new(false, Flags::ONLINE, Time::synchronized(28));
+        assert_eq!(
+            written(32, |writer| {
+                write_first(writer);
+                writer
+                    .write(&second, 7, EventBinaryInputVariation::Group2Var3)
+                    .unwrap();
+            }),
+            &[
+                // same CTO
+                51, 1, 0x07, 0x01, 1, 0, 0, 0, 0, 0, // count updated to 2
+                2, 3, 0x28, 0x02, 0x00, 6, 0, 0x81, 0, 0,
+                // new index, value, and relative timestamp of 27
+                7, 0, 0x01, 27, 0
+            ]
+        );
     }
 
-    fn write_g2v2(writer: &mut EventWriter, cursor: &mut WriteCursor, index: u16, time: Time) {
+    fn write_g2v2(writer: &mut EventWriter, index: u16, time: Time) {
         let value = BinaryInput::new(true, Flags::ONLINE, time);
         writer
-            .write(cursor, &value, index, EventBinaryInputVariation::Group2Var2)
+            .write(&value, index, EventBinaryInputVariation::Group2Var2)
             .unwrap();
     }
 
     #[test]
     fn writes_synchronized_events_selected_as_g2v2_in_g2v2() {
-        let mut buffer = [0u8; 64];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        let mut writer = EventWriter::new();
-
-        write_g2v2(&mut writer, &mut cursor, 6, Time::synchronized(1));
-        write_g2v2(&mut writer, &mut cursor, 7, Time::synchronized(2));
+        let bytes = written(64, |writer| {
+            write_g2v2(writer, 6, Time::synchronized(1));
+            write_g2v2(writer, 7, Time::synchronized(2));
+        });
 
         assert_eq!(
-            cursor.written(),
+            bytes,
             &[
                 // g2v2 (count of 2)
                 2, 2, 0x28, 0x02, 0x00, // index 6 at 1
@@ -533,15 +448,13 @@ mod tests {
 
     #[test]
     fn writes_unsynchronized_events_selected_as_g2v2_in_g2v3_after_an_unsynchronized_cto() {
-        let mut buffer = [0u8; 64];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        let mut writer = EventWriter::new();
-
-        write_g2v2(&mut writer, &mut cursor, 6, Time::unsynchronized(1));
-        write_g2v2(&mut writer, &mut cursor, 7, Time::unsynchronized(3));
+        let bytes = written(64, |writer| {
+            write_g2v2(writer, 6, Time::unsynchronized(1));
+            write_g2v2(writer, 7, Time::unsynchronized(3));
+        });
 
         assert_eq!(
-            cursor.written(),
+            bytes,
             &[
                 // unsynchronized CTO at 1
                 51, 2, 0x07, 0x01, 1, 0, 0, 0, 0, 0, // g2v3 (count of 2)
@@ -554,17 +467,15 @@ mod tests {
 
     #[test]
     fn writes_mixed_events_selected_as_g2v2_in_order_of_occurrence() {
-        let mut buffer = [0u8; 128];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        let mut writer = EventWriter::new();
-
-        write_g2v2(&mut writer, &mut cursor, 1, Time::synchronized(1));
-        write_g2v2(&mut writer, &mut cursor, 2, Time::unsynchronized(2));
-        write_g2v2(&mut writer, &mut cursor, 3, Time::unsynchronized(65538));
-        write_g2v2(&mut writer, &mut cursor, 4, Time::synchronized(65539));
+        let bytes = written(128, |writer| {
+            write_g2v2(writer, 1, Time::synchronized(1));
+            write_g2v2(writer, 2, Time::unsynchronized(2));
+            write_g2v2(writer, 3, Time::unsynchronized(65538));
+            write_g2v2(writer, 4, Time::synchronized(65539));
+        });
 
         assert_eq!(
-            cursor.written(),
+            bytes,
             &[
                 // g2v2 (count of 1), index 1 at 1
                 2, 2, 0x28, 0x01, 0x00, 1, 0, 0x81, 1, 0, 0, 0, 0, 0,
@@ -578,43 +489,20 @@ mod tests {
         );
     }
 
-    fn write_binary(
-        writer: &mut EventWriter,
-        cursor: &mut WriteCursor,
-        index: u16,
-        time: Option<Time>,
-        variation: EventBinaryInputVariation,
-    ) {
-        let value = BinaryInput {
-            value: true,
-            flags: Flags::ONLINE,
-            time,
-        };
-        writer.write(cursor, &value, index, variation).unwrap();
-    }
-
     #[test]
     fn writes_events_without_time_selected_as_g2v2_in_g2v1() {
-        let mut buffer = [0u8; 64];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        let mut writer = EventWriter::new();
-
-        for (index, time) in [
-            (1, Some(Time::synchronized(1))),
-            (2, None),
-            (3, Some(Time::unsynchronized(2))),
-        ] {
-            write_binary(
-                &mut writer,
-                &mut cursor,
-                index,
-                time,
-                EventBinaryInputVariation::Group2Var2,
-            );
-        }
+        let bytes = written(64, |writer| {
+            for (index, time) in [
+                (1, Some(Time::synchronized(1))),
+                (2, None),
+                (3, Some(Time::unsynchronized(2))),
+            ] {
+                write_binary(writer, index, time, EventBinaryInputVariation::Group2Var2);
+            }
+        });
 
         assert_eq!(
-            cursor.written(),
+            bytes,
             &[
                 // g2v2 (count of 1), index 1 at 1
                 2, 2, 0x28, 0x01, 0x00, 1, 0, 0x81, 1, 0, 0, 0, 0, 0,
@@ -628,22 +516,14 @@ mod tests {
 
     #[test]
     fn writes_events_without_time_selected_as_g2v3_in_g2v1() {
-        let mut buffer = [0u8; 64];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        let mut writer = EventWriter::new();
-
-        for (index, time) in [(1, None), (2, Some(Time::synchronized(5))), (3, None)] {
-            write_binary(
-                &mut writer,
-                &mut cursor,
-                index,
-                time,
-                EventBinaryInputVariation::Group2Var3,
-            );
-        }
+        let bytes = written(64, |writer| {
+            for (index, time) in [(1, None), (2, Some(Time::synchronized(5))), (3, None)] {
+                write_binary(writer, index, time, EventBinaryInputVariation::Group2Var3);
+            }
+        });
 
         assert_eq!(
-            cursor.written(),
+            bytes,
             &[
                 // g2v1 (count of 1), index 1
                 2, 1, 0x28, 0x01, 0x00, 1, 0, 0x81,
@@ -661,46 +541,39 @@ mod tests {
             EventDoubleBitBinaryInputVariation::Group4Var2,
             EventDoubleBitBinaryInputVariation::Group4Var3,
         ] {
-            let mut buffer = [0u8; 64];
-            let mut cursor = WriteCursor::new(&mut buffer);
-            let mut writer = EventWriter::new();
-
             let value = DoubleBitBinaryInput {
                 value: DoubleBit::DeterminedOn,
                 flags: Flags::ONLINE,
                 time: None,
             };
-            writer.write(&mut cursor, &value, 6, variation).unwrap();
+            let bytes = written(64, |writer| writer.write(&value, 6, variation).unwrap());
 
             // g4v1 (count of 1), index 6
-            assert_eq!(cursor.written(), &[4, 1, 0x28, 0x01, 0x00, 6, 0, 0x81]);
+            assert_eq!(bytes, &[4, 1, 0x28, 0x01, 0x00, 6, 0, 0x81]);
         }
     }
 
     #[test]
     fn writes_mixed_events_selected_as_g4v2_in_order_of_occurrence() {
-        let mut buffer = [0u8; 64];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        let mut writer = EventWriter::new();
-
-        for (index, time) in [
-            (1, Time::unsynchronized(1)),
-            (2, Time::synchronized(2)),
-            (3, Time::synchronized(3)),
-        ] {
-            let value = DoubleBitBinaryInput::new(DoubleBit::DeterminedOn, Flags::ONLINE, time);
-            writer
-                .write(
-                    &mut cursor,
-                    &value,
-                    index,
-                    EventDoubleBitBinaryInputVariation::Group4Var2,
-                )
-                .unwrap();
-        }
+        let bytes = written(64, |writer| {
+            for (index, time) in [
+                (1, Time::unsynchronized(1)),
+                (2, Time::synchronized(2)),
+                (3, Time::synchronized(3)),
+            ] {
+                let value = DoubleBitBinaryInput::new(DoubleBit::DeterminedOn, Flags::ONLINE, time);
+                writer
+                    .write(
+                        &value,
+                        index,
+                        EventDoubleBitBinaryInputVariation::Group4Var2,
+                    )
+                    .unwrap();
+            }
+        });
 
         assert_eq!(
-            cursor.written(),
+            bytes,
             &[
                 // unsynchronized CTO at 1, g4v3 (count of 1), index 1 at +0
                 51, 2, 0x07, 0x01, 1, 0, 0, 0, 0, 0, 4, 3, 0x28, 0x01, 0x00, 1, 0, 0x81, 0, 0,

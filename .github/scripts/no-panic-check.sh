@@ -17,7 +17,8 @@
 set -euo pipefail
 
 # sorted as LC_ALL=C sort orders them
-expected='no_panic_check::encode::encoders_with_unknown_input: test
+expected='no_panic_check::control::control_echo_with_unknown_input: test
+no_panic_check::encode::encoders_with_unknown_input: test
 no_panic_check::parsers::parsers_with_unknown_input: test
 no_panic_check::queue::queue_with_unknown_input: test
 no_panic_check::respond::responses_with_unknown_input: test

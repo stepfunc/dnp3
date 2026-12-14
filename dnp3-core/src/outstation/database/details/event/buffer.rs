@@ -167,21 +167,16 @@ impl Event {
     }
 
     #[inline]
-    pub(super) fn write(
-        &self,
-        index: u16,
-        cursor: &mut WriteCursor,
-        writer: &mut EventWriter,
-    ) -> Result<(), BadWrite> {
+    pub(super) fn write(&self, index: u16, writer: &mut EventWriter) -> Result<(), BadWrite> {
         match &self {
-            Event::Binary(evt, v) => writer.write(cursor, evt, index, v.selected),
-            Event::DoubleBitBinary(evt, v) => writer.write(cursor, evt, index, v.selected),
-            Event::BinaryOutputStatus(evt, v) => writer.write(cursor, evt, index, v.selected),
-            Event::Counter(evt, v) => writer.write(cursor, evt, index, v.selected),
-            Event::FrozenCounter(evt, v) => writer.write(cursor, evt, index, v.selected),
-            Event::Analog(evt, v) => writer.write(cursor, evt, index, v.selected),
-            Event::AnalogOutputStatus(evt, v) => writer.write(cursor, evt, index, v.selected),
-            Event::OctetString(evt, v) => writer.write(cursor, evt, index, v.selected),
+            Event::Binary(evt, v) => writer.write(evt, index, v.selected),
+            Event::DoubleBitBinary(evt, v) => writer.write(evt, index, v.selected),
+            Event::BinaryOutputStatus(evt, v) => writer.write(evt, index, v.selected),
+            Event::Counter(evt, v) => writer.write(evt, index, v.selected),
+            Event::FrozenCounter(evt, v) => writer.write(evt, index, v.selected),
+            Event::Analog(evt, v) => writer.write(evt, index, v.selected),
+            Event::AnalogOutputStatus(evt, v) => writer.write(evt, index, v.selected),
+            Event::OctetString(evt, v) => writer.write(evt, index, v.selected),
         }
     }
 }

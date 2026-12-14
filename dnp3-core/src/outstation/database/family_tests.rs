@@ -2064,6 +2064,39 @@ fn static_octet_string_headers_at_exact_fit_and_one_byte_short() {
     );
 }
 
+// catches a fixed-size value written in part when it is one byte short of fitting, which leaves
+// its first bytes at the end of the fragment
+#[test]
+fn static_fixed_size_headers_at_exact_fit_and_one_byte_short() {
+    let mut handle = new_handle();
+    handle.with_database(|db| {
+        let config = AnalogInputConfig {
+            s_var: StaticAnalogInputVariation::Group30Var1,
+            ..Default::default()
+        };
+        // a range of two 5-byte values: 17 bytes
+        for (index, value) in [(0, 7.0), (1, 8.0)] {
+            db.add(index, None, config);
+            let analog = AnalogInput::new(value, Flags::ONLINE, time());
+            db.update(index, &analog, UpdateOptions::no_event());
+        }
+    });
+    assert_eq!(
+        read_fragments(&mut handle, &[30, 0, 0x06], 17),
+        vec![(
+            vec![30, 1, 1, 0, 0, 1, 0, 1, 7, 0, 0, 0, 1, 8, 0, 0, 0],
+            true
+        )]
+    );
+    assert_eq!(
+        read_fragments(&mut handle, &[30, 0, 0x06], 16),
+        vec![
+            (vec![30, 1, 1, 0, 0, 0, 0, 1, 7, 0, 0, 0], false),
+            (vec![30, 1, 1, 1, 0, 1, 0, 1, 8, 0, 0, 0], true)
+        ]
+    );
+}
+
 /// A class holds at most 65,535 events, which is also the largest count of one object header. A
 /// type with points in two classes can have more: an all-objects READ of its group returns every
 /// one, the event past the first header's count in a second header, or in a second fragment when
@@ -2134,19 +2167,15 @@ fn a_full_header_count_starts_a_new_header() {
     let count = usize::from(u16::MAX) + 2;
     let mut buffer = vec![0u8; 2 * 5 + 3 * count];
     let mut cursor = WriteCursor::new(&mut buffer);
-    let mut writer = EventWriter::new();
+    let mut writer = EventWriter::new(&mut cursor);
     for index in 0..count {
         let value = BinaryInput::new(index % 2 == 0, Flags::ONLINE, time());
         let index = u16::try_from(index % 1000).unwrap();
         writer
-            .write(
-                &mut cursor,
-                &value,
-                index,
-                EventBinaryInputVariation::Group2Var1,
-            )
+            .write(&value, index, EventBinaryInputVariation::Group2Var1)
             .unwrap();
     }
+    drop(writer);
     let written = cursor.written();
     assert_eq!(written.len(), 2 * 5 + 3 * count);
     assert_eq!(written[..5], [2, 1, 0x28, 0xFF, 0xFF]);

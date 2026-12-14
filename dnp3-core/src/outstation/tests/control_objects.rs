@@ -14,7 +14,7 @@
 )]
 
 use crate::app::control::*;
-use crate::app::FunctionCode;
+use crate::app::{BufferSize, FunctionCode};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::OperateType;
 use crate::util::test_support::named_case;
@@ -294,6 +294,22 @@ fn status_in_the_request_reaches_the_handler_and_the_echo_carries_the_handler_st
             });
         }
     }
+}
+
+// catches a 2-byte count that wraps after 255 controls, and a control refused although it exactly
+// fills the response
+#[test]
+fn an_echo_of_256_controls_with_2_byte_indices_fills_the_response_exactly() {
+    let indices: Vec<u16> = (0..256).collect();
+    let headers = [Header::new(Object::G41V2, Width::Two, &indices)];
+    let expected = response(0, 0, &echo(&headers, |_| NoSelect));
+    let mut config = get_default_config();
+    config.solicited_buffer_size = BufferSize::saturating(expected.len());
+    let mut outstation = TestOutstation::new(config);
+    let mut harness = outstation.begin();
+
+    // an OPERATE without a SELECT echoes every control with NO_SELECT, without the handler
+    harness.test_request_response(&request(0, FunctionCode::Operate, &headers), &expected);
 }
 
 /// a one-byte g12v1 header at indices 3 and 4, then a two-byte g41v2 header at 259 and 513

@@ -15,9 +15,10 @@
 //!
 //! Built by the `no-panic` CI job with `--cfg dnp3_no_panic`, in release with LTO and one
 //! codegen unit, which the optimizer needs to see through calls into other crates. The
-//! [`encode`] module does the same for the encoders, [`queue`] for the bounded queue, and
-//! [`respond`] for the outstation's selection and writing of responses; [`format_rfc3339`]
-//! checks the RFC 3339 UTC timestamp formatter for any `u64` millisecond count.
+//! [`encode`] module does the same for the encoders, [`queue`] for the bounded queue,
+//! [`respond`] for the outstation's selection and writing of responses, and [`control`] for its
+//! echo of controls; [`format_rfc3339`] checks the RFC 3339 UTC timestamp formatter for any `u64`
+//! millisecond count.
 //!
 //! The job links through `.github/scripts/no-panic-check.sh`, which then lists the binary's tests
 //! and compares them with its own list of these harnesses, so a harness added or renamed here goes
@@ -32,6 +33,7 @@ compile_error!("the no-panic check requires panic unwinding");
 
 use input::{input, Source};
 
+mod control;
 mod encode;
 mod input;
 mod parsers;

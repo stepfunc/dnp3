@@ -4,162 +4,38 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::measurement::DoubleBit;
+use crate::app::measurement::{DoubleBit, ToVariation};
 use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::Variation;
 use crate::app::QualifierCode;
 use crate::outstation::database::details::range::traits::{
     StaticEncoder, StaticVariation, ToBit, ToDoubleBit, ToOctets,
 };
-
-use crate::app::measurement::ToVariation;
+use crate::outstation::patch::Patch;
 use crate::util::BadWrite;
+
 use scursor::{WriteCursor, WriteError};
 
-/// A value packed into the bytes of a header, `NUM_BITS` at a time
-trait BitConverter: Copy {
-    const NUM_BITS: u8;
-    fn to_mask(&self) -> u8;
-
-    /// the packing of a header of these values
-    fn packing(state: BitState<Self>) -> Packing;
-
-    /// the bit state of a header packed with these values, if it is
-    fn state(packing: &Packing) -> Option<BitState<Self>>;
-}
-
-impl BitConverter for bool {
-    const NUM_BITS: u8 = 1;
-
-    fn to_mask(&self) -> u8 {
-        u8::from(*self)
-    }
-
-    fn packing(state: BitState<Self>) -> Packing {
-        Packing::Bits(state)
-    }
-
-    fn state(packing: &Packing) -> Option<BitState<Self>> {
-        match packing {
-            Packing::Bits(state) => Some(*state),
-            Packing::Fixed | Packing::DoubleBits(_) => None,
-        }
-    }
-}
-
-impl BitConverter for DoubleBit {
-    const NUM_BITS: u8 = 2;
-
-    fn to_mask(&self) -> u8 {
-        self.to_byte()
-    }
-
-    fn packing(state: BitState<Self>) -> Packing {
-        Packing::DoubleBits(state)
-    }
-
-    fn state(packing: &Packing) -> Option<BitState<Self>> {
-        match packing {
-            Packing::DoubleBits(state) => Some(*state),
-            Packing::Fixed | Packing::Bits(_) => None,
-        }
-    }
-}
-
-#[derive(Copy, Clone)]
-struct BitState<T>
-where
-    T: BitConverter,
-{
-    /// the position of next item within the current byte (0 through 7)
-    bit_pos: u8,
-    /// accumulated value of the current byte
-    acc: u8,
-    /// the position of the current byte within the cursor
-    byte_pos: usize,
-    /// just for the typing
-    _phantom: core::marker::PhantomData<T>,
-}
-
-impl<T> BitState<T>
-where
-    T: BitConverter,
-{
-    fn new(acc: u8, byte_pos: usize) -> Self {
-        Self {
-            bit_pos: T::NUM_BITS,
-            acc,
-            byte_pos,
-            _phantom: core::marker::PhantomData,
-        }
-    }
-
-    fn next(&self, value: T) -> Option<Self> {
-        if self.bit_pos < 8 {
-            Some(Self {
-                bit_pos: self.bit_pos.checked_add(T::NUM_BITS)?,
-                acc: self.acc | (value.to_mask() << self.bit_pos),
-                byte_pos: self.byte_pos,
-                _phantom: self._phantom,
-            })
-        } else {
-            None
-        }
-    }
-}
-
-/// How the values of a header are laid out
-#[derive(Copy, Clone)]
-enum Packing {
-    /// one object per value
-    Fixed,
-    Bits(BitState<bool>),
-    DoubleBits(BitState<DoubleBit>),
-}
-
-#[derive(Copy, Clone)]
-struct HeaderState {
-    /// last index value written
-    index: u16,
-    /// immutable position of the u16 stop field within the cursor
-    stop_pos: usize,
-    /// how the header's values are laid out so far
-    packing: Packing,
-}
-
-impl HeaderState {
-    fn new(index: u16, stop_pos: usize, packing: Packing) -> HeaderState {
-        Self {
-            index,
-            stop_pos,
-            packing,
-        }
-    }
-}
-
-enum State {
-    Start,
-    Header(Variation, HeaderState),
-    Full,
-}
-
 /// Writes the values of a range of points as 16-bit start and stop headers, starting a new
-/// header when the variation changes or an index is skipped
-pub(crate) struct RangeWriter {
-    state: State,
+/// header when the variation changes or an index is skipped. A header's stop index, and its last
+/// packed byte if it isn't full, are written once, when the next header starts or the writer is
+/// dropped.
+pub(crate) struct RangeWriter<'a, 'b> {
+    cursor: &'a mut WriteCursor<'b>,
+    header: Option<Header>,
 }
 
-impl RangeWriter {
-    pub(crate) fn new() -> Self {
+impl<'a, 'b> RangeWriter<'a, 'b> {
+    pub(crate) fn new(cursor: &'a mut WriteCursor<'b>) -> Self {
         Self {
-            state: State::Start,
+            cursor,
+            header: None,
         }
     }
 
-    /// Write `value` at `index` in `variation`, failing once a value doesn't fit
+    /// Write `value` at `index` in `variation`, failing if it doesn't fit
     pub(crate) fn write<T, V>(
         &mut self,
-        cursor: &mut WriteCursor,
         index: u16,
         value: &T,
         variation: V,
@@ -167,123 +43,105 @@ impl RangeWriter {
     where
         V: StaticVariation<T>,
     {
-        let next = variation.encode(Value {
+        variation.encode(Value {
             writer: self,
-            cursor,
             index,
             value,
-        });
-        match next {
-            Ok(state) => {
-                self.state = state;
-                Ok(())
-            }
-            Err(_) => {
-                self.state = State::Full;
-                Err(BadWrite)
-            }
-        }
-    }
-
-    /// The header to continue for `index` in `variation`, or `None` to start one
-    fn current(&self, variation: Variation, index: u16) -> Result<Option<HeaderState>, BadWrite> {
-        match &self.state {
-            State::Full => Err(BadWrite),
-            State::Start => Ok(None),
-            State::Header(current, header) => {
-                if *current == variation && is_consecutive(header.index, index) {
-                    Ok(Some(*header))
-                } else {
-                    Ok(None)
-                }
-            }
-        }
+        })
     }
 
     /// write one object, by `write`, at `index`
-    fn write_object(
-        &self,
-        cursor: &mut WriteCursor,
+    fn write_object<F>(
+        &mut self,
         index: u16,
         variation: Variation,
-        write: impl FnOnce(&mut WriteCursor) -> Result<(), WriteError>,
-    ) -> Result<State, BadWrite> {
-        let header = match self.current(variation, index)? {
-            Some(header) if matches!(header.packing, Packing::Fixed) => {
-                cursor.transaction(|cur| {
-                    write(cur)?;
-                    // update the stop field
-                    cur.at_pos(header.stop_pos, |cur| cur.write_u16_le(index))?;
-                    Ok(HeaderState::new(index, header.stop_pos, Packing::Fixed))
-                })?
+        write: F,
+    ) -> Result<(), BadWrite>
+    where
+        F: FnOnce(&mut WriteCursor) -> Result<(), WriteError>,
+    {
+        match continued(&mut self.header, variation, index) {
+            Some(header) => {
+                self.cursor.transaction(write)?;
+                header.stop.value = index;
+                Ok(())
             }
-            _ => cursor.transaction(|cur| {
-                let stop_pos = write_header(cur, variation, index)?;
+            None => self.start_header(variation, index, |cur| {
                 write(cur)?;
-                Ok(HeaderState::new(index, stop_pos, Packing::Fixed))
-            })?,
-        };
-        Ok(State::Header(variation, header))
+                Ok(None)
+            }),
+        }
     }
 
-    /// pack `value` at `index` into the current byte, or a new one
+    /// pack `value` at `index` into the header's byte, or a new byte
     fn write_packed<B>(
-        &self,
-        cursor: &mut WriteCursor,
+        &mut self,
         index: u16,
         variation: Variation,
         value: B,
-    ) -> Result<State, BadWrite>
+    ) -> Result<(), BadWrite>
     where
         B: BitConverter,
     {
-        let continued = self
-            .current(variation, index)?
-            .and_then(|header| B::state(&header.packing).map(|state| (header, state)));
-        let header = match continued {
-            Some((header, state)) => cursor.transaction(|cur| {
-                let state = match state.next(value) {
-                    Some(state) => {
-                        cur.at_pos(state.byte_pos, |c| c.write_u8(state.acc))?;
-                        state
-                    }
-                    None => {
-                        let pos = cur.position();
-                        let acc = value.to_mask();
-                        cur.write_u8(acc)?;
-                        BitState::new(acc, pos)
-                    }
-                };
-                // update the stop field
-                cur.at_pos(header.stop_pos, |cur| cur.write_u16_le(index))?;
-                Ok(HeaderState::new(index, header.stop_pos, B::packing(state)))
-            })?,
-            None => cursor.transaction(|cur| {
-                let stop_pos = write_header(cur, variation, index)?;
-                let pos = cur.position();
-                let acc = value.to_mask();
-                cur.write_u8(acc)?;
-                Ok(HeaderState::new(
-                    index,
-                    stop_pos,
-                    B::packing(BitState::new(acc, pos)),
-                ))
-            })?,
-        };
-        Ok(State::Header(variation, header))
+        match continued(&mut self.header, variation, index) {
+            Some(header) => Ok(header.pack(self.cursor, index, value)?),
+            None => self.start_header(variation, index, |cur| {
+                // one value leaves room in the byte
+                Ok(Some(PackedByte::start(cur, value)?))
+            }),
+        }
+    }
+
+    /// Finish the header in progress and start one at `index` in `variation`, with the first
+    /// value written by `write_first`, which returns the byte it packed, if it packed one
+    fn start_header<F>(
+        &mut self,
+        variation: Variation,
+        index: u16,
+        write_first: F,
+    ) -> Result<(), BadWrite>
+    where
+        F: FnOnce(&mut WriteCursor) -> Result<Option<PackedByte>, WriteError>,
+    {
+        self.finish_header();
+        let header = self.cursor.transaction(|cur| {
+            variation.write(cur)?;
+            QualifierCode::Range16.write(cur)?;
+            cur.write_u16_le(index)?;
+            let stop = Patch::reserve(cur, index)?;
+            let byte = write_first(cur)?;
+            Ok(Header {
+                variation,
+                stop,
+                byte,
+            })
+        })?;
+        self.header = Some(header);
+        Ok(())
+    }
+
+    fn finish_header(&mut self) {
+        if let Some(header) = self.header.take() {
+            header.finish(self.cursor);
+        }
+    }
+}
+
+impl Drop for RangeWriter<'_, '_> {
+    fn drop(&mut self) {
+        self.finish_header();
     }
 }
 
 /// Writes one value through the encoding its variation chooses
-struct Value<'a, 'b, 'c, T> {
-    writer: &'a RangeWriter,
-    cursor: &'a mut WriteCursor<'b>,
+struct Value<'w, 'a, 'b, 'c, T> {
+    writer: &'w mut RangeWriter<'a, 'b>,
     index: u16,
     value: &'c T,
 }
 
-impl<T> StaticEncoder<T> for Value<'_, '_, '_, T> {
-    type Output = Result<State, BadWrite>;
+impl<T> StaticEncoder<T> for Value<'_, '_, '_, '_, T> {
+    type Output = Result<(), BadWrite>;
 
     fn fixed<V>(self) -> Self::Output
     where
@@ -291,10 +149,9 @@ impl<T> StaticEncoder<T> for Value<'_, '_, '_, T> {
         T: ToVariation<V>,
     {
         let value = self.value;
-        self.writer
-            .write_object(self.cursor, self.index, V::VARIATION, |cur| {
-                value.to_variation().write(cur)
-            })
+        self.writer.write_object(self.index, V::VARIATION, |cur| {
+            value.to_variation().write(cur)
+        })
     }
 
     fn bits(self, variation: Variation) -> Self::Output
@@ -302,19 +159,15 @@ impl<T> StaticEncoder<T> for Value<'_, '_, '_, T> {
         T: ToBit,
     {
         self.writer
-            .write_packed(self.cursor, self.index, variation, self.value.to_bit())
+            .write_packed(self.index, variation, self.value.to_bit())
     }
 
     fn double_bits(self, variation: Variation) -> Self::Output
     where
         T: ToDoubleBit,
     {
-        self.writer.write_packed(
-            self.cursor,
-            self.index,
-            variation,
-            self.value.to_double_bit(),
-        )
+        self.writer
+            .write_packed(self.index, variation, self.value.to_double_bit())
     }
 
     fn octet_string(self) -> Self::Output
@@ -324,27 +177,118 @@ impl<T> StaticEncoder<T> for Value<'_, '_, '_, T> {
         let bytes = self.value.to_octets();
         let len = u8::try_from(bytes.len()).map_err(|_| BadWrite)?;
         self.writer
-            .write_object(self.cursor, self.index, Variation::Group110(len), |cur| {
+            .write_object(self.index, Variation::Group110(len), |cur| {
                 cur.write_bytes(bytes)
             })
     }
+}
+
+/// The header in progress, if the value at `index` in `variation` continues it
+fn continued(header: &mut Option<Header>, variation: Variation, index: u16) -> Option<&mut Header> {
+    header
+        .as_mut()
+        .filter(|header| header.variation == variation && is_consecutive(header.stop.value, index))
 }
 
 fn is_consecutive(last: u16, next: u16) -> bool {
     last.checked_add(1) == Some(next)
 }
 
-fn write_header(
-    cursor: &mut WriteCursor,
+/// A header in progress
+struct Header {
     variation: Variation,
-    start: u16,
-) -> Result<usize, WriteError> {
-    variation.write(cursor)?;
-    QualifierCode::Range16.write(cursor)?;
-    cursor.write_u16_le(start)?;
-    let stop_pos = cursor.position();
-    cursor.write_u16_le(start)?;
-    Ok(stop_pos)
+    /// the stop index, which is the index of the last value written
+    stop: Patch<u16>,
+    /// the byte of a packed variation that values are packed into, while it has room for one.
+    /// The variation decides whether values are packed, so a header of a fixed-size variation
+    /// never has one.
+    byte: Option<PackedByte>,
+}
+
+impl Header {
+    /// pack `value` at `index` into the header's byte, or a new byte if it has none
+    fn pack<B>(&mut self, cursor: &mut WriteCursor, index: u16, value: B) -> Result<(), WriteError>
+    where
+        B: BitConverter,
+    {
+        let byte = match self.byte.take() {
+            Some(byte) => byte.with(value),
+            None => PackedByte::start(cursor, value)?,
+        };
+        self.byte = byte.finish_if_full(cursor);
+        self.stop.value = index;
+        Ok(())
+    }
+
+    fn finish(self, cursor: &mut WriteCursor) {
+        if let Some(byte) = self.byte {
+            byte.acc.finish(cursor);
+        }
+        self.stop.finish(cursor);
+    }
+}
+
+/// A byte of packed values with room for another
+struct PackedByte {
+    /// the position of the next value within the byte, below 8
+    bit_pos: u8,
+    /// the values packed so far
+    acc: Patch<u8>,
+}
+
+impl PackedByte {
+    /// reserve a byte, with `value` as its first
+    fn start<B>(cursor: &mut WriteCursor, value: B) -> Result<Self, WriteError>
+    where
+        B: BitConverter,
+    {
+        Ok(Self {
+            bit_pos: B::NUM_BITS,
+            acc: Patch::reserve(cursor, value.to_mask())?,
+        })
+    }
+
+    /// the byte with `value` packed after the others
+    fn with<B>(mut self, value: B) -> Self
+    where
+        B: BitConverter,
+    {
+        // `bit_pos` is below 8, so the shift doesn't wrap
+        self.acc.value |= value.to_mask().wrapping_shl(self.bit_pos.into());
+        self.bit_pos = self.bit_pos.saturating_add(B::NUM_BITS);
+        self
+    }
+
+    /// the byte if it has room for another value, or `None` once it's written
+    fn finish_if_full(self, cursor: &mut WriteCursor) -> Option<Self> {
+        if self.bit_pos < 8 {
+            return Some(self);
+        }
+        self.acc.finish(cursor);
+        None
+    }
+}
+
+/// A value packed into bytes, `NUM_BITS` at a time
+trait BitConverter: Copy {
+    const NUM_BITS: u8;
+    fn to_mask(&self) -> u8;
+}
+
+impl BitConverter for bool {
+    const NUM_BITS: u8 = 1;
+
+    fn to_mask(&self) -> u8 {
+        u8::from(*self)
+    }
+}
+
+impl BitConverter for DoubleBit {
+    const NUM_BITS: u8 = 2;
+
+    fn to_mask(&self) -> u8 {
+        self.to_byte()
+    }
 }
 
 #[cfg(test)]
@@ -354,6 +298,19 @@ mod tests {
 
     use super::*;
 
+    /// the bytes `write` writes with a writer over 64 bytes of `fill`
+    fn written<F>(fill: u8, write: F) -> Vec<u8>
+    where
+        F: FnOnce(&mut RangeWriter),
+    {
+        let mut buffer = [fill; 64];
+        let mut cursor = WriteCursor::new(buffer.as_mut());
+        let mut writer = RangeWriter::new(&mut cursor);
+        write(&mut writer);
+        drop(writer);
+        cursor.written().to_vec()
+    }
+
     fn binary(value: bool) -> BinaryInput {
         BinaryInput::new(value, Flags::ONLINE, Time::synchronized(0))
     }
@@ -362,26 +319,31 @@ mod tests {
         DoubleBitBinaryInput::new(bit, Flags::ONLINE, Time::synchronized(0))
     }
 
+    fn db_modulo(i: u16) -> DoubleBit {
+        match i % 4 {
+            0 => DoubleBit::Intermediate,
+            1 => DoubleBit::DeterminedOff,
+            2 => DoubleBit::DeterminedOn,
+            _ => DoubleBit::Indeterminate,
+        }
+    }
+
     #[test]
     fn can_write_two_bytes_of_g1v1() {
-        let mut buffer = [0u8; 64];
-        let mut cursor = WriteCursor::new(buffer.as_mut());
-
-        let mut writer = RangeWriter::new();
-
-        let g1v1 = StaticBinaryInputVariation::Group1Var1;
-
         fn is_odd(index: u16) -> bool {
             index % 2 == 1
         }
 
-        for index in 1..=9 {
-            let value = binary(is_odd(index));
-            writer.write(&mut cursor, index, &value, g1v1).unwrap();
-        }
+        let g1v1 = StaticBinaryInputVariation::Group1Var1;
+        let bytes = written(0, |writer| {
+            for index in 1..=9 {
+                let value = binary(is_odd(index));
+                writer.write(index, &value, g1v1).unwrap();
+            }
+        });
 
         assert_eq!(
-            cursor.written(),
+            bytes,
             [
                 // g1v1 - 16-bit start/stop
                 1,
@@ -403,28 +365,16 @@ mod tests {
 
     #[test]
     fn can_write_two_bytes_of_g3v1() {
-        let mut buffer = [0u8; 64];
-        let mut cursor = WriteCursor::new(buffer.as_mut());
-        let mut writer = RangeWriter::new();
-
-        fn db_modulo(i: u16) -> DoubleBit {
-            match i % 4 {
-                0 => DoubleBit::Intermediate,
-                1 => DoubleBit::DeterminedOff,
-                2 => DoubleBit::DeterminedOn,
-                _ => DoubleBit::Indeterminate,
-            }
-        }
-
         let g3v1 = StaticDoubleBitBinaryInputVariation::Group3Var1;
-
-        for index in 1..=5 {
-            let value = double_bit(db_modulo(index));
-            writer.write(&mut cursor, index, &value, g3v1).unwrap();
-        }
+        let bytes = written(0, |writer| {
+            for index in 1..=5 {
+                let value = double_bit(db_modulo(index));
+                writer.write(index, &value, g3v1).unwrap();
+            }
+        });
 
         assert_eq!(
-            cursor.written(),
+            bytes,
             [
                 // g3v1 - 16-bit start/stop
                 3,
@@ -446,28 +396,16 @@ mod tests {
 
     #[test]
     fn can_write_three_bytes_of_g3v1() {
-        let mut buffer = [0u8; 64];
-        let mut cursor = WriteCursor::new(buffer.as_mut());
-        let mut writer = RangeWriter::new();
-
-        fn db_modulo(i: u16) -> DoubleBit {
-            match i % 4 {
-                0 => DoubleBit::Intermediate,
-                1 => DoubleBit::DeterminedOff,
-                2 => DoubleBit::DeterminedOn,
-                _ => DoubleBit::Indeterminate,
-            }
-        }
-
         let g3v1 = StaticDoubleBitBinaryInputVariation::Group3Var1;
-
-        for index in 1..=9 {
-            let value = double_bit(db_modulo(index));
-            writer.write(&mut cursor, index, &value, g3v1).unwrap();
-        }
+        let bytes = written(0, |writer| {
+            for index in 1..=9 {
+                let value = double_bit(db_modulo(index));
+                writer.write(index, &value, g3v1).unwrap();
+            }
+        });
 
         assert_eq!(
-            cursor.written(),
+            bytes,
             [
                 // g3v1 - 16-bit start/stop
                 3,
@@ -491,19 +429,50 @@ mod tests {
 
     #[test]
     #[rustfmt::skip]
-    fn switches_headers_with_same_index() {
-        let mut buffer = [0u8; 64];
-        let mut cursor = WriteCursor::new(buffer.as_mut());
-        let mut writer = RangeWriter::new();
-
-        let g1v2 = StaticBinaryInputVariation::Group1Var2;
-
-        writer.write(&mut cursor, 2, &binary(true), g1v2).unwrap();
-        writer.write(&mut cursor, 2, &binary(true), g1v2).unwrap();
-
+    fn writes_a_partial_byte_and_the_stop_over_stale_bytes() {
+        let g1v1 = StaticBinaryInputVariation::Group1Var1;
+        let bytes = written(0xFF, |writer| {
+            for (index, value) in [(5, true), (6, false), (7, true)] {
+                writer.write(index, &binary(value), g1v1).unwrap();
+            }
+        });
 
         assert_eq!(
-            cursor.written(),
+            bytes,
+            [
+                // g1v1 - 16-bit start/stop, 5 to 7
+                1, 1, 0x01, 5, 0, 7, 0,
+                // three values, the rest of the byte clear
+                0b0000_0101,
+            ]
+        )
+    }
+
+    // catches a stop index or packed byte left unwritten when its value is zero, which only
+    // stale bytes show
+    #[test]
+    #[rustfmt::skip]
+    fn writes_a_zero_stop_and_byte_over_stale_bytes() {
+        let g1v1 = StaticBinaryInputVariation::Group1Var1;
+        let bytes = written(0xFF, |writer| {
+            writer.write(0, &binary(false), g1v1).unwrap();
+        });
+
+        // g1v1 - 16-bit start/stop, 0 to 0, then a clear byte
+        assert_eq!(bytes, [1, 1, 0x01, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn switches_headers_with_same_index() {
+        let g1v2 = StaticBinaryInputVariation::Group1Var2;
+        let bytes = written(0, |writer| {
+            writer.write(2, &binary(true), g1v2).unwrap();
+            writer.write(2, &binary(true), g1v2).unwrap();
+        });
+
+        assert_eq!(
+            bytes,
             [
                 // g1v2 - 16-bit start/stop
                 1, 2, 0x01, 2, 0, 2, 0, 0x81,
@@ -516,21 +485,20 @@ mod tests {
     #[test]
     #[rustfmt::skip]
     fn index_zero_does_not_follow_the_last_index() {
-        let mut buffer = [0u8; 64];
-        let mut cursor = WriteCursor::new(buffer.as_mut());
-
         let g1v2 = StaticBinaryInputVariation::Group1Var2;
-        let mut writer = RangeWriter::new();
-        writer.write(&mut cursor, 65535, &binary(true), g1v2).unwrap();
-        writer.write(&mut cursor, 0, &binary(true), g1v2).unwrap();
+        let mut bytes = written(0, |writer| {
+            writer.write(65535, &binary(true), g1v2).unwrap();
+            writer.write(0, &binary(true), g1v2).unwrap();
+        });
 
         let g1v1 = StaticBinaryInputVariation::Group1Var1;
-        let mut writer = RangeWriter::new();
-        writer.write(&mut cursor, 65535, &binary(true), g1v1).unwrap();
-        writer.write(&mut cursor, 0, &binary(true), g1v1).unwrap();
+        bytes.extend(written(0, |writer| {
+            writer.write(65535, &binary(true), g1v1).unwrap();
+            writer.write(0, &binary(true), g1v1).unwrap();
+        }));
 
         assert_eq!(
-            cursor.written(),
+            bytes,
             [
                 // g1v2 at 65535, then a new header at 0
                 1, 2, 0x01, 255, 255, 255, 255, 0x81,
@@ -545,17 +513,14 @@ mod tests {
     #[test]
     #[rustfmt::skip]
     fn switches_headers_with_non_consecutive_indices() {
-        let mut buffer = [0u8; 64];
-        let mut cursor = WriteCursor::new(buffer.as_mut());
-        let mut writer = RangeWriter::new();
-
         let g1v2 = StaticBinaryInputVariation::Group1Var2;
-
-        writer.write(&mut cursor, 1, &binary(true), g1v2).unwrap();
-        writer.write(&mut cursor, 3, &binary(true), g1v2).unwrap();
+        let bytes = written(0, |writer| {
+            writer.write(1, &binary(true), g1v2).unwrap();
+            writer.write(3, &binary(true), g1v2).unwrap();
+        });
 
         assert_eq!(
-            cursor.written(),
+            bytes,
             [
                 // g1v2 - 16-bit start/stop
                 1, 2, 0x01, 1, 0, 1, 0, 0x81,
