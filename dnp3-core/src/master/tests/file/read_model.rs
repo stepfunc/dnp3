@@ -32,7 +32,7 @@
 //! listing are split across blocks wherever the block sizes fall. The OPEN reports the content's
 //! size, 65537 or any size, and a failed OPEN reports handle 0.
 //!
-//! A third of the scripts are clean: the outstation answers every request correctly up to one
+//! Half the scripts are clean: the outstation answers every request correctly up to one
 //! chosen ending, which completes (also with an empty last block), has the file reader abort (on
 //! any block or the last), crosses the limit at a chosen block, or is a single fault at a chosen
 //! block. The rest mix choices that may end the transfer early: credentials that fail or go
@@ -1055,18 +1055,28 @@ fn near(len: usize) -> impl Strategy<Value = Limit> {
     ]
 }
 
+/// A wrong handle, more often one that differs only in bit 16 or is 0
 fn wrong_handle() -> impl Strategy<Value = Wrong> {
-    prop_oneof![Just(Wrong::Next), Just(Wrong::Bit16), Just(Wrong::Zero)]
+    prop_oneof![
+        1 => Just(Wrong::Next),
+        2 => Just(Wrong::Bit16),
+        2 => Just(Wrong::Zero),
+    ]
 }
 
+/// A wrong block number, more often one that differs only in bit 16
 fn wrong_number() -> impl Strategy<Value = Wrong> {
-    prop_oneof![Just(Wrong::Next), Just(Wrong::Previous), Just(Wrong::Bit16)]
+    prop_oneof![
+        1 => Just(Wrong::Next),
+        1 => Just(Wrong::Previous),
+        2 => Just(Wrong::Bit16),
+    ]
 }
 
 fn wrong_size() -> impl Strategy<Value = BlockSize> {
     prop_oneof![
         2 => Just(BlockSize::TooLong(64)),
-        1 => Just(BlockSize::TooLong(0)),
+        2 => Just(BlockSize::TooLong(0)),
         1 => Just(BlockSize::Empty),
     ]
 }
@@ -1100,9 +1110,9 @@ fn single_fault() -> impl Strategy<Value = Fault> {
     prop_oneof![
         1 => Just(Fault::Silent),
         2 => status(),
-        1 => wrong_handle().prop_map(move |h| block(Some(h), None, BlockSize::Planned)),
-        1 => wrong_number().prop_map(move |n| block(None, Some(n), BlockSize::Planned)),
-        2 => wrong_size().prop_map(move |size| block(None, None, size)),
+        2 => wrong_handle().prop_map(move |h| block(Some(h), None, BlockSize::Planned)),
+        2 => wrong_number().prop_map(move |n| block(None, Some(n), BlockSize::Planned)),
+        3 => wrong_size().prop_map(move |size| block(None, None, size)),
     ]
 }
 
@@ -1135,14 +1145,11 @@ fn placed_fault(none: u32, some: u32) -> impl Strategy<Value = Option<(At, Fault
     ]
 }
 
-/// No clean script, weighted 2 to 1 for one ending at a chosen block, from `endings`
+/// No clean script, or one ending at a chosen block, from `endings`
 fn clean<E: Strategy<Value = Ending>>(
     endings: E,
 ) -> impl Strategy<Value = Option<(Index, Ending)>> {
-    prop_oneof![
-        2 => Just(None),
-        1 => (any::<Index>(), endings).prop_map(Some),
-    ]
+    prop_oneof![Just(None), (any::<Index>(), endings).prop_map(Some)]
 }
 
 fn file_abort() -> impl Strategy<Value = Abort> {
@@ -1178,7 +1185,7 @@ fn file_plan() -> impl Strategy<Value = Plan> {
         1 => Just(Ending::ReaderAbort),
         1 => Just(Ending::ReaderAbortOnLast),
         2 => Just(Ending::OverLimit),
-        4 => single_fault().prop_map(Ending::Fault),
+        8 => single_fault().prop_map(Ending::Fault),
     ];
     (
         (auth(), open(), handle(), close(), reported()),
