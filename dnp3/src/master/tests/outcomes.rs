@@ -27,8 +27,8 @@ use crate::master::tests::harness::requests::{
     analog_event, class_0, class_0_request, crob, empty_response, response, with_con,
 };
 use crate::master::tests::harness::{
-    barrier, ended_by, AssocInfoEvent, AssocInfoEventQueue, Gate, ReaderEvent, RecordingReader,
-    TestApp, TestFileReader, TestTime,
+    barrier, ended_by, AssocInfoEvent, AssocInfoEventQueue, Gate, ReadEventHandler, ReaderEvent,
+    RecordingReader, TestApp, TestFileReader, TestTime,
 };
 use crate::master::{
     AssociationErrorKind, AssociationHandle, AuthKey, BlockNumber, CommandError, CommandMode,
@@ -488,7 +488,7 @@ async fn the_driver_adds_and_removes_associations_as_the_handles_ask() {
 }
 
 // catches a driver that refuses every request between sessions as if its association were there,
-// or that drops a file read's reader rather than telling it why the read can't start, which would
+// or that drops the promise of a read with its own reader, or a file read's reader rather than telling it why the read can't start, which would
 // report the master shutting down. On the Tokio driver, which takes the handles' requests between
 // sessions
 #[tokio::test(start_paused = true)]
@@ -517,6 +517,11 @@ async fn requests_between_sessions_are_refused_as_the_master_says() {
             kind(removed.read(class_0()).await),
             Err(TaskErrorKind::AssociationRemoved)
         );
+        let read_with = harness
+            .association
+            .read_with(class_0(), ReadEventHandler::new())
+            .await;
+        assert_eq!(kind(read_with.map(drop)), Err(TaskErrorKind::NoConnection));
         let reader = RecordingReader::default();
         harness
             .association

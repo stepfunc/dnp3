@@ -6,7 +6,7 @@
 
 use crate::app::format::write::HeaderWriter;
 use crate::master::completion::{Complete, Completions};
-use crate::master::error::TaskErrorDetail;
+use crate::master::error::{TaskError, TaskErrorDetail};
 use crate::master::request::ReadRequest;
 use crate::master::tasks::{ReadTask, Task, TaskSink};
 use crate::master::MasterApplication;
@@ -35,22 +35,12 @@ impl<R, S: Completions> SingleReadTask<R, S> {
         }
     }
 
-    pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
+    /// Report how the read ended to its requester, with the reader if it succeeded
+    pub(crate) fn end(self, result: Result<(), TaskErrorDetail>) {
+        let result = result.map_err(TaskError::from);
         match self {
-            Self::Application(_, done) => done.complete(Err(err.into())),
-            Self::Reader(_, reader, done) => {
-                // dropped first, so a reader that reports from its drop has done so by the time
-                // the requester learns of the failure
-                drop(reader);
-                done.complete(Err(err.into()))
-            }
-        }
-    }
-
-    pub(crate) fn on_complete(self) {
-        match self {
-            Self::Application(_, done) => done.complete(Ok(())),
-            Self::Reader(_, reader, done) => done.complete(Ok(reader)),
+            Self::Application(_, done) => done.complete(result),
+            Self::Reader(_, reader, done) => done.complete(result.map(|()| reader)),
         }
     }
 }

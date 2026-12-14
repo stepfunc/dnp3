@@ -124,10 +124,8 @@ impl<A: MasterApplication> RequestMsg<A> {
                 tracing::warn!("read failed: {err}");
                 done.complete(Err(err));
             }
-            R::ReadWith(_, reader, done) => {
+            R::ReadWith(_, _, done) => {
                 tracing::warn!("read failed: {err}");
-                // dropped first, as the core does when a read fails
-                drop(reader);
                 done.complete(Err(err));
             }
             R::OperateNoAck(_, done) | R::WriteDeadBands(_, done) | R::CheckLinkStatus(done) => {

@@ -609,7 +609,7 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
     /// automatic read has none, so a failure is only logged
     pub(crate) fn report(self, result: Result<(), TaskErrorDetail>) {
         match (self, result) {
-            (ReadTask::SingleRead(task), Ok(())) => task.on_complete(),
+            (ReadTask::SingleRead(task), Ok(())) => task.end(Ok(())),
             (task, Err(err)) => {
                 task.on_task_error(err);
             }
@@ -631,7 +631,7 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
             ReadTask::PeriodicPoll(poll) => Some(ReadSchedule::Poll(poll.run())),
             ReadTask::EventScan(_) => Some(ReadSchedule::RetryEvents),
             ReadTask::SingleRead(task) => {
-                task.on_task_error(err);
+                task.end(Err(err));
                 None
             }
         }
@@ -689,7 +689,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             ReadTask::StartupIntegrity(_) => self.on_integrity_scan_complete(),
             ReadTask::PeriodicPoll(poll) => return Some(poll.run()),
             ReadTask::EventScan(_) => self.on_event_scan_complete(events_without_request_errors),
-            ReadTask::SingleRead(task) => task.on_complete(),
+            ReadTask::SingleRead(task) => task.end(Ok(())),
         }
         None
     }

@@ -494,14 +494,14 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// Perform an asynchronous READ request whose measurements go to `reader` instead of the
     /// association's application, returning the reader when the read succeeds
     ///
-    /// When it returns `Ok`, every callback of the read has run and the master no longer holds
-    /// the reader. If the read fails, the reader is dropped before this returns. The application
-    /// still receives the task's `on_` notifications.
+    /// When it returns `Ok`, every callback of the reader has run and the master no longer holds
+    /// it. If the read fails, the reader is dropped. The application still receives the task's
+    /// `on_` notifications.
     ///
     /// The master passes the response to the reader one fragment at a time, each at most
     /// [`MasterConfig::rx_buffer_size`] bytes, and doesn't limit the number of fragments: the
     /// outstation decides when the response ends. So a reader that collects values needs a limit
-    /// of its own. Once it's reached, end the read from [`ReadHandler::end_fragment`](crate::master::ReadHandler::end_fragment), which fails
+    /// of its own. When a response would go past it, end the read from [`ReadHandler::end_fragment`](crate::master::ReadHandler::end_fragment), which fails
     /// it with [`TaskErrorKind::ReadAborted`] rather than returning part of the response:
     ///
     /// ```no_run
