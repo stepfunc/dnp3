@@ -35,9 +35,6 @@ const DEFAULT_MAX_HANDSHAKES: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 const MAX_HANDSHAKES_SETTING: &str = "max_handshakes";
 
 struct OutstationInfo {
-    /// names the route to a handshake that finishes later, which an index wouldn't: retiring a
-    /// route moves the ones after it
-    key: u64,
     filter: AddressFilter,
     channel: OutstationChannel,
     /// sees the outstation shut down
@@ -91,15 +88,13 @@ impl std::fmt::Debug for Server {
     }
 }
 
-/// A connection whose TLS handshake succeeded, with the key of the route it matched, or nothing
-/// if the handshake failed or the route went away first
-type Handshake = Option<(u64, NewSession)>;
+/// A connection whose TLS handshake succeeded, or nothing if the handshake failed or the route it
+/// matched went away first
+type Handshake = Option<NewSession>;
 
 /// What the accept loop needs to route connections
 struct Router {
     connection_id: u64,
-    /// the key of the next route added
-    next_key: u64,
     no_delay: bool,
     outstations: Vec<OutstationInfo>,
     connection_handler: ServerConnectionHandler,
@@ -148,7 +143,6 @@ impl Server {
             link_error_mode,
             router: Router {
                 connection_id: 0,
-                next_key: 0,
                 no_delay,
                 outstations: Vec::new(),
                 connection_handler: ServerConnectionHandler::Tcp,
@@ -205,10 +199,7 @@ impl Server {
         let channel = builder.channel().clone();
         let run = channel.observer();
         let task = builder.into_task(PhysLayerKind::Server(route));
-        let key = self.router.next_key;
-        self.router.next_key = key.wrapping_add(1);
         self.router.outstations.push(OutstationInfo {
-            key,
             filter,
             channel,
             run,
@@ -221,7 +212,7 @@ impl Server {
     /// Fails if `filter` overlaps the filter of a channel already added
     pub(crate) fn check_filter(&mut self, filter: &AddressFilter) -> Result<(), FilterError> {
         // a channel shut down, or whose task was dropped, no longer holds its filter
-        self.router.retire_unavailable();
+        self.router.outstations.retain(OutstationInfo::is_available);
         if self
             .router
             .outstations
@@ -290,8 +281,6 @@ impl Router {
                 Event::Accepted(stream, addr) => self.process_connection(stream, addr),
                 Event::Handshake(result) => self.complete_handshake(result),
             }
-            // retiring a route whose adapter went away releases its handle and sender
-            self.retire_unavailable();
         }
 
         tracing::info!("shutting down outstations");
@@ -325,11 +314,6 @@ impl Router {
         }
     }
 
-    /// A stopped outstation, or one whose adapter is gone, no longer matches connections
-    fn retire_unavailable(&mut self) {
-        self.outstations.retain(OutstationInfo::is_available);
-    }
-
     /// Route a connection: hand it to the outstation whose filter matches it, or start its TLS
     /// handshake, which [`Self::complete_handshake`] hands over
     fn process_connection<S: Socket>(&mut self, stream: S, addr: SocketAddr) {
@@ -338,13 +322,7 @@ impl Router {
 
         tracing::info!("accepted connection {} from: {}", id, addr);
 
-        self.retire_unavailable();
-
-        let Some(route) = self
-            .outstations
-            .iter_mut()
-            .find(|x| x.filter.matches(addr.ip()))
-        else {
+        let Some(route) = route(&mut self.outstations, addr) else {
             tracing::warn!("no matching outstation for: {}", addr);
             return;
         };
@@ -354,9 +332,13 @@ impl Router {
                 route.hand_off(NewSession::new(id, addr, stream.into_phys()))
             }
             #[cfg(feature = "enable-tls")]
-            ServerConnectionHandler::Tls(config) => self
-                .handshakes
-                .try_spawn(addr, handshake(config, route, stream, id, addr)),
+            ServerConnectionHandler::Tls(config) => {
+                let handshake = handshake(config, route, stream, id, addr);
+                // a handshake that finished since the loop last looked made room
+                if let Some(finished) = self.handshakes.try_spawn(addr, handshake) {
+                    self.complete_handshake(finished);
+                }
+            }
         }
     }
 
@@ -364,11 +346,12 @@ impl Router {
     /// there
     fn complete_handshake(&mut self, result: Result<Handshake, JoinError>) {
         // a failed handshake was logged, and a panic was reported by the task
-        let Ok(Some((key, session))) = result else {
+        let Ok(Some(session)) = result else {
             return;
         };
-        self.retire_unavailable();
-        match self.outstations.iter_mut().find(|x| x.key == key) {
+        // routes are only added before the server runs, and their filters don't overlap, so
+        // this is the route the connection matched when it was accepted, if it's still there
+        match route(&mut self.outstations, session.remote) {
             Some(route) => route.hand_off(session),
             None => tracing::warn!(
                 "outstation is shut down, closing connection from {}",
@@ -376,6 +359,13 @@ impl Router {
             ),
         }
     }
+}
+
+/// The outstation whose filter matches `addr`, among those still available
+fn route(outstations: &mut Vec<OutstationInfo>, addr: SocketAddr) -> Option<&mut OutstationInfo> {
+    // a stopped outstation, or one whose adapter is gone, no longer matches connections
+    outstations.retain(OutstationInfo::is_available);
+    outstations.iter_mut().find(|x| x.filter.matches(addr.ip()))
 }
 
 /// The TLS handshake of connection `id` from `addr`, which `route` matched, as a future that
@@ -390,10 +380,9 @@ fn handshake<S: Socket>(
     addr: SocketAddr,
 ) -> impl Future<Output = Handshake> + Send + 'static {
     let handshake = config.handle_connection(stream);
-    let mut outstation = route.run.clone();
     // a disabled outstation still takes its connections, to close them, so only a shutdown counts
+    let mut outstation = route.run.clone();
     let adapter_gone = route.sender.closed();
-    let key = route.key;
     async move {
         let result = tokio::select! {
             biased;
@@ -406,7 +395,7 @@ fn handshake<S: Socket>(
             return None;
         };
         let phys = result.inspect_err(|err| err.log(addr)).ok()?;
-        Some((key, NewSession::new(id, addr, phys)))
+        Some(NewSession::new(id, addr, phys))
     }
 }
 
@@ -529,17 +518,23 @@ mod tests {
             Duration::from_secs(x)
         }
 
+        /// a TLS server, without outstations yet
+        fn empty_tls_server() -> Server {
+            let mut server = Server::new(
+                TcpServer::new("127.0.0.1:0".parse().unwrap()),
+                LinkErrorMode::Close,
+            );
+            server.tls(server_config(MinTlsVersion::V12));
+            server
+        }
+
         /// a TLS server with one outstation, registered with `filter`, that reports its connection
         /// state
         fn tls_server(
             config: OutstationConfig,
             filter: AddressFilter,
         ) -> (Server, Timeline<ConnectionState>) {
-            let mut server = Server::new(
-                TcpServer::new("127.0.0.1:0".parse().unwrap()),
-                LinkErrorMode::Close,
-            );
-            server.tls(server_config(MinTlsVersion::V12));
+            let mut server = empty_tls_server();
             let (listener, timeline) = Timeline::new();
             let (_handle, future) =
                 add_outstation_no_spawn(&mut server, config, NullApplication, listener, filter)
@@ -644,11 +639,7 @@ mod tests {
             for go_away in [GoAway::Shutdown, GoAway::DropAdapter] {
                 watchdog(async move {
                     let sibling_ip = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1));
-                    let mut server = Server::new(
-                        TcpServer::new("127.0.0.1:0".parse().unwrap()),
-                        LinkErrorMode::Close,
-                    );
-                    server.tls(server_config(MinTlsVersion::V12));
+                    let mut server = empty_tls_server();
                     // so the sibling is served only if the withheld handshake frees its place
                     server.max_handshakes(NonZeroUsize::MIN);
                     let (gone, future) = add_outstation_no_spawn(
@@ -821,6 +812,84 @@ mod tests {
             .await;
         }
 
+        // catches a finished handshake handed to another route than the one its peer matched,
+        // such as the first one registered
+        #[tokio::test(start_paused = true)]
+        async fn a_finished_handshake_goes_to_the_outstation_its_peer_matched() {
+            watchdog(async {
+                let mut server = empty_tls_server();
+                let mut other = add_outstation(&mut server, exact("192.0.2.1")).unwrap();
+                let mut local = add_outstation(&mut server, exact("127.0.0.1")).unwrap();
+                let (_handle, mut peers) = run_in_memory(server);
+
+                let (peer, _) = peers.connect(LOOPBACK);
+                let _session = handshake(peer).await;
+                assert_eq!(local.recv().await, Some(ConnectionState::Connected));
+                assert_eq!(other.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+            })
+            .await;
+        }
+
+        // catches a handshake that gives up when its outstation is disabled, rather than shut
+        // down: a disabled outstation still takes its connections, and this one is enabled again
+        // before the handshake finishes
+        #[tokio::test(start_paused = true)]
+        async fn a_disable_and_an_enable_during_a_handshake_leave_it_served() {
+            watchdog(async {
+                let mut server = empty_tls_server();
+                let (listener, mut timeline) = Timeline::new();
+                let (channel, future) = add_outstation_no_spawn(
+                    &mut server,
+                    quiet_outstation_1024(),
+                    NullApplication,
+                    listener,
+                    AddressFilter::Any,
+                )
+                .unwrap();
+                tokio::spawn(future);
+                let (_handle, mut peers) = run_in_memory(server);
+
+                let (peer, _) = peers.connect(LOOPBACK);
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                channel.disable();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                channel.enable();
+                let mut peer = handshake(peer).await;
+                timeline.expect_state(ConnectionState::Connected).await;
+                answers(&mut peer).await;
+            })
+            .await;
+        }
+
+        // catches a handshake that the accept loop doesn't own: one that outlived it would hold
+        // its peer until the timeout, as the outstation is still there
+        #[tokio::test(start_paused = true)]
+        async fn aborting_the_accept_loop_closes_its_pending_handshakes() {
+            watchdog(async {
+                let start = tokio::time::Instant::now();
+                let mut server = empty_tls_server();
+                let (_channel, adapter) = add_outstation_no_spawn(
+                    &mut server,
+                    outstation_config(),
+                    NullApplication,
+                    NullListener::create(),
+                    AddressFilter::Any,
+                )
+                .unwrap();
+                let (listener, mut peers) = FaultyListener::new(&[]);
+                let (_handle, task) = server.router.accept_task(listener, None);
+                let task = tokio::spawn(task.run());
+                let mut stalled = stall_after_hello(&mut peers).await;
+
+                task.abort();
+                assert_closed(&mut stalled).await;
+                assert_eq!(start.elapsed(), Duration::ZERO);
+                // kept, and never run, until now, so the outstation stayed available
+                drop(adapter);
+            })
+            .await;
+        }
+
         // catches a handshake that outlives the server: it would hold its peer until the timeout
         #[tokio::test(start_paused = true)]
         async fn shutting_down_the_server_closes_its_pending_handshakes() {
@@ -855,30 +924,6 @@ mod tests {
                 let mut reply = [0; 10];
                 session.read_exact(&mut reply).await.unwrap();
                 assert_eq!(reply, OUTSTATION_REPLY);
-            })
-            .await;
-        }
-
-        #[tokio::test]
-        async fn dropping_handle_during_a_stalled_tls_handshake_stops_server() {
-            watchdog(async {
-                let (handle, addr, mut timeline, task) =
-                    spawn_tls_server_with(AddressFilter::Any).await;
-                // before the server can start the handshake, so before its timeout starts
-                let started = std::time::Instant::now();
-                // a peer that sends its ClientHello and never continues the handshake
-                let mut stalled = TcpStream::connect(addr).await.unwrap();
-                stalled.write_all(&client_hello()).await.unwrap();
-                // the server answered, so its handshake is waiting for the peer
-                let mut record_type = [0; 1];
-                stalled.read_exact(&mut record_type).await.unwrap();
-                assert_eq!(record_type, [HANDSHAKE_RECORD]);
-
-                drop(handle);
-                let Shutdown { .. } = task.await.unwrap();
-                assert!(started.elapsed() < crate::tcp::tls::TLS_HANDSHAKE_TIMEOUT);
-                assert_closed(&mut stalled).await;
-                timeline.assert_quiet();
             })
             .await;
         }
@@ -1287,8 +1332,7 @@ mod tests {
             A: OutstationApplication,
             R: FnOnce(OutstationTask<A>) -> JoinHandle<()>,
         {
-            let config =
-                crate::util::test_support::outstation_config(1024, 1).support_unsolicited(false);
+            let config = quiet_outstation_1024();
             let mut server = Server::new(
                 TcpServer::new("127.0.0.1:0".parse().unwrap()),
                 LinkErrorMode::Close,

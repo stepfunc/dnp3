@@ -130,7 +130,8 @@ impl TlsClientConfig {
         let connector = tokio_rustls::TlsConnector::from(self.config.clone());
         // a server that stalls the handshake would otherwise stop the client retrying or moving on to
         // its other endpoints
-        super::handshake(connector.connect(self.server_name.clone(), socket)).await
+        let timeout = super::handshake_timeout();
+        super::handshake(timeout, connector.connect(self.server_name.clone(), socket)).await
     }
 }
 

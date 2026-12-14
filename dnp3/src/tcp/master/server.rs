@@ -10,6 +10,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 
 use tokio::net::TcpListener;
+use tokio::task::JoinError;
 use tracing::Instrument;
 
 use crate::app::{Period, Shutdown};
@@ -434,12 +435,16 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
                 tracing::info!("accepted connection from {addr:?}");
                 self.handle_accept(stream, addr).await;
             }
-            TaskEvent::LinkId(res) => match res {
-                Ok((phys, addr, id)) => self.handle_link_identity(phys, addr, id).await,
-                Err(err) => {
-                    tracing::warn!("unable to identify remote link: {err}");
-                }
-            },
+            TaskEvent::LinkId(res) => self.handle_link_id_result(res).await,
+        }
+    }
+
+    async fn handle_link_id_result(&mut self, res: LinkIdResult) {
+        match res {
+            Ok((phys, addr, id)) => self.handle_link_identity(phys, addr, id).await,
+            Err(err) => {
+                tracing::warn!("unable to identify remote link: {err}");
+            }
         }
     }
 
@@ -457,11 +462,7 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
                 Err(Shutdown::default())
             }
             // reaping first frees slots, and can't starve accepts since the tasks are bounded
-            res = self.link_id_tasks.join_next() => {
-                // a task that panicked or was cancelled is a failure to identify the link
-                let res = res.unwrap_or_else(|err| Err(std::io::Error::other(err)));
-                Ok(TaskEvent::LinkId(res))
-            }
+            res = self.link_id_tasks.join_next() => Ok(TaskEvent::LinkId(flatten(res))),
             (stream, addr) = self.acceptor.accept() => {
                 configure_no_delay(self.no_delay, &stream);
                 Ok(TaskEvent::Accept(stream, addr))
@@ -500,7 +501,12 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
             }
             Ok(AcceptAction::Accept(x)) => self.start_session(phys, addr, x, None),
             Ok(AcceptAction::GetLinkIdentity) => {
-                spawn_identify_link(&mut self.link_id_tasks, &self.link_id_config, phys, addr);
+                let finished =
+                    spawn_identify_link(&mut self.link_id_tasks, &self.link_id_config, phys, addr);
+                // an identification that finished while the handler decided made room
+                if let Some(res) = finished {
+                    self.handle_link_id_result(flatten(res)).await;
+                }
             }
         }
     }
@@ -599,17 +605,23 @@ const LINK_HEADER_LENGTH: usize = 10;
 type HeaderBytes = [u8; LINK_HEADER_LENGTH];
 
 /// Spawn a task to identify the remote link layer, or close the connection if the pool is full,
-/// outside the generic `AcceptTask`, which would otherwise compile it again for each handler
+/// outside the generic `AcceptTask`, which would otherwise compile it again for each handler.
+/// Returns the result of a finished identification joined to make room, if any.
 fn spawn_identify_link(
     tasks: &mut TaskPool<LinkIdResult>,
     config: &LinkIdConfig,
     phys: PhysLayer,
     addr: SocketAddr,
-) {
+) -> Option<Result<LinkIdResult, JoinError>> {
     tasks.try_spawn(
         addr,
         identify_link(phys, config.decode_level, addr, config.timeout),
-    );
+    )
+}
+
+/// A task that panicked or was cancelled is a failure to identify the link
+fn flatten(res: Result<LinkIdResult, JoinError>) -> LinkIdResult {
+    res.unwrap_or_else(|err| Err(std::io::Error::other(err)))
 }
 
 async fn identify_link(
@@ -725,6 +737,8 @@ mod tests {
         identify: bool,
         /// a peer address that `accept` accepts directly even when `identify` is set
         direct: Option<std::net::IpAddr>,
+        /// how long `accept` takes to decide
+        accept_delay: Duration,
         /// reject the connection at the last decision: `accept` if not identifying, otherwise
         /// `accept_link_id`
         reject: bool,
@@ -758,6 +772,7 @@ mod tests {
 
         async fn accept(&mut self, addr: SocketAddr) -> Result<AcceptAction, Reject> {
             self.events.send(Event::Accept).unwrap();
+            tokio::time::sleep(self.accept_delay).await;
             if self.identify && self.direct != Some(addr.ip()) {
                 Ok(AcceptAction::GetLinkIdentity)
             } else if self.reject {
@@ -974,6 +989,7 @@ mod tests {
             let handler = Handler {
                 identify,
                 direct: None,
+                accept_delay: Duration::ZERO,
                 reject,
                 run: true,
                 events: events_tx,
@@ -1239,24 +1255,45 @@ mod tests {
         }
 
         fn spawn_with(listener: FaultyListener, identify: bool, config: LinkIdConfig) -> Self {
-            Self::create(listener, identify, None, true, config)
+            Self::create(listener, identify, None, Duration::ZERO, true, config)
         }
 
         /// A server whose handler drops each session it starts without running it
         fn dropping_sessions(listener: FaultyListener) -> Self {
-            Self::create(listener, false, None, false, LinkIdConfig::new())
+            Self::create(
+                listener,
+                false,
+                None,
+                Duration::ZERO,
+                false,
+                LinkIdConfig::new(),
+            )
         }
 
         /// A server, with one identification at a time, whose handler identifies every peer
         /// but those from `direct`, which it accepts directly
         fn identifying_all_but(listener: FaultyListener, direct: std::net::IpAddr) -> Self {
-            Self::create(listener, true, Some(direct), true, one_link_id_task())
+            Self::create(
+                listener,
+                true,
+                Some(direct),
+                Duration::ZERO,
+                true,
+                one_link_id_task(),
+            )
+        }
+
+        /// A server, with one identification at a time, whose handler identifies every peer
+        /// and takes `delay` to say so
+        fn slow_to_accept(listener: FaultyListener, delay: Duration) -> Self {
+            Self::create(listener, true, None, delay, true, one_link_id_task())
         }
 
         fn create(
             listener: FaultyListener,
             identify: bool,
             direct: Option<std::net::IpAddr>,
+            accept_delay: Duration,
             run: bool,
             config: LinkIdConfig,
         ) -> Self {
@@ -1265,6 +1302,7 @@ mod tests {
             let handler = Handler {
                 identify,
                 direct,
+                accept_delay,
                 reject: false,
                 run,
                 events: events_tx,
@@ -1537,6 +1575,7 @@ mod tests {
     async fn a_peer_accepted_directly_is_served_when_every_place_is_taken() {
         watchdog(async {
             let direct = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1));
+            let start = Instant::now();
             let (listener, mut peers) = FaultyListener::new(&[]);
             let (_silent, _) = peers.connect(LOOPBACK);
             let mut server = FaultyServer::identifying_all_but(listener, direct);
@@ -1548,6 +1587,35 @@ mod tests {
             let channel = server.channels.recv().await.unwrap();
             channel.enable();
             answers(&mut peer).await;
+            assert_eq!(start.elapsed(), Duration::ZERO);
+        })
+        .await;
+    }
+
+    // catches a full pool that counts an identification that finished while the handler was
+    // deciding: the place is free, but the next peer would be closed
+    #[tokio::test(start_paused = true)]
+    async fn a_place_freed_while_the_handler_decides_is_used() {
+        watchdog(async {
+            let start = Instant::now();
+            let decides_in = Duration::from_secs(3);
+            let (listener, mut peers) = FaultyListener::new(&[]);
+            let (_silent, _) = peers.connect(LOOPBACK);
+            let mut server = FaultyServer::slow_to_accept(listener, decides_in);
+            assert_eq!(server.events.recv().await, Some(Event::Accept));
+
+            // the silent peer's identification runs from 3 s and times out at 5 s, while the
+            // handler decides on the next peer, from 4 s to 7 s
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            let (mut next, _) = peers.connect(LOOPBACK);
+            assert_eq!(server.events.recv().await, Some(Event::Accept));
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            next.write_all(&OUTSTATION_REQUEST).await.unwrap();
+            assert_eq!(
+                server.events.recv().await,
+                Some(Event::AcceptLinkId(1024, 1))
+            );
+            assert_eq!(start.elapsed(), Duration::from_secs(8));
         })
         .await;
     }

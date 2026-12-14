@@ -175,8 +175,6 @@ mod tests {
             drop(inbox);
             // the connection offered but never taken closes with the outstation
             assert_closed(&mut pending_far).await;
-            #[cfg(feature = "enable-tls")]
-            offer.closed().await;
             assert!(offer.is_closed());
             let (refused, mut far) = session(2);
             assert_eq!(offer.offer(refused), Err(Shutdown::default()));
