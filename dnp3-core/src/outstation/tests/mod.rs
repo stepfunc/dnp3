@@ -26,6 +26,8 @@ mod iin;
 /// channels of several outstations: routing, the order of their output, broadcasts, the self
 /// address, the keep-alive and the session's end
 mod multi_drop;
+/// channels of several outstations against a session model of each
+mod multi_drop_model;
 /// the answer of each non-READ function to every header the parser accepts
 mod non_read_headers;
 /// encoding tests for octet strings

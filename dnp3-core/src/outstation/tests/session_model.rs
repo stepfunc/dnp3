@@ -152,7 +152,7 @@ const POINTS: u16 = 4;
 const ONLINE: u8 = 0x01;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Counter,
     Analog,
 }
@@ -272,7 +272,7 @@ fn decode_events(mut bytes: &[u8]) -> Result<Vec<EventObject>, String> {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
-enum ReadHeader {
+pub(super) enum ReadHeader {
     /// g60v2-v4 for the class, all events or a limited count
     Class(u8, Option<u8>),
     /// g22v0 or g32v0, all events or a limited count
@@ -306,7 +306,7 @@ impl ReadHeader {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Function {
+pub(super) enum Function {
     Read(Vec<ReadHeader>),
     DelayMeasure,
     /// WRITE of IIN1.7 to 0
@@ -328,13 +328,13 @@ impl Function {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Request {
-    seq: u8,
-    function: Function,
+pub(super) struct Request {
+    pub(super) seq: u8,
+    pub(super) function: Function,
 }
 
 impl Request {
-    fn bytes(&self) -> Vec<u8> {
+    pub(super) fn bytes(&self) -> Vec<u8> {
         let control = 0xC0 | self.seq;
         match &self.function {
             Function::Read(headers) => {
@@ -358,20 +358,20 @@ impl Request {
 
 /// the configuration of a case
 #[derive(Copy, Clone, Debug)]
-struct Setup {
-    unsolicited: bool,
+pub(super) struct Setup {
+    pub(super) unsolicited: bool,
     /// broadcast requests are processed
-    broadcast: bool,
-    max_retries: Option<usize>,
-    confirm_ms: u64,
-    retry_ms: u64,
+    pub(super) broadcast: bool,
+    pub(super) max_retries: Option<usize>,
+    pub(super) confirm_ms: u64,
+    pub(super) retry_ms: u64,
     /// the unsolicited hold, if any, and the count that ends it early, if any
-    hold_ms: Option<u64>,
-    count: Option<u16>,
+    pub(super) hold_ms: Option<u64>,
+    pub(super) count: Option<u16>,
     /// the most events of each class, which the counters and analogs of the class share
-    max_events: [u16; 3],
-    solicited_size: usize,
-    unsolicited_size: usize,
+    pub(super) max_events: [u16; 3],
+    pub(super) solicited_size: usize,
+    pub(super) unsolicited_size: usize,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -418,7 +418,7 @@ enum UnsolicitedState {
 }
 
 #[derive(Clone, Debug)]
-enum Input {
+pub(super) enum Input {
     /// the session starts
     Start,
     /// updates of a point, one per id, each creating the event with that id unless the limit of
@@ -440,12 +440,12 @@ enum Input {
 }
 
 /// what the model predicts for an input, besides the responses
-struct Outcome {
-    callbacks: Vec<Event>,
-    updates: Vec<UpdateInfo>,
+pub(super) struct Outcome {
+    pub(super) callbacks: Vec<Event>,
+    pub(super) updates: Vec<UpdateInfo>,
 }
 
-struct Model {
+pub(super) struct Model {
     setup: Setup,
     now: u64,
     events: Vec<Buffered>,
@@ -497,7 +497,7 @@ fn previous_seq(seq: u8) -> u8 {
 }
 
 impl Model {
-    fn new(setup: Setup) -> Self {
+    pub(super) fn new(setup: Setup) -> Self {
         Self {
             setup,
             now: 0,
@@ -528,7 +528,7 @@ impl Model {
     // ---- inputs ----
 
     /// The input for an op in the current state, or `None` if the op doesn't apply
-    fn resolve(&mut self, op: &Op) -> Option<Input> {
+    pub(super) fn resolve(&mut self, op: &Op) -> Option<Input> {
         match op {
             Op::Update { kind, index, count } => Some(Input::Update {
                 kind: *kind,
@@ -599,20 +599,52 @@ impl Model {
         }
     }
 
+    /// The deadline the outstation waits for, in a setup without a hold: its confirm timeout, the
+    /// timeout of a solicited response's confirm awaited in the unsolicited confirm wait, or the
+    /// end of the retry delay. Unlike [`Self::next_deadline`], it counts the awaited solicited
+    /// confirm, which ends at its timeout without a callback
+    pub(super) fn timer_deadline(&self) -> Option<u64> {
+        assert_eq!(self.setup.hold_ms, None, "a hold may send early");
+        match self.wait {
+            Wait::Unsolicited {
+                deadline,
+                solicited,
+                ..
+            } => Some(
+                solicited
+                    .map(|awaited| awaited.deadline)
+                    .filter(|awaited| *awaited > self.now)
+                    .map_or(deadline, |awaited| awaited.min(deadline)),
+            ),
+            _ => self.next_deadline(),
+        }
+    }
+
+    /// Whether the outstation awaits no confirm
+    pub(super) fn is_idle(&self) -> bool {
+        matches!(self.wait, Wait::Idle)
+    }
+
+    /// The most inputs the final drain takes. The drain adds no events, and the model requires
+    /// each response to carry some of the events selected for it, so every confirm deletes at
+    /// least one event but two. The first may confirm a response whose events were all evicted
+    /// before the drain, or one that asked for a confirm only to report a broadcast. The other may
+    /// confirm the null response, which a deferred READ's answer can hold back until then, or the
+    /// DISABLE's response, which asks for a confirm to report a broadcast; not both, as the
+    /// deferred READ's answer reports the broadcast and its confirm ends it. The DISABLE and the
+    /// READ make two more inputs.
+    pub(super) fn drain_limit(&self) -> usize {
+        self.events.len() + 4
+    }
+
     fn advance_ms(&self, choice: AdvanceChoice) -> u64 {
         let until = self.next_deadline().map(|deadline| deadline - self.now);
-        match (choice, until) {
-            (AdvanceChoice::BeforeDeadline, Some(ms)) => ms - 1,
-            (AdvanceChoice::AtDeadline, Some(ms)) => ms,
-            (AdvanceChoice::AfterDeadline, Some(ms)) => ms + 1,
-            (AdvanceChoice::Millis(ms), _) => ms,
-            (_, None) => self.setup.confirm_ms,
-        }
+        choice.ms(until, self.setup.confirm_ms)
     }
 
     /// The input that moves the final drain on: confirm whatever is awaited, disable unsolicited
     /// responses, then READ every class until the buffer is empty
-    fn drain_op(&self) -> Option<Op> {
+    pub(super) fn drain_op(&self) -> Option<Op> {
         Some(match self.wait {
             Wait::Unsolicited { .. } => Op::UnsolicitedConfirm(ConfirmChoice::Expected),
             Wait::Solicited { .. } => Op::SolicitedConfirm(ConfirmChoice::Expected),
@@ -625,7 +657,7 @@ impl Model {
     }
 
     /// Apply an input to the model, checking the responses the outstation sent for it
-    fn apply(&mut self, input: &Input, writes: Vec<(u64, Vec<u8>)>) -> Outcome {
+    pub(super) fn apply(&mut self, input: &Input, writes: Vec<(u64, Vec<u8>)>) -> Outcome {
         self.context = format!("{input:?} at {} ms", self.now);
         self.writes = writes.into();
         self.callbacks.clear();
@@ -1484,7 +1516,7 @@ impl Model {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
-enum ConfirmChoice {
+pub(super) enum ConfirmChoice {
     /// the sequence number and UNS bit of the response awaited
     Expected,
     /// another sequence number
@@ -1503,7 +1535,7 @@ impl ConfirmChoice {
 }
 
 #[derive(Copy, Clone, Debug)]
-enum AdvanceChoice {
+pub(super) enum AdvanceChoice {
     /// to 1 ms before the next deadline
     BeforeDeadline,
     AtDeadline,
@@ -1511,8 +1543,22 @@ enum AdvanceChoice {
     Millis(u64),
 }
 
+impl AdvanceChoice {
+    /// How far to advance with the next deadline `until` ms away, if any, or `fallback` ms if
+    /// there's none
+    pub(super) fn ms(self, until: Option<u64>, fallback: u64) -> u64 {
+        match (self, until) {
+            (AdvanceChoice::BeforeDeadline, Some(ms)) => ms - 1,
+            (AdvanceChoice::AtDeadline, Some(ms)) => ms,
+            (AdvanceChoice::AfterDeadline, Some(ms)) => ms + 1,
+            (AdvanceChoice::Millis(ms), _) => ms,
+            (_, None) => fallback,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
-enum Op {
+pub(super) enum Op {
     Update {
         kind: Kind,
         index: u16,
@@ -1536,7 +1582,7 @@ fn kind() -> impl Strategy<Value = Kind> {
     prop_oneof![Just(Kind::Counter), Just(Kind::Analog)]
 }
 
-fn classes() -> impl Strategy<Value = [bool; 3]> {
+pub(super) fn classes() -> impl Strategy<Value = [bool; 3]> {
     (1u8..8).prop_map(|mask| [mask & 1 != 0, mask & 2 != 0, mask & 4 != 0])
 }
 
@@ -1548,7 +1594,7 @@ fn read_header() -> impl Strategy<Value = ReadHeader> {
     ]
 }
 
-fn confirm_choice() -> impl Strategy<Value = ConfirmChoice> {
+pub(super) fn confirm_choice() -> impl Strategy<Value = ConfirmChoice> {
     prop_oneof![
         6 => Just(ConfirmChoice::Expected),
         1 => (1u8..16).prop_map(ConfirmChoice::Offset),
@@ -1556,7 +1602,7 @@ fn confirm_choice() -> impl Strategy<Value = ConfirmChoice> {
     ]
 }
 
-fn advance_choice() -> impl Strategy<Value = AdvanceChoice> {
+pub(super) fn advance_choice() -> impl Strategy<Value = AdvanceChoice> {
     prop_oneof![
         2 => Just(AdvanceChoice::BeforeDeadline),
         2 => Just(AdvanceChoice::AtDeadline),
@@ -1566,7 +1612,7 @@ fn advance_choice() -> impl Strategy<Value = AdvanceChoice> {
     ]
 }
 
-fn update_op() -> impl Strategy<Value = Op> {
+pub(super) fn update_op() -> impl Strategy<Value = Op> {
     // a few events, or enough to fill more than one response of the minimum size
     let count = prop_oneof![3 => 1u64..5, 1 => LARGE_UPDATE];
     (kind(), 0..POINTS, count).prop_map(|(kind, index, count)| Op::Update { kind, index, count })
@@ -1583,17 +1629,17 @@ fn large_update_op() -> impl Strategy<Value = Op> {
     })
 }
 
-fn read_every_class() -> Function {
+pub(super) fn read_every_class() -> Function {
     Function::Read((0..3).map(|class| ReadHeader::Class(class, None)).collect())
 }
 
-fn read_function() -> impl Strategy<Value = Function> {
+pub(super) fn read_function() -> impl Strategy<Value = Function> {
     prop::collection::vec(read_header(), 1..4).prop_map(Function::Read)
 }
 
 /// a request's function, a READ `reads` times and an ENABLE_UNSOLICITED `enables` times as likely as
 /// each of the others
-fn function(reads: u32, enables: u32) -> impl Strategy<Value = Function> {
+pub(super) fn function(reads: u32, enables: u32) -> impl Strategy<Value = Function> {
     prop_oneof![
         reads => read_function(),
         enables => classes().prop_map(Function::EnableUnsolicited),
@@ -1603,7 +1649,7 @@ fn function(reads: u32, enables: u32) -> impl Strategy<Value = Function> {
     ]
 }
 
-fn broadcast_mode() -> impl Strategy<Value = BroadcastConfirmMode> {
+pub(super) fn broadcast_mode() -> impl Strategy<Value = BroadcastConfirmMode> {
     prop_oneof![
         1 => Just(BroadcastConfirmMode::NotRequired),
         1 => Just(BroadcastConfirmMode::Optional),
@@ -1864,7 +1910,7 @@ fn hold() -> impl Strategy<Value = (Option<u64>, Option<u16>)> {
     ]
 }
 
-fn setup() -> impl Strategy<Value = Setup> {
+pub(super) fn setup() -> impl Strategy<Value = Setup> {
     // small limits evict often, middle ones evict during a series of several fragments, and 0
     // takes no events. Each class's limit is 0 in one case in ten, so about three cases in four have
     // room in all three classes
@@ -1920,7 +1966,7 @@ fn setup() -> impl Strategy<Value = Setup> {
         )
 }
 
-fn config(setup: Setup) -> ChannelOfOne {
+pub(super) fn config(setup: Setup) -> ChannelOfOne {
     let mut config = get_default_unsolicited_config();
     config.support_unsolicited = setup.unsolicited;
     config.process_broadcast = setup.broadcast;
@@ -1935,7 +1981,7 @@ fn config(setup: Setup) -> ChannelOfOne {
     without_keep_alive(config)
 }
 
-fn database(setup: Setup) -> DatabaseConfig {
+pub(super) fn database(setup: Setup) -> DatabaseConfig {
     let [max_class_1, max_class_2, max_class_3] = setup.max_events;
     let events = EventBufferConfig::no_events()
         .max_class_1(max_class_1)
@@ -1944,7 +1990,7 @@ fn database(setup: Setup) -> DatabaseConfig {
     DatabaseConfig::new(events)
 }
 
-fn add_points(db: &mut Database) {
+pub(super) fn add_points(db: &mut Database) {
     for index in 0..POINTS {
         db.add(
             index,
@@ -1957,6 +2003,16 @@ fn add_points(db: &mut Database) {
             AnalogInputConfig::default(),
         );
     }
+}
+
+/// update the point once for each of `ids`
+pub(super) fn update_each(
+    db: &mut Database,
+    kind: Kind,
+    index: u16,
+    ids: Range<u64>,
+) -> Vec<UpdateInfo> {
+    ids.map(|id| update(db, kind, index, id)).collect()
 }
 
 /// update the point to `id + 1`, the value of the event `id` if the update creates one
@@ -1981,11 +2037,7 @@ fn step(harness: &mut CoreHarness, model: &mut Model, input: Input) {
         // the harness started the outstation
         Input::Start => {}
         Input::Update { kind, index, ids } => {
-            updates = harness.transaction(|db| {
-                ids.clone()
-                    .map(|id| update(db, *kind, *index, id))
-                    .collect::<Vec<_>>()
-            });
+            updates = harness.transaction(|db| update_each(db, *kind, *index, ids.clone()));
         }
         Input::Request(request) => harness.send_and_process(&request.bytes()),
         Input::Broadcast(mode, request) => harness.send_broadcast(*mode, &request.bytes()),
@@ -2033,15 +2085,8 @@ fn check_model(setup: Setup, ops: Vec<Op>) {
         }
     }
 
-    // Every event left is reported and confirmed exactly once. The drain adds no events, and the
-    // model requires each response to carry some of the events selected for it, so every confirm
-    // deletes at least one event but two. The first may confirm a response whose events were all
-    // evicted before the drain, or one that asked for a confirm only to report a broadcast. The
-    // other may confirm the null response, which a deferred READ's answer can hold back until then,
-    // or the DISABLE's response, which asks for a confirm to report a broadcast; not both, as the
-    // deferred READ's answer reports the broadcast and its confirm ends it. The DISABLE and the READ
-    // make two more inputs.
-    let limit = model.events.len() + 4;
+    // Every event left is reported and confirmed exactly once
+    let limit = model.drain_limit();
     for _ in 0..limit {
         let Some(op) = model.drain_op() else {
             break;
@@ -2120,7 +2165,7 @@ fn new_non_read_in_the_solicited_wait_comes_before_a_due_unsolicited_response() 
 }
 
 /// a case without unsolicited responses, with room for 100 class 1 events
-fn solicited_only() -> Setup {
+pub(super) fn solicited_only() -> Setup {
     Setup {
         unsolicited: false,
         broadcast: true,
@@ -2136,7 +2181,7 @@ fn solicited_only() -> Setup {
 }
 
 /// class 1 events, from counter 0
-fn class_1_events(count: u64) -> Op {
+pub(super) fn class_1_events(count: u64) -> Op {
     Op::Update {
         kind: Kind::Counter,
         index: 0,
@@ -2145,7 +2190,7 @@ fn class_1_events(count: u64) -> Op {
 }
 
 /// a READ of the class 1 events
-fn class_1_read() -> Op {
+pub(super) fn class_1_read() -> Op {
     Op::Request(Function::Read(vec![ReadHeader::Class(0, None)]))
 }
 
@@ -2206,7 +2251,7 @@ fn repeated_read_restarts_the_solicited_confirm_timeout() {
 
 /// A case with unsolicited responses and room for 100 class 1 events. The confirm timeout, the
 /// retry delay and the 5 s select timeout all differ, so that none can stand in for another
-fn unsolicited_with_retries(max_retries: Option<usize>) -> Setup {
+pub(super) fn unsolicited_with_retries(max_retries: Option<usize>) -> Setup {
     Setup {
         unsolicited: true,
         broadcast: true,
@@ -2442,7 +2487,7 @@ const BROADCAST_MODES: [BroadcastConfirmMode; 3] = [
 ];
 
 /// a request that changes nothing, whose response shows the IIN
-fn probe() -> Op {
+pub(super) fn probe() -> Op {
     Op::Request(Function::DelayMeasure)
 }
 
