@@ -268,13 +268,13 @@ jobs:
         if: github.event_name == 'pull_request' # zizmor: ignore[cache-poisoning]
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Link the parsers, encoders and responses with the no-panic check
-        run: cargo test -p dnp3-core --features std,tracing --lib --release --no-run
+        run: .github/scripts/no-panic-check.sh
         env:
           RUSTFLAGS: --cfg dnp3_no_panic
           CARGO_PROFILE_RELEASE_LTO: fat
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
       - name: Link them again with overflow checks on
-        run: cargo test -p dnp3-core --features std,tracing --lib --release --no-run
+        run: .github/scripts/no-panic-check.sh
         env:
           RUSTFLAGS: --cfg dnp3_no_panic
           CARGO_PROFILE_RELEASE_LTO: fat

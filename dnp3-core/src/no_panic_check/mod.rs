@@ -19,7 +19,15 @@
 //! [`respond`] for the outstation's selection and writing of responses; [`format_rfc3339`]
 //! checks the RFC 3339 UTC timestamp formatter for any `u64` millisecond count.
 //!
+//! The job links through `.github/scripts/no-panic-check.sh`, which then lists the binary's tests
+//! and compares them with its own list of these harnesses, so a harness added or renamed here goes
+//! in that list too.
+//!
 //! [`format_rfc3339`]: rfc3339::format_rfc3339
+
+// the check sees a panic path by its unwinding, so a binary built to abort would link one
+#[cfg(not(panic = "unwind"))]
+compile_error!("the no-panic check requires panic unwinding");
 
 use input::{input, Source};
 
