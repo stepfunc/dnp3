@@ -137,7 +137,7 @@ impl<L: Listen> Acceptor<L> {
     ///
     /// This future is cancel-safe: a pending delay survives cancellation and the next call
     /// waits until its original deadline.
-    pub(crate) async fn accept(&mut self) -> (L::Stream, SocketAddr) {
+    async fn accept(&mut self) -> (L::Stream, SocketAddr) {
         loop {
             if let Some(retry_at) = self.retry_at {
                 tokio::time::sleep_until(retry_at).await;

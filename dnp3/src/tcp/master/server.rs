@@ -427,12 +427,12 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
                 tracing::info!("accepted connection from {addr:?}");
                 self.handle_accept(stream, addr).await;
             }
-            ServerEvent::Completed(res) => self.handle_link_id_result(flatten(res)).await,
+            ServerEvent::Completed(res) => self.handle_link_id_result(res).await,
         }
     }
 
-    async fn handle_link_id_result(&mut self, res: LinkIdResult) {
-        match res {
+    async fn handle_link_id_result(&mut self, res: Result<LinkIdResult, JoinError>) {
+        match flatten(res) {
             Ok((phys, addr, id)) => self.handle_link_identity(phys, addr, id).await,
             Err(err) => {
                 tracing::warn!("unable to identify remote link: {err}");
@@ -491,7 +491,7 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
                     spawn_identify_link(&mut self.link_id_tasks, &self.link_id_config, phys, addr);
                 // an identification that finished while the handler decided made room
                 if let Some(res) = finished {
-                    self.handle_link_id_result(flatten(res)).await;
+                    self.handle_link_id_result(res).await;
                 }
             }
         }
