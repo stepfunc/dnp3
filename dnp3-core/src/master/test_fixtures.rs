@@ -36,6 +36,14 @@ pub(crate) fn null() -> NullHandler {
 /// A fixed system time, which tests can report instead of the clock's
 pub(crate) const SYSTEM_TIME: Timestamp = Timestamp::new(1_700_000_000_000);
 
+/// A g50 header of `variation` with a one-byte count of one, then `time`: its 48 bits, least
+/// significant byte first
+pub(crate) fn g50_count_of_one(variation: u8, time: u64) -> Vec<u8> {
+    let mut objects = vec![50, variation, 0x07, 1];
+    objects.extend_from_slice(&time.to_le_bytes()[..6]);
+    objects
+}
+
 /// The address of the outstation at `link`, with no physical address
 pub(crate) fn fragment_addr(link: EndpointAddress) -> FragmentAddr {
     FragmentAddr {
