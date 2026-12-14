@@ -32,7 +32,8 @@ tokio-rustls = { version = "0.26.0", features = ["tls12"], default-features = fa
 # serial dependencies
 tokio-serial = { version = "5.5.0", default-features = false, optional = true }
 
-# error numbers std leaves uncategorized, for the ICMP errors a UDP read skips
+# error numbers std leaves uncategorized: the ICMP errors a UDP read skips, and the pending
+# network errors a TCP accept retries
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2.191", default-features = false }
 

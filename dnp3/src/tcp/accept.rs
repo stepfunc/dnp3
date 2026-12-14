@@ -64,7 +64,8 @@ fn is_windows_interrupt(err: &std::io::Error) -> bool {
 }
 
 /// Linux returns network errors already pending on the new socket from `accept()`, and
-/// accept(2) says to retry them like EAGAIN
+/// accept(2) says to retry them like EAGAIN. Four of them have no stable `ErrorKind`, and
+/// EOPNOTSUPP's, `Unsupported`, covers other errors too, so these five are matched by code.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn is_pending_network_error(err: &std::io::Error) -> bool {
     matches!(
@@ -73,56 +74,15 @@ fn is_pending_network_error(err: &std::io::Error) -> bool {
             | ErrorKind::NetworkDown
             | ErrorKind::NetworkUnreachable
             | ErrorKind::HostUnreachable
-    ) || err
-        .raw_os_error()
-        .is_some_and(errno::is_pending_network_error)
+    ) || matches!(
+        err.raw_os_error(),
+        Some(libc::ENONET | libc::EPROTO | libc::ENOPROTOOPT | libc::EOPNOTSUPP | libc::EHOSTDOWN)
+    )
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn is_pending_network_error(_: &std::io::Error) -> bool {
     false
-}
-
-/// The pending network errors with no stable `ErrorKind`, for the architectures that use the
-/// generic Linux errno values (dnp3 doesn't depend on `libc`). Elsewhere they get the delay.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-mod errno {
-    #[cfg(any(
-        target_arch = "x86",
-        target_arch = "x86_64",
-        target_arch = "arm",
-        target_arch = "aarch64",
-        target_arch = "riscv32",
-        target_arch = "riscv64",
-        target_arch = "powerpc",
-        target_arch = "powerpc64",
-        target_arch = "s390x",
-        target_arch = "loongarch64"
-    ))]
-    pub(super) fn is_pending_network_error(code: i32) -> bool {
-        const ENONET: i32 = 64;
-        const EPROTO: i32 = 71;
-        const ENOPROTOOPT: i32 = 92;
-        const EOPNOTSUPP: i32 = 95;
-        const EHOSTDOWN: i32 = 112;
-        matches!(code, ENONET | EPROTO | ENOPROTOOPT | EOPNOTSUPP | EHOSTDOWN)
-    }
-
-    #[cfg(not(any(
-        target_arch = "x86",
-        target_arch = "x86_64",
-        target_arch = "arm",
-        target_arch = "aarch64",
-        target_arch = "riscv32",
-        target_arch = "riscv64",
-        target_arch = "powerpc",
-        target_arch = "powerpc64",
-        target_arch = "s390x",
-        target_arch = "loongarch64"
-    )))]
-    pub(super) fn is_pending_network_error(_: i32) -> bool {
-        false
-    }
 }
 
 /// Accepts connections, treating every accept error as transient
@@ -363,27 +323,25 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unix_resource_errors_are_retried_after_the_delay() {
-        const ENOMEM: i32 = 12;
-        const ENFILE: i32 = 23;
-        const EMFILE: i32 = 24;
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        const ENOBUFS: i32 = 105;
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        const ENOBUFS: i32 = 55;
-        for code in [ENOMEM, ENFILE, EMFILE, ENOBUFS] {
+        for code in [libc::ENOMEM, libc::ENFILE, libc::EMFILE, libc::ENOBUFS] {
             assert_eq!(retry(Fault::Os(code)), Retry::AfterDelay, "{code}");
         }
     }
 
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn linux_pending_network_errors_are_retried_immediately() {
-        // ENONET, EPROTO, ENOPROTOOPT, EOPNOTSUPP, ENETDOWN, ENETUNREACH, ETIMEDOUT, EHOSTDOWN,
-        // EHOSTUNREACH
-        for code in [64, 71, 92, 95, 100, 101, 110, 112, 113] {
+        for code in [
+            libc::ENONET,
+            libc::EPROTO,
+            libc::ENOPROTOOPT,
+            libc::EOPNOTSUPP,
+            libc::ENETDOWN,
+            libc::ENETUNREACH,
+            libc::ETIMEDOUT,
+            libc::EHOSTDOWN,
+            libc::EHOSTUNREACH,
+        ] {
             assert_eq!(retry(Fault::Os(code)), Retry::Immediately, "{code}");
         }
     }
