@@ -475,45 +475,42 @@ impl StaticDatabase {
 
     /// The points of the types class 0 includes
     pub(crate) fn class_zero_points(&self) -> usize {
-        let class_zero = &self.class_zero;
-        [
-            (class_zero.binary, self.binary.inner.len()),
-            (
-                class_zero.double_bit_binary,
-                self.double_bit_binary.inner.len(),
-            ),
-            (
-                class_zero.binary_output_status,
-                self.binary_output_status.inner.len(),
-            ),
-            (class_zero.counter, self.counter.inner.len()),
-            (class_zero.frozen_counter, self.frozen_counter.inner.len()),
-            (class_zero.analog, self.analog.inner.len()),
-            (
-                class_zero.analog_output_status,
-                self.analog_output_status.inner.len(),
-            ),
-            (class_zero.octet_string, self.octet_strings.inner.len()),
-        ]
-        .into_iter()
-        .filter_map(|(included, points)| included.then_some(points))
-        .fold(0, usize::saturating_add)
+        self.type_counts()
+            .into_iter()
+            .filter_map(|(in_class_zero, points)| in_class_zero.then_some(points))
+            .fold(0, usize::saturating_add)
     }
 
     /// the number of installed points of every type
     pub(crate) fn point_count(&self) -> usize {
+        self.type_counts()
+            .into_iter()
+            .map(|(_, points)| points)
+            .fold(0, usize::saturating_add)
+    }
+
+    /// For each stored type, whether class 0 includes it and how many of its points are installed
+    fn type_counts(&self) -> [(bool, usize); 8] {
         [
-            self.binary.inner.len(),
-            self.double_bit_binary.inner.len(),
-            self.binary_output_status.inner.len(),
-            self.counter.inner.len(),
-            self.frozen_counter.inner.len(),
-            self.analog.inner.len(),
-            self.analog_output_status.inner.len(),
-            self.octet_strings.inner.len(),
+            self.type_count::<BinaryInput>(),
+            self.type_count::<DoubleBitBinaryInput>(),
+            self.type_count::<BinaryOutputStatus>(),
+            self.type_count::<Counter>(),
+            self.type_count::<FrozenCounter>(),
+            self.type_count::<AnalogInput>(),
+            self.type_count::<AnalogOutputStatus>(),
+            self.type_count::<OctetString>(),
         ]
-        .into_iter()
-        .fold(0, usize::saturating_add)
+    }
+
+    fn type_count<T>(&self) -> (bool, usize)
+    where
+        T: Family,
+    {
+        (
+            T::in_class_zero(&self.class_zero),
+            self.get_map::<T>().inner.len(),
+        )
     }
 
     pub(crate) fn add<T>(&mut self, index: u16, config: PointConfig<T>) -> bool
