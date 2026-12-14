@@ -114,7 +114,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
     /// Run a session on a connection that arrived, if the outstation is enabled: report it, run
     /// it until it fails, is stopped or is replaced, close it, and report that it's gone.
     /// Returns the connection that replaced it, if one did
-    // an `async fn` would add 120 bytes to the future of `SessionAdapter::run`
+    // an `async fn` would add 136 bytes to the future of `SessionAdapter::run`
     fn run_session(
         &mut self,
         mut session: NewSession,
