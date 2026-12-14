@@ -240,7 +240,7 @@ fn a_read_with_its_own_handler_is_aborted_by_that_handler() {
     harness.expect_write(&class_0_request(Sequence::default()));
     harness.process_response(&read_fragment(Sequence::default(), true, true, false));
 
-    assert_eq!(read.take(), Some(Err(aborted())));
+    assert_eq!(read.take().unwrap().err(), Some(aborted()));
     assert_eq!(events.pop(), fragment_with_data(ReadType::SinglePoll));
     assert_eq!(harness.read_events.pop(), []);
 }

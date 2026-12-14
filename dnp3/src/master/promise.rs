@@ -4,13 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use dnp3_core::master::{Complete, Completions};
+use dnp3_core::master::{Complete, Completions, TaskError};
 
 /// The completions of the Tokio master: a [`Promise`] for each result
 pub(crate) struct PromiseFamily;
 
 impl Completions for PromiseFamily {
     type Sink<T: 'static> = Promise<T>;
+    type ReadSink<R> = Promise<Result<Box<R>, TaskError>>;
 }
 
 /// A reply that's sent once, if anyone is waiting for it

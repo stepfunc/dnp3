@@ -15,6 +15,7 @@ use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::master::association::{Association, AssociationConfig};
 use crate::master::completion::{Complete, Completions};
+use crate::master::error::TaskError;
 use crate::master::{MasterApplication, NoReader, ReadHandler};
 use crate::transport::FragmentAddr;
 use crate::util::clock::MonotonicTime;
@@ -65,6 +66,7 @@ pub(crate) struct TestCompletions;
 
 impl Completions for TestCompletions {
     type Sink<T: 'static> = TestSink<T>;
+    type ReadSink<R> = TestSink<Result<Box<R>, TaskError>>;
 }
 
 /// A closure that receives a result

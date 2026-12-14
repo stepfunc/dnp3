@@ -12,52 +12,35 @@ use crate::master::tasks::{ReadTask, Task, TaskSink};
 use crate::master::MasterApplication;
 use alloc::boxed::Box;
 
-/// A read the user requested, whose measurements go to its own reader if it has one, and whose
-/// result goes to `done`
-pub(crate) struct SingleReadTask<R, D> {
-    request: ReadRequest,
-    pub(crate) custom_handler: Option<Box<R>>,
-    done: D,
+/// A read the user requested, and where its measurements and its result go
+pub(crate) enum SingleReadTask<R, S: Completions> {
+    /// measurements to the association's application
+    Application(ReadRequest, TaskSink<S>),
+    /// measurements to the read's own reader, which goes back with the result if the read succeeds
+    Reader(ReadRequest, Box<R>, S::ReadSink<R>),
 }
 
-impl<A: MasterApplication, S: Completions> From<SingleReadTask<A::RequestReader, TaskSink<S>>>
+impl<A: MasterApplication, S: Completions> From<SingleReadTask<A::RequestReader, S>>
     for Task<A, S>
 {
-    fn from(value: SingleReadTask<A::RequestReader, TaskSink<S>>) -> Self {
+    fn from(value: SingleReadTask<A::RequestReader, S>) -> Self {
         ReadTask::SingleRead(value).wrap()
     }
 }
 
-impl<R, D: Complete<Result<(), TaskError>>> SingleReadTask<R, D> {
-    pub(crate) fn new(request: ReadRequest, done: D) -> Self {
-        Self {
-            request,
-            custom_handler: None,
-            done,
-        }
-    }
-
-    pub(crate) fn new_with_custom_handler(
-        request: ReadRequest,
-        custom_handler: Box<R>,
-        done: D,
-    ) -> Self {
-        Self {
-            request,
-            custom_handler: Some(custom_handler),
-            done,
-        }
-    }
-
+impl<R, S: Completions> SingleReadTask<R, S> {
     pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
-        self.request.format(writer)
+        match self {
+            Self::Application(request, _) | Self::Reader(request, _, _) => request.format(writer),
+        }
     }
 
-    pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
-        self.done.complete(Err(err.into()))
-    }
-
-    pub(crate) fn on_complete(self) {
-        self.done.complete(Ok(()))
+    /// Report how the read ended to its requester, with the reader if it succeeded
+    pub(crate) fn end(self, result: Result<(), TaskErrorDetail>) {
+        let result = result.map_err(TaskError::from);
+        match self {
+            Self::Application(_, done) => done.complete(result),
+            Self::Reader(_, reader, done) => done.complete(result.map(|()| reader)),
+        }
     }
 }

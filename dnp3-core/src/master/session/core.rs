@@ -398,21 +398,22 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         request: ReadRequest,
         done: S::Sink<Result<(), TaskError>>,
     ) -> Result<(), TaskError> {
-        let task = SingleReadTask::new(request, done);
+        let task = SingleReadTask::Application(request, done);
         self.enqueue(address, Task::from(task).into())
     }
 
-    /// Read `request`, delivering its measurements to `reader` instead of the application. The
-    /// task holds the reader boxed, so a large one doesn't make every request larger; a reader
-    /// that is already boxed isn't boxed again
+    /// Read `request`, delivering its measurements to `reader` instead of the application, and
+    /// completing `done` with the reader if the read succeeds. The task holds the reader boxed, so
+    /// a large one doesn't make every request larger; a reader that is already boxed isn't boxed
+    /// again
     pub fn read_with<B: Into<Box<A::RequestReader>>>(
         &mut self,
         address: EndpointAddress,
         request: ReadRequest,
         reader: B,
-        done: S::Sink<Result<(), TaskError>>,
+        done: S::ReadSink<A::RequestReader>,
     ) -> Result<(), TaskError> {
-        let task = SingleReadTask::new_with_custom_handler(request, reader.into(), done);
+        let task = SingleReadTask::Reader(request, reader.into(), done);
         self.enqueue(address, Task::from(task).into())
     }
 

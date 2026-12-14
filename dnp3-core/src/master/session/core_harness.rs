@@ -273,7 +273,7 @@ impl<'a> MasterHarness<'a> {
         &mut self,
         request: ReadRequest,
         reader: ReadEventHandler,
-    ) -> Slot<Result<(), TaskError>> {
+    ) -> Slot<Result<Box<ReadEventHandler>, TaskError>> {
         self.request(|core, address, done| core.read_with(address, request, reader, done))
     }
 
