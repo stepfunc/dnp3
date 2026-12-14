@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use dnp3_core::driver::PhysAddr;
+use std::future::Future;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 
@@ -133,35 +134,35 @@ impl UdpLayer {
         }
     }
 
-    pub(crate) async fn write_all(
-        &mut self,
-        data: &[u8],
+    // an `async fn` would add 56 bytes to the future of a master's session
+    pub(crate) fn write_all<'a>(
+        &'a mut self,
+        data: &'a [u8],
         addr: PhysAddr,
-    ) -> Result<(), std::io::Error> {
-        let result = match self.inner.write(data, addr).await {
-            // the error reports an earlier datagram, so this one wasn't sent yet
-            Err(err) if self.inner.is_icmp_error(&err) => {
-                tracing::warn!("Trapped ICMP error on UDP write: {}", err);
-                self.inner.write(data, addr).await
-            }
-            result => result,
-        };
-        match result {
-            Ok(count) => {
-                if count < data.len() {
-                    tracing::error!("UDP under-write");
+    ) -> impl Future<Output = Result<(), std::io::Error>> + 'a {
+        async move {
+            let result = match self.inner.write(data, addr).await {
+                // the error reports an earlier datagram, so this one wasn't sent yet
+                Err(err) if self.inner.is_icmp_error(&err) => {
+                    tracing::warn!("Trapped ICMP error on UDP write: {}", err);
+                    self.inner.write(data, addr).await
                 }
+                result => result,
+            };
+            match result {
+                Ok(count) if count < data.len() => tracing::error!("UDP under-write"),
+                Ok(_) => (),
+                // only the retry gets here, so this reports yet another earlier datagram
+                Err(err) if self.inner.is_icmp_error(&err) => {
+                    tracing::warn!("UDP datagram not sent after a second ICMP error: {}", err);
+                }
+                Err(err) if self.inner.is_bound() && is_destination_error(&err) => {
+                    tracing::warn!("UDP datagram to {:?} not sent: {}", addr, err);
+                }
+                Err(err) => return Err(err),
             }
-            // only the retry gets here, so this reports yet another earlier datagram
-            Err(err) if self.inner.is_icmp_error(&err) => {
-                tracing::warn!("UDP datagram not sent after a second ICMP error: {}", err);
-            }
-            Err(err) if self.inner.is_bound() && is_destination_error(&err) => {
-                tracing::warn!("UDP datagram to {:?} not sent: {}", addr, err);
-            }
-            Err(err) => return Err(err),
+            Ok(())
         }
-        Ok(())
     }
 }
 

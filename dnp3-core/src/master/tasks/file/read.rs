@@ -21,6 +21,7 @@ use crate::master::{AuthKey, FileCredentials, FileHandle};
 use crate::master::{FileAction, FileMode, FileReadConfig, FileReader, MasterApplication};
 use alloc::boxed::Box;
 use alloc::string::String;
+use core::future::Future;
 
 /// Who receives the file: the user's reader, or a directory read's own, which reports to `D`
 enum Reader<F, D> {
@@ -246,23 +247,29 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
     }
 
     /// The state that reads the next block, or `None` if this block was the last
-    async fn handle_read_response(
-        settings: &mut Settings<F, D>,
+    // an `async fn` would add 56 bytes to the future of the master's `Input::handle`
+    fn handle_read_response<'a>(
+        settings: &'a mut Settings<F, D>,
         mut rs: ReadState,
-        header: ObjectHeader<'_>,
-    ) -> Result<Option<ReadState>, FileErrorDetail> {
-        let obj = file_block(&rs, header)?;
-        rs.receive(&obj, settings.max_block_size, settings.max_size)?;
-        if settings
-            .reader
-            .block_received(rs.block.number(), obj.file_data)
-            .await
-            .is_abort()
-        {
-            warn!("File transfer aborted by user");
-            return Err(FileErrorDetail::AbortByUser);
+        header: ObjectHeader<'a>,
+    ) -> impl Future<Output = Result<Option<ReadState>, FileErrorDetail>> + 'a {
+        let block = file_block(&rs, header).and_then(|obj| {
+            rs.receive(&obj, settings.max_block_size, settings.max_size)?;
+            Ok(obj)
+        });
+        async move {
+            let obj = block?;
+            if settings
+                .reader
+                .block_received(rs.block.number(), obj.file_data)
+                .await
+                .is_abort()
+            {
+                warn!("File transfer aborted by user");
+                return Err(FileErrorDetail::AbortByUser);
+            }
+            rs.next()
         }
-        rs.next()
     }
 }
 

@@ -102,20 +102,23 @@ async fn read_into<C: Core>(
 /// Write the bytes `tx` offers and the frames that follow it in its transmission, telling the
 /// core each time they're written at the time `clock` reads. Each write has the write timeout of
 /// `settings` to itself
-async fn write_frames<C: Core>(
-    io: &mut PhysLayer,
+// an `async fn` would add 96 bytes to the future of a master's session
+fn write_frames<'a, C: Core>(
+    io: &'a mut PhysLayer,
     settings: PhysSettings,
     clock: TokioClock,
-    mut tx: Transmit<'_, C>,
-) -> Result<(), std::io::Error> {
-    loop {
-        let chunk = tx.chunk();
-        io.write_frame(chunk.bytes(), chunk.destination(), settings)
-            .await?;
-        // nothing runs between the write and the next offer, so they share one reading
-        match tx.written(Now::new(clock.now(), None)) {
-            Some(next) => tx = next,
-            None => return Ok(()),
+    mut tx: Transmit<'a, C>,
+) -> impl Future<Output = Result<(), std::io::Error>> + 'a {
+    async move {
+        loop {
+            let chunk = tx.chunk();
+            io.write_frame(chunk.bytes(), chunk.destination(), settings)
+                .await?;
+            // nothing runs between the write and the next offer, so they share one reading
+            match tx.written(Now::new(clock.now(), None)) {
+                Some(next) => tx = next,
+                None => return Ok(()),
+            }
         }
     }
 }

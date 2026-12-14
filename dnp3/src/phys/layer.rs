@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::Future;
 use std::io::ErrorKind;
 
 #[cfg(feature = "enable-tls")]
@@ -157,12 +158,13 @@ impl PhysLayer {
     /// the ciphertext isn't on the socket yet. A datagram goes out whole or not at all. A write
     /// that times out, or is dropped before it completes, may have sent part of the frame, so the
     /// drivers end the connection then.
-    pub(crate) async fn write_frame(
-        &mut self,
-        frame: &[u8],
+    // an `async fn` would add 48 bytes to the future of a master's session
+    pub(crate) fn write_frame<'a>(
+        &'a mut self,
+        frame: &'a [u8],
         addr: PhysAddr,
         settings: PhysSettings,
-    ) -> Result<(), std::io::Error> {
+    ) -> impl Future<Output = Result<(), std::io::Error>> + 'a {
         if settings.level.enabled() {
             tracing::info!("PHYS TX - {}", PhysDisplay::new(settings.level, frame));
         }
@@ -170,11 +172,13 @@ impl PhysLayer {
         // a peer that stops reading would otherwise hold the session in this write for as long
         // as the connection lasts: nothing else is done while a write is underway
         let limit = settings.write_timeout;
-        match timeout(limit, self.write(frame, addr)).await {
-            Ok(result) => result,
-            Err(_) => {
-                tracing::warn!("write didn't complete within the write timeout of {limit}");
-                Err(ErrorKind::TimedOut.into())
+        async move {
+            match timeout(limit, self.write(frame, addr)).await {
+                Ok(result) => result,
+                Err(_) => {
+                    tracing::warn!("write didn't complete within the write timeout of {limit}");
+                    Err(ErrorKind::TimedOut.into())
+                }
             }
         }
     }

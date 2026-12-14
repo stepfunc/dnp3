@@ -274,25 +274,28 @@ impl RequestError for FileErrorDetail {
 }
 
 /// Handle a response, returning the task if it has another request to send, or its outcome
-pub(crate) async fn respond<A, S, T, N, D>(
+// an `async fn` would add 104 bytes to the future of the master's `Input::handle`
+pub(crate) fn respond<'a, A, S, T, N, D>(
     mut task: T,
-    response: Response<'_>,
+    response: Response<'a>,
     next: N,
     done: D,
-) -> NonReadStep<A, S>
+) -> impl Future<Output = NonReadStep<A, S>> + 'a
 where
     A: MasterApplication,
     S: Completions,
-    T: ResponseTask,
-    N: FnOnce(T) -> NonReadTask<A, S>,
-    D: FnOnce(Done<T>) -> NonReadDone<A, S>,
+    T: ResponseTask + 'a,
+    N: FnOnce(T) -> NonReadTask<A, S> + 'a,
+    D: FnOnce(Done<T>) -> NonReadDone<A, S> + 'a,
 {
-    let result = match task.on_response(response).await {
-        Ok(Step::Next) => return NonReadStep::Next(next(task)),
-        Ok(Step::Done(output)) => Ok(output),
-        Err(err) => Err(err),
-    };
-    NonReadStep::Done(done(Done { task, result }))
+    async move {
+        let result = match task.on_response(response).await {
+            Ok(Step::Next) => return NonReadStep::Next(next(task)),
+            Ok(Step::Done(output)) => Ok(output),
+            Err(err) => Err(err),
+        };
+        NonReadStep::Done(done(Done { task, result }))
+    }
 }
 
 fn fail<T: ResponseTask>(task: T, err: TaskErrorDetail) {
