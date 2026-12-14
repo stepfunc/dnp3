@@ -1734,6 +1734,40 @@ mod tests {
             .await;
         }
 
+        // catches a replacement served without the admission a new connection gets, or with only
+        // a check for a shutdown: it wins over the disable when the held input finishes, and
+        // would report a second `Connected`
+        #[tokio::test(start_paused = true)]
+        async fn a_replacement_that_arrives_with_a_disable_is_closed_unreported() {
+            watchdog(async {
+                let (mut fixture, started, gate) = spawn_with_gated_attr();
+                let (mut first, _) = fixture.peers.connect(LOOPBACK);
+                fixture
+                    .states
+                    .expect(START, ConnectionState::Connected)
+                    .await;
+                first.write_all(&write_attr_frame()).await.unwrap();
+                started.await.unwrap();
+
+                let (mut second, _) = fixture.peers.connect(LOOPBACK);
+                settle().await;
+                fixture.channel.disable();
+                settle().await;
+
+                gate.send(true).unwrap();
+                fixture
+                    .states
+                    .expect(Duration::from_millis(2), ConnectionState::Disconnected)
+                    .await;
+                assert_closed(&mut first).await;
+                assert_closed(&mut second).await;
+                settle().await;
+                fixture.states.assert_quiet();
+                assert!(!fixture.outstation_task.is_finished());
+            })
+            .await;
+        }
+
         /// Reports each state, and holds the first `Connected` callback until the gate opens
         struct HeldConnected {
             entered: Option<tokio::sync::oneshot::Sender<()>>,
