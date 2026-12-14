@@ -8,14 +8,15 @@
 //! confirm waits, the unsolicited retries and the deferred READ they meet
 //!
 //! The claim: for every request sent to each of the three broadcast addresses, the outstation
-//! - reports the `BroadcastAction` the decision table gives: with broadcasts disabled by
-//!   configuration, object headers that don't parse, a function it doesn't process in a broadcast,
-//!   or a request over the work budget (more object headers than `max_non_read_headers`, or more
-//!   static records than the budget allows), the matching rejection; otherwise what a direct copy
-//!   of the request would be told by its IIN2 (IIN2.0 an unsupported function, IIN2.1 or IIN2.2
-//!   refused, nothing processed). A single fault gets its exact action. When several rejections
-//!   apply, no protocol rule or documented contract says which one wins, so any of them is
-//!   accepted;
+//! - reports the `BroadcastAction` the decision table gives. A request is rejected with broadcasts
+//!   disabled by configuration, object headers that don't parse, a function it doesn't process in
+//!   a broadcast or that its configuration doesn't support (ENABLE and DISABLE_UNSOLICITED without
+//!   unsolicited support, ASSIGN_CLASS without the application's support), or over the work budget
+//!   (more object headers than `max_non_read_headers`, or more static records than the budget
+//!   allows). Otherwise it reports what a direct copy of the request would be told by its IIN2:
+//!   refused for IIN2.1 or IIN2.2, processed for none. A single rejection gets its exact action.
+//!   When several apply, no protocol rule or documented contract says which one wins, so any of
+//!   them is accepted;
 //! - runs only what it processed or refused: the callbacks of each header a direct copy would run
 //!   (time and restart IIN writes, freezes, controls, class assignments), in order, before
 //!   `on_broadcast`, the restart IIN cleared and the unsolicited classes enabled or disabled. A
@@ -24,50 +25,69 @@
 //!   4.5.1). IIN1.0 ends with the first response that carries it, unless the broadcast requires a
 //!   confirm (Table 4-13; the optional-confirm address is taken as the one that doesn't). Then
 //!   every solicited response asks for a confirm, and IIN1.0 ends when the master confirms a
-//!   response that carried it for that broadcast;
+//!   response that carried it for that broadcast, not for an earlier one;
 //! - handles a broadcast with a known function as a request that gets no response: it ends the
-//!   solicited confirm wait, returning its events, discards a READ deferred in the unsolicited
-//!   confirm wait, and leaves that wait's deadline and retries alone, except that a
-//!   DISABLE_UNSOLICITED the outstation processed or refused stops the retries (TB2015-002a rule
-//!   15). An unknown function code leaves the phase alone.
+//!   solicited confirm wait, returning its events, and calls `on_request_from_idle` there and in
+//!   idle; it discards a READ deferred in the unsolicited confirm wait (a broadcast READ too,
+//!   Table 6-1 rows 24 and 25), and leaves that wait's deadline and retries alone, except that a
+//!   DISABLE_UNSOLICITED the outstation processed or refused stops the retries whatever classes it
+//!   names (TB2015-002a rule 15). An unknown function code leaves the phase and a deferred READ
+//!   alone.
 //!
 //! The oracle is independent of the outstation. The decision table and the per-header effects are
 //! written out from the rules above, and the expected actions built directly. The model of the
-//! session keeps one event (binary input 0, class 1) by state, the confirm wait with its sequence
-//! number and deadline, the broadcast each response reported, the unsolicited retries left, the
-//! deferred READ, the unsolicited state and the enabled classes, and from those predicts every
-//! response the outstation sends, byte for byte with its send time, and every callback, in order.
-//! Response headers and some request bytes come from the harness builders, which are test code.
+//! session keeps one event (binary input 0, in a class each case chooses) by state, the confirm
+//! wait with its sequence number and deadline, the broadcast each response reported, the
+//! unsolicited retries left, the deferred READ, the unsolicited state and the enabled classes. From
+//! those it predicts every response the outstation sends, byte for byte with its send time, every
+//! callback in order, and the deadline the outstation waits for after each step. The confirm
+//! callbacks (`on_solicited_confirmed`, `on_unsolicited_confirmed`) may come before or after the
+//! batch that clears the events, which no contract orders. Response headers and some request bytes
+//! come from the harness builders, which are test code.
 //!
 //! Each case begins in one of these situations: the null unsolicited response's confirm wait, with
-//! or without a deferred READ; idle, with or without the event; the solicited confirm wait of a
-//! READ that carried the event; and the unsolicited confirm wait of a response that carried it,
-//! with or without a deferred READ. Without unsolicited support it begins idle or in the READ's
-//! wait. Then 2 to 8 steps, mostly broadcasts, and repeats of the last one, READs, confirms (the
-//! one awaited or the one before it, of either kind), advances to the next deadline and pauses
-//! halfway to it. Some steps are runs: a pause, a broadcast (often a DISABLE_UNSOLICITED) and an
-//! advance to the deadline, where a wait the broadcast restarted or whose retries it changed would
-//! show; a broadcast and the confirm awaited; and a broadcast, an advance, which can send a
-//! response that reports it, another broadcast and the confirm awaited, which doesn't end the
-//! second's IIN1.0. Two advances, a READ, the confirms awaited of both kinds and another READ end
-//! the case, whose answers show the retries left and the IIN1.0 before and after its confirm. The
-//! setup varies whether broadcasts are processed, unsolicited support, the application's
-//! ASSIGN_CLASS support, the unsolicited retries (0, 1, 2 or unlimited) and `max_non_read_headers`
-//! (1 to 3, or 17 to 19 around the headers of an ASSIGN_CLASS at the work budget). Broadcasts are
+//! or without a deferred READ; idle, with or without the event, whose class isn't enabled; the
+//! solicited confirm wait of a READ that carried the event; and the unsolicited confirm wait of a
+//! response that carried it, with or without a deferred READ. Without unsolicited support it
+//! begins idle or in the READ's wait. Then 2 to 8 steps: broadcasts, often ENABLE or
+//! DISABLE_UNSOLICITED of the event's class or another, repeats of the last one, READs of classes
+//! 1 to 3, confirms (the one awaited or the one before it, of either kind), advances to the next
+//! deadline and pauses halfway to it. Some steps are runs:
+//! - a pause, a broadcast (often a DISABLE_UNSOLICITED, processed, refused, over the maximum or of
+//!   another class) and an advance to the deadline, where a wait the broadcast restarted or whose
+//!   retries it changed would show;
+//! - a READ, deferred in the unsolicited confirm wait, then a broadcast READ, another READ, a
+//!   broadcast of an unknown code, one over the header maximum, one whose objects don't parse or a
+//!   DISABLE_UNSOLICITED of another class, then the confirm or the timeout that shows whether the
+//!   READ is still deferred;
+//! - a broadcast and the confirm awaited; a broadcast, an advance, which can send a response that
+//!   reports it, another broadcast and the confirm awaited;
+//! - a mandatory broadcast, a READ that reports it, a mandatory broadcast of an unknown code, which
+//!   leaves the wait, the READ's confirm and another READ, which must report the second; and the
+//!   same with the null unsolicited response sent again at its timeout.
+//!
+//! Two advances, a READ, the confirms awaited of both kinds and another READ end each case, whose
+//! answers show the retries left and the IIN1.0 before and after its confirm. The setup varies
+//! whether broadcasts are processed, unsolicited support, the application's ASSIGN_CLASS support,
+//! the event's class, the unsolicited retries (0, 1, 2 or unlimited) and `max_non_read_headers` (1
+//! to 3, or 17 to 19 around the headers of an ASSIGN_CLASS at the work budget). Broadcasts are
 //! mostly of the functions processed in a broadcast, each with headers a direct copy accepts or
-//! refuses, and a header count that's often the maximum or one either side of it; an ASSIGN_CLASS
-//! often names one record less than the work budget allows, as many or one more (256 binary inputs,
-//! 256 records in an all-objects header, against the minimum allowance of 4096). Some are of
-//! functions processed only when sent directly, some of codes the outstation doesn't know, and some
-//! have a last object header cut short, which overlaps with the other rejections. A broadcast fits
-//! one frame, the only one the transport accepts, so the default maximum of 128 headers is out of
-//! reach.
+//! refuses, and a header count that's often the maximum or one either side of it, RECORD_CURRENT_TIME
+//! and DIRECT_OPERATE_NR included; an ASSIGN_CLASS often names one record less than the work budget
+//! allows, as many or one more (256 binary inputs, 256 records in an all-objects header, against
+//! the minimum allowance of 4096). Some are of functions processed only when sent directly, the
+//! freezes with a response among them with the headers they take, some of codes the outstation
+//! doesn't know, and some have a last object header cut short, which overlaps with the other
+//! rejections. A broadcast fits one frame, the only one the transport accepts, so the default
+//! maximum of 128 headers is out of reach.
 //!
 //! Not modelled: invalid request fragments and CONFIRMs to a broadcast address, broadcasts on a
-//! channel of several outstations, events after the first, and the class of later events an
-//! ASSIGN_CLASS sets (`broadcast.rs` pins those); direct requests other than READ and the
-//! ENABLE_UNSOLICITED of class 1 that starts some cases, so no solicited response asks for a
-//! confirm during the unsolicited confirm wait (`session_model.rs` covers that).
+//! channel of several outstations, events after the first, the class of later events an
+//! ASSIGN_CLASS sets, and the time a RECORD_CURRENT_TIME records (`broadcast.rs` pins those);
+//! freeze schedules other than one and the application's freeze and control errors (the function
+//! tests in `freeze.rs` and `controls.rs` pin those); direct requests other than READ and the
+//! ENABLE_UNSOLICITED of the event's class that starts some cases, so no solicited response asks
+//! for a confirm during the unsolicited confirm wait (`session_model.rs` covers that).
 
 #![expect(
     clippy::arithmetic_side_effects,
@@ -80,7 +100,7 @@ use proptest::prelude::*;
 
 use crate::app::{FreezeInterval, FunctionCode, Period, Timestamp};
 use crate::link::header::BroadcastConfirmMode;
-use crate::outstation::database::{Add, CounterConfig, Database, EventClass};
+use crate::outstation::database::{Add, BinaryInputConfig, CounterConfig, Database, EventClass};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};
 use crate::outstation::{FreezeType, PointIndices, PointType};
@@ -93,7 +113,7 @@ const RETRY_SECS: u64 = 7;
 const RETRY_DELAY: Duration = Duration::from_secs(RETRY_SECS);
 /// how long an advance runs when the model expects no deadline
 const QUIET: Duration = Duration::from_secs(20);
-/// binary inputs 0 to 255, in class 1
+/// binary inputs 0 to 255: 0 in the event's class, the others in class 1
 const BINARIES: usize = 256;
 /// counters 0 to 15, in no class
 const COUNTERS: usize = 16;
@@ -108,6 +128,8 @@ const TIME: u64 = 0x0177_DA0E_24C0;
 const FREEZE_START: u64 = 0xFF;
 /// the interval of a g50v2 header, in milliseconds
 const FREEZE_INTERVAL: u32 = 0xDDCC_BBAA;
+/// the code of a function the outstation doesn't know
+const UNKNOWN_CODE: u8 = 0x70;
 
 #[derive(Copy, Clone, Debug)]
 struct Setup {
@@ -117,8 +139,17 @@ struct Setup {
     unsolicited: bool,
     /// the application supports ASSIGN_CLASS
     assign_class: bool,
+    /// the class of the event, 1 to 3
+    class: u8,
     max_headers: u16,
     max_retries: Option<usize>,
+}
+
+impl Setup {
+    /// a class other than the event's
+    fn other_class(self) -> u8 {
+        self.class % 3 + 1
+    }
 }
 
 /// An object header of a generated request
@@ -152,44 +183,32 @@ impl Header {
     fn bytes(self) -> Vec<u8> {
         match self {
             Self::ClearRestart => vec![80, 1, 0x00, 7, 7, 0x00],
-            Self::Time => {
-                let mut bytes = vec![50, 1, 0x07, 1];
-                bytes.extend_from_slice(&TIME.to_le_bytes()[..6]);
-                bytes
-            }
+            Self::Time => [&[50, 1, 0x07, 1], &TIME.to_le_bytes()[..6]].concat(),
             Self::BinaryValue => vec![1, 1, 0x00, 0, 0, 0x00],
-            Self::AllCounters => vec![20, 0, 0x06],
+            Self::AllCounters => header::ALL_COUNTERS.to_vec(),
             Self::CounterRange(start, stop) => vec![20, 0, 0x00, start, stop],
             Self::AllCounterEvents => vec![22, 0, 0x06],
-            Self::FreezeTime => {
-                let mut bytes = vec![50, 2, 0x07, 1];
-                bytes.extend_from_slice(&FREEZE_START.to_le_bytes()[..6]);
-                bytes.extend_from_slice(&FREEZE_INTERVAL.to_le_bytes());
-                bytes
-            }
+            Self::FreezeTime => [
+                &[50, 2, 0x07, 1],
+                &FREEZE_START.to_le_bytes()[..6],
+                &FREEZE_INTERVAL.to_le_bytes(),
+            ]
+            .concat(),
             Self::Class(class) => vec![60, class + 1, 0x06],
-            Self::AllBinary => vec![1, 0, 0x06],
+            Self::AllBinary => header::ALL_BINARY.to_vec(),
             Self::BinaryRange(start, stop) => vec![1, 0, 0x00, start, stop],
             Self::Control => g41v2_object(7, status::SUCCESS).to_vec(),
         }
     }
 
-    /// The static records the header names in a request of `function`: the points of a freeze or
-    /// an assignment, all installed in this database
+    /// The static records the header names in a request of `function`. Only an ASSIGN_CLASS can
+    /// name more than the budget allows here: a freeze names at most the 16 counters a header
     fn records(self, function: FunctionCode) -> usize {
-        let freeze = matches!(
-            function,
-            FunctionCode::ImmediateFreeze
-                | FunctionCode::ImmediateFreezeNoResponse
-                | FunctionCode::FreezeClearNoResponse
-                | FunctionCode::FreezeAtTimeNoResponse
-        );
-        let assign = function == FunctionCode::AssignClass;
         match self {
-            Self::AllCounters if freeze => COUNTERS,
-            Self::CounterRange(start, stop) if freeze => usize::from(stop - start) + 1,
-            Self::AllBinary if assign => BINARIES,
-            Self::BinaryRange(start, stop) if assign => usize::from(stop - start) + 1,
+            Self::AllBinary if function == FunctionCode::AssignClass => BINARIES,
+            Self::BinaryRange(start, stop) if function == FunctionCode::AssignClass => {
+                usize::from(stop - start) + 1
+            }
             _ => 0,
         }
     }
@@ -212,6 +231,22 @@ struct Request {
 }
 
 impl Request {
+    fn new(function: FunctionCode, headers: Vec<Header>) -> Self {
+        Self {
+            seq: 0,
+            code: Code::Known(function),
+            headers,
+            cut_short: false,
+        }
+    }
+
+    fn unknown() -> Self {
+        Self {
+            code: Code::Unknown(UNKNOWN_CODE),
+            ..Self::new(FunctionCode::Read, Vec::new())
+        }
+    }
+
     fn bytes(&self) -> Vec<u8> {
         let code = match self.code {
             Code::Known(function) => function.as_u8(),
@@ -228,14 +263,14 @@ impl Request {
     }
 }
 
+/// What the test sends or does
 #[derive(Clone, Debug)]
 enum Op {
     Broadcast(BroadcastConfirmMode, Request),
-    /// the last broadcast again, to the same address
-    Repeat,
-    /// a READ of class 1 with the next sequence number
+    /// a READ of classes 1 to 3 with the next sequence number
     Read,
-    /// ENABLE_UNSOLICITED of class 1, one header, with the next sequence number, only in idle
+    /// ENABLE_UNSOLICITED of the event's class, one header, with the next sequence number, only
+    /// in idle
     Enable,
     /// binary input 0 changes, which makes the one event, only once
     Update,
@@ -251,23 +286,31 @@ enum Op {
     Pause,
 }
 
-/// What a broadcast reported, by its function and each action the table allows
+/// A generated step: an op, or the last broadcast again, to the same address
+#[derive(Clone, Debug)]
+enum Step {
+    Op(Op),
+    Repeat,
+}
+
+/// What the outstation calls
 #[derive(Clone, Debug, PartialEq)]
 enum Expected {
     Callback(Event),
+    /// `on_broadcast` of the function, with any of the actions
     Broadcast(FunctionCode, Vec<BroadcastAction>),
+    /// a confirm callback, before or after the batch that clears the confirmed events
+    Confirmed(Event, Vec<Event>),
 }
 
-/// The one event, binary input 0's in class 1
+/// The one event, binary input 0's
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum EventState {
     Absent,
     /// in the buffer, not in a response awaiting a confirm
     Unwritten,
-    /// in a solicited response awaiting a confirm
-    Solicited,
-    /// in an unsolicited response awaiting a confirm
-    Unsolicited,
+    /// in the response awaiting a confirm
+    Written,
 }
 
 /// When the outstation may send an unsolicited response
@@ -283,6 +326,13 @@ enum Unsolicited {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
+enum UnsolicitedKind {
+    Null,
+    /// the event, with the retries left, if limited
+    Event(Option<usize>),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
 enum Phase {
     Idle,
     Solicited {
@@ -295,9 +345,7 @@ enum Phase {
         seq: u8,
         deadline: Duration,
         reported: Option<u64>,
-        null: bool,
-        /// retries left, if limited
-        retries: Option<usize>,
+        kind: UnsolicitedKind,
     },
 }
 
@@ -322,7 +370,6 @@ struct Model {
     last_unsolicited: u8,
     /// the bytes of the last unsolicited response, which a retry sends again
     last_unsolicited_bytes: Vec<u8>,
-    last_broadcast: Option<(BroadcastConfirmMode, Request)>,
     responses: Vec<(Duration, Vec<u8>)>,
     callbacks: Vec<Expected>,
 }
@@ -349,24 +396,12 @@ impl Model {
             last_solicited: 0,
             last_unsolicited: 0,
             last_unsolicited_bytes: Vec::new(),
-            last_broadcast: None,
             responses: Vec::new(),
             callbacks: Vec::new(),
         };
         // the outstation starts idle
         model.idle_poll();
         model
-    }
-
-    /// Resolve `op` to what the test sends, if anything
-    fn resolve(&self, op: &Op) -> Option<Op> {
-        match op {
-            Op::Repeat => self
-                .last_broadcast
-                .clone()
-                .map(|(mode, request)| Op::Broadcast(mode, request)),
-            op => Some(op.clone()),
-        }
     }
 
     /// The sequence number a confirm of `uns` names
@@ -383,12 +418,6 @@ impl Model {
         }
     }
 
-    /// Half the time to the next deadline, or `QUIET` if there's none
-    fn pause(&self) -> Duration {
-        self.next_deadline()
-            .map_or(QUIET, |deadline| (deadline - self.now) / 2)
-    }
-
     /// The next time the outstation acts without input, if any
     fn next_deadline(&self) -> Option<Duration> {
         match self.phase {
@@ -402,13 +431,15 @@ impl Model {
         }
     }
 
+    /// Half the time to the next deadline, or `QUIET` if there's none
+    fn pause(&self) -> Duration {
+        self.next_deadline()
+            .map_or(QUIET, |deadline| (deadline - self.now) / 2)
+    }
+
     fn apply(&mut self, op: &Op) {
         match op {
-            Op::Broadcast(mode, request) => {
-                self.last_broadcast = Some((*mode, request.clone()));
-                self.broadcast(*mode, request);
-            }
-            Op::Repeat => panic!("resolved to the broadcast it repeats"),
+            Op::Broadcast(mode, request) => self.broadcast(*mode, request),
             Op::Read => self.read(),
             Op::Enable => self.enable(),
             Op::Update => {
@@ -431,6 +462,10 @@ impl Model {
         }
     }
 
+    fn callback(&mut self, event: Event) {
+        self.callbacks.push(Expected::Callback(event));
+    }
+
     // ---------- broadcasts ----------
 
     fn broadcast(&mut self, mode: BroadcastConfirmMode, request: &Request) {
@@ -446,10 +481,10 @@ impl Model {
         match self.phase {
             // a new request ends the wait and returns its events
             Phase::Solicited { .. } => {
-                self.callbacks
-                    .push(Expected::Callback(Event::SolicitedConfirmWaitNewRequest));
+                self.callback(Event::SolicitedConfirmWaitNewRequest);
                 self.reset_database();
                 self.phase = Phase::Idle;
+                self.callback(from_idle(function, false, request.seq));
                 self.process(function, request);
                 self.idle_poll();
             }
@@ -457,13 +492,18 @@ impl Model {
                 // any request other than a READ discards the deferred READ
                 self.deferred = None;
                 let ran = self.process(function, request);
-                if let Phase::Unsolicited { retries, .. } = &mut self.phase {
+                if let Phase::Unsolicited {
+                    kind: UnsolicitedKind::Event(retries),
+                    ..
+                } = &mut self.phase
+                {
                     if function == FunctionCode::DisableUnsolicited && ran {
                         *retries = Some(0);
                     }
                 }
             }
             Phase::Idle => {
+                self.callback(from_idle(function, false, request.seq));
                 self.process(function, request);
                 self.idle_poll();
             }
@@ -479,16 +519,18 @@ impl Model {
                 .push(Expected::Broadcast(function, rejections));
             return false;
         }
-        let action = self.run(function, &request.headers);
+        let refused = self.run(function, &request.headers);
+        let action = if refused {
+            BroadcastAction::Refused
+        } else {
+            BroadcastAction::Processed
+        };
         self.callbacks
             .push(Expected::Broadcast(function, vec![action]));
-        matches!(
-            action,
-            BroadcastAction::Processed | BroadcastAction::Refused
-        )
+        true
     }
 
-    /// Every rejection that applies to `request` before anything in it runs
+    /// Every rejection that applies to `request`, which runs nothing
     fn rejections(&self, function: FunctionCode, request: &Request) -> Vec<BroadcastAction> {
         let processed_in_broadcast = matches!(
             function,
@@ -502,6 +544,13 @@ impl Model {
                 | FunctionCode::EnableUnsolicited
                 | FunctionCode::AssignClass
         );
+        let supported = match function {
+            FunctionCode::EnableUnsolicited | FunctionCode::DisableUnsolicited => {
+                self.setup.unsolicited
+            }
+            FunctionCode::AssignClass => self.setup.assign_class,
+            _ => processed_in_broadcast,
+        };
         let mut rejections = Vec::new();
         if !self.setup.broadcast {
             rejections.push(BroadcastAction::IgnoredByConfiguration);
@@ -509,7 +558,7 @@ impl Model {
         if request.cut_short {
             rejections.push(BroadcastAction::BadObjectHeaders);
         }
-        if !processed_in_broadcast {
+        if !supported {
             rejections.push(BroadcastAction::UnsupportedFunction(function));
         }
         // headers that don't parse aren't priced
@@ -529,8 +578,8 @@ impl Model {
     }
 
     /// Run `headers` of `function`, a function processed in a broadcast, as a direct copy would,
-    /// returning the action that copy's IIN2 gives
-    fn run(&mut self, function: FunctionCode, headers: &[Header]) -> BroadcastAction {
+    /// returning whether that copy would be refused with IIN2.1 or IIN2.2
+    fn run(&mut self, function: FunctionCode, headers: &[Header]) -> bool {
         let mut refused = false;
         match function {
             FunctionCode::Write => {
@@ -541,7 +590,7 @@ impl Model {
                             self.callback(Event::ClearRestartIIN);
                         }
                         Header::Time => {
-                            self.callback(Event::WriteAbsoluteTime(Timestamp::new(TIME)))
+                            self.callback(Event::WriteAbsoluteTime(Timestamp::new(TIME)));
                         }
                         _ => refused = true,
                     }
@@ -582,9 +631,6 @@ impl Model {
             // the time is recorded, but it takes no object headers
             FunctionCode::RecordCurrentTime => refused = !headers.is_empty(),
             FunctionCode::EnableUnsolicited | FunctionCode::DisableUnsolicited => {
-                if !self.setup.unsolicited {
-                    return BroadcastAction::UnsupportedFunction(function);
-                }
                 let enable = function == FunctionCode::EnableUnsolicited;
                 for header in headers {
                     match header {
@@ -596,13 +642,10 @@ impl Model {
                 }
             }
             FunctionCode::AssignClass => {
-                if !self.setup.assign_class {
-                    return BroadcastAction::UnsupportedFunction(function);
-                }
-                // nothing runs unless a class comes first and every header assigns installed
-                // binary inputs or names a class
+                // nothing runs unless a class comes first; every header after it assigns
+                // installed binary inputs or names a class
                 if !matches!(headers.first(), Some(Header::Class(_))) {
-                    return BroadcastAction::Refused;
+                    return true;
                 }
                 self.callback(Event::BeginAssignClass);
                 let mut class = None;
@@ -623,7 +666,7 @@ impl Model {
             FunctionCode::DirectOperateNoResponse => {
                 // a header that isn't a control refuses the whole request
                 if headers.iter().any(|h| *h != Header::Control) {
-                    return BroadcastAction::Refused;
+                    return true;
                 }
                 self.callback(Event::BeginControls);
                 for _ in headers {
@@ -636,15 +679,7 @@ impl Model {
             }
             function => panic!("not processed in a broadcast: {function:?}"),
         }
-        if refused {
-            BroadcastAction::Refused
-        } else {
-            BroadcastAction::Processed
-        }
-    }
-
-    fn callback(&mut self, event: Event) {
-        self.callbacks.push(Expected::Callback(event));
+        refused
     }
 
     // ---------- requests and confirms ----------
@@ -659,6 +694,7 @@ impl Model {
         let seq = self.next_request_seq();
         match self.phase {
             Phase::Idle => {
+                self.callback(from_idle(FunctionCode::Read, false, seq));
                 self.respond_to_read(seq);
                 self.idle_poll();
             }
@@ -666,6 +702,7 @@ impl Model {
                 self.callback(Event::SolicitedConfirmWaitNewRequest);
                 self.reset_database();
                 self.phase = Phase::Idle;
+                self.callback(from_idle(FunctionCode::Read, false, seq));
                 self.respond_to_read(seq);
                 self.idle_poll();
             }
@@ -677,19 +714,17 @@ impl Model {
     fn enable(&mut self) {
         assert_eq!(self.phase, Phase::Idle, "only generated in idle");
         let seq = self.next_request_seq();
-        self.classes[0] = true;
+        self.callback(from_idle(FunctionCode::EnableUnsolicited, false, seq));
+        self.classes[usize::from(self.setup.class - 1)] = true;
         let (iin1, reported) = self.iin1();
-        self.solicited(
-            seq,
-            reported,
-            solicited(seq, reported.is_some(), iin1, 0).to_vec(),
-        );
+        let con = reported.is_some();
+        self.solicited(seq, con, reported, solicited(seq, con, iin1, 0).to_vec());
         self.idle_poll();
     }
 
     fn confirm(&mut self, uns: bool, seq: u8) {
         match self.phase {
-            Phase::Idle => {}
+            Phase::Idle => self.callback(from_idle(FunctionCode::Confirm, uns, seq)),
             Phase::Solicited {
                 seq: expected,
                 reported,
@@ -700,9 +735,12 @@ impl Model {
                 } else if seq != expected {
                     self.callback(Event::WrongSolicitedConfirmSeq(expected, seq));
                 } else {
-                    self.callback(Event::SolicitedConfirmReceived(seq));
                     self.confirmed(reported);
-                    self.clear_written_events();
+                    let batch = self.clear_written_event();
+                    self.callbacks.push(Expected::Confirmed(
+                        Event::SolicitedConfirmReceived(seq),
+                        batch,
+                    ));
                     self.phase = Phase::Idle;
                     self.idle_poll();
                 }
@@ -710,7 +748,7 @@ impl Model {
             Phase::Unsolicited {
                 seq: expected,
                 reported,
-                null,
+                kind,
                 ..
             } => {
                 // no solicited response asked for a confirm during the wait
@@ -718,11 +756,13 @@ impl Model {
                     return;
                 }
                 self.confirmed(reported);
-                self.callback(Event::UnsolicitedConfirmReceived(seq));
-                if null {
+                let received = Event::UnsolicitedConfirmReceived(seq);
+                if kind == UnsolicitedKind::Null {
+                    self.callback(received);
                     self.unsolicited = Unsolicited::Ready;
                 } else {
-                    self.clear_written_events();
+                    let batch = self.clear_written_event();
+                    self.callbacks.push(Expected::Confirmed(received, batch));
                 }
                 self.phase = Phase::Idle;
                 self.idle_poll();
@@ -737,18 +777,20 @@ impl Model {
         }
     }
 
-    fn clear_written_events(&mut self) {
-        self.callback(Event::BeginConfirm);
-        if matches!(self.event, EventState::Solicited | EventState::Unsolicited) {
+    /// Clear the event the confirmed response carried, returning the callbacks of the batch
+    fn clear_written_event(&mut self) -> Vec<Event> {
+        let mut batch = vec![Event::BeginConfirm];
+        if self.event == EventState::Written {
             self.event = EventState::Absent;
-            self.callback(Event::Cleared(0));
+            batch.push(Event::Cleared(0));
         }
-        self.callback(Event::EndConfirm(empty_buffer_state()));
+        batch.push(Event::EndConfirm(empty_buffer_state()));
+        batch
     }
 
     /// a timeout or a new request returns the written event to the buffer
     fn reset_database(&mut self) {
-        if matches!(self.event, EventState::Solicited | EventState::Unsolicited) {
+        if self.event == EventState::Written {
             self.event = EventState::Unwritten;
         }
     }
@@ -764,7 +806,9 @@ impl Model {
             }
             // the null response is sent again with the next sequence number
             Phase::Unsolicited {
-                seq, null: true, ..
+                seq,
+                kind: UnsolicitedKind::Null,
+                ..
             } => {
                 self.callback(Event::UnsolicitedConfirmTimeout(seq, false));
                 self.unsolicited = Unsolicited::NullRequired;
@@ -774,8 +818,7 @@ impl Model {
             Phase::Unsolicited {
                 seq,
                 reported,
-                null: false,
-                mut retries,
+                kind: UnsolicitedKind::Event(mut retries),
                 ..
             } => {
                 // no retry while a READ is deferred (TB2015-002a rule 16)
@@ -797,8 +840,7 @@ impl Model {
                         seq,
                         deadline: self.now + CONFIRM_TIMEOUT,
                         reported,
-                        null: false,
-                        retries,
+                        kind: UnsolicitedKind::Event(retries),
                     };
                     return;
                 }
@@ -812,27 +854,27 @@ impl Model {
 
     // ---------- responses ----------
 
-    /// What an idle outstation sends: a deferred READ's answer, the null unsolicited response, or
-    /// an unsolicited response with the event, in that order
+    /// What an idle outstation sends: a deferred READ's answer, then, if that leaves it idle, the
+    /// null unsolicited response or an unsolicited response with the event
     fn idle_poll(&mut self) {
-        while self.phase == Phase::Idle {
-            if let Some(seq) = self.deferred.take() {
-                self.respond_to_read(seq);
-                continue;
+        if self.phase != Phase::Idle {
+            return;
+        }
+        if let Some(seq) = self.deferred.take() {
+            self.respond_to_read(seq);
+            if self.phase != Phase::Idle {
+                return;
             }
-            match self.unsolicited {
-                Unsolicited::Disabled => return,
-                Unsolicited::NullRequired => {
-                    self.send_unsolicited(true);
-                    return;
-                }
-                Unsolicited::RetryDelay(deadline) if self.now < deadline => return,
-                Unsolicited::RetryDelay(_) | Unsolicited::Ready => {
-                    self.unsolicited = Unsolicited::Ready;
-                    if self.classes[0] && self.event == EventState::Unwritten {
-                        self.send_unsolicited(false);
-                    }
-                    return;
+        }
+        match self.unsolicited {
+            Unsolicited::Disabled => {}
+            Unsolicited::NullRequired => self.send_unsolicited(true),
+            Unsolicited::RetryDelay(deadline) if self.now < deadline => {}
+            Unsolicited::RetryDelay(_) | Unsolicited::Ready => {
+                self.unsolicited = Unsolicited::Ready;
+                let enabled = self.classes[usize::from(self.setup.class - 1)];
+                if enabled && self.event == EventState::Unwritten {
+                    self.send_unsolicited(false);
                 }
             }
         }
@@ -843,7 +885,8 @@ impl Model {
     fn iin1(&mut self) -> (u8, Option<u64>) {
         let mut iin1 = if self.restart { iin1::RESTART } else { 0 };
         if self.event == EventState::Unwritten {
-            iin1 |= iin1::CLASS_1;
+            iin1 |=
+                [iin1::CLASS_1, iin1::CLASS_2, iin1::CLASS_3][usize::from(self.setup.class - 1)];
         }
         let reported = match self.pending {
             None => None,
@@ -861,7 +904,7 @@ impl Model {
     fn respond_to_read(&mut self, seq: u8) {
         let carries = self.event == EventState::Unwritten;
         if carries {
-            self.event = EventState::Solicited;
+            self.event = EventState::Written;
         }
         let (iin1, reported) = self.iin1();
         let con = carries || reported.is_some();
@@ -869,16 +912,11 @@ impl Model {
         if carries {
             bytes.extend(g2v1_events(0..1));
         }
-        self.solicited(seq, reported, bytes);
-        if !con {
-            self.phase = Phase::Idle;
-        }
+        self.solicited(seq, con, reported, bytes);
     }
 
-    /// Send the solicited response `bytes` with `seq`, which waits for a confirm if it asked for
-    /// one
-    fn solicited(&mut self, seq: u8, reported: Option<u64>, bytes: Vec<u8>) {
-        let con = bytes[0] & 0x20 != 0;
+    /// Send the solicited response `bytes` with `seq`, which waits for a confirm if `con`
+    fn solicited(&mut self, seq: u8, con: bool, reported: Option<u64>, bytes: Vec<u8>) {
         self.responses.push((self.now, bytes));
         self.last_solicited = seq;
         if con {
@@ -895,7 +933,7 @@ impl Model {
         let seq = self.unsolicited_seq;
         self.unsolicited_seq = (seq + 1) % 16;
         if !null {
-            self.event = EventState::Unsolicited;
+            self.event = EventState::Written;
         }
         let (iin1, reported) = self.iin1();
         let objects = if null { Vec::new() } else { g2v1_events(0..1) };
@@ -908,8 +946,11 @@ impl Model {
             seq,
             deadline: self.now + CONFIRM_TIMEOUT,
             reported,
-            null,
-            retries: self.setup.max_retries,
+            kind: if null {
+                UnsolicitedKind::Null
+            } else {
+                UnsolicitedKind::Event(self.setup.max_retries)
+            },
         };
     }
 }
@@ -948,21 +989,37 @@ fn config(setup: Setup) -> ChannelOfOne {
     without_keep_alive(config)
 }
 
-fn add_points(db: &mut Database) {
-    add_binaries(db, u16::try_from(BINARIES).unwrap(), 0);
-    for index in 0..u16::try_from(COUNTERS).unwrap() {
-        db.add(index, None, CounterConfig::default());
+/// binary input 0 in the event's class, the others in class 1, and the counters
+fn add_points(class: u8) -> impl FnOnce(&mut Database) {
+    move |db| {
+        db.add(0, event_class(class), BinaryInputConfig::default());
+        for index in 1..u16::try_from(BINARIES).unwrap() {
+            db.add(
+                index,
+                Some(EventClass::Class1),
+                BinaryInputConfig::default(),
+            );
+        }
+        for index in 0..u16::try_from(COUNTERS).unwrap() {
+            db.add(index, None, CounterConfig::default());
+        }
     }
 }
 
 /// Send `op`, and check what the outstation sent and called against the model
 fn step(harness: &mut CoreHarness, model: &mut Model, op: &Op, context: &str) {
+    let seq = model.request_seq;
     match op {
         Op::Broadcast(mode, request) => harness.send_broadcast(*mode, &request.bytes()),
-        Op::Repeat => panic!("resolved to the broadcast it repeats"),
-        Op::Read => harness.send_and_process(&read_class_1(model.request_seq)),
+        Op::Read => harness.send_and_process(&app_request(
+            FunctionCode::Read,
+            seq,
+            &[header::CLASS_1, header::CLASS_2, header::CLASS_3],
+        )),
         Op::Enable => {
-            harness.send_and_process(&enable_unsolicited(model.request_seq, [true, false, false]));
+            let mut classes = [false; 3];
+            classes[usize::from(model.setup.class - 1)] = true;
+            harness.send_and_process(&enable_unsolicited(seq, classes));
         }
         Op::Update => harness.transaction(|db| set_binary(db, 0, true)),
         Op::Confirm { uns: false, stale } => {
@@ -992,43 +1049,137 @@ fn check(harness: &mut CoreHarness, model: &mut Model, context: &str) {
 
     let callbacks = harness.drain_events();
     let expected = core::mem::take(&mut model.callbacks);
-    assert_eq!(
-        callbacks.len(),
-        expected.len(),
-        "{context}: {callbacks:?} {expected:?}"
-    );
-    for (callback, expected) in callbacks.iter().zip(&expected) {
-        match expected {
-            Expected::Callback(event) => assert_eq!(callback, event, "{context}"),
-            Expected::Broadcast(function, actions) => match callback {
-                Event::BroadcastReceived(received, action) if received == function => {
-                    assert!(
-                        actions.contains(action),
-                        "{context}: {action:?} isn't one of {actions:?}"
-                    );
-                }
-                callback => panic!("{context}: expected {expected:?}, got {callback:?}"),
+    let mut actual = callbacks.iter().copied();
+    for item in &expected {
+        match item {
+            Expected::Callback(event) => {
+                assert_eq!(actual.next(), Some(*event), "{context}: {callbacks:?}");
+            }
+            Expected::Broadcast(function, actions) => match actual.next() {
+                Some(Event::BroadcastReceived(received, action))
+                    if received == *function && actions.contains(&action) => {}
+                callback => panic!("{context}: expected {item:?}, got {callback:?}"),
             },
+            Expected::Confirmed(received, batch) => {
+                let got: Vec<Event> = actual.by_ref().take(batch.len() + 1).collect();
+                let before = [&[*received], batch.as_slice()].concat();
+                let after = [batch.as_slice(), &[*received]].concat();
+                assert!(
+                    got == before || got == after,
+                    "{context}: expected {item:?}, got {got:?}"
+                );
+            }
         }
     }
+    assert_eq!(actual.next(), None, "{context}: {callbacks:?}");
 
     assert_eq!(harness.elapsed(), model.now, "{context}: clock");
+    assert_eq!(
+        harness.deadline().map(|deadline| deadline.to_elapsed()),
+        model.next_deadline(),
+        "{context}: deadline"
+    );
 }
 
-fn check_model(setup: Setup, ops: Vec<Op>) {
+fn check_model(setup: Setup, steps: &[Step]) {
     let mut outstation = TestOutstation::with_application(config(setup), |data| {
         data.support_assign_class = setup.assign_class;
     });
     let mut harness = outstation.begin();
+    harness.record_requests_from_idle();
     let mut model = Model::new(setup);
     check(&mut harness, &mut model, "start");
-    harness.transaction(add_points);
+    harness.transaction(add_points(setup.class));
 
-    for (index, op) in ops.iter().enumerate() {
-        if let Some(op) = model.resolve(op) {
-            let context = format!("op {index}: {op:?}");
-            step(&mut harness, &mut model, &op, &context);
+    let mut last_broadcast: Option<Op> = None;
+    for (index, generated) in steps.iter().enumerate() {
+        let op = match generated {
+            Step::Op(op) => op.clone(),
+            Step::Repeat => match &last_broadcast {
+                Some(op) => op.clone(),
+                None => continue,
+            },
+        };
+        if matches!(op, Op::Broadcast(..)) {
+            last_broadcast = Some(op.clone());
         }
+        step(
+            &mut harness,
+            &mut model,
+            &op,
+            &format!("op {index}: {op:?}"),
+        );
+    }
+}
+
+// ---------- histories that single steps rarely reach ----------
+
+const CONFIRM_NULL: Op = Op::Confirm {
+    uns: true,
+    stale: false,
+};
+const CONFIRM_SOLICITED: Op = Op::Confirm {
+    uns: false,
+    stale: false,
+};
+
+/// a mandatory broadcast that's processed
+fn mandatory_record_current_time() -> Op {
+    Op::Broadcast(
+        BroadcastConfirmMode::Mandatory,
+        Request::new(FunctionCode::RecordCurrentTime, Vec::new()),
+    )
+}
+
+/// a mandatory broadcast of a code the outstation doesn't know, which leaves the phase alone
+fn mandatory_unknown() -> Op {
+    Op::Broadcast(BroadcastConfirmMode::Mandatory, Request::unknown())
+}
+
+/// A mandatory broadcast, a response that reports it, a second mandatory broadcast of an unknown
+/// code, which leaves the response's confirm wait, that confirm and a READ, which still reports
+/// the second broadcast and asks for a confirm: in a READ's wait, or `unsolicited`, the null
+/// response's, sent again at its timeout
+fn newer_broadcast_history(unsolicited: bool) -> Vec<Op> {
+    if unsolicited {
+        vec![
+            mandatory_record_current_time(),
+            Op::Advance,
+            mandatory_unknown(),
+            CONFIRM_NULL,
+            Op::Read,
+        ]
+    } else {
+        vec![
+            mandatory_record_current_time(),
+            Op::Read,
+            mandatory_unknown(),
+            CONFIRM_SOLICITED,
+            Op::Read,
+        ]
+    }
+}
+
+/// Catches a confirm that ends the IIN1.0 of a broadcast received after the response it confirms,
+/// because that response reported an earlier one, for each kind of response
+#[test]
+fn a_confirm_ends_only_the_iin_of_the_broadcast_its_response_reported() {
+    for unsolicited in [false, true] {
+        let setup = Setup {
+            broadcast: true,
+            unsolicited,
+            assign_class: true,
+            class: 1,
+            max_headers: 3,
+            max_retries: Some(0),
+        };
+        let mut steps: Vec<Step> = newer_broadcast_history(unsolicited)
+            .into_iter()
+            .map(Step::Op)
+            .collect();
+        // the IIN1.0 is still set, the READ asks for a confirm, and its confirm ends it
+        steps.extend([CONFIRM_SOLICITED, Op::Read].map(Step::Op));
+        check_model(setup, &steps);
     }
 }
 
@@ -1039,6 +1190,7 @@ fn setup() -> impl Strategy<Value = Setup> {
         prop::bool::weighted(0.75),
         prop::bool::weighted(0.85),
         prop::bool::weighted(0.8),
+        1..=3u8,
         prop_oneof![1 => 1..=3u16, 3 => 17..=19u16],
         // mostly with retries left, which a broadcast in the wait could change
         prop_oneof![
@@ -1049,10 +1201,11 @@ fn setup() -> impl Strategy<Value = Setup> {
         ],
     )
         .prop_map(
-            |(broadcast, unsolicited, assign_class, max_headers, max_retries)| Setup {
+            |(broadcast, unsolicited, assign_class, class, max_headers, max_retries)| Setup {
                 broadcast,
                 unsolicited,
                 assign_class,
+                class,
                 max_headers,
                 max_retries,
             },
@@ -1085,8 +1238,15 @@ fn range(limit: usize) -> impl Strategy<Value = (u8, u8)> {
     (0..=limit, 0..=limit).prop_map(|(a, b)| (a.min(b), a.max(b)))
 }
 
-fn class() -> impl Strategy<Value = Header> {
+fn class() -> impl Strategy<Value = Header> + Clone {
     (1..=3u8).prop_map(Header::Class)
+}
+
+fn counter_header() -> impl Strategy<Value = Header> + Clone {
+    prop_oneof![
+        Just(Header::AllCounters),
+        range(COUNTERS).prop_map(|(start, stop)| Header::CounterRange(start, stop)),
+    ]
 }
 
 /// An ASSIGN_CLASS whose class header is followed by points naming `records` of the work
@@ -1107,24 +1267,44 @@ fn assign_class_headers(max: u16) -> BoxedStrategy<Vec<Header>> {
         range(BINARIES).prop_map(|(start, stop)| Header::BinaryRange(start, stop)),
         (0..=3u8).prop_map(Header::Class),
     ];
+    let records = prop_oneof![
+        1 => Just(RECORD_ALLOWANCE - 1),
+        2 => Just(RECORD_ALLOWANCE),
+        2 => Just(RECORD_ALLOWANCE + 1),
+    ];
     prop_oneof![
         // a class, then assignments
         2 => ((0..=3u8), headers_of(item.clone(), max)).prop_map(|(class, rest)| {
-            let mut headers = vec![Header::Class(class)];
-            headers.extend(rest);
-            headers
+            [vec![Header::Class(class)], rest].concat()
         }),
         // one record less than the budget allows, as many, or one more
-        3 => ((0..=3u8), prop_oneof![
-            1 => Just(RECORD_ALLOWANCE - 1),
-            2 => Just(RECORD_ALLOWANCE),
-            2 => Just(RECORD_ALLOWANCE + 1),
-        ])
-            .prop_map(|(class, records)| assign_records(class, records)),
+        3 => ((0..=3u8), records).prop_map(|(class, records)| assign_records(class, records)),
         // perhaps no class first, or no headers
         1 => prop::collection::vec(item, 0..=2),
     ]
     .boxed()
+}
+
+/// the headers of an ENABLE or DISABLE_UNSOLICITED: mostly the event's class or another, and a
+/// header they refuse
+fn unsolicited_headers(setup: Setup) -> BoxedStrategy<Vec<Header>> {
+    headers_of(
+        prop_oneof![
+            3 => Just(Header::Class(setup.class)),
+            2 => class(),
+            1 => Just(Header::AllBinary),
+        ],
+        setup.max_headers,
+    )
+}
+
+/// a request of no headers, one or one more than the maximum
+fn few_or_too_many(header: Header, max: u16) -> impl Strategy<Value = Vec<Header>> {
+    prop_oneof![
+        2 => Just(Vec::new()),
+        2 => Just(vec![header]),
+        1 => Just(vec![header; usize::from(max) + 1]),
+    ]
 }
 
 fn supported(setup: Setup) -> BoxedStrategy<(FunctionCode, Vec<Header>)> {
@@ -1140,8 +1320,7 @@ fn supported(setup: Setup) -> BoxedStrategy<(FunctionCode, Vec<Header>)> {
     let freeze = || {
         headers_of(
             prop_oneof![
-                3 => Just(Header::AllCounters),
-                3 => range(COUNTERS).prop_map(|(start, stop)| Header::CounterRange(start, stop)),
+                6 => counter_header(),
                 1 => Just(Header::AllCounterEvents),
             ],
             max,
@@ -1151,45 +1330,49 @@ fn supported(setup: Setup) -> BoxedStrategy<(FunctionCode, Vec<Header>)> {
         prop_oneof![Just(Header::FreezeTime), Just(Header::AllCounters)],
         max,
     );
-    let controls = prop::collection::vec(
-        prop_oneof![4 => Just(Header::Control), 1 => Just(Header::BinaryValue)],
-        1..=2,
-    );
-    let record_current_time = prop::collection::vec(class(), 0..=1);
+    let controls = prop_oneof![
+        2 => prop::collection::vec(
+            prop_oneof![4 => Just(Header::Control), 1 => Just(Header::BinaryValue)],
+            1..=2,
+        ),
+        1 => Just(vec![Header::Control; usize::from(max)]),
+        1 => Just(vec![Header::Control; usize::from(max) + 1]),
+    ];
     prop_oneof![
         1 => write.prop_map(|h| (FunctionCode::Write, h)),
         1 => controls.prop_map(|h| (FunctionCode::DirectOperateNoResponse, h)),
         1 => freeze().prop_map(|h| (FunctionCode::ImmediateFreezeNoResponse, h)),
         1 => freeze().prop_map(|h| (FunctionCode::FreezeClearNoResponse, h)),
         1 => freeze_at_time.prop_map(|h| (FunctionCode::FreezeAtTimeNoResponse, h)),
-        1 => record_current_time.prop_map(|h| (FunctionCode::RecordCurrentTime, h)),
-        1 => unsolicited_headers(max).prop_map(|h| (FunctionCode::EnableUnsolicited, h)),
-        2 => unsolicited_headers(max).prop_map(|h| (FunctionCode::DisableUnsolicited, h)),
+        1 => few_or_too_many(Header::Class(1), max)
+            .prop_map(|h| (FunctionCode::RecordCurrentTime, h)),
+        2 => unsolicited_headers(setup).prop_map(|h| (FunctionCode::EnableUnsolicited, h)),
+        2 => unsolicited_headers(setup).prop_map(|h| (FunctionCode::DisableUnsolicited, h)),
         4 => assign_class_headers(max).prop_map(|h| (FunctionCode::AssignClass, h)),
     ]
     .boxed()
 }
 
-/// functions processed only when sent directly, with headers any of them parses
-fn unsupported(setup: Setup) -> impl Strategy<Value = (FunctionCode, Vec<Header>)> {
-    (
-        prop_oneof![
-            Just(FunctionCode::Read),
-            Just(FunctionCode::DelayMeasure),
-            Just(FunctionCode::ColdRestart),
-            Just(FunctionCode::ImmediateFreeze),
-            Just(FunctionCode::DirectOperate),
-        ],
-        headers_of(
-            prop_oneof![class(), Just(Header::AllCounters), Just(Header::AllBinary)],
-            setup.max_headers,
-        ),
-    )
-}
-
-/// the headers of an ENABLE or DISABLE_UNSOLICITED: classes, and a header they refuse
-fn unsolicited_headers(max: u16) -> BoxedStrategy<Vec<Header>> {
-    headers_of(prop_oneof![4 => class(), 1 => Just(Header::AllBinary)], max)
+/// functions processed only when sent directly, with headers each of them takes, among them the
+/// neighbors of the freezes processed in a broadcast
+fn unsupported(setup: Setup) -> BoxedStrategy<(FunctionCode, Vec<Header>)> {
+    let max = setup.max_headers;
+    let classes = headers_of(class(), max);
+    let counters = || headers_of(counter_header(), max);
+    prop_oneof![
+        classes.prop_map(|h| (FunctionCode::Read, h)),
+        Just((FunctionCode::DelayMeasure, Vec::new())),
+        Just((FunctionCode::ColdRestart, Vec::new())),
+        counters().prop_map(|h| (FunctionCode::ImmediateFreeze, h)),
+        counters().prop_map(|h| (FunctionCode::FreezeClear, h)),
+        counters().prop_map(|h| (
+            FunctionCode::FreezeAtTime,
+            [vec![Header::FreezeTime], h].concat()
+        )),
+        prop::collection::vec(Just(Header::Control), 1..=2)
+            .prop_map(|h| (FunctionCode::DirectOperate, h)),
+    ]
+    .boxed()
 }
 
 fn request(setup: Setup) -> impl Strategy<Value = Request> {
@@ -1199,9 +1382,9 @@ fn request(setup: Setup) -> impl Strategy<Value = Request> {
     request_of(
         prop_oneof![
             8 => known(supported(setup)),
-            2 => known(unsupported(setup).boxed()),
+            3 => known(unsupported(setup)),
             // ACTIVATE_CONFIG, AUTHENTICATE_REQ and an undefined code
-            1 => prop_oneof![Just(0x1F), Just(0x20), Just(0x70)]
+            1 => prop_oneof![Just(0x1F), Just(0x20), Just(UNKNOWN_CODE)]
                 .prop_map(|code| (Code::Unknown(code), Vec::new())),
         ]
         .boxed(),
@@ -1209,15 +1392,16 @@ fn request(setup: Setup) -> impl Strategy<Value = Request> {
 }
 
 /// a DISABLE_UNSOLICITED that's processed, refused for a header it doesn't take, over the header
-/// maximum, or any other
+/// maximum, of another class, or any other
 fn disable(setup: Setup) -> impl Strategy<Value = Request> {
-    let max = setup.max_headers;
+    let class = Header::Class(setup.class);
     request_of(
         prop_oneof![
-            Just(vec![Header::Class(1)]),
-            Just(vec![Header::AllBinary, Header::Class(1)]),
-            Just(vec![Header::Class(1); usize::from(max) + 1]),
-            unsolicited_headers(max),
+            Just(vec![class]),
+            Just(vec![Header::AllBinary, class]),
+            Just(vec![class; usize::from(setup.max_headers) + 1]),
+            Just(vec![Header::Class(setup.other_class())]),
+            unsolicited_headers(setup),
         ]
         .prop_map(|headers| (Code::Known(FunctionCode::DisableUnsolicited), headers))
         .boxed(),
@@ -1250,10 +1434,6 @@ fn broadcast_mode() -> impl Strategy<Value = BroadcastConfirmMode> {
 
 /// The steps that bring a case to its situation
 fn situation(setup: Setup) -> BoxedStrategy<Vec<Op>> {
-    const CONFIRM_NULL: Op = Op::Confirm {
-        uns: true,
-        stale: false,
-    };
     if setup.unsolicited {
         prop_oneof![
             // the null response's confirm wait
@@ -1288,57 +1468,99 @@ fn awaited_confirm() -> impl Strategy<Value = Op> {
     any::<bool>().prop_map(|uns| Op::Confirm { uns, stale: false })
 }
 
-/// A step, or a run of them that reaches what single steps rarely do: a broadcast part way through
-/// a wait and the wait's timeout, a broadcast and the confirm that may end its IIN1.0, and a
-/// broadcast reported by a response that's sent at a timeout, then another broadcast before that
-/// response's confirm, which doesn't end the IIN1.0 of the second
-fn steps(setup: Setup) -> impl Strategy<Value = Vec<Op>> {
+fn single_step(setup: Setup) -> impl Strategy<Value = Vec<Step>> {
     prop_oneof![
-        6 => broadcast_op(setup).prop_map(|op| vec![op]),
-        1 => Just(vec![Op::Repeat]),
-        1 => Just(vec![Op::Read]),
+        6 => broadcast_op(setup).prop_map(|op| vec![Step::Op(op)]),
+        1 => Just(vec![Step::Repeat]),
+        1 => Just(vec![Step::Op(Op::Read)]),
         2 => (any::<bool>(), prop::bool::weighted(0.3))
-            .prop_map(|(uns, stale)| vec![Op::Confirm { uns, stale }]),
-        2 => Just(vec![Op::Advance]),
-        2 => Just(vec![Op::Pause]),
+            .prop_map(|(uns, stale)| vec![Step::Op(Op::Confirm { uns, stale })]),
+        2 => Just(vec![Step::Op(Op::Advance)]),
+        2 => Just(vec![Step::Op(Op::Pause)]),
+    ]
+}
+
+/// What follows a READ that may be deferred: a broadcast READ, another READ, a broadcast of an
+/// unknown code, one over the header maximum, one whose objects don't parse, or a
+/// DISABLE_UNSOLICITED of another class
+fn after_deferral(setup: Setup) -> impl Strategy<Value = Op> {
+    let max = usize::from(setup.max_headers);
+    let classes = vec![Header::Class(1), Header::Class(2), Header::Class(3)];
+    let malformed = Request {
+        cut_short: true,
+        ..Request::new(FunctionCode::RecordCurrentTime, Vec::new())
+    };
+    let requests = vec![
+        Request::new(FunctionCode::Read, classes),
+        Request::unknown(),
+        Request::new(
+            FunctionCode::RecordCurrentTime,
+            vec![Header::Class(1); max + 1],
+        ),
+        malformed,
+        Request::new(
+            FunctionCode::DisableUnsolicited,
+            vec![Header::Class(setup.other_class())],
+        ),
+    ];
+    prop_oneof![
+        1 => Just(Op::Read),
+        5 => (broadcast_mode(), prop::sample::select(requests))
+            .prop_map(|(mode, request)| Op::Broadcast(mode, request)),
+    ]
+}
+
+/// Runs of steps that reach what single steps rarely do
+fn run_of_steps(setup: Setup) -> impl Strategy<Value = Vec<Op>> {
+    let end = prop_oneof![Just(Op::Advance), Just(CONFIRM_NULL)];
+    prop_oneof![
         // a broadcast part way through a wait, then its timeout
         2 => broadcast_op(setup).prop_map(|op| vec![Op::Pause, op, Op::Advance]),
         // the same with a DISABLE_UNSOLICITED, which stops the retries only if it runs
         2 => (broadcast_mode(), disable(setup))
             .prop_map(|(mode, request)| vec![Op::Pause, Op::Broadcast(mode, request), Op::Advance]),
+        // a READ deferred, what does or doesn't discard it, and the end of the wait
+        3 => (after_deferral(setup), end)
+            .prop_map(|(op, end)| vec![Op::Read, op, end]),
         2 => (broadcast_op(setup), awaited_confirm()).prop_map(|(op, confirm)| vec![op, confirm]),
         1 => (broadcast_op(setup), broadcast_op(setup), awaited_confirm()).prop_map(
             |(first, second, confirm)| vec![first, Op::Advance, second, confirm]
         ),
+        1 => any::<bool>().prop_map(newer_broadcast_history),
     ]
 }
 
-fn case() -> impl Strategy<Value = (Setup, Vec<Op>)> {
+fn steps(setup: Setup) -> impl Strategy<Value = Vec<Step>> {
+    prop_oneof![
+        1 => single_step(setup),
+        1 => run_of_steps(setup).prop_map(|ops| ops.into_iter().map(Step::Op).collect()),
+    ]
+}
+
+fn case() -> impl Strategy<Value = (Setup, Vec<Step>)> {
     setup().prop_flat_map(|setup| {
         (
             Just(setup),
             situation(setup),
             prop::collection::vec(steps(setup), 2..=8),
         )
-            .prop_map(|(setup, mut ops, steps)| {
-                ops.extend(steps.into_iter().flatten());
+            .prop_map(|(setup, situation, steps)| {
+                let mut all: Vec<Step> = situation.into_iter().map(Step::Op).collect();
+                all.extend(steps.into_iter().flatten());
                 // the answers that show what's left: the retries, and the IIN1.0 before and after
                 // the confirms of the responses that reported it
-                ops.extend([
-                    Op::Advance,
-                    Op::Advance,
-                    Op::Read,
-                    Op::Confirm {
-                        uns: true,
-                        stale: false,
-                    },
-                    Op::Confirm {
-                        uns: false,
-                        stale: false,
-                    },
-                    Op::Read,
-                ]);
-                (setup, ops)
+                all.extend(
+                    [
+                        Op::Advance,
+                        Op::Advance,
+                        Op::Read,
+                        CONFIRM_NULL,
+                        CONFIRM_SOLICITED,
+                        Op::Read,
+                    ]
+                    .map(Step::Op),
+                );
+                (setup, all)
             })
     })
 }
@@ -1347,7 +1569,7 @@ proptest! {
     #![proptest_config(crate::util::test_support::proptest_config(64))]
 
     #[test]
-    fn broadcasts_follow_the_decision_table_and_the_wait_model((setup, ops) in case()) {
-        check_model(setup, ops);
+    fn broadcasts_follow_the_decision_table_and_the_wait_model((setup, steps) in case()) {
+        check_model(setup, &steps);
     }
 }
