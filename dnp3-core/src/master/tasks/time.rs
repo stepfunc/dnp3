@@ -420,13 +420,13 @@ mod tests {
 
     /// Answer `task` with a response that has this IIN and these object headers, completing it
     /// if that ends it
-    fn respond(
-        task: TestTask,
-        association: &mut TestAssociation,
+    fn respond<A: MasterApplication>(
+        task: NonReadTask<A, TestCompletions>,
+        association: &mut Association<A, TestCompletions>,
         now: Now,
         iin: Iin,
         objects: &[u8],
-    ) -> Result<Option<TestTask>, TaskErrorDetail> {
+    ) -> Result<Option<NonReadTask<A, TestCompletions>>, TaskErrorDetail> {
         match answer(task, association, now, iin, objects) {
             NonReadStep::Next(task) => Ok(Some(task)),
             NonReadStep::Done(done) => association.complete_non_read(now, done).map(|()| None),
@@ -434,13 +434,13 @@ mod tests {
     }
 
     /// Answer `task` with a response that has this IIN and these object headers
-    fn answer(
-        task: TestTask,
-        association: &mut TestAssociation,
+    fn answer<A: MasterApplication>(
+        task: NonReadTask<A, TestCompletions>,
+        association: &mut Association<A, TestCompletions>,
         now: Now,
         iin: Iin,
         objects: &[u8],
-    ) -> NonReadStep<TimeApp, TestCompletions> {
+    ) -> NonReadStep<A, TestCompletions> {
         let mut buffer = [0; 20];
         let mut cursor = WriteCursor::new(&mut buffer);
         start_response(
@@ -979,6 +979,548 @@ mod tests {
             Slot<Result<(), TimeSyncError>>,
         ) {
             time_sync_setup(TimeSyncProcedure::DirectWriteAbsTime, true)
+        }
+    }
+
+    mod procedures {
+        //! The three time synchronization procedures against an oracle that shares no code with
+        //! them: integer arithmetic for the time each writes and how it ends, errors built
+        //! directly, and literal object bytes, with the 48-bit time encoded by hand, for each
+        //! request.
+        //!
+        //! - Non-LAN sends DELAY_MEASURE, then a WRITE of g50v1 holding the wall-clock time
+        //!   sampled when the delay response arrives plus the whole milliseconds of half the round
+        //!   trip less the outstation's reported delay (IEEE 1815-2012 4.4.15). Only a single fine
+        //!   time delay (g52v2) answers the measurement; a reported delay longer than the round
+        //!   trip is a bad delay, and a time past the 48-bit maximum an overflow.
+        //! - LAN sends RECORD_CURRENT_TIME, then a WRITE of g50v3 holding the wall-clock time when
+        //!   it started.
+        //! - A direct write sends a WRITE of g50v1 holding the wall-clock time when it started.
+        //!
+        //! Each response but the delay measurement's must be empty, and the WRITE's must have
+        //! cleared NEED_TIME, whatever other IIN1 bits it has. Without a wall-clock time at the
+        //! start nothing is sent. The requester is told the outcome once, when the task is
+        //! completed, not when its last response is handled. A single fault ends it with that
+        //! fault's error; when several coincide, any of their errors is accepted, since no rule
+        //! says which wins.
+        //!
+        //! Generated: each procedure, non-LAN most often; wall-clock times when it starts at zero,
+        //! the 48-bit maximum and the three below it, or anywhere; at every response, the maximum,
+        //! a time that puts the non-LAN write at the maximum, one before it, or one or two past it,
+        //! a time within 100 s of the maximum, or anywhere; either sometimes absent; reported
+        //! delays of 0, the largest, small or any, with round trips equal to the reported delay,
+        //! from 3 ms short of it to 6 ms past it in microseconds, whole milliseconds past it (half
+        //! of them odd), or up to 70 s short or 140 s past; rarely a monotonic clock that went
+        //! back; one or two-byte counts; NEED_TIME and any other IIN1 bits on any response; for
+        //! the measurement, a coarse delay (g52v1), two delays in one header, no objects or other
+        //! headers instead of the fine delay; and a failure (no response) in every phase.
+        //! `boundaries_follow_the_procedure_model` adds the arithmetic boundaries the generator
+        //! seldom reaches.
+        //!
+        //! Not generated: objects that don't parse, which reach the task with their parse error,
+        //! and delay responses with a count of zero or two delay headers, all pinned by examples
+        //! in `master/tests/time_sync.rs`; IIN2 bits that reject the request (the session fails
+        //! the task before it sees the response, as the generated failures do); and automatic
+        //! time synchronizations, whose outcome goes to the schedule (see
+        //! `master/association/scheduler_tests.rs`).
+
+        #![expect(
+            clippy::arithmetic_side_effects,
+            reason = "the oracle's arithmetic is on generated values far from overflow"
+        )]
+
+        use super::*;
+        use crate::master::test_fixtures::g50_count_of_one;
+        use crate::util::test_support::{named_case, proptest_config};
+
+        use proptest::prelude::*;
+
+        /// The largest 48-bit time
+        const MAX_48: u64 = 0xFFFF_FFFF_FFFF;
+
+        /// The NEED_TIME bit of IIN1
+        const NEED_TIME_BIT: u8 = 0x10;
+
+        /// A request's function and object bytes
+        type Request = (FunctionCode, Vec<u8>);
+
+        /// What the outstation does with a request
+        #[derive(Clone, Copy, Debug)]
+        enum Answer {
+            /// It responds with these IIN1 bits and objects
+            Respond(u8, Objects),
+            /// It doesn't respond, and the task fails with this error
+            Fail(TaskErrorDetail),
+        }
+
+        /// The objects of a response
+        #[derive(Clone, Copy, Debug)]
+        enum Objects {
+            None,
+            /// One time delay of the case's reported delay, of variation 1 (coarse, in seconds)
+            /// or 2 (fine, in milliseconds), with a one or two-byte count
+            Delay {
+                variation: u8,
+                wide_count: bool,
+            },
+            /// Two fine time delays in one header
+            TwoDelays,
+            /// Class 1, 2, 3 and 0 headers
+            Classes,
+        }
+
+        impl Objects {
+            fn bytes(self, delay: u16) -> Vec<u8> {
+                let [low, high] = delay.to_le_bytes();
+                match self {
+                    Self::None => Vec::new(),
+                    Self::Delay {
+                        variation,
+                        wide_count: false,
+                    } => vec![52, variation, 0x07, 0x01, low, high],
+                    Self::Delay {
+                        variation,
+                        wide_count: true,
+                    } => vec![52, variation, 0x08, 0x01, 0x00, low, high],
+                    Self::TwoDelays => vec![52, 2, 0x07, 0x02, low, high, low, high],
+                    Self::Classes => CLASS_1230.to_vec(),
+                }
+            }
+        }
+
+        #[derive(Clone, Debug)]
+        struct Case {
+            procedure: TimeSyncProcedure,
+            /// The wall-clock time when it starts, in milliseconds
+            start_wall: Option<u64>,
+            /// The wall-clock time at every response, in milliseconds
+            response_wall: Option<u64>,
+            /// The monotonic time when it starts, in microseconds
+            start_us: u64,
+            /// The processing delay the outstation reports, in milliseconds
+            delay_ms: u16,
+            /// The round trip of the first request, in microseconds
+            round_trip_us: u64,
+            /// How far before the start the monotonic clock is at the responses instead, in
+            /// microseconds
+            rollback_us: Option<u64>,
+            first: Answer,
+            second: Answer,
+        }
+
+        impl Case {
+            /// When the responses arrive
+            fn response_time(&self) -> Now {
+                let monotonic = match self.rollback_us {
+                    Some(back) => self.start_us - back,
+                    None => self.start_us + self.round_trip_us,
+                };
+                Now::new(
+                    MonotonicTime::from_elapsed(Duration::from_micros(monotonic)),
+                    self.response_wall.map(Timestamp::new),
+                )
+            }
+        }
+
+        fn task_error(err: TaskErrorDetail) -> TimeSyncError {
+            TimeSyncError(TimeSyncErrorDetail::Task(err))
+        }
+
+        fn sync_error(detail: TimeSyncErrorDetail) -> TimeSyncError {
+            TimeSyncError(detail)
+        }
+
+        /// The requests the procedure sends, and how it ends: successfully, or with one of the
+        /// errors of the faults that apply
+        fn model(case: &Case) -> (Vec<Request>, Result<(), Vec<TimeSyncError>>) {
+            let mut requests = Vec::new();
+            let Some(start_wall) = case.start_wall else {
+                let error = task_error(TaskErrorDetail::SystemTimeNotAvailable);
+                return (requests, Err(vec![error]));
+            };
+            let (write, answer) = match case.procedure {
+                TimeSyncProcedure::DirectWriteAbsTime => (write_time(1, start_wall), case.first),
+                TimeSyncProcedure::Lan => {
+                    requests.push((FunctionCode::RecordCurrentTime, Vec::new()));
+                    let faults = empty_response_faults(case.first, false);
+                    if !faults.is_empty() {
+                        return (requests, Err(faults));
+                    }
+                    (write_time(3, start_wall), case.second)
+                }
+                TimeSyncProcedure::NonLan => {
+                    requests.push((FunctionCode::DelayMeasure, Vec::new()));
+                    match model_delay(case) {
+                        Ok(time) => (write_time(1, time), case.second),
+                        Err(faults) => return (requests, Err(faults)),
+                    }
+                }
+            };
+            requests.push(write);
+            let faults = empty_response_faults(answer, true);
+            (
+                requests,
+                if faults.is_empty() {
+                    Ok(())
+                } else {
+                    Err(faults)
+                },
+            )
+        }
+
+        /// The errors of the faults in the answer to a request whose response must be empty and,
+        /// for a WRITE, must have cleared NEED_TIME
+        fn empty_response_faults(answer: Answer, write: bool) -> Vec<TimeSyncError> {
+            let (iin1, objects) = match answer {
+                Answer::Fail(err) => return vec![task_error(err)],
+                Answer::Respond(iin1, objects) => (iin1, objects),
+            };
+            let mut faults = Vec::new();
+            if !matches!(objects, Objects::None) {
+                faults.push(task_error(TaskErrorDetail::UnexpectedResponseHeaders));
+            }
+            if write && iin1 & NEED_TIME_BIT != 0 {
+                faults.push(sync_error(TimeSyncErrorDetail::StillNeedsTime));
+            }
+            faults
+        }
+
+        /// The time a non-LAN procedure writes, in milliseconds, or the errors of the faults in
+        /// the answer to its delay measurement
+        fn model_delay(case: &Case) -> Result<u64, Vec<TimeSyncError>> {
+            let objects = match case.first {
+                Answer::Fail(err) => return Err(vec![task_error(err)]),
+                Answer::Respond(_, objects) => objects,
+            };
+            let mut faults = Vec::new();
+            if case.response_wall.is_none() {
+                faults.push(task_error(TaskErrorDetail::SystemTimeNotAvailable));
+            }
+            let fine_delay = matches!(objects, Objects::Delay { variation: 2, .. });
+            if !fine_delay {
+                faults.push(task_error(TaskErrorDetail::UnexpectedResponseHeaders));
+            }
+            if case.rollback_us.is_some() {
+                faults.push(sync_error(TimeSyncErrorDetail::ClockRollback));
+                return Err(faults);
+            }
+            if !fine_delay {
+                return Err(faults);
+            }
+            let delay_us = u64::from(case.delay_ms) * 1000;
+            let Some(residual_us) = case.round_trip_us.checked_sub(delay_us) else {
+                let error = TimeSyncErrorDetail::BadOutstationTimeDelay(case.delay_ms);
+                faults.push(sync_error(error));
+                return Err(faults);
+            };
+            let Some(wall) = case.response_wall else {
+                return Err(faults);
+            };
+            // whole milliseconds of half the residual
+            let time = wall + residual_us / 2000;
+            if time > MAX_48 {
+                faults.push(sync_error(TimeSyncErrorDetail::Overflow));
+                return Err(faults);
+            }
+            Ok(time)
+        }
+
+        /// A WRITE of a count of one g50 object of this variation and time
+        fn write_time(variation: u8, time: u64) -> Request {
+            (FunctionCode::Write, g50_count_of_one(variation, time))
+        }
+
+        /// Run the case and check it against the model
+        fn check(case: &Case) {
+            let (requests, outcome) = model(case);
+            let (sent, told) = run(case);
+            assert_eq!(sent, requests);
+            match outcome {
+                Ok(()) => assert_eq!(told, Some(Ok(()))),
+                Err(errors) => {
+                    let told = told.and_then(Result::err);
+                    assert!(
+                        told.is_some_and(|err| errors.contains(&err)),
+                        "told {told:?}, expected one of {errors:?}"
+                    );
+                }
+            }
+        }
+
+        /// The requests the master sends and what its requester is told
+        fn run(case: &Case) -> (Vec<Request>, Option<Result<(), TimeSyncError>>) {
+            let mut association = association(
+                EndpointAddress::try_new(1).unwrap(),
+                AssociationConfig::default(),
+                null(),
+            );
+            let (done, result) = TestSink::kept();
+            let start = Now::new(
+                MonotonicTime::from_elapsed(Duration::from_micros(case.start_us)),
+                case.start_wall.map(Timestamp::new),
+            );
+            let responded = case.response_time();
+            let mut requests = Vec::new();
+            let pending = PendingTimeSync::user(case.procedure, done);
+            let mut task = match association.start_time_sync(start, pending) {
+                Ok(task) => NonReadTask::TimeSync(task),
+                Err(failed) => {
+                    assert_eq!(result.take(), None);
+                    association.fail_time_sync_start(start, failed);
+                    return (requests, result.take());
+                }
+            };
+            for reply in [case.first, case.second] {
+                requests.push(request(&task));
+                let (iin1, objects) = match reply {
+                    Answer::Fail(err) => {
+                        association.fail_non_read(responded, task, err);
+                        return (requests, result.take());
+                    }
+                    Answer::Respond(iin1, objects) => (iin1, objects),
+                };
+                let iin = Iin::new(Iin1::new(iin1), Iin2::new(0));
+                let bytes = objects.bytes(case.delay_ms);
+                let step = answer(task, &mut association, responded, iin, &bytes);
+                assert_eq!(result.take(), None);
+                match step {
+                    NonReadStep::Next(next) => task = next,
+                    NonReadStep::Done(done) => {
+                        // the session's view of the outcome is the session tests' concern
+                        let _: Result<(), TaskErrorDetail> =
+                            association.complete_non_read(responded, done);
+                        return (requests, result.take());
+                    }
+                }
+            }
+            // still running after the last answer: the request it would send next
+            requests.push(request(&task));
+            (requests, result.take())
+        }
+
+        fn request<A: MasterApplication>(task: &NonReadTask<A, TestCompletions>) -> Request {
+            let mut buffer = [0; 20];
+            let mut cursor = WriteCursor::new(&mut buffer);
+            task.write(&mut HeaderWriter::new(&mut cursor)).unwrap();
+            (task.function(), cursor.written().to_vec())
+        }
+
+        /// The wall-clock time at the responses, as generated
+        #[derive(Clone, Copy, Debug)]
+        enum Wall {
+            Absent,
+            /// This time, in milliseconds
+            At(u64),
+            /// The time that puts a non-LAN write this far from the 48-bit maximum, unless that's
+            /// past the maximum
+            FromLimit(i64),
+        }
+
+        fn case() -> impl Strategy<Value = Case> {
+            (
+                procedure_and_first_answer(),
+                prop::option::weighted(0.9, start_wall()),
+                response_wall(),
+                1_000_000..=1_000_000_000_000u64,
+                delay_ms(),
+                residual_us(),
+                prop::option::weighted(0.1, 1..=1_000_000u64),
+                empty_answer(),
+            )
+                .prop_map(
+                    |(
+                        (procedure, first),
+                        start_wall,
+                        wall,
+                        start_us,
+                        delay_ms,
+                        residual_us,
+                        rollback_us,
+                        second,
+                    )| {
+                        let delay_us = u64::from(delay_ms) * 1000;
+                        let round_trip_us = delay_us.saturating_add_signed(residual_us);
+                        let response_wall = match wall {
+                            Wall::Absent => None,
+                            Wall::At(time) => Some(time),
+                            Wall::FromLimit(offset) => {
+                                let propagation_ms = round_trip_us.saturating_sub(delay_us) / 2000;
+                                let time = (MAX_48 - propagation_ms).saturating_add_signed(offset);
+                                Some(time.min(MAX_48))
+                            }
+                        };
+                        Case {
+                            procedure,
+                            start_wall,
+                            response_wall,
+                            start_us,
+                            delay_ms,
+                            round_trip_us,
+                            rollback_us,
+                            first,
+                            second,
+                        }
+                    },
+                )
+        }
+
+        fn procedure_and_first_answer() -> impl Strategy<Value = (TimeSyncProcedure, Answer)> {
+            prop_oneof![
+                3 => delay_answer().prop_map(|answer| (TimeSyncProcedure::NonLan, answer)),
+                1 => empty_answer().prop_map(|answer| (TimeSyncProcedure::Lan, answer)),
+                1 => empty_answer()
+                    .prop_map(|answer| (TimeSyncProcedure::DirectWriteAbsTime, answer)),
+            ]
+        }
+
+        fn start_wall() -> impl Strategy<Value = u64> {
+            prop_oneof![
+                1 => Just(0),
+                1 => Just(MAX_48),
+                1 => MAX_48 - 3..=MAX_48,
+                4 => 0..=MAX_48,
+            ]
+        }
+
+        fn response_wall() -> impl Strategy<Value = Wall> {
+            prop_oneof![
+                1 => Just(Wall::Absent),
+                5 => (-1..=2i64).prop_map(Wall::FromLimit),
+                2 => Just(Wall::At(MAX_48)),
+                1 => (MAX_48 - 100_000..=MAX_48).prop_map(Wall::At),
+                4 => (0..=MAX_48).prop_map(Wall::At),
+            ]
+        }
+
+        fn delay_ms() -> impl Strategy<Value = u16> {
+            prop_oneof![Just(0), Just(u16::MAX), 0..=10u16, any::<u16>()]
+        }
+
+        /// How much longer than the reported delay the round trip takes, in microseconds (a round
+        /// trip shorter than zero is zero)
+        fn residual_us() -> impl Strategy<Value = i64> {
+            prop_oneof![
+                1 => Just(0),
+                4 => -3_000..=6_000i64,
+                2 => (0..=70_000i64).prop_map(|ms| ms * 1000),
+                1 => -70_000_000..=0i64,
+                1 => 0..=140_000_000i64,
+            ]
+        }
+
+        /// The answer to a delay measurement, most often a fine delay
+        fn delay_answer() -> impl Strategy<Value = Answer> {
+            prop_oneof![
+                16 => response(any::<bool>().prop_map(fine_delay), 0.5),
+                3 => response(any::<bool>().prop_map(coarse_delay), 0.5),
+                3 => response(Just(Objects::TwoDelays), 0.5),
+                1 => response(Just(Objects::None), 0.5),
+                1 => response(Just(Objects::Classes), 0.5),
+                1 => failure(),
+            ]
+        }
+
+        /// The answer to a request whose response should be empty, most often an empty response
+        fn empty_answer() -> impl Strategy<Value = Answer> {
+            prop_oneof![
+                8 => response(Just(Objects::None), 0.25),
+                1 => response(Just(Objects::Classes), 0.5),
+                1 => response(Just(fine_delay(false)), 0.5),
+                1 => failure(),
+            ]
+        }
+
+        /// A single fine time delay
+        fn fine_delay(wide_count: bool) -> Objects {
+            Objects::Delay {
+                variation: 2,
+                wide_count,
+            }
+        }
+
+        /// A single coarse time delay
+        fn coarse_delay(wide_count: bool) -> Objects {
+            Objects::Delay {
+                variation: 1,
+                wide_count,
+            }
+        }
+
+        /// A response with these objects, NEED_TIME with this probability, and any other IIN1
+        /// bits
+        fn response<S: Strategy<Value = Objects>>(
+            objects: S,
+            need_time: f64,
+        ) -> impl Strategy<Value = Answer> {
+            (objects, prop::bool::weighted(need_time), any::<u8>()).prop_map(
+                |(objects, need_time, others)| {
+                    let need_time = if need_time { NEED_TIME_BIT } else { 0 };
+                    Answer::Respond(others & !NEED_TIME_BIT | need_time, objects)
+                },
+            )
+        }
+
+        fn failure() -> impl Strategy<Value = Answer> {
+            prop_oneof![
+                Just(TaskErrorDetail::ResponseTimeout),
+                Just(TaskErrorDetail::Transport),
+            ]
+            .prop_map(Answer::Fail)
+        }
+
+        proptest! {
+            #![proptest_config(proptest_config(128))]
+
+            /// Each procedure sends the requests of the model, with the times it computes, and
+            /// tells its requester an outcome the model allows once it completes
+            #[test]
+            fn time_syncs_follow_the_procedure_model(case in case()) {
+                let _bound = WallClockBound::new();
+                check(&case);
+            }
+        }
+
+        // catches a propagation delay narrowed to 16 bits of milliseconds or halved in floating
+        // point, a zero wall-clock time taken for none, a reported delay a microsecond too long
+        // accepted, rounding at a microsecond short of a millisecond, and a write one past the
+        // 48-bit maximum accepted
+        #[test]
+        fn boundaries_follow_the_procedure_model() {
+            let _bound = WallClockBound::new();
+            const DELAY_US: u64 = 100_000;
+            // the round trip and the wall-clock time at the responses
+            let cases = [
+                // a reported delay a microsecond longer than the round trip
+                (DELAY_US - 1, Some(SYSTEM_TIME.raw_value())),
+                // equal: no propagation delay
+                (DELAY_US, Some(SYSTEM_TIME.raw_value())),
+                // a microsecond short of 1 ms of propagation, and 1 ms
+                (DELAY_US + 1_999, Some(SYSTEM_TIME.raw_value())),
+                (DELAY_US + 2_000, Some(SYSTEM_TIME.raw_value())),
+                // 18 ms, from 36 ms, which single-precision floating point can't hold exactly
+                (DELAY_US + 36_000, Some(SYSTEM_TIME.raw_value())),
+                // 65,536 ms of propagation, past 16 bits
+                (DELAY_US + 131_072_000, Some(SYSTEM_TIME.raw_value())),
+                // a wall-clock time of zero
+                (DELAY_US + 2_000, Some(0)),
+                // a write at the 48-bit maximum, and one past it
+                (DELAY_US + 2_000, Some(MAX_48 - 1)),
+                (DELAY_US + 2_000, Some(MAX_48)),
+            ];
+            for (round_trip_us, response_wall) in cases {
+                let case = Case {
+                    procedure: TimeSyncProcedure::NonLan,
+                    start_wall: Some(SYSTEM_TIME.raw_value()),
+                    response_wall,
+                    start_us: 1_000_000,
+                    delay_ms: 100,
+                    round_trip_us,
+                    rollback_us: None,
+                    first: Answer::Respond(0, fine_delay(false)),
+                    second: Answer::Respond(0, Objects::None),
+                };
+                named_case(format!("{case:?}"), || check(&case));
+            }
         }
     }
 }

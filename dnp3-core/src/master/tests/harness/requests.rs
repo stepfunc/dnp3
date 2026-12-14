@@ -16,7 +16,7 @@ use crate::app::format::free_format::FreeFormat;
 use crate::app::format::write::HeaderWriter;
 use crate::app::EventClasses;
 use crate::app::{ControlField, FunctionCode, Iin, Iin1, Iin2, Sequence};
-use crate::master::test_fixtures::SYSTEM_TIME;
+use crate::master::test_fixtures::{g50_count_of_one, SYSTEM_TIME};
 use crate::master::{Classes, ReadRequest};
 
 /// A request from the master with sequence `seq`, in one fragment, with `function` and `objects`
@@ -123,11 +123,9 @@ pub(crate) fn write_absolute_time(seq: Sequence) -> Vec<u8> {
     write_system_time(seq, 1)
 }
 
-/// A WRITE of [`SYSTEM_TIME`] as g50 `variation`, with a one-byte count of one: its 48 bits, least
-/// significant byte first
+/// A WRITE of [`SYSTEM_TIME`] as g50 `variation`, with a one-byte count of one
 fn write_system_time(seq: Sequence, variation: u8) -> Vec<u8> {
-    let mut objects = vec![50, variation, 0x07, 1];
-    objects.extend_from_slice(&SYSTEM_TIME.raw_value().to_le_bytes()[..6]);
+    let objects = g50_count_of_one(variation, SYSTEM_TIME.raw_value());
     request(seq, FunctionCode::Write, &objects)
 }
 
