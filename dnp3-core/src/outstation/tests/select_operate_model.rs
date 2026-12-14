@@ -38,7 +38,8 @@
 //! before, at and just after the select timeout, and the setup varies the timeout. Besides single
 //! requests, a run sends a SELECT, one request or clock advance, and the OPERATE that matches the
 //! SELECT, so each ruling on whether a request ends the selection is followed by the OPERATE that
-//! shows it. A failed new SELECT ending the selection comes up in only some runs, so
+//! shows it. Some of those put between them an OPERATE of objects that differ from the SELECT's
+//! only in the high byte of an index (7 and 263). A failed new SELECT ending the selection comes up in only some runs, so
 //! `failed_select_ends_the_previous_selection` pins it.
 //!
 //! Not modelled: broadcast controls, select-before-operate during the solicited and unsolicited
@@ -153,6 +154,11 @@ const FAILING_LAST: usize = 9;
 
 /// the set with one object at index 0
 const INDEX_0: usize = 10;
+
+/// the sets with one object at index 7 and at index 263, each with a two-byte prefix: they differ
+/// only in the high byte of the index
+const INDEX_7_TWO_BYTE: usize = 3;
+const INDEX_263: usize = 13;
 
 /// the first set, and sets that each differ from it in one way, plus the CROB whose handler
 /// status changes, two sets with another object at that index, first and last, an object at
@@ -846,6 +852,19 @@ fn op() -> impl Strategy<Value = Op> {
         .prop_map(Op::SetHandlerStatus),
         6 => (set_choice(), between())
             .prop_map(|(set, between)| Op::SelectThenOperate(set, between)),
+        // an OPERATE of objects that differ from the selection's only in an index's high byte,
+        // which ends the selection without operating (Rule 2)
+        2 => prop_oneof![
+            Just((INDEX_7_TWO_BYTE, INDEX_263)),
+            Just((INDEX_263, INDEX_7_TWO_BYTE)),
+        ]
+        .prop_map(|(selected, other)| Op::SelectThenOperate(
+            SetChoice::Fixed(selected),
+            Between::Request(RequestOp::Operate(
+                SetChoice::Fixed(other),
+                SeqChoice::AfterSelected
+            )),
+        )),
     ]
 }
 
