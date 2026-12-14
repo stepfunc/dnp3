@@ -7,11 +7,13 @@
 use crate::app::attr::BadAttribute;
 use crate::app::{QualifierCode, Variation};
 use crate::outstation::database::details::attrs;
+use crate::outstation::database::details::event::log::{log_unsendable, UnsendableEvent};
 use crate::outstation::session::deferred;
 use crate::outstation::target::{self, Unsupported};
 use crate::util::skipped::Count;
 
-/// The diagnostics that selecting and writing the response to a READ can log
+/// The diagnostics that selecting and writing the response to a READ, or writing an unsolicited
+/// response, can log
 ///
 /// A type parameter, since an implementation is behavior without data. Each method takes the
 /// typed values of one diagnostic, so that an implementation that logs nothing formats nothing.
@@ -25,6 +27,8 @@ pub(crate) trait ReadLog {
     fn attr_not_encodable(err: BadAttribute);
     /// The first header of a deferred READ that doesn't fit its queue, and how many
     fn deferred_capacity(max: usize, header: (Variation, QualifierCode), count: Count);
+    /// An event that can't fit an empty fragment of the response, which is removed
+    fn event_unsendable(event: UnsendableEvent);
 }
 
 /// Logs each diagnostic
@@ -45,5 +49,9 @@ impl ReadLog for Tracing {
 
     fn deferred_capacity(max: usize, header: (Variation, QualifierCode), count: Count) {
         deferred::log_capacity(max, header, count);
+    }
+
+    fn event_unsendable(event: UnsendableEvent) {
+        log_unsendable(event);
     }
 }

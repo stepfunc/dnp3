@@ -82,8 +82,9 @@ impl Database {
         self.event_buffer.unwritten_events(classes)
     }
 
-    pub(crate) fn is_overflown(&self) -> bool {
-        self.event_buffer.is_overflown()
+    /// whether the buffer has overflowed, for a response that reports it, which can end it
+    pub(crate) fn report_overflow(&mut self) -> bool {
+        self.event_buffer.report_overflow()
     }
 
     /// Start the selection for a READ from a reset, so that it never inherits what an earlier
@@ -363,7 +364,7 @@ impl Database {
         &mut self,
         cursor: &mut WriteCursor,
     ) -> ResponseInfo {
-        let (num_events, progress) = self.write_events(cursor);
+        let (num_events, progress) = self.write_events::<L>(cursor);
         let progress = progress
             .then(|| self.static_db.write(cursor))
             .then(|| self.attrs.write::<L>(cursor));
@@ -375,7 +376,10 @@ impl Database {
     }
 
     /// write the selected events, returning how many and whether they all fit
-    pub(crate) fn write_events(&mut self, cursor: &mut WriteCursor) -> (usize, WriteProgress) {
-        self.event_buffer.write_events(cursor)
+    pub(crate) fn write_events<L: ReadLog>(
+        &mut self,
+        cursor: &mut WriteCursor,
+    ) -> (usize, WriteProgress) {
+        self.event_buffer.write_events::<L>(cursor)
     }
 }

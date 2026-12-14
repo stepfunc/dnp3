@@ -13,7 +13,7 @@ use crate::outstation::database::details::range::static_db::{
     Deadband, FlagsDetector, OctetStringDetector, PointConfig,
 };
 use crate::outstation::database::read::ReadHeaders;
-use crate::outstation::read_log::Tracing;
+use crate::outstation::read_log::{ReadLog, Tracing};
 
 use crate::app::attr::{AttrProp, OwnedAttribute};
 use crate::outstation::ClassCount;
@@ -74,10 +74,14 @@ impl Database {
         self.max_read_selection
     }
 
-    pub(crate) fn get_events_info(&self) -> EventsInfo {
+    /// The classes with unwritten events and the overflow, for a response being published
+    ///
+    /// Reporting the overflow can end it: a dropped event can leave an overflow with no class
+    /// full, which then lasts until one response carries it.
+    pub(crate) fn events_info_for_response(&mut self) -> EventsInfo {
         EventsInfo {
             unwritten_classes: self.inner.unwritten_classes(),
-            is_overflown: self.inner.is_overflown(),
+            is_overflown: self.inner.report_overflow(),
         }
     }
 
@@ -94,13 +98,13 @@ impl Database {
 
     /// Select the unsolicited events of `classes` and write them, returning how many it wrote and
     /// whether they all fit
-    pub(crate) fn write_unsolicited(
+    pub(crate) fn write_unsolicited<L: ReadLog>(
         &mut self,
         classes: EventClasses,
         cursor: &mut WriteCursor,
     ) -> (usize, WriteProgress) {
         self.inner.select_unsolicited(classes);
-        self.inner.write_events(cursor)
+        self.inner.write_events::<L>(cursor)
     }
 
     /// The number of events in `classes` that no response awaiting a confirm carries

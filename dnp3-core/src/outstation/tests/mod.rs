@@ -63,6 +63,8 @@ mod session_model;
 mod time;
 /// the confirm, select, unsolicited retry and keep-alive timers
 mod timeouts;
+/// events that can't fit an empty response fragment, which are dropped
+mod unsendable_events;
 /// unsolicited responses
 mod unsolicited;
 /// the hold and count that gather events before an unsolicited response series

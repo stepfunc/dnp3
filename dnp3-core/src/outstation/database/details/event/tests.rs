@@ -9,12 +9,14 @@
 //! `behaves_like_a_list_with_per_class_limits` checks the buffer against a list of records in
 //! insertion order, each with its type, class and state (unselected, selected or written), and
 //! per-class limits that evict the oldest record of the class, whatever its type and state. After
-//! every generated op, the buffer's class counts, unwritten classes, overflow flag and per-type
-//! presence must match the model's, and so must the op's result: an insert's id, its eviction
+//! every generated op, the buffer's class counts, unwritten classes and per-type presence must
+//! match the model's, and so must the op's result: an insert's id, its eviction
 //! (`Overflow { created, discarded }`) or `ClassMaxIsZero`; selection counts; the written count,
-//! progress and bytes; the cleared ids in order and the class counts a clear returns; and discard
-//! counts. A final reset, select, write
-//! and clear must leave both empty.
+//! progress and bytes; the cleared ids in order and the class counts a clear returns; discard
+//! counts; and the overflow a published response reports. A write removes each selected record
+//! that doesn't fit before any other is written, and goes on, without recomputing the overflow:
+//! an overflow the removal leaves with no class full lasts until a response reports it, or a
+//! clear or discard ends it. A final reset, select, write and clear must leave both empty.
 //!
 //! The oracle is independent: the model writes the bytes itself, a header for each run of one
 //! group and variation and then a 2-byte index and the data for each event, with a timestamp
@@ -25,13 +27,15 @@
 //! reads in the default or a specific variation, and cursors of 0..48 bytes or 4096. It is built
 //! to reach: eviction of an unselected, a selected and a written record, of the new record's type
 //! or another, with the records of the other classes left alone, and while overflown; a class
-//! with no room; selects cut by a limit, including 0; partial writes where nothing fits, in a
-//! header and at a new header, and writes resuming after them; clears and discards with other
-//! records in flight; overflow persisting while another class is full and clearing after a clear
-//! or a discard; every class full at once (which fills the list holding the records) before an
-//! insert evicts; and a reset of selected or written records followed by a discard. A new header
-//! of the same group in another variation comes up in only some runs, so a fixed trace through
-//! the model below covers it. Another one pins the ids an insert returns when every class is full.
+//! with no room; selects cut by a limit, including 0; writes that remove one or several records,
+//! followed by written ones or not, and by a partial write or not, leaving an overflow with no
+//! class full that a publication reports and ends, or with a class still full; partial writes, in a header and at a new header, and writes resuming after them;
+//! clears and discards with other records in flight; overflow persisting while another class is
+//! full and clearing after a clear or a discard; every class full at once (which fills the list
+//! holding the records) before an insert evicts; and a reset of selected or written records
+//! followed by a discard. A new header of the same group in another variation comes up in only
+//! some runs, so a fixed trace through the model below covers it. Another one pins the ids an
+//! insert returns when every class is full.
 //!
 //! Not generated: CTO variations (g2v3, g4v3), events without time, octet strings of other
 //! lengths (see `fragment_tests.rs`, `tests/event_time.rs` and `writer.rs`), and a header count
@@ -46,6 +50,7 @@ use crate::outstation::database::config::*;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::variations::*;
 use crate::outstation::database::{EventBufferConfig, EventClass};
+use crate::outstation::read_log::Tracing;
 use crate::outstation::ClassCount;
 use crate::util::test_support::remove_at;
 
@@ -241,7 +246,7 @@ fn matches(classes: EventClasses, class: EventClass) -> bool {
 fn write_bytes(buffer: &mut EventBuffer, size: usize) -> ((usize, WriteProgress), Vec<u8>) {
     let mut backing = vec![0u8; size];
     let mut cursor = WriteCursor::new(backing.as_mut_slice());
-    let result = buffer.write_events(&mut cursor);
+    let result = buffer.write_events::<Tracing>(&mut cursor);
     (result, cursor.written().to_vec())
 }
 
@@ -359,12 +364,24 @@ impl Model {
 
     /// write the selected records in order while they fit in `capacity` bytes, returning the
     /// expected result and bytes: a header (group, variation, qualifier 0x28 and a 2-byte count)
-    /// for each run of the same group and variation, then a 2-byte index and data per event
+    /// for each run of the same group and variation, then a 2-byte index and data per event. A
+    /// record that doesn't fit before any other is written is removed, like a discard.
+    fn write(&mut self, capacity: usize) -> ((usize, WriteProgress), Vec<u8>) {
+        let mut dropped = Vec::new();
+        let result = self.write_selected(capacity, &mut dropped);
+        self.records.retain(|r| !dropped.contains(&r.id));
+        result
+    }
+
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "the model adds up a few small sizes"
     )]
-    fn write(&mut self, capacity: usize) -> ((usize, WriteProgress), Vec<u8>) {
+    fn write_selected(
+        &mut self,
+        capacity: usize,
+        dropped: &mut Vec<u64>,
+    ) -> ((usize, WriteProgress), Vec<u8>) {
         let mut bytes: Vec<u8> = Vec::new();
         // the group, variation, count position and count of the current header
         let mut header: Option<(u8, u8, usize, u16)> = None;
@@ -380,7 +397,11 @@ impl Model {
                 _ => 5,
             };
             if bytes.len() + header_size + 2 + data.len() > capacity {
-                return ((count, WriteProgress::Partial), bytes);
+                if count > 0 {
+                    return ((count, WriteProgress::Partial), bytes);
+                }
+                dropped.push(record.id);
+                continue;
             }
 
             let (position, num) = match header {
@@ -416,9 +437,7 @@ impl Model {
             .map(|r| r.id)
             .collect();
         self.records.retain(|r| r.state != State::Written);
-        if !self.is_any_full() {
-            self.overflown = false;
-        }
+        self.update_overflow();
         cleared
     }
 
@@ -432,10 +451,22 @@ impl Model {
             }
             !discard
         });
+        self.update_overflow();
+        count
+    }
+
+    /// the overflow a published response reports, which ends it if no class is full
+    fn report_overflow(&mut self) -> bool {
+        let overflown = self.overflown;
+        self.update_overflow();
+        overflown
+    }
+
+    /// the overflow persists until no class is full
+    fn update_overflow(&mut self) {
         if !self.is_any_full() {
             self.overflown = false;
         }
-        count
     }
 
     fn reset(&mut self) {
@@ -468,7 +499,6 @@ impl Model {
     fn check(&self, buffer: &EventBuffer) {
         assert_eq!(buffer.class_count(), self.class_count());
         assert_eq!(buffer.unwritten_classes(), self.unwritten_classes());
-        assert_eq!(buffer.is_overflown(), self.overflown);
         for kind in KINDS {
             let has_events = self.records.iter().any(|r| r.kind == kind);
             assert_eq!(kind.has_events(buffer), has_events, "{kind:?}");
@@ -514,6 +544,9 @@ impl Model {
                 buffer.reset();
                 self.reset();
             }
+            Op::Publish => {
+                assert_eq!(buffer.report_overflow(), self.report_overflow());
+            }
         }
     }
 }
@@ -530,6 +563,8 @@ enum Op {
     ClearWritten,
     Discard(EventClasses),
     Reset,
+    // a response published, which reports the overflow
+    Publish,
 }
 
 fn kind() -> impl Strategy<Value = Kind> {
@@ -560,6 +595,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => Just(Op::ClearWritten),
         1 => classes().prop_map(Op::Discard),
         1 => Just(Op::Reset),
+        2 => Just(Op::Publish),
     ]
 }
 
@@ -594,7 +630,9 @@ proptest! {
             Op::Reset,
             Op::SelectClasses(EventClasses::all()),
             Op::Write(4096),
+            Op::Publish,
             Op::ClearWritten,
+            Op::Publish,
         ] {
             model.apply(&mut buffer, op);
             model.check(&buffer);

@@ -368,7 +368,8 @@ fn a_disable_ends_the_hold_and_an_enable_starts_another() {
 
 /// Catches an expired hold kept when the event it held is too big for the response buffer, which
 /// the core would report as a deadline already due at every poll, failing the harness's progress
-/// budget
+/// budget, and the event kept rather than dropped, which a READ of the larger solicited buffer
+/// would then deliver
 #[test]
 fn an_event_too_big_for_the_response_at_the_hold_leaves_nothing_due() {
     let config = holding(None).unsolicited_buffer_size(BufferSize::min());
@@ -386,6 +387,8 @@ fn an_event_too_big_for_the_response_at_the_hold_leaves_nothing_due() {
     harness.expect_silence_for(HOLD);
     assert_eq!(harness.deadline(), None);
     harness.expect_silence_for(Duration::from_secs(10));
+
+    harness.test_request_response(&read_class_1(1), &empty_response(1, 0));
 }
 
 /// Catches sending at once when ENABLE names classes that already hold events

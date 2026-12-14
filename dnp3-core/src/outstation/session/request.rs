@@ -288,6 +288,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 .with_database(|db| db.write_response_headers(cursor)))
         });
         let header = match result {
+            // an event can't stall here, since one that can't fit an empty fragment is dropped,
+            // but a static value or an attribute that big can
             Ok(info) if !info.complete && !staged.has_objects() => {
                 error!("unable to make progress writing a READ response");
                 self.reset_database();

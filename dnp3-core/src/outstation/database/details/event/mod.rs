@@ -8,6 +8,8 @@
 pub(crate) mod buffer;
 /// custom list type for use with event buffer
 pub(crate) mod list;
+/// the diagnostic of an event dropped from a response
+pub(crate) mod log;
 mod records;
 /// module level traits and impls
 pub(crate) mod traits;
