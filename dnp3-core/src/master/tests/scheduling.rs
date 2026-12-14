@@ -13,7 +13,8 @@
 //!   requests in the order they were queued.
 //! - Associations take turns. The association that just started a task goes to the back of the
 //!   line, both among user requests and among automatic tasks, polls and keep-alives, so one busy
-//!   association doesn't hold up the others.
+//!   association doesn't hold up the others. An association added again at the address of one
+//!   that was removed has one place in line, like any other.
 //! - Within an association, automatic tasks (such as the startup integrity scan) go before polls,
 //!   and a due poll goes before a due keep-alive.
 //! - A poll first runs one period after it's added, and then one period after each run
@@ -133,7 +134,12 @@ impl<'a> Harness<'a> {
     fn expect_at(&mut self, at: Duration, expected: Sent) {
         let wait = at.saturating_sub(self.master.elapsed());
         self.master.advance(wait);
-        let next = self.master.next_transmission().map(|next| {
+        assert_eq!(self.next_sent(), Some((at, expected)));
+    }
+
+    /// The next thing the master sent, and when, if it sent anything the test hasn't looked at
+    fn next_sent(&mut self) -> Option<(Duration, Sent)> {
+        self.master.next_transmission().map(|next| {
             let sent = match next.sent {
                 Transmitted::LinkStatusRequest => Sent::LinkStatus(next.to),
                 Transmitted::Fragment(data) => {
@@ -142,8 +148,7 @@ impl<'a> Harness<'a> {
                 }
             };
             (next.at, sent)
-        });
-        assert_eq!(next, Some((at, expected)));
+        })
     }
 
     /// Answer the last request with an empty response
@@ -212,6 +217,52 @@ fn queued_user_requests_alternate_between_associations() {
             (secs(0), read(A, class(2))),
             (secs(0), read(A, class(3))),
         ],
+    );
+    for read in reads {
+        assert_eq!(read.take(), Some(Ok(())));
+    }
+}
+
+// catches a removal that leaves the removed association its place in line: added again at its
+// address, the association would have two places, and take two turns in a row while another
+// association waits. Either may go first
+#[test]
+fn an_association_added_again_at_its_address_takes_one_turn_at_a_time() {
+    let mut owner = owner(quiet(1));
+    let mut harness = Harness::new(&mut owner);
+    harness
+        .master
+        .add_association(B, quiet(1), TestApp::new())
+        .unwrap();
+    let _removed = harness.read(B, class(0));
+    harness.expect_at(secs(0), read(B, class(0)));
+    harness
+        .master
+        .replace_association(B, quiet(1), TestApp::new());
+    let reads: Vec<_> = [(A, 1), (A, 2), (B, 1), (B, 2)]
+        .into_iter()
+        .map(|(association, n)| harness.read(association, class(n)))
+        .collect();
+    // the answer to the removed association's read, which ends its response window
+    harness.respond();
+
+    let mut sent = Vec::new();
+    for _ in 0..4 {
+        sent.push(harness.next_sent());
+        harness.respond();
+    }
+    let (first, second) = match sent.first() {
+        Some(Some((_, Sent::Request(B, _)))) => (B, A),
+        _ => (A, B),
+    };
+    assert_eq!(
+        sent,
+        [
+            Some((secs(0), read(first, class(1)))),
+            Some((secs(0), read(second, class(1)))),
+            Some((secs(0), read(first, class(2)))),
+            Some((secs(0), read(second, class(2)))),
+        ]
     );
     for read in reads {
         assert_eq!(read.take(), Some(Ok(())));
