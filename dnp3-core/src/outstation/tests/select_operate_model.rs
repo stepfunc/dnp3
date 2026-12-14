@@ -28,10 +28,12 @@
 //!
 //! The requests are SELECT, OPERATE, DIRECT_OPERATE (with and without an acknowledgment), READ,
 //! DELAY_MEASURE, malformed SELECT, OPERATE and READ requests, an unknown function, both kinds of
-//! CONFIRM and a fragment without FIR. Their objects come from eleven sets: a first set, sets that
+//! CONFIRM and a fragment without FIR. Their objects come from sixteen sets: a first set, sets that
 //! each differ from it in one way (value, index, qualifier, status, a second object, the order of
-//! two), a CROB and two sets whose object at one index fails once the handler's status changes, and
-//! an object at index 0. Sequence numbers are mostly the expected one and otherwise the
+//! two), a CROB and two sets whose object at one index fails once the handler's status changes, an
+//! object at index 0, and wide indices: 255, the highest a one-byte prefix holds, then 256, 263
+//! and 65535 with two-byte prefixes, each the index of another set (0, 7 and 255) with a high byte,
+//! and a set of two objects, at 7 and 263. Sequence numbers are mostly the expected one and otherwise the
 //! selection's, the next one or any, including the wrap from 15 to 0. Clock advances land just
 //! before, at and just after the select timeout, and the setup varies the timeout. Besides single
 //! requests, a run sends a SELECT, one request or clock advance, and the OPERATE that matches the
@@ -153,9 +155,9 @@ const FAILING_LAST: usize = 9;
 const INDEX_0: usize = 10;
 
 /// the first set, and sets that each differ from it in one way, plus the CROB whose handler
-/// status changes, two sets with another object at that index, first and last, and an object at
-/// index 0
-const SETS: [ObjectSet; 11] = [
+/// status changes, two sets with another object at that index, first and last, an object at
+/// index 0, and indices that need both bytes of a two-byte prefix
+const SETS: [ObjectSet; 16] = [
     ObjectSet {
         two_byte_prefix: false,
         objects: &[g41v2(7, 513, 0)],
@@ -208,6 +210,30 @@ const SETS: [ObjectSet; 11] = [
     ObjectSet {
         two_byte_prefix: false,
         objects: &[g41v2(0, 513, 0)],
+    },
+    // the highest index a one-byte prefix holds
+    ObjectSet {
+        two_byte_prefix: false,
+        objects: &[g41v2(255, 513, 0)],
+    },
+    // indices whose low byte is another set's index: 256 is 0 and 263 is 7 with a high byte, and
+    // 65535 is 255 with one
+    ObjectSet {
+        two_byte_prefix: true,
+        objects: &[g41v2(256, 513, 0)],
+    },
+    ObjectSet {
+        two_byte_prefix: true,
+        objects: &[g41v2(263, 513, 0)],
+    },
+    ObjectSet {
+        two_byte_prefix: true,
+        objects: &[g41v2(65535, 513, 0)],
+    },
+    // two objects that differ only in the high byte of their indices
+    ObjectSet {
+        two_byte_prefix: true,
+        objects: &[g41v2(7, 513, 0), g41v2(263, 513, 0)],
     },
 ];
 
