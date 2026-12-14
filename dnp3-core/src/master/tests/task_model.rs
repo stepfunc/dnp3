@@ -32,7 +32,8 @@
 //! answered at once, each with the control's echo or an echo with another index.
 //!
 //! Not covered: time synchronization and directory reads, which take several requests, and a read
-//! handler that aborts a read, whose cases are in `read_abort.rs`. Several outcomes are reached in
+//! handler that aborts a read, whose generated histories are in `read_abort_model.rs` and examples
+//! in `read_abort.rs`. Several outcomes are reached in
 //! only part of the runs, such as a read fragment that breaks both the FIR rule and the FIN and CON
 //! rule, and a response that is both rejected and malformed. So the per-kind tables in
 //! `outcomes.rs` and the duplicate pins in `unsolicited.rs` stay, and fixed cases below check that
@@ -77,7 +78,7 @@ use crate::master::session::core_harness::{
     create_association_with_time, MasterHarness, TestMaster, Transmission,
 };
 use crate::master::tests::harness::requests::{
-    analog_event, class_0_request, clear_restart_iin, response,
+    analog_event, analog_static, class_0_request, clear_restart_iin, response,
 };
 use crate::master::tests::harness::{AssocInfoEvent, Entry, Log, ReadEvent, TestApp, TestTime};
 use crate::master::tests::outcomes::{Kind, Pending, Reply, MALFORMED, OUTSTATION, UNKNOWN};
@@ -268,7 +269,7 @@ impl Objects {
             }
             Objects::AnalogEvent => analog_event(0x01, 7).to_vec(),
             Objects::AnalogEventChanged => analog_event(0x01, 8).to_vec(),
-            Objects::AnalogStatic => vec![30, 2, 0x00, 0, 0, 0x01, 7, 0],
+            Objects::AnalogStatic => analog_static(0x01, 7).to_vec(),
             Objects::CtoRelative => vec![
                 51, 1, 0x07, 1, 0, 0, 0, 0, 0, 0, 2, 3, 0x17, 1, 0, 0x81, 0x10, 0x00,
             ],

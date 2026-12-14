@@ -10,7 +10,8 @@
 //!
 //! How an aborted poll or automatic scan is rescheduled after slow read callbacks runs on the
 //! session's own tests, whose clock a callback can move.
-//! How an aborted read whose confirm is left unsent settles is in `outcomes`.
+//! How an aborted read whose confirm is left unsent settles is in `outcomes`. Generated histories
+//! of aborted reads are checked against a model in `read_abort_model`.
 
 use core::time::Duration;
 
