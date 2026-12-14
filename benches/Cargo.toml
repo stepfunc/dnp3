@@ -1,0 +1,25 @@
+[package]
+name = "dnp3-benches"
+version = "0.1.0"
+publish = false
+authors = ["Step Function I/O LLC <info@stepfunc.io>"]
+description = "Benchmarks of a DNP3 master and outstation exchanging data in memory"
+
+# inherit from workspace
+rust-version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# the configuration the dnp3 crate ships. No subscriber is installed, so logging costs only the
+# checks that find it disabled
+dnp3-core = { path = "../dnp3-core", features = ["std", "tracing"] }
+# what `cargo bench` and saved baselines need, without plots, HTML reports or parallel analysis
+criterion = { version = "0.8.2", default-features = false }
+
+[[bench]]
+name = "exchange"
+harness = false

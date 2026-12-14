@@ -5,6 +5,7 @@ members = [
     "dnp3",
     "dnp3-core",
     "alloc-tests",
+    "benches",
     "examples/master",
     "examples/outstation",
     "examples/master_tcp_server",
