@@ -1003,16 +1003,16 @@ mod tests {
         //! went back, the response's objects, the reported delay, the wall clock, overflow; and
         //! for a WRITE, its objects before NEED_TIME.
         //!
-        //! Generated: each procedure, non-LAN most often; wall-clock times when it starts at
-        //! zero, the 48-bit maximum and the three below it, or anywhere; at every response, a
-        //! time that puts the non-LAN write at the maximum, one before or one past it, a time
-        //! within 100 s of the maximum, or anywhere; either sometimes absent; reported delays of
-        //! 0, the largest, small or any, with round trips equal to the reported delay, from 3 ms
-        //! short of it to 6 ms past it in microseconds, whole milliseconds past it (half of them odd), or up
-        //! to 70 s short or 140 s past; rarely a monotonic clock that went back; one or two-byte
-        //! counts; NEED_TIME on any response; for the measurement, a coarse delay (g52v1), two
-        //! delays, no objects or other headers instead of the fine delay; and a failure (no
-        //! response) in every phase.
+        //! Generated: each procedure, non-LAN most often; wall-clock times when it starts at zero,
+        //! the 48-bit maximum and the three below it, or anywhere; at every response, the maximum,
+        //! a time that puts the non-LAN write at the maximum, one before it, or one or two past it,
+        //! a time within 100 s of the maximum, or anywhere; either sometimes absent; reported
+        //! delays of 0, the largest, small or any, with round trips equal to the reported delay,
+        //! from 3 ms short of it to 6 ms past it in microseconds, whole milliseconds past it (half
+        //! of them odd), or up to 70 s short or 140 s past; rarely a monotonic clock that went
+        //! back; one or two-byte counts; NEED_TIME on any response; for the measurement, a coarse
+        //! delay (g52v1), two delays, no objects or other headers instead of the fine delay; and a
+        //! failure (no response) in every phase.
         //!
         //! Not generated: responses that fail to parse or have IIN2 bits that reject the request
         //! (the session fails the task before it sees them, as the generated failures do), and
@@ -1285,7 +1285,7 @@ mod tests {
 
         fn case() -> impl Strategy<Value = Case> {
             prop_oneof![
-                2 => Just(TimeSyncProcedure::NonLan),
+                3 => Just(TimeSyncProcedure::NonLan),
                 1 => Just(TimeSyncProcedure::Lan),
                 1 => Just(TimeSyncProcedure::DirectWriteAbsTime),
             ]
@@ -1303,7 +1303,7 @@ mod tests {
                     1_000_000..=1_000_000_000_000u64,
                     delay_ms(),
                     residual_us(),
-                    prop::option::weighted(0.06, 1..=1_000_000u64),
+                    prop::option::weighted(0.1, 1..=1_000_000u64),
                     first,
                     empty_answer(),
                 )
@@ -1345,7 +1345,8 @@ mod tests {
         fn response_wall() -> impl Strategy<Value = Wall> {
             prop_oneof![
                 1 => Just(Wall::Absent),
-                4 => (-1..=1i64).prop_map(Wall::FromLimit),
+                5 => (-1..=2i64).prop_map(Wall::FromLimit),
+                2 => Just(Wall::At(MAX_48)),
                 1 => (MAX_48 - 100_000..=MAX_48).prop_map(Wall::At),
                 4 => (0..=MAX_48).prop_map(Wall::At),
             ]
@@ -1368,15 +1369,13 @@ mod tests {
         /// The answer to a delay measurement, most often a fine delay
         fn delay_answer() -> impl Strategy<Value = Answer> {
             prop_oneof![
-                12 => (any::<bool>(), any::<bool>()).prop_map(|(need_time, wide_count)| {
-                    Answer::Respond(need_time, Objects::Delay { variation: 2, wide_count })
+                16 => any::<bool>().prop_flat_map(|wide_count| response(fine_delay(wide_count))),
+                3 => any::<bool>().prop_flat_map(|wide_count| {
+                    response(Objects::Delay { variation: 1, wide_count })
                 }),
-                1 => (any::<bool>(), any::<bool>()).prop_map(|(need_time, wide_count)| {
-                    Answer::Respond(need_time, Objects::Delay { variation: 1, wide_count })
-                }),
-                1 => any::<bool>().prop_map(|need_time| Answer::Respond(need_time, Objects::TwoDelays)),
-                1 => any::<bool>().prop_map(|need_time| Answer::Respond(need_time, Objects::None)),
-                1 => any::<bool>().prop_map(|need_time| Answer::Respond(need_time, Objects::Classes)),
+                3 => response(Objects::TwoDelays),
+                1 => response(Objects::None),
+                1 => response(Objects::Classes),
                 1 => failure(),
             ]
         }
@@ -1386,12 +1385,23 @@ mod tests {
             prop_oneof![
                 6 => Just(Answer::Respond(false, Objects::None)),
                 2 => Just(Answer::Respond(true, Objects::None)),
-                1 => any::<bool>().prop_map(|need_time| Answer::Respond(need_time, Objects::Classes)),
-                1 => any::<bool>().prop_map(|need_time| {
-                    Answer::Respond(need_time, Objects::Delay { variation: 2, wide_count: false })
-                }),
+                1 => response(Objects::Classes),
+                1 => response(fine_delay(false)),
                 1 => failure(),
             ]
+        }
+
+        /// A single fine time delay
+        fn fine_delay(wide_count: bool) -> Objects {
+            Objects::Delay {
+                variation: 2,
+                wide_count,
+            }
+        }
+
+        /// A response with these objects, with or without NEED_TIME
+        fn response(objects: Objects) -> impl Strategy<Value = Answer> {
+            any::<bool>().prop_map(move |need_time| Answer::Respond(need_time, objects))
         }
 
         fn failure() -> impl Strategy<Value = Answer> {
