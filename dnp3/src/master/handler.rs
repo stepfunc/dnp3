@@ -210,18 +210,6 @@ impl<A: MasterApplication> Channel<A> {
             .await
     }
 
-    /// Send the message that `build` makes from the promise of its reply, and wait for the
-    /// reply: the result, or `Shutdown` if the master can't take the message or can't answer
-    async fn request<R, E, F>(&self, build: F) -> Result<R, E>
-    where
-        E: From<Shutdown>,
-        F: FnOnce(Promise<Result<R, E>>) -> Message<A>,
-    {
-        let (promise, rx) = Promise::one_shot();
-        self.sender.send(build(promise)).await?;
-        self.sender.reply(rx).await
-    }
-
     pub(crate) async fn get_decode_level(&self) -> Result<DecodeLevel, Shutdown> {
         self.request(move |promise| Message::Master(MasterMsg::GetDecodeLevel(promise)))
             .await
@@ -256,12 +244,30 @@ impl<A: MasterApplication> Channel<A> {
             .await
     }
 
-    pub(crate) async fn send_poll_message(&self, msg: PollMsg) -> Result<(), Shutdown> {
-        self.sender.send(Message::Poll(msg)).await
+    /// Send the message that `build` makes from the promise of its reply, and wait for the
+    /// reply: the result, or `Shutdown` if the master can't take the message or can't answer
+    async fn request<R, E, F>(&self, build: F) -> Result<R, E>
+    where
+        E: From<Shutdown>,
+        F: FnOnce(Promise<Result<R, E>>) -> Message<A>,
+    {
+        let (promise, rx) = Promise::one_shot();
+        self.sender.send(build(promise)).await?;
+        self.sender.reply(rx).await
     }
 
-    async fn send_master_message(&self, msg: MasterMsg<A>) -> Result<(), Shutdown> {
-        self.sender.send(Message::Master(msg)).await
+    pub(crate) fn send_poll_message(
+        &self,
+        msg: PollMsg,
+    ) -> impl Future<Output = Result<(), Shutdown>> + '_ {
+        self.sender.send(Message::Poll(msg))
+    }
+
+    fn send_master_message(
+        &self,
+        msg: MasterMsg<A>,
+    ) -> impl Future<Output = Result<(), Shutdown>> + '_ {
+        self.sender.send(Message::Master(msg))
     }
 }
 
@@ -610,16 +616,14 @@ impl<A: MasterApplication> AssociationHandle<A> {
     ///
     /// Returns the delay from the outstation's response as a [Duration]
     pub async fn warm_restart(&self) -> Result<Duration, TaskError> {
-        self.request(move |promise| RequestMsg::WarmRestart(promise))
-            .await
+        self.request(RequestMsg::WarmRestart).await
     }
 
     /// Perform a COLD_RESTART operation
     ///
     /// Returns the delay from the outstation's response as a [Duration]
     pub async fn cold_restart(&self) -> Result<Duration, TaskError> {
-        self.request(move |promise| RequestMsg::ColdRestart(promise))
-            .await
+        self.request(RequestMsg::ColdRestart).await
     }
 
     /// Perform the specified time synchronization operation
@@ -645,8 +649,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// If the link answers with something other than the expected `LINK_STATUS`, this returns a
     /// [`TaskError`] even though the link may still be alive.
     pub async fn check_link_status(&self) -> Result<(), TaskError> {
-        self.request(move |promise| RequestMsg::CheckLinkStatus(promise))
-            .await
+        self.request(RequestMsg::CheckLinkStatus).await
     }
 
     /// Obtain an [`AuthKey`] from the outstation which may then be used to open the file.

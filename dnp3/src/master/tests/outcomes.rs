@@ -11,6 +11,7 @@ use std::io::ErrorKind;
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use tokio::task::JoinHandle;
@@ -31,10 +32,10 @@ use crate::master::tests::harness::{
     RecordingReader, TestApp, TestFileReader, TestTime,
 };
 use crate::master::{
-    AssociationErrorKind, AssociationHandle, AuthKey, BlockNumber, CommandError, CommandMode,
-    DeadBandHeader, FileCredentials, FileError, FileHandle, FileReadConfig, MasterChannel,
-    MasterChannelConfig, MasterConfig, OpenFile, OpenMode, PollErrorKind, ReadRequest, Request,
-    TaskError, TaskErrorKind, TaskType, TimeSyncError, TimeSyncProcedure,
+    AssociationErrorKind, AssociationHandle, AuthKey, BlockNumber, Channel, CommandError,
+    CommandMode, DeadBandHeader, FileCredentials, FileError, FileHandle, FileReadConfig,
+    MasterChannel, MasterChannelConfig, MasterConfig, OpenFile, OpenMode, PollErrorKind,
+    ReadRequest, Request, TaskError, TaskErrorKind, TaskType, TimeSyncError, TimeSyncProcedure,
 };
 use crate::phys::PhysLayer;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
@@ -810,18 +811,15 @@ async fn a_directory_read_drained_at_shutdown_fails_with_the_shutdown() {
 // (tokio-rs/tokio#7714), keeps its reply sender alive, so that call would never return
 #[tokio::test]
 async fn a_request_that_outlives_the_queue_fails_its_call_with_shutdown() {
-    watchdog(async {
-        let (master, mut receiver) = MasterChannel::<TestApp>::create(DEFAULT_QUEUE_SIZE);
-        let association = AssociationHandle::new(endpoint(OUTSTATION), master.inner().clone());
-        let mut read = pin!(association.read(class_0()));
-        assert!(poll_once(read.as_mut()).is_pending());
-        // held, so dropping the receiver doesn't drop it, as nothing drops the stranded request
-        let _stranded = receiver.take_ready().await.unwrap();
-        drop(receiver);
+    let (channel, mut receiver) = Channel::<TestApp>::create(DEFAULT_QUEUE_SIZE);
+    let association = AssociationHandle::new(endpoint(OUTSTATION), channel);
+    let mut read = pin!(association.read(class_0()));
+    assert!(poll_once(read.as_mut()).is_pending());
+    // held, so dropping the receiver doesn't drop it, as nothing drops the stranded request
+    let _stranded = receiver.take_ready().await.unwrap();
+    drop(receiver);
 
-        assert_eq!(read.await, Err(shutdown()));
-    })
-    .await;
+    assert_eq!(poll_once(read.as_mut()), Poll::Ready(Err(shutdown())));
 }
 
 // catches a session that goes on to the next task after a request that can't be formatted without
