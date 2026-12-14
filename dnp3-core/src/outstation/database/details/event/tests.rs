@@ -9,12 +9,14 @@
 //! `behaves_like_a_list_with_per_class_limits` checks the buffer against a list of records in
 //! insertion order, each with its type, class and state (unselected, selected or written), and
 //! per-class limits that evict the oldest record of the class, whatever its type and state. After
-//! every generated op, the buffer's class counts, unwritten classes, overflow flag and per-type
-//! presence must match the model's, and so must the op's result: an insert's id, its eviction
+//! every generated op, the buffer's class counts, unwritten classes and per-type presence must
+//! match the model's, and so must the op's result: an insert's id, its eviction
 //! (`Overflow { created, discarded }`) or `ClassMaxIsZero`; selection counts; the written count,
-//! progress and bytes; the cleared ids in order and the class counts a clear returns; and discard
-//! counts. A write removes each selected record that doesn't fit before any other is written, as
-//! a discard does, and goes on. A final reset, select, write and clear must leave both empty.
+//! progress and bytes; the cleared ids in order and the class counts a clear returns; discard
+//! counts; and the overflow a published response reports. A write removes each selected record
+//! that doesn't fit before any other is written, and goes on, without recomputing the overflow:
+//! an overflow the removal leaves with no class full lasts until a response reports it, or a
+//! clear or discard ends it. A final reset, select, write and clear must leave both empty.
 //!
 //! The oracle is independent: the model writes the bytes itself, a header for each run of one
 //! group and variation and then a 2-byte index and the data for each event, with a timestamp
@@ -26,8 +28,8 @@
 //! to reach: eviction of an unselected, a selected and a written record, of the new record's type
 //! or another, with the records of the other classes left alone, and while overflown; a class
 //! with no room; selects cut by a limit, including 0; writes that remove one or several records,
-//! followed by written ones or not, and by a partial write or not, with the overflow ending or
-//! persisting; partial writes, in a header and at a new header, and writes resuming after them;
+//! followed by written ones or not, and by a partial write or not, leaving an overflow with no
+//! class full that a publication reports and ends, or with a class still full; partial writes, in a header and at a new header, and writes resuming after them;
 //! clears and discards with other records in flight; overflow persisting while another class is
 //! full and clearing after a clear or a discard; every class full at once (which fills the list
 //! holding the records) before an insert evicts; and a reset of selected or written records
@@ -368,7 +370,6 @@ impl Model {
         let mut dropped = Vec::new();
         let result = self.write_selected(capacity, &mut dropped);
         self.records.retain(|r| !dropped.contains(&r.id));
-        self.update_overflow();
         result
     }
 
@@ -454,6 +455,13 @@ impl Model {
         count
     }
 
+    /// the overflow a published response reports, which ends it if no class is full
+    fn report_overflow(&mut self) -> bool {
+        let overflown = self.overflown;
+        self.update_overflow();
+        overflown
+    }
+
     /// the overflow persists until no class is full
     fn update_overflow(&mut self) {
         if !self.is_any_full() {
@@ -491,7 +499,6 @@ impl Model {
     fn check(&self, buffer: &EventBuffer) {
         assert_eq!(buffer.class_count(), self.class_count());
         assert_eq!(buffer.unwritten_classes(), self.unwritten_classes());
-        assert_eq!(buffer.is_overflown(), self.overflown);
         for kind in KINDS {
             let has_events = self.records.iter().any(|r| r.kind == kind);
             assert_eq!(kind.has_events(buffer), has_events, "{kind:?}");
@@ -537,6 +544,9 @@ impl Model {
                 buffer.reset();
                 self.reset();
             }
+            Op::Publish => {
+                assert_eq!(buffer.report_overflow(), self.report_overflow());
+            }
         }
     }
 }
@@ -553,6 +563,8 @@ enum Op {
     ClearWritten,
     Discard(EventClasses),
     Reset,
+    // a response published, which reports the overflow
+    Publish,
 }
 
 fn kind() -> impl Strategy<Value = Kind> {
@@ -583,6 +595,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => Just(Op::ClearWritten),
         1 => classes().prop_map(Op::Discard),
         1 => Just(Op::Reset),
+        2 => Just(Op::Publish),
     ]
 }
 
@@ -617,7 +630,9 @@ proptest! {
             Op::Reset,
             Op::SelectClasses(EventClasses::all()),
             Op::Write(4096),
+            Op::Publish,
             Op::ClearWritten,
+            Op::Publish,
         ] {
             model.apply(&mut buffer, op);
             model.check(&buffer);

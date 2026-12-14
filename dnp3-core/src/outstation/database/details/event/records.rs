@@ -295,3 +295,37 @@ impl Events {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use super::*;
+    use crate::outstation::database::config::EventOctetStringVariation;
+    use crate::outstation::database::details::event::buffer::Variation;
+    use crate::outstation::read_log::Tracing;
+
+    /// Catches a removal that leaves `selected` counting the removed records, which only the
+    /// early returns of `write` and `reset` read
+    #[test]
+    fn removing_unsendable_records_leaves_none_selected() {
+        let mut events = Events::new(EventBufferConfig::all_classes(2));
+        for id in 0..2 {
+            let event = Event::OctetString(
+                vec![0xAA; 255].into_boxed_slice(),
+                Variation::new(EventOctetStringVariation),
+            );
+            events.push(EventRecord::new(0, id, EventClass::Class1, event));
+        }
+        assert_eq!(events.select(None, |_, _| true), 2);
+
+        let mut buffer = [0u8; 16];
+        let mut cursor = WriteCursor::new(&mut buffer);
+        assert_eq!(
+            events.write::<Tracing>(&mut cursor),
+            (0, WriteProgress::Complete)
+        );
+        assert_eq!(events.selected, 0);
+        assert_eq!(events.total(), ClassCount::default());
+    }
+}

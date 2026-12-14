@@ -235,7 +235,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }
 
         // Events available & buffer overflow (short DB lock, released before application callback)
-        let events_info = self.db.with_database(|db| db.get_events_info());
+        // reporting the overflow can end it, so only a published response reads it
+        let events_info = self.db.with_database(|db| db.events_info_for_response());
         if events_info.unwritten_classes.class1 {
             iin |= Iin1::CLASS_1_EVENTS;
         }

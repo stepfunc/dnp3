@@ -82,8 +82,9 @@ impl Database {
         self.event_buffer.unwritten_events(classes)
     }
 
-    pub(crate) fn is_overflown(&self) -> bool {
-        self.event_buffer.is_overflown()
+    /// whether the buffer has overflowed, for a response that reports it, which can end it
+    pub(crate) fn report_overflow(&mut self) -> bool {
+        self.event_buffer.report_overflow()
     }
 
     /// Start the selection for a READ from a reset, so that it never inherits what an earlier

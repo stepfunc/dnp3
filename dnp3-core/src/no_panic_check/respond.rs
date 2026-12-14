@@ -29,8 +29,8 @@
 //! - [`budget`]: `WorkBudget` with any sizes, charged any sequence of counts to either pool, each
 //!   count stopped at the pool's limit as a range's count is
 //! - [`respond`]: the event writers for solicited responses, every variation, with and without
-//!   CTO, the removal of an event that can't fit before any other is written, and the progress
-//!   that decides whether a fragment continues
+//!   CTO, the removal of an event that can't fit before any other is written, the progress that
+//!   decides whether a fragment continues, and the overflow the response reports
 //! - [`unsolicited`]: `unwritten_events`, which counts the events an unsolicited hold waits for,
 //!   and `write_unsolicited`, which selects from a reset and writes the events with the progress
 //!   that decides whether a hold's batch continues
@@ -164,6 +164,7 @@ fn respond(db: &mut Database, buffer: &mut [u8]) {
     let (num_events, progress) = db.inner.write_events::<Quiet>(&mut cursor);
     black_box((num_events, progress == WriteProgress::Complete));
     black_box(cursor.written());
+    black_box(db.inner.report_overflow());
 }
 
 #[no_panic::no_panic]

@@ -74,10 +74,14 @@ impl Database {
         self.max_read_selection
     }
 
-    pub(crate) fn get_events_info(&self) -> EventsInfo {
+    /// The classes with unwritten events and the overflow, for a response being published
+    ///
+    /// Reporting the overflow can end it: a dropped event can leave an overflow with no class
+    /// full, which then lasts until one response carries it.
+    pub(crate) fn events_info_for_response(&mut self) -> EventsInfo {
         EventsInfo {
             unwritten_classes: self.inner.unwritten_classes(),
-            is_overflown: self.inner.is_overflown(),
+            is_overflown: self.inner.report_overflow(),
         }
     }
 

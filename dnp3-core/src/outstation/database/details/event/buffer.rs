@@ -351,7 +351,9 @@ impl EventBuffer {
     ///
     /// An event that can't fit the cursor before any other is written is removed instead, with
     /// a warning: no fragment of this response could carry it. It's gone without a callback, and
-    /// isn't an overflow.
+    /// isn't an overflow. Its removal can leave no class full, but the overflow it leaves stays
+    /// until a response reports it ([`Self::report_overflow`]): it may be a real one that no
+    /// response has carried yet.
     // out of line: solicited and unsolicited responses share it, and inlining copies the event
     // writer into each
     #[inline(never)]
@@ -359,10 +361,7 @@ impl EventBuffer {
         &mut self,
         cursor: &mut WriteCursor,
     ) -> (usize, WriteProgress) {
-        let result = self.events.write::<L>(cursor);
-        // a removal can leave no class full, as a discard can
-        self.update_overflow();
-        result
+        self.events.write::<L>(cursor)
     }
 
     /// remove the written events, passing the id of each one to `cleared`, and return the events
@@ -392,8 +391,12 @@ impl EventBuffer {
         self.events.reset();
     }
 
-    pub(crate) fn is_overflown(&self) -> bool {
-        self.is_overflown
+    /// whether the buffer has overflowed, for a response that reports it: an overflow that no
+    /// full class sustains, which only a dropped event leaves, ends once reported
+    pub(crate) fn report_overflow(&mut self) -> bool {
+        let overflown = self.is_overflown;
+        self.update_overflow();
+        overflown
     }
 
     /// the overflow persists until no class is full

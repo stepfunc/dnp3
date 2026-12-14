@@ -185,10 +185,10 @@ impl OutstationConfig {
 
     /// Size of the buffer for transmitted solicited responses (default: [`BufferSize::default`])
     ///
-    /// An event too large for an empty response can never be sent in one, so the response that
-    /// meets it first, solicited or unsolicited, drops it with a warning and goes on with the
-    /// events after it. Only an octet string event can be that large: one of 255 bytes needs a
-    /// buffer of 266 bytes.
+    /// If an event can't fit as the first event in an empty response fragment, the outstation
+    /// drops it with a warning and goes on with the events after it. The size of the solicited or
+    /// unsolicited buffer being written decides whether it fits. Only an octet string event can
+    /// be that large: one of 255 bytes needs a buffer of 266 bytes.
     #[must_use]
     pub fn solicited_buffer_size(self, value: BufferSize) -> Self {
         Self {
@@ -199,8 +199,9 @@ impl OutstationConfig {
 
     /// Size of the buffer for transmitted unsolicited responses (default: [`BufferSize::default`])
     ///
-    /// An event too large for an empty unsolicited response is dropped, as
-    /// [`solicited_buffer_size`](Self::solicited_buffer_size) describes.
+    /// An event that can't fit an empty unsolicited response fragment is dropped when an
+    /// unsolicited response meets it, as [`solicited_buffer_size`](Self::solicited_buffer_size)
+    /// describes.
     #[must_use]
     pub fn unsolicited_buffer_size(self, value: BufferSize) -> Self {
         Self {

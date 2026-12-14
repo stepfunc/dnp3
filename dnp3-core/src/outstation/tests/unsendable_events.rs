@@ -50,8 +50,9 @@ fn octets(index: u16, len: usize) -> Vec<u8> {
     vec![0xA0 | index.to_le_bytes()[0]; len]
 }
 
-/// class 1 octet string `index`, updated to `len` bytes, which makes an event
-fn add_octet_event(db: &mut Database, index: u16, len: usize) {
+/// class 1 octet string `index`, updated to `len` bytes, which makes an event, and what the update
+/// did to the event buffer
+fn add_octet_event(db: &mut Database, index: u16, len: usize) -> UpdateInfo {
     db.add(
         index,
         Some(EventClass::Class1),
@@ -61,17 +62,7 @@ fn add_octet_event(db: &mut Database, index: u16, len: usize) {
         index,
         &OctetString::new(&octets(index, len)).unwrap(),
         UpdateOptions::default(),
-    );
-}
-
-/// class 1 binary input `index`, updated to true, which makes an event
-fn add_binary_event_at(db: &mut Database, index: u16) {
-    db.add(
-        index,
-        Some(EventClass::Class1),
-        BinaryInputConfig::default(),
-    );
-    set_binary(db, index, true);
+    )
 }
 
 /// the g111 header and event of octet string `index`, `len` bytes long
@@ -107,7 +98,7 @@ fn consecutive_unsendable_events_are_dropped_and_the_next_fills_the_fragment() {
         add_octet_event(db, 0, LONGEST_IN_MIN + 1);
         add_octet_event(db, 1, LONGEST_IN_MIN + 1);
         add_octet_event(db, 2, LONGEST_IN_MIN);
-        add_binary_event_at(db, 0);
+        add_binary_event(db);
     });
 
     harness.send_and_process(&read_class_1(0));
@@ -136,9 +127,9 @@ fn an_unsendable_event_after_others_waits_for_an_empty_fragment_before_it_is_dro
     let mut harness = outstation.begin();
     harness.confirm_null_unsolicited();
     harness.transaction(|db| {
-        add_binary_event_at(db, 0);
+        add_binaries(db, 2, 1);
         add_octet_event(db, 0, 255);
-        add_binary_event_at(db, 1);
+        set_binary(db, 1, true);
     });
 
     harness.send_and_process(&read_class_1(0));
@@ -272,15 +263,14 @@ fn a_held_unsolicited_response_drops_an_unsendable_event_and_sends_the_others() 
 
     harness.transaction(|db| {
         add_octet_event(db, 0, 255);
-        add_binary_event_at(db, 0);
-        add_binary_event_at(db, 1);
+        add_binaries(db, 2, 2);
     });
     harness.expect_silence_for(hold - Duration::from_millis(1));
     harness.advance(Duration::from_millis(1));
     harness.expect_unsolicited(1, iin1::RESTART, &g2v1_events(0..2));
 
-    // an event that arrives before the confirm waits for a hold of its own, since the drop left
-    // nothing over
+    // the unsendable event came first and was dropped in the same build, so nothing was left over:
+    // an event that arrives before the confirm waits for a hold of its own
     harness.transaction(|db| set_binary(db, 0, false));
     harness.confirm_unsolicited(1, 1..3, class_1_left(0, 1));
     harness.expect_silence_for(hold - Duration::from_millis(1));
@@ -289,34 +279,30 @@ fn a_held_unsolicited_response_drops_an_unsendable_event_and_sends_the_others() 
     harness.confirm_unsolicited(2, 3..4, empty_buffer_state());
 }
 
-/// Catches a drop that leaves the class's counts as they were (its IIN, and a full class that
-/// evicts the next event), sets IIN2.3, or leaves the overflow the drop ended
+/// Catches a drop that erases the overflow of the event it evicted before any response reports it,
+/// an overflow kept after it's reported with no class full, and a drop that leaves the class's
+/// counts as they were (its IIN, and a full class that evicts the next event)
 #[test]
-fn a_dropped_event_frees_its_slot_without_an_overflow() {
+fn a_dropped_event_frees_its_slot_and_the_overflow_is_reported_once() {
     let mut outstation = outstation(<BufferSize>::MIN, <BufferSize>::MIN, 1);
     let mut harness = outstation.begin();
     harness.confirm_null_unsolicited();
 
-    // the octet string event evicts the binary event, so the buffer overflows
-    harness.transaction(|db| add_binary_event_at(db, 0));
-    let update = harness.transaction(|db| {
-        db.add(0, Some(EventClass::Class1), OctetStringConfig::default());
-        db.update(
-            0,
-            &OctetString::new(&octets(0, 255)).unwrap(),
-            UpdateOptions::default(),
-        )
-    });
+    harness.transaction(add_binary_event);
     assert_eq!(
-        update,
+        harness.transaction(|db| add_octet_event(db, 0, 255)),
         UpdateInfo::Overflow {
             created: 1,
             discarded: 0
         }
     );
 
-    // dropping it leaves the class with room, which ends the overflow
-    harness.test_request_response(&read_class_1(1), &empty_response(1, 0));
+    // the response that drops the octet string event reports the overflow, which ends it, since
+    // the drop left the class with room
+    harness.test_request_response(
+        &read_class_1(1),
+        &empty_response(1, iin2::EVENT_BUFFER_OVERFLOW),
+    );
 
     // the next event takes the free slot, without evicting or overflowing
     harness.transaction(|db| set_binary(db, 0, false));
@@ -326,6 +312,59 @@ fn a_dropped_event_frees_its_slot_without_an_overflow() {
     );
     harness.check_events(&[Event::EnterSolicitedConfirmWait(2)]);
     harness.confirm_solicited(2, 2..3, empty_buffer_state());
+}
+
+/// Catches an overflow erased by an unsolicited build that drops every event it selected and sends
+/// nothing, which no response would then report
+#[test]
+fn an_unsolicited_build_that_drops_everything_leaves_the_overflow_to_the_next_response() {
+    let mut outstation = outstation(<BufferSize>::default().value(), <BufferSize>::MIN, 1);
+    let mut harness = outstation.begin_unsolicited();
+
+    let update = harness.transaction(|db| {
+        add_binary_event(db);
+        add_octet_event(db, 0, 255)
+    });
+    assert_eq!(
+        update,
+        UpdateInfo::Overflow {
+            created: 1,
+            discarded: 0
+        }
+    );
+    harness.expect_silence_for(Duration::from_secs(10));
+
+    harness.test_request_response(
+        &read_class_1(1),
+        &empty_response(1, iin2::EVENT_BUFFER_OVERFLOW),
+    );
+    harness.test_request_response(&read_class_1(2), &empty_response(2, 0));
+}
+
+/// Catches a dropped leftover that holds back an event that arrived during the confirm wait: when
+/// a held batch leaves the unsendable event over, the build after the confirm drops it and sends
+/// the new event at once, as it would go with real leftovers
+#[test]
+fn a_dropped_leftover_lets_an_event_from_the_confirm_wait_go_after_the_confirm() {
+    let hold = Duration::from_secs(2);
+    let mut config =
+        get_default_unsolicited_config().unsolicited_hold(Some(unsolicited_hold(hold, None)));
+    config.unsolicited_buffer_size = BufferSize::min();
+    let mut outstation = held(config, 5);
+    let mut harness = outstation.begin_unsolicited();
+
+    harness.transaction(|db| {
+        add_binaries(db, 2, 1);
+        add_octet_event(db, 0, 255);
+    });
+    harness.expect_silence_for(hold - Duration::from_millis(1));
+    harness.advance(Duration::from_millis(1));
+    harness.expect_unsolicited(1, iin1::RESTART | iin1::CLASS_1, &g2v1_events(0..1));
+
+    harness.transaction(|db| set_binary(db, 1, true));
+    harness.confirm_unsolicited(1, 0..1, class_1_left(1, 1));
+    harness.expect_unsolicited(2, iin1::RESTART, &g2v1_of(&[(1, true)]));
+    harness.confirm_unsolicited(2, 2..3, empty_buffer_state());
 }
 
 /// the header of a solicited response with sequence number `seq`, FIR and FIN, CON if `con`, and
