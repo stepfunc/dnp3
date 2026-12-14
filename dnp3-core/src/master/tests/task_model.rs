@@ -32,7 +32,8 @@
 //! answered at once, each with the control's echo or an echo with another index.
 //!
 //! Not covered: time synchronization and directory reads, which take several requests, and a read
-//! handler that aborts a read, whose cases are in `read_abort.rs`. Several outcomes are reached in
+//! handler that aborts a read, whose generated histories are in `read_abort_model.rs` and examples
+//! in `read_abort.rs`. Several outcomes are reached in
 //! only part of the runs, such as a read fragment that breaks both the FIR rule and the FIN and CON
 //! rule, and a response that is both rejected and malformed. So the per-kind tables in
 //! `outcomes.rs` and the duplicate pins in `unsolicited.rs` stay, and fixed cases below check that
