@@ -568,14 +568,16 @@ fn define_outstation_config(
         "set_solicited_buffer_size",
         Primitive::U16.into(),
         "Size in bytes (a size below 249 is raised to 249)",
-        doc("Set the size of the buffer of solicited responses (default: 2048)"),
+        doc("Set the size of the buffer of solicited responses (default: 2048)")
+            .details("An event too large for an empty response can never be sent in one, so the response that meets it first, solicited or unsolicited, drops it with a warning and goes on with the events after it. Only an octet string event can be that large: one of 255 bytes needs a buffer of 266 bytes."),
     )?;
     let set_unsolicited_buffer_size = setter(
         lib,
         "set_unsolicited_buffer_size",
         Primitive::U16.into(),
         "Size in bytes (a size below 249 is raised to 249)",
-        doc("Set the size of the buffer of unsolicited responses (default: 2048)"),
+        doc("Set the size of the buffer of unsolicited responses (default: 2048)")
+            .details("An event too large for an empty unsolicited response is dropped, as {class:outstation_config.set_solicited_buffer_size()} describes."),
     )?;
     let set_confirm_timeout = setter(lib, "set_confirm_timeout", DurationType::Milliseconds.into(), TIMEOUT_VALUE, doc("Set the timeout for confirmations of solicited and unsolicited responses (default: 5 seconds)"))?;
     let set_select_timeout = setter(lib, "set_select_timeout", DurationType::Milliseconds.into(), TIMEOUT_VALUE, doc("Set the time after which an OPERATE that matches a SELECT fails with a timeout (default: 5 seconds)"))?;

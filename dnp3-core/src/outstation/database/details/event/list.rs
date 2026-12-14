@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use alloc::boxed::Box;
-use core::ops::ControlFlow;
 
 #[derive(Copy, Clone)]
 struct MetaData {
@@ -57,6 +56,17 @@ impl State {
     fn single(index: usize) -> State {
         State::new(index, index, 1)
     }
+}
+
+/// What [`VecList::visit_mut`] does after visiting an entry
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum Visit {
+    /// keep the entry and visit the next one
+    Keep,
+    /// remove the entry and visit the next one
+    Remove,
+    /// keep the entry and stop
+    Stop,
 }
 
 /// A doubly linked list in a fixed number of slots, allocated when it's created
@@ -164,17 +174,29 @@ impl<T> VecList<T> {
         }
     }
 
-    /// visit the entries in order, mutably, until the visitor breaks
-    pub(crate) fn for_each_mut<F>(&mut self, mut visit: F)
+    /// visit the entries in order, mutably, removing each one the visitor asks to, until it stops
+    pub(crate) fn visit_mut<F>(&mut self, mut visit: F)
     where
-        F: FnMut(&mut T) -> ControlFlow<()>,
+        F: FnMut(&mut T) -> Visit,
     {
         let mut current = self.state.map(|x| x.head);
-        while let Some(entry) = current.and_then(|idx| self.entry_mut(idx)) {
-            if visit(&mut entry.data).is_break() {
-                return;
-            }
-            current = entry.metadata.next;
+        while let Some(idx) = current {
+            current = self.visit_one(idx, &mut visit);
+        }
+    }
+
+    /// visit the entry at `idx`, returning the next one to visit, if any
+    fn visit_one<F>(&mut self, idx: usize, visit: &mut F) -> Option<usize>
+    where
+        F: FnMut(&mut T) -> Visit,
+    {
+        let entry = self.entry_mut(idx)?;
+        // before the entry is unlinked
+        let next = entry.metadata.next;
+        match visit(&mut entry.data) {
+            Visit::Keep => next,
+            Visit::Remove => self.unlink(idx).and(next),
+            Visit::Stop => None,
         }
     }
 
@@ -266,10 +288,11 @@ mod tests {
 
     /// `VecList` against a queue model
     ///
-    /// After every generated op (add, remove_first, remove_all by value or by position), the list
-    /// must hold the model's items in insertion order, forward and backward through the same
-    /// slots, with the model's ends, size and fullness. `remove_all` must call its closures in
-    /// walk order.
+    /// After every generated op (add, remove_first, remove_all by value or by position, and
+    /// visit_mut removing and changing entries by position until it stops at one), the list must
+    /// hold the model's items in insertion order, forward and backward through the same slots,
+    /// with the model's ends, size and fullness. `remove_all` must call its closures in walk
+    /// order, and `visit_mut` must visit the entries in order up to the one it stops at.
     ///
     /// The model is independent of the list. It looks inside only to check that the list has the
     /// capacity it was created with, and that each slot is either live, on the links, or free, on
@@ -278,8 +301,8 @@ mod tests {
     /// The generator uses capacities 0..8, up to 64 ops, values from a small range so that
     /// predicates match several entries, and position masks for remove_all. It is built to reach
     /// a full list (and capacity 0), slot reuse, remove_first at the head and further in or with
-    /// no match, and remove_all of none, all, adjacent, interior and both-end entries. Not
-    /// generated: `for_each_mut` (its example below, and the event buffer property).
+    /// no match, and remove_all and visit_mut of none, all, adjacent, interior and both-end
+    /// entries, with visit_mut stopping at the head, further in or not at all.
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "the model picks entries and counts them"
@@ -313,6 +336,9 @@ mod tests {
             RemoveAll(u8),
             // remove_all of the live entries at the positions whose bits are set
             RemovePositions(u8),
+            // visit_mut, removing the entries at the positions whose bits are set and changing the
+            // value of the others, until it stops at the position, if any
+            Visit(u8, Option<usize>),
         }
 
         // a small range of values, so that predicates match more than one entry
@@ -326,6 +352,7 @@ mod tests {
                 2 => value().prop_map(Op::RemoveFirst),
                 1 => value().prop_map(Op::RemoveAll),
                 2 => any::<u8>().prop_map(Op::RemovePositions),
+                2 => (any::<u8>(), prop::option::of(0usize..8)).prop_map(|(m, s)| Op::Visit(m, s)),
             ]
         }
 
@@ -377,7 +404,56 @@ mod tests {
                     Op::RemovePositions(mask) => {
                         self.remove_all(list, at_positions(mask));
                     }
+                    Op::Visit(mask, stop) => self.visit(list, mask, stop),
                 }
+            }
+
+            fn visit(&mut self, list: &mut VecList<Item>, mask: u8, stop: Option<usize>) {
+                let remove = at_positions(mask);
+                let action = |position: usize, item: &Item| {
+                    if stop == Some(position) {
+                        Visit::Stop
+                    } else if remove(position, item) {
+                        Visit::Remove
+                    } else {
+                        Visit::Keep
+                    }
+                };
+                let next_value = |value: u8| (value + 1) % 4;
+
+                let mut visited = Vec::new();
+                list.visit_mut(|item| {
+                    let action = action(visited.len(), item);
+                    visited.push(item.id);
+                    if action == Visit::Keep {
+                        item.value = next_value(item.value);
+                    }
+                    action
+                });
+
+                let mut expected = Vec::new();
+                let mut live = VecDeque::new();
+                let mut stopped = false;
+                for (position, item) in self.live.iter().enumerate() {
+                    if stopped {
+                        live.push_back(*item);
+                        continue;
+                    }
+                    expected.push(item.id);
+                    match action(position, item) {
+                        Visit::Keep => live.push_back(Item {
+                            value: next_value(item.value),
+                            ..*item
+                        }),
+                        Visit::Remove => {}
+                        Visit::Stop => {
+                            live.push_back(*item);
+                            stopped = true;
+                        }
+                    }
+                }
+                assert_eq!(visited, expected);
+                self.live = live;
             }
 
             // remove_all of the live entries `select` picks by position
@@ -500,28 +576,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn can_visit_values_mutably_until_break() {
-        let mut list = VecList::new(3);
-        assert!(list.add(1));
-        assert!(list.add(2));
-        assert!(list.add(3));
-
-        let mut visited = Vec::new();
-        list.for_each_mut(|x| {
-            visited.push(*x);
-            *x *= 10;
-            if *x == 20 {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        });
-
-        assert_eq!(visited, [1, 2]);
-        let values: Vec<i32> = list.iter().map(|(_, x)| *x).collect();
-        assert_eq!(values, [10, 20, 3]);
     }
 }

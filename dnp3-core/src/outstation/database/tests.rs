@@ -11,6 +11,7 @@ use crate::app::attr::AttrSet;
 use crate::app::measurement::*;
 use crate::app::{EventClasses, Timestamp};
 use crate::outstation::database::details::WriteProgress;
+use crate::outstation::read_log::Tracing;
 use crate::outstation::ClassCount;
 
 // catches an attribute definition error classified as the wrong kind, which the FFI reports
@@ -169,7 +170,7 @@ fn an_unsolicited_selection_of_classes_without_events_unselects_the_leftovers() 
     // 8 bytes hold a g2v1 header and one event
     let mut fragment = [0u8; 8];
     assert_eq!(
-        db.write_unsolicited(
+        db.write_unsolicited::<Tracing>(
             EventClasses::new(true, true, false),
             &mut WriteCursor::new(&mut fragment)
         ),
@@ -181,7 +182,7 @@ fn an_unsolicited_selection_of_classes_without_events_unselects_the_leftovers() 
 
     let mut fragment = [0u8; 8];
     assert_eq!(
-        db.write_unsolicited(
+        db.write_unsolicited::<Tracing>(
             EventClasses::new(true, false, false),
             &mut WriteCursor::new(&mut fragment)
         ),

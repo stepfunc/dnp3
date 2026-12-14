@@ -245,8 +245,9 @@ fn malformed_request_during_unsolicited_confirm_wait_leaves_the_unsolicited_resp
     harness.confirm_unsolicited(1, 0..1, empty_buffer_state());
 }
 
-/// An unsolicited build that selects class 1 events but writes none of them, because the first
-/// one can't fit in the unsolicited buffer, doesn't leave them selected for the next READ
+/// An unsolicited build that selects class 1 events but writes none of them, because the only one
+/// can't fit in the unsolicited buffer, drops that one and leaves nothing selected for the next
+/// READ
 #[test]
 fn read_after_an_unsolicited_build_that_wrote_nothing_reports_only_what_it_selects() {
     let mut config = get_default_unsolicited_config();
@@ -272,10 +273,10 @@ fn read_after_an_unsolicited_build_that_wrote_nothing_reports_only_what_it_selec
         &solicited(0, false, iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2, 0),
     );
 
-    // a class 2 READ reports the binary event, and not the class 1 octet string
+    // a class 2 READ reports the binary event, and not the class 1 octet string, which is gone
     harness.test_request_response(
         &app_request(FunctionCode::Read, 1, &[header::CLASS_2]),
-        &g2v1_response(1, iin1::RESTART | iin1::CLASS_1, 0, 0..1),
+        &g2v1_response(1, iin1::RESTART, 0, 0..1),
     );
     harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
 }

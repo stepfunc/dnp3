@@ -7,16 +7,16 @@
 //! The event records, and the counts that change with each of their insertions, removals and
 //! state changes. Nothing outside this module changes a record's state or a count.
 
-use core::ops::ControlFlow;
-
 use scursor::WriteCursor;
 
 use super::buffer::{decrement, increment, Event};
-use super::list::VecList;
+use super::list::{VecList, Visit};
+use super::log::UnsendableEvent;
 use super::writer::EventWriter;
 use crate::app::EventClasses;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::{EventBufferConfig, EventClass};
+use crate::outstation::read_log::ReadLog;
 use crate::outstation::{ClassCount, PointType, TypeCount};
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -56,6 +56,18 @@ impl EventRecord {
 
     pub(super) fn state(&self) -> EventState {
         self.state
+    }
+
+    /// the diagnostic of the record dropped from a response with `available` bytes for objects
+    fn unsendable(&self, available: usize) -> UnsendableEvent {
+        UnsendableEvent {
+            id: self.id,
+            index: self.index,
+            class: self.class,
+            point_type: self.event.point_type(),
+            octets: self.event.octets(),
+            available,
+        }
     }
 }
 
@@ -197,15 +209,15 @@ impl Events {
     {
         let limit = limit.unwrap_or(usize::MAX);
         let mut count: usize = 0;
-        self.list.for_each_mut(|record| {
+        self.list.visit_mut(|record| {
             if count >= limit {
-                return ControlFlow::Break(());
+                return Visit::Stop;
             }
             if record.state == EventState::Unselected && selector(record.class, &mut record.event) {
                 record.state = EventState::Selected;
                 count = count.saturating_add(1);
             }
-            ControlFlow::Continue(())
+            Visit::Keep
         });
         self.selected = self.selected.saturating_add(count);
         count
@@ -213,28 +225,43 @@ impl Events {
 
     /// write the selected records in order until the cursor is full, marking them written,
     /// and return how many were written
-    pub(super) fn write(&mut self, cursor: &mut WriteCursor) -> (usize, WriteProgress) {
+    ///
+    /// The cursor holds this response's objects, and the events go first, so a record that fails
+    /// before any other is written fails in an empty fragment of this response and can never be
+    /// sent in one. It's removed, with a warning, and writing goes on with the next record: an
+    /// event left selected would hold back every event selected after it. A record that fails
+    /// after others is left selected for the next fragment.
+    pub(super) fn write<L: ReadLog>(&mut self, cursor: &mut WriteCursor) -> (usize, WriteProgress) {
         if self.selected == 0 {
             return (0, WriteProgress::Complete);
         }
+        let available = cursor.remaining();
+        let total = &mut self.total;
+        let types = &mut self.types;
+        let selected = &mut self.selected;
         let written = &mut self.written;
         let mut writer = EventWriter::new(cursor);
         let mut count: usize = 0;
         let mut progress = WriteProgress::Complete;
-        self.list.for_each_mut(|record| {
+        self.list.visit_mut(|record| {
             if record.state != EventState::Selected {
-                return ControlFlow::Continue(());
+                return Visit::Keep;
             }
-            if record.event.write(record.index, &mut writer).is_err() {
+            if record.event.write(record.index, &mut writer).is_ok() {
+                record.state = EventState::Written;
+                decrement(selected);
+                increment(written.get_mut(record.class));
+                count = count.saturating_add(1);
+                return Visit::Keep;
+            }
+            if count > 0 {
                 progress = WriteProgress::Partial;
-                return ControlFlow::Break(());
+                return Visit::Stop;
             }
-            record.state = EventState::Written;
-            increment(written.get_mut(record.class));
-            count = count.saturating_add(1);
-            ControlFlow::Continue(())
+            L::event_unsendable(record.unsendable(available));
+            Self::uncount(total, types, selected, written, record);
+            Visit::Remove
         });
-        self.selected = self.selected.saturating_sub(count);
 
         (count, progress)
     }
@@ -244,9 +271,9 @@ impl Events {
         if self.selected == 0 && self.written.is_empty() {
             return;
         }
-        self.list.for_each_mut(|record| {
+        self.list.visit_mut(|record| {
             record.state = EventState::Unselected;
-            ControlFlow::Continue(())
+            Visit::Keep
         });
         self.selected = 0;
         self.written = ClassCount::default();

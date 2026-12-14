@@ -10,6 +10,7 @@ use super::state::{RetryCounter, UnsolicitedState, UnsolicitedWaitKind};
 use crate::app::{ControlField, Iin, ResponseFunction, ResponseHeader, Sequence};
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::DatabaseAccess;
+use crate::outstation::read_log::Tracing;
 use crate::outstation::traits::OutstationApplication;
 use crate::util::clock::MonotonicTime;
 
@@ -124,7 +125,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         let (result, staged) = unsol.build(|cursor| {
             Ok(self
                 .db
-                .with_database(|db| db.write_unsolicited(classes, cursor)))
+                .with_database(|db| db.write_unsolicited::<Tracing>(classes, cursor)))
         });
 
         let (count, progress) = result.unwrap_or((0, WriteProgress::Complete));

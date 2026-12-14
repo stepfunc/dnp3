@@ -363,7 +363,7 @@ impl Database {
         &mut self,
         cursor: &mut WriteCursor,
     ) -> ResponseInfo {
-        let (num_events, progress) = self.write_events(cursor);
+        let (num_events, progress) = self.write_events::<L>(cursor);
         let progress = progress
             .then(|| self.static_db.write(cursor))
             .then(|| self.attrs.write::<L>(cursor));
@@ -375,7 +375,10 @@ impl Database {
     }
 
     /// write the selected events, returning how many and whether they all fit
-    pub(crate) fn write_events(&mut self, cursor: &mut WriteCursor) -> (usize, WriteProgress) {
-        self.event_buffer.write_events(cursor)
+    pub(crate) fn write_events<L: ReadLog>(
+        &mut self,
+        cursor: &mut WriteCursor,
+    ) -> (usize, WriteProgress) {
+        self.event_buffer.write_events::<L>(cursor)
     }
 }

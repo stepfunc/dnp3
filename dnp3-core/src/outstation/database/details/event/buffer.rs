@@ -21,6 +21,7 @@ use super::writer::EventWriter;
 
 use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::WriteProgress;
+use crate::outstation::read_log::ReadLog;
 use crate::outstation::{BufferState, ClassCount, PointType};
 use scursor::WriteCursor;
 
@@ -150,6 +151,14 @@ impl Event {
             Event::Analog(_, _) => PointType::AnalogInput,
             Event::AnalogOutputStatus(_, _) => PointType::AnalogOutputStatus,
             Event::OctetString(_, _) => PointType::OctetString,
+        }
+    }
+
+    /// the length of an octet string
+    pub(super) fn octets(&self) -> Option<usize> {
+        match self {
+            Event::OctetString(bytes, _) => Some(bytes.len()),
+            _ => None,
         }
     }
 
@@ -339,8 +348,21 @@ impl EventBuffer {
     }
 
     /// write the selected events until the cursor is full, returning how many were written
-    pub(crate) fn write_events(&mut self, cursor: &mut WriteCursor) -> (usize, WriteProgress) {
-        self.events.write(cursor)
+    ///
+    /// An event that can't fit the cursor before any other is written is removed instead, with
+    /// a warning: no fragment of this response could carry it. It's gone without a callback, and
+    /// isn't an overflow.
+    // out of line: solicited and unsolicited responses share it, and inlining copies the event
+    // writer into each
+    #[inline(never)]
+    pub(crate) fn write_events<L: ReadLog>(
+        &mut self,
+        cursor: &mut WriteCursor,
+    ) -> (usize, WriteProgress) {
+        let result = self.events.write::<L>(cursor);
+        // a removal can leave no class full, as a discard can
+        self.update_overflow();
+        result
     }
 
     /// remove the written events, passing the id of each one to `cleared`, and return the events

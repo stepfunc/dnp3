@@ -1911,24 +1911,17 @@ fn relative_time_header_then_another_type_at_exact_fit_and_one_byte_short() {
             (vec![32, 1, 40, 1, 0, 2, 0, 1, 2, 0, 0, 0], true)
         ]
     );
-    // one byte short of the CTO, g2v3 header and event: none of them is written
+    // one byte short of the CTO, g2v3 header and event, which can never fit a fragment this size
+    // and is dropped whole, so the g32v1 event that does fit goes in its place
+    let g32v1 = vec![32, 1, 40, 1, 0, 2, 0, 1, 2, 0, 0, 0];
     assert_eq!(
         read_fragments(&mut handle, &CLASS_1, 19),
-        vec![(vec![], false)]
+        vec![(g32v1.clone(), true)]
     );
-    // the events stay selected, and the next fragment with room delivers them
-    let mut buffer = [0u8; 64];
-    let mut cursor = WriteCursor::new(&mut buffer);
-    let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
+    // the g2v3 event is gone, and a fragment with room for it delivers only the g32v1 event
     assert_eq!(
-        (cursor.written(), info.complete),
-        (
-            &[
-                51, 1, 7, 1, 2, 2, 3, 4, 5, 6, 2, 3, 40, 1, 0, 0, 0, 129, 0, 0, 32, 1, 40, 1, 0, 2,
-                0, 1, 2, 0, 0, 0
-            ][..],
-            true
-        )
+        read_fragments(&mut handle, &CLASS_1, 64),
+        vec![(g32v1, true)]
     );
 }
 

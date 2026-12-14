@@ -13,7 +13,7 @@ use crate::outstation::database::details::range::static_db::{
     Deadband, FlagsDetector, OctetStringDetector, PointConfig,
 };
 use crate::outstation::database::read::ReadHeaders;
-use crate::outstation::read_log::Tracing;
+use crate::outstation::read_log::{ReadLog, Tracing};
 
 use crate::app::attr::{AttrProp, OwnedAttribute};
 use crate::outstation::ClassCount;
@@ -94,13 +94,13 @@ impl Database {
 
     /// Select the unsolicited events of `classes` and write them, returning how many it wrote and
     /// whether they all fit
-    pub(crate) fn write_unsolicited(
+    pub(crate) fn write_unsolicited<L: ReadLog>(
         &mut self,
         classes: EventClasses,
         cursor: &mut WriteCursor,
     ) -> (usize, WriteProgress) {
         self.inner.select_unsolicited(classes);
-        self.inner.write_events(cursor)
+        self.inner.write_events::<L>(cursor)
     }
 
     /// The number of events in `classes` that no response awaiting a confirm carries

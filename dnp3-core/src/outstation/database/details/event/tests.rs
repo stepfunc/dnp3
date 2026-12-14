@@ -13,8 +13,8 @@
 //! presence must match the model's, and so must the op's result: an insert's id, its eviction
 //! (`Overflow { created, discarded }`) or `ClassMaxIsZero`; selection counts; the written count,
 //! progress and bytes; the cleared ids in order and the class counts a clear returns; and discard
-//! counts. A final reset, select, write
-//! and clear must leave both empty.
+//! counts. A write removes each selected record that doesn't fit before any other is written, as
+//! a discard does, and goes on. A final reset, select, write and clear must leave both empty.
 //!
 //! The oracle is independent: the model writes the bytes itself, a header for each run of one
 //! group and variation and then a 2-byte index and the data for each event, with a timestamp
@@ -25,13 +25,15 @@
 //! reads in the default or a specific variation, and cursors of 0..48 bytes or 4096. It is built
 //! to reach: eviction of an unselected, a selected and a written record, of the new record's type
 //! or another, with the records of the other classes left alone, and while overflown; a class
-//! with no room; selects cut by a limit, including 0; partial writes where nothing fits, in a
-//! header and at a new header, and writes resuming after them; clears and discards with other
-//! records in flight; overflow persisting while another class is full and clearing after a clear
-//! or a discard; every class full at once (which fills the list holding the records) before an
-//! insert evicts; and a reset of selected or written records followed by a discard. A new header
-//! of the same group in another variation comes up in only some runs, so a fixed trace through
-//! the model below covers it. Another one pins the ids an insert returns when every class is full.
+//! with no room; selects cut by a limit, including 0; writes that remove one or several records,
+//! followed by written ones or not, and by a partial write or not, with the overflow ending or
+//! persisting; partial writes, in a header and at a new header, and writes resuming after them;
+//! clears and discards with other records in flight; overflow persisting while another class is
+//! full and clearing after a clear or a discard; every class full at once (which fills the list
+//! holding the records) before an insert evicts; and a reset of selected or written records
+//! followed by a discard. A new header of the same group in another variation comes up in only
+//! some runs, so a fixed trace through the model below covers it. Another one pins the ids an
+//! insert returns when every class is full.
 //!
 //! Not generated: CTO variations (g2v3, g4v3), events without time, octet strings of other
 //! lengths (see `fragment_tests.rs`, `tests/event_time.rs` and `writer.rs`), and a header count
@@ -46,6 +48,7 @@ use crate::outstation::database::config::*;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::variations::*;
 use crate::outstation::database::{EventBufferConfig, EventClass};
+use crate::outstation::read_log::Tracing;
 use crate::outstation::ClassCount;
 use crate::util::test_support::remove_at;
 
@@ -241,7 +244,7 @@ fn matches(classes: EventClasses, class: EventClass) -> bool {
 fn write_bytes(buffer: &mut EventBuffer, size: usize) -> ((usize, WriteProgress), Vec<u8>) {
     let mut backing = vec![0u8; size];
     let mut cursor = WriteCursor::new(backing.as_mut_slice());
-    let result = buffer.write_events(&mut cursor);
+    let result = buffer.write_events::<Tracing>(&mut cursor);
     (result, cursor.written().to_vec())
 }
 
@@ -359,12 +362,25 @@ impl Model {
 
     /// write the selected records in order while they fit in `capacity` bytes, returning the
     /// expected result and bytes: a header (group, variation, qualifier 0x28 and a 2-byte count)
-    /// for each run of the same group and variation, then a 2-byte index and data per event
+    /// for each run of the same group and variation, then a 2-byte index and data per event. A
+    /// record that doesn't fit before any other is written is removed, like a discard.
+    fn write(&mut self, capacity: usize) -> ((usize, WriteProgress), Vec<u8>) {
+        let mut dropped = Vec::new();
+        let result = self.write_selected(capacity, &mut dropped);
+        self.records.retain(|r| !dropped.contains(&r.id));
+        self.update_overflow();
+        result
+    }
+
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "the model adds up a few small sizes"
     )]
-    fn write(&mut self, capacity: usize) -> ((usize, WriteProgress), Vec<u8>) {
+    fn write_selected(
+        &mut self,
+        capacity: usize,
+        dropped: &mut Vec<u64>,
+    ) -> ((usize, WriteProgress), Vec<u8>) {
         let mut bytes: Vec<u8> = Vec::new();
         // the group, variation, count position and count of the current header
         let mut header: Option<(u8, u8, usize, u16)> = None;
@@ -380,7 +396,11 @@ impl Model {
                 _ => 5,
             };
             if bytes.len() + header_size + 2 + data.len() > capacity {
-                return ((count, WriteProgress::Partial), bytes);
+                if count > 0 {
+                    return ((count, WriteProgress::Partial), bytes);
+                }
+                dropped.push(record.id);
+                continue;
             }
 
             let (position, num) = match header {
@@ -416,9 +436,7 @@ impl Model {
             .map(|r| r.id)
             .collect();
         self.records.retain(|r| r.state != State::Written);
-        if !self.is_any_full() {
-            self.overflown = false;
-        }
+        self.update_overflow();
         cleared
     }
 
@@ -432,10 +450,15 @@ impl Model {
             }
             !discard
         });
+        self.update_overflow();
+        count
+    }
+
+    /// the overflow persists until no class is full
+    fn update_overflow(&mut self) {
         if !self.is_any_full() {
             self.overflown = false;
         }
-        count
     }
 
     fn reset(&mut self) {
