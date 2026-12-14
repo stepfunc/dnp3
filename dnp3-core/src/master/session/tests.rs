@@ -17,12 +17,17 @@ use alloc::rc::Rc;
 use core::cell::Cell;
 use core::future::Future;
 use core::marker::PhantomData;
+use core::mem;
 use core::num::{NonZeroU16, NonZeroUsize};
 use core::pin::pin;
 use core::task::Poll;
 use core::time::Duration;
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, TryRecvError};
+
+use proptest::prelude::*;
+use proptest::test_runner::TestCaseError;
 
 use super::core::{Master, Session};
 use super::core_harness::{link_status_from, read_input, response_frames, write_transmission};
@@ -691,7 +696,7 @@ struct StallsOnce {
 
 impl ReadHandler for StallsOnce {
     async fn begin_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
-        if core::mem::take(&mut self.stall) {
+        if mem::take(&mut self.stall) {
             core::future::pending::<()>().await;
         }
     }
@@ -1720,6 +1725,222 @@ fn dropping_a_session_fails_its_work_as_shut_down() {
         let mut session = master.begin_session(None);
         assert_eq!(poll(&mut session, START), Polled::Wait(None));
         assert_eq!(log.take(), [], "file first: {file_first}");
+    }
+}
+
+// The property below checks how an association admits, refuses, runs and ends the user requests it
+// queues, against a model: the requests queued, oldest first, the one running, and every request
+// made. With a capacity of 1 to 5, an association queues at most that many requests; the one
+// running has left the queue, so starting a request frees its slot. The next request is refused at
+// once with `TooManyRequests`, its requester told before the call returns and the application not
+// told at all. Requests start in the order they were queued, one at a time, and the one running
+// completes on its answer. A session that ends, or is dropped, fails the running request and then
+// every queued one, in order, with its reason, and the next session begins with an empty queue.
+// Every requester is told exactly once (the ledger of everyone told is checked at the end).
+//
+// It catches a queue sized other than as configured (one more or less, or rounded up to a power of
+// two, which a capacity of 3 or 5 shows), a refusal that doesn't tell its requester, requests
+// started out of order, and a session end that leaves a queued request untold or for the next
+// session. The ring itself has its own property in `util/bounded.rs`; this one checks the master's
+// use of it. Each case is 1 to 6 sessions of 1 to 8 steps: bursts of 1 to 7 reads, polls that start
+// the oldest queued read, and answers to the running one. Time stands still at `START`: no response
+// times out, which the `task_model` properties cover.
+
+/// What happens in a session of the queue property
+#[derive(Copy, Clone, Debug)]
+enum QueueStep {
+    /// The user requests this many class 0 reads, one after another
+    Burst(usize),
+    /// The core is polled: it starts the oldest queued read if none is running
+    Poll,
+    /// The outstation answers the running read, if one is running
+    Answer,
+}
+
+/// How a session of the queue property ends
+#[derive(Copy, Clone, Debug)]
+enum QueueEnd {
+    End(EndReason),
+    Drop,
+}
+
+/// The association's queue as the property expects it
+struct QueueModel {
+    capacity: usize,
+    /// the requesters of the queued reads, oldest first
+    queued: VecDeque<&'static str>,
+    /// the requester of the running read, and the sequence number it was sent with
+    running: Option<(&'static str, Sequence)>,
+    /// the sequence number of the next request the association sends
+    seq: Sequence,
+    /// every requester, in the order of their requests
+    requested: Vec<&'static str>,
+}
+
+impl QueueModel {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            queued: VecDeque::new(),
+            running: None,
+            seq: Sequence::default(),
+            requested: Vec::new(),
+        }
+    }
+
+    /// The name of a new requester: a string that lives as long as the log's events need
+    fn request(&mut self) -> &'static str {
+        let name = String::leak(self.requested.len().to_string());
+        self.requested.push(name);
+        name
+    }
+
+    /// Queue the read of `name`, or refuse it if the queue is full
+    fn queue(&mut self, name: &'static str) -> Result<(), TaskError> {
+        if self.queued.len() >= self.capacity {
+            return Err(TaskErrorDetail::TooManyRequests.into());
+        }
+        self.queued.push_back(name);
+        Ok(())
+    }
+
+    /// The events of a session ending with `err`, which empties the model
+    fn end(&mut self, err: TaskErrorDetail) -> Vec<Event> {
+        let running = self.running.take().into_iter().flat_map(|(name, _)| {
+            [
+                Event::Failed(name, err),
+                Event::Fail(TaskType::UserRead, err),
+            ]
+        });
+        let queued = mem::take(&mut self.queued)
+            .into_iter()
+            .map(|name| Event::Failed(name, err));
+        running.chain(queued).collect()
+    }
+}
+
+/// Run a case of the queue property with a queue of `capacity`, one session per round
+fn run_queue_case(
+    capacity: NonZeroU16,
+    rounds: &[(Vec<QueueStep>, QueueEnd)],
+) -> Result<(), TestCaseError> {
+    let _bound = WallClockBound::new();
+    let log = Log::default();
+    let config = AssociationConfig::quiet().max_queued_user_requests(capacity);
+    let mut master = logged_core(&log, config);
+    let mut model = QueueModel::new(capacity.get().into());
+    // every requester told how its request ended, in the order they were told
+    let mut told = Vec::new();
+    let mut take = |log: &Log| {
+        let events = log.take();
+        told.extend(events.iter().filter_map(|event| match event {
+            Event::Completed(name, _) | Event::Failed(name, _) => Some(*name),
+            _ => None,
+        }));
+        events
+    };
+
+    for (steps, end) in rounds {
+        let mut session = master.begin_session(None);
+        // nothing is left from the session before
+        prop_assert_eq!(poll(&mut session, START), Polled::Wait(None));
+        prop_assert_eq!(take(&log), []);
+
+        for step in steps {
+            match *step {
+                QueueStep::Burst(count) => {
+                    for _ in 0..count {
+                        let name = model.request();
+                        let expected = model.queue(name);
+                        let result = session.read(OUTSTATION, class0(), log.task_sink(name));
+                        prop_assert_eq!(result, expected);
+                        let events = match expected {
+                            Ok(()) => vec![],
+                            Err(err) => vec![Event::Failed(name, err.0)],
+                        };
+                        prop_assert_eq!(take(&log), events);
+                    }
+                }
+                QueueStep::Poll => {
+                    if model.running.is_some() {
+                        let deadline = after(RESPONSE_TIMEOUT).monotonic;
+                        prop_assert_eq!(poll(&mut session, START), Polled::Wait(Some(deadline)));
+                        prop_assert_eq!(take(&log), []);
+                    } else if let Some(name) = model.queued.pop_front() {
+                        model.running = Some((name, model.seq.increment()));
+                        prop_assert_eq!(poll(&mut session, START), Polled::Transmit);
+                        prop_assert_eq!(take(&log), [Event::Start(TaskType::UserRead)]);
+                        send(&mut session, START);
+                        prop_assert_eq!(take(&log), []);
+                    } else {
+                        prop_assert_eq!(poll(&mut session, START), Polled::Wait(None));
+                        prop_assert_eq!(take(&log), []);
+                    }
+                }
+                QueueStep::Answer => {
+                    if let Some((name, seq)) = model.running.take() {
+                        receive(&mut session, &empty_response(seq), START);
+                        prop_assert_eq!(
+                            take(&log),
+                            [
+                                Event::Fragment,
+                                Event::Completed(name, true),
+                                Event::Success(TaskType::UserRead)
+                            ]
+                        );
+                    }
+                }
+            }
+        }
+
+        let err = match *end {
+            QueueEnd::End(reason) => {
+                session.end(reason);
+                reason.into()
+            }
+            QueueEnd::Drop => {
+                drop(session);
+                TaskErrorDetail::Shutdown
+            }
+        };
+        prop_assert_eq!(take(&log), model.end(err));
+    }
+
+    told.sort_unstable();
+    model.requested.sort_unstable();
+    prop_assert_eq!(told, model.requested);
+    Ok(())
+}
+
+fn queue_step() -> impl Strategy<Value = QueueStep> {
+    prop_oneof![
+        3 => (1..=7usize).prop_map(QueueStep::Burst),
+        3 => Just(QueueStep::Poll),
+        2 => Just(QueueStep::Answer),
+    ]
+}
+
+fn queue_end() -> impl Strategy<Value = QueueEnd> {
+    prop_oneof![
+        Just(QueueEnd::End(EndReason::Disconnected)),
+        Just(QueueEnd::End(EndReason::Disabled)),
+        Just(QueueEnd::End(EndReason::Shutdown)),
+        Just(QueueEnd::Drop),
+    ]
+}
+
+proptest! {
+    #![proptest_config(crate::util::test_support::proptest_config(64))]
+
+    #[test]
+    fn user_requests_follow_the_bounded_queue_model(
+        capacity in (1..=5u16).prop_map(|x| NonZeroU16::new(x).unwrap()),
+        rounds in prop::collection::vec(
+            (prop::collection::vec(queue_step(), 1..=8), queue_end()),
+            1..=6,
+        ),
+    ) {
+        run_queue_case(capacity, &rounds)?;
     }
 }
 
