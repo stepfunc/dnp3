@@ -1959,8 +1959,8 @@ mod tests {
     }
 
     /// 1, 2, 4 .. 128 points of the eight stored types, so each type is one bit of a count
-    fn one_bit_per_type(class_zero: ClassZeroConfig) -> StaticDatabase {
-        let mut db = StaticDatabase::new(DatabaseConfig::DEFAULT_MAX_READ_SELECTION, class_zero);
+    fn one_bit_per_type() -> StaticDatabase {
+        let mut db = StaticDatabase::default();
         install(&mut db, 1, || {
             binary_config(StaticBinaryInputVariation::Group1Var2)
         });
@@ -1998,8 +1998,10 @@ mod tests {
             analog_output_status: false,
             octet_string: false,
         };
-        assert_eq!(one_bit_per_type(none).point_count(), 255);
-        assert_eq!(one_bit_per_type(none).class_zero_points(), 0);
+        let mut db = one_bit_per_type();
+        db.class_zero = none;
+        assert_eq!(db.point_count(), 255);
+        assert_eq!(db.class_zero_points(), 0);
         // a type alone in class 0 counts its own points and no other type's
         let only = [
             (none.binary(true), 1),
@@ -2012,7 +2014,8 @@ mod tests {
             (none.octet_string(true), 128),
         ];
         for (class_zero, points) in only {
-            assert_eq!(one_bit_per_type(class_zero).class_zero_points(), points);
+            db.class_zero = class_zero;
+            assert_eq!(db.class_zero_points(), points);
         }
     }
 
