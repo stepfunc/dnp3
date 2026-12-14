@@ -361,11 +361,7 @@ jobs:
     # Build bindings on Windows x64 [64-bit MSVC (Windows 10+) (x86_64-pc-windows-msvc)] and x86 [32-bit MSVC (Windows 10+) (i686-pc-windows-msvc)]
   bindings-windows:
     if: github.event_name != 'pull_request'
-    # Release tags build the shipped libraries with one codegen unit and thin LTO (smaller and faster,
-    # but slower to build); other runs keep cargo's release defaults. Symbols are not stripped
-    env:
-      CARGO_PROFILE_RELEASE_LTO: ${{ startsWith(github.ref, 'refs/tags/') && 'thin' || 'false' }}
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '16' }}
+    # Symbols are not stripped
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -427,11 +423,7 @@ jobs:
   # Build bindings on macOS: x86_64-apple-darwin (macOS 10.12+) and aarch64-apple-darwin (macOS 11.0+)
   bindings-macos:
     if: github.event_name != 'pull_request'
-    # Release tags build the shipped libraries with one codegen unit and thin LTO (smaller and faster,
-    # but slower to build); other runs keep cargo's release defaults. Symbols are not stripped
-    env:
-      CARGO_PROFILE_RELEASE_LTO: ${{ startsWith(github.ref, 'refs/tags/') && 'thin' || 'false' }}
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '16' }}
+    # Symbols are not stripped
     strategy:
       fail-fast: false
       matrix:
@@ -475,11 +467,7 @@ jobs:
   # Cross-compilation for Linux to produce portable C and JNI libraries
   bindings-linux:
     if: github.event_name != 'pull_request'
-    # Release tags build the shipped libraries with one codegen unit and thin LTO (smaller and faster,
-    # but slower to build); other runs keep cargo's release defaults. Symbols are not stripped
-    env:
-      CARGO_PROFILE_RELEASE_LTO: ${{ startsWith(github.ref, 'refs/tags/') && 'thin' || 'false' }}
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '16' }}
+    # Symbols are not stripped
       # By default, MUSL will not produce a cdylib with dynamic linkage to MUSL LIB C
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C target-feature=-crt-static"
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C target-feature=-crt-static"
