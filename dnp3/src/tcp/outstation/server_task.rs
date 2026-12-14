@@ -115,7 +115,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
     /// it until it fails, is stopped or is replaced, close it, and report that it's gone.
     /// Returns the connection that replaced it, if one did
     // an `async fn` would add 120 bytes to the future of `SessionAdapter::run`
-    pub(crate) fn run_new_session(
+    fn run_session(
         &mut self,
         mut session: NewSession,
     ) -> impl Future<Output = Result<Option<NewSession>, Shutdown>> + '_ {
@@ -175,7 +175,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
         loop {
             let mut session = self.wait_for_session().await?;
             // a connection that replaces a session is served next, without waiting
-            while let Some(replacement) = self.run_new_session(session).await? {
+            while let Some(replacement) = self.run_session(session).await? {
                 session = replacement;
             }
         }
