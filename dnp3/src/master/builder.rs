@@ -299,38 +299,32 @@ impl<A: MasterApplication> Setup<A> {
 }
 
 impl PhysLayerKind {
-    #[expect(
-        clippy::manual_async_fn,
-        reason = "an async fn's future holds `self` twice, as its argument and as a local"
-    )]
-    fn run<A: MasterApplication>(self, setup: Setup<A>) -> impl Future<Output = ()> {
-        async move {
-            match self {
-                Self::Tcp(client) => {
-                    let session = setup.into_stream(client.link_error_mode);
-                    let span = client_span(&client);
-                    ClientTask::new(session, client)
-                        .run()
-                        .instrument(span)
-                        .await
-                }
-                #[cfg(feature = "serial")]
-                Self::Serial(port, held) => {
-                    let session = setup.into_stream(crate::serial::LINK_ERROR_MODE);
-                    let span = tracing::info_span!("dnp3-master-serial", "port" = ?port.path);
-                    crate::serial::task::SerialTask::new(port, held, session)
-                        .run()
-                        .instrument(span)
-                        .await
-                }
-                Self::Udp(endpoint) => {
-                    let session = setup.into_udp(endpoint.read_mode);
-                    let span = tracing::info_span!("dnp3-master-udp", "endpoint" = ?endpoint.local);
-                    UdpTask::new(session, UdpFactory::bound(endpoint.local), endpoint.retry)
-                        .run()
-                        .instrument(span)
-                        .await
-                }
+    async fn run<A: MasterApplication>(self, setup: Setup<A>) {
+        match self {
+            Self::Tcp(client) => {
+                let session = setup.into_stream(client.link_error_mode);
+                let span = client_span(&client);
+                ClientTask::new(session, client)
+                    .run()
+                    .instrument(span)
+                    .await
+            }
+            #[cfg(feature = "serial")]
+            Self::Serial(port, held) => {
+                let session = setup.into_stream(crate::serial::LINK_ERROR_MODE);
+                let span = tracing::info_span!("dnp3-master-serial", "port" = ?port.path);
+                crate::serial::task::SerialTask::new(port, held, session)
+                    .run()
+                    .instrument(span)
+                    .await
+            }
+            Self::Udp(endpoint) => {
+                let session = setup.into_udp(endpoint.read_mode);
+                let span = tracing::info_span!("dnp3-master-udp", "endpoint" = ?endpoint.local);
+                UdpTask::new(session, UdpFactory::bound(endpoint.local), endpoint.retry)
+                    .run()
+                    .instrument(span)
+                    .await
             }
         }
     }

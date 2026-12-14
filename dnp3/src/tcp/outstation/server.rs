@@ -400,10 +400,7 @@ fn handshake<S: Socket>(
 }
 
 impl<L: Listen> AcceptTask<L> {
-    #[expect(
-        clippy::manual_async_fn,
-        reason = "an async fn's future holds `self` twice, as its argument and as a local"
-    )]
+    // an `async fn` would hold `self` twice: 152 more bytes
     fn run(mut self) -> impl Future<Output = Shutdown> {
         async move { self.router.run(self.listener, self.shutdown_rx).await }
     }

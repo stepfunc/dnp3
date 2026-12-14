@@ -175,10 +175,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
 }
 
 impl PhysLayerKind {
-    #[expect(
-        clippy::manual_async_fn,
-        reason = "an async fn's future holds `self` twice, as its argument and as a local"
-    )]
+    // an `async fn` would add 152 bytes to the future of an outstation channel
     fn run<A: OutstationApplication>(self, setup: ChannelSetup<A>) -> impl Future<Output = ()> {
         async move {
             let session = setup.into_task(self.transport());

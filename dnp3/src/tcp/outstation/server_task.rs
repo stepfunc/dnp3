@@ -116,60 +116,60 @@ impl<A: OutstationApplication> SessionAdapter<A> {
         // keeping writes and idle waits cancellable.
         Ok(self
             .task
-            .run_until(io, None, self.inbox.next())
+            .run_until(io, None, || self.inbox.next())
             .await?
             .ok_or(Shutdown::default())?)
     }
 
     /// Run a session that arrived, if the outstation is enabled, returning the connection that
     /// replaced it, if one did
-    pub(crate) async fn run_new_session(
+    // an `async fn` would add 136 bytes to the future of `SessionAdapter::run`
+    pub(crate) fn run_new_session(
         &mut self,
         mut session: NewSession,
-    ) -> Result<Option<NewSession>, Shutdown> {
-        // the run state is read when a connection arrives, a replacement too: if the outstation
-        // is enabled, this allows the session to run, whatever disables came before it
-        if !self.task.messages().run.begin() {
-            tracing::warn!("Ignoring new connection while disabled: {}", session.id);
-            return Ok(None);
-        }
-        let (id, remote) = (session.id, session.remote);
-        self.listener.update(ConnectionState::Connected).get().await;
-        let result = self
-            .run_one_session(&mut session.phys)
-            .instrument(tracing::info_span!("session", "id" = id, "remote" = ?remote))
-            .await;
-        // the connection is closed before the listener hears that it's gone
-        drop(session);
-        self.listener
-            .update(ConnectionState::Disconnected)
-            .get()
-            .await;
+    ) -> impl Future<Output = Result<Option<NewSession>, Shutdown>> + '_ {
+        async move {
+            // the run state is read when a connection arrives, a replacement too: if the outstation
+            // is enabled, this allows the session to run, whatever disables came before it
+            if !self.task.messages().run.begin() {
+                tracing::warn!("Ignoring new connection while disabled: {}", session.id);
+                return Ok(None);
+            }
+            let (id, remote) = (session.id, session.remote);
+            self.listener.update(ConnectionState::Connected).get().await;
+            let result = self
+                .run_one_session(&mut session.phys)
+                .instrument(tracing::info_span!("session", "id" = id, "remote" = ?remote))
+                .await;
+            // the connection is closed before the listener hears that it's gone
+            drop(session);
+            self.listener
+                .update(ConnectionState::Disconnected)
+                .get()
+                .await;
 
-        match result {
-            Ok(new_session) => {
-                tracing::warn!("closing session {} for new session {}", id, new_session.id);
-                // go to next iteration with a new session
-                Ok(Some(new_session))
-            }
-            Err(err @ (RunError::Link(_) | RunError::Io(_))) => {
-                // go to next iteration to get a new session
-                tracing::warn!("session error: {}", err);
-                Ok(None)
-            }
-            Err(RunError::Stop(StopReason::Shutdown)) => Err(Shutdown::default()),
-            Err(RunError::Stop(StopReason::Disable)) => {
-                tracing::info!("communication disabled");
-                Ok(None)
+            match result {
+                Ok(new_session) => {
+                    tracing::warn!("closing session {} for new session {}", id, new_session.id);
+                    // go to next iteration with a new session
+                    Ok(Some(new_session))
+                }
+                Err(err @ (RunError::Link(_) | RunError::Io(_))) => {
+                    // go to next iteration to get a new session
+                    tracing::warn!("session error: {}", err);
+                    Ok(None)
+                }
+                Err(RunError::Stop(StopReason::Shutdown)) => Err(Shutdown::default()),
+                Err(RunError::Stop(StopReason::Disable)) => {
+                    tracing::info!("communication disabled");
+                    Ok(None)
+                }
             }
         }
     }
 
     /// Run until shut down, then drain the outstation's request queue
-    #[expect(
-        clippy::manual_async_fn,
-        reason = "an async fn's future holds `self` twice, as its argument and as a local"
-    )]
+    // an `async fn` would hold `self` twice: 720 more bytes
     pub(crate) fn run(mut self) -> impl Future<Output = ()> {
         async move {
             let Err(Shutdown { .. }) = self.run_sessions().await;

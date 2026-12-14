@@ -538,7 +538,7 @@ async fn stalled_write_is_cancelled_immediately_by_run_until() {
         let (mut task, _handle, mut phys, _peer) = new_stalled_write_task();
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<u32>();
         let driver = tokio::spawn(async move {
-            let res = task.run_until(&mut phys, None, cancel_rx).await;
+            let res = task.run_until(&mut phys, None, || cancel_rx).await;
             (task, res)
         });
 
@@ -556,7 +556,7 @@ async fn stalled_write_is_cancelled_immediately_by_run_until() {
         let mut phys2 = PhysLayer::duplex(stream);
         let (cancel_tx2, cancel_rx2) = tokio::sync::oneshot::channel::<()>();
         let driver2 =
-            tokio::spawn(async move { task.run_until(&mut phys2, None, cancel_rx2).await });
+            tokio::spawn(async move { task.run_until(&mut phys2, None, || cancel_rx2).await });
 
         let mut buf = [0u8; 17];
         tokio::io::AsyncReadExt::read_exact(&mut peer, &mut buf)
@@ -759,7 +759,7 @@ async fn a_replacement_drops_a_half_written_ack_and_the_input_it_held_up() {
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
         let driver = tokio::spawn(async move {
             let mut phys = PhysLayer::duplex(stream);
-            let res = task.run_until(&mut phys, None, cancel_rx).await;
+            let res = task.run_until(&mut phys, None, || cancel_rx).await;
             (task, res)
         });
 
@@ -784,7 +784,7 @@ async fn a_replacement_drops_a_half_written_ack_and_the_input_it_held_up() {
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
         let driver = tokio::spawn(async move {
             let mut phys = PhysLayer::duplex(stream);
-            task.run_until(&mut phys, None, cancel_rx).await
+            task.run_until(&mut phys, None, || cancel_rx).await
         });
         let mut first = [0; 17];
         peer.read_exact(&mut first).await.unwrap();

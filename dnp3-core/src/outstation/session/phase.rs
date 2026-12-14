@@ -6,6 +6,7 @@
 
 use core::future::Future;
 
+use super::admission::Priced;
 use super::context::SessionContext;
 use super::response::Slots;
 use super::state::{
@@ -156,23 +157,26 @@ impl Phase {
     /// ignored one leaves the phase waiting. The future logs in the station's `span`: in the span
     /// of the confirm the phase awaits, if any, and once a request ends the wait, or in idle, in
     /// the span of the station's address alone.
-    #[expect(
-        clippy::manual_async_fn,
-        reason = "as an `async fn` it adds 88 bytes to the future of `Input::handle`"
-    )]
+    ///
+    /// `fragment` is borrowed from the future of `Input::handle`, which holds it for every station
+    /// it's sent to, so this future doesn't hold a copy.
+    // an `async fn` would add 32 bytes to the future of `Input::handle`
     pub(super) fn input<'a, A: OutstationApplication, D: DatabaseAccess>(
         &'a mut self,
         slots: &'a mut Slots,
         ctx: &'a mut SessionContext<A, D>,
         keep_alive: &'a mut KeepAlive,
-        fragment: Fragment<'a>,
+        fragment: &'a Fragment<'a>,
         app_decode_level: AppDecodeLevel,
         span: &'a StationSpan,
     ) -> impl Future<Output = ()> + 'a {
         async move {
             let (waiting, intake) = span.wait().in_scope(|| {
                 let waiting = self.begin(slots, ctx).into_waiting();
-                (waiting, ctx.receive(fragment, keep_alive, app_decode_level))
+                (
+                    waiting,
+                    ctx.receive(*fragment, keep_alive, app_decode_level),
+                )
             });
             let Some(intake) = intake else {
                 self.state = State::Waiting(waiting);
@@ -701,61 +705,78 @@ impl Active {
     }
 
     /// Process a request received in the unsolicited confirm wait `wait`
-    async fn unsol_wait_request<A: OutstationApplication, D: DatabaseAccess>(
+    // an `async fn` would add 64 bytes to the future of `Input::handle`
+    fn unsol_wait_request<'a, A: OutstationApplication, D: DatabaseAccess>(
         mut wait: UnsolConfirmWait,
+        slots: &'a mut Slots,
+        ctx: &'a mut SessionContext<A, D>,
+        received: Received<'a>,
+    ) -> impl Future<Output = Self> + 'a {
+        async move {
+            let function = received.header.function;
+            let direct = matches!(received.fragment, FragmentType::NewNonRead { .. });
+
+            // Table 6-1 rows 24-29: a request ends the wait for a solicited confirm; if the
+            // answer asks for one, `on_sent` arms it again.
+            wait.solicited = None;
+
+            // a READ is admitted when it's deferred, and one that isn't is answered now
+            if let FragmentType::NewRead(hash, objects) | FragmentType::RepeatRead(hash, objects) =
+                received.fragment
+            {
+                return Self::unsol_wait_read(wait, slots, ctx, received, hash, objects);
+            }
+
+            let answer = ctx.accept_request(&mut slots.sol, received).await;
+
+            // TB2015-002a rule 15: a DISABLE_UNSOLICITED the outstation processed stops retries for
+            // the active unsolicited wait whichever object headers it has: a direct one that's a
+            // new non-READ request, or a broadcast one that's processed or refused. A direct one
+            // rejected over budget, malformed or a repeat doesn't, nor does a broadcast one ignored
+            // or rejected over budget.
+            let stop_retries = function == FunctionCode::DisableUnsolicited
+                && match answer {
+                    Answer::Respond(_) | Answer::Silent => direct,
+                    Answer::Broadcast(BroadcastAction::Processed | BroadcastAction::Refused) => {
+                        true
+                    }
+                    Answer::Broadcast(_) | Answer::Rejected(_) => false,
+                };
+            if stop_retries {
+                wait.kind.stop_retries();
+            }
+
+            match answer {
+                Answer::Respond(sol) | Answer::Rejected(Some(sol)) => {
+                    Self::stage_unsol(wait, UnsolTx::Solicited(sol))
+                }
+                Answer::Silent | Answer::Broadcast(_) | Answer::Rejected(None) => {
+                    Self::unsol_wait(wait)
+                }
+            }
+        }
+    }
+
+    /// Defer a READ, with `hash` and `objects`, received in the unsolicited confirm wait `wait`,
+    /// once it's admitted, or answer it now with the rejection
+    fn unsol_wait_read<A: OutstationApplication, D: DatabaseAccess>(
+        wait: UnsolConfirmWait,
         slots: &mut Slots,
         ctx: &mut SessionContext<A, D>,
         received: Received<'_>,
+        hash: u64,
+        objects: Priced<'_>,
     ) -> Self {
-        let function = received.header.function;
-        let direct = matches!(received.fragment, FragmentType::NewNonRead { .. });
-
-        // Table 6-1 rows 24-29: a request ends the wait for a solicited confirm; if the
-        // answer asks for one, `on_sent` arms it again.
-        wait.solicited = None;
-
-        // a READ is admitted when it's deferred, and one that isn't is answered now
-        if let FragmentType::NewRead(hash, objects) | FragmentType::RepeatRead(hash, objects) =
-            received.fragment
-        {
-            let (to, header) = (received.info.addr, received.header);
-            return match ctx.admit(objects) {
-                Ok(objects) => {
-                    ctx.defer_read(hash, header.control.seq, received.info, objects);
-                    Self::unsol_wait(wait)
-                }
-                Err(_) => match ctx.reject(&mut slots.sol, to, header, hash, Iin2::PARAMETER_ERROR)
-                {
-                    Some(sol) => Self::stage_unsol(wait, UnsolTx::Solicited(sol)),
-                    None => Self::unsol_wait(wait),
-                },
-            };
-        }
-
-        let answer = ctx.accept_request(&mut slots.sol, received).await;
-
-        // TB2015-002a rule 15: a DISABLE_UNSOLICITED the outstation processed stops retries for
-        // the active unsolicited wait whichever object headers it has: a direct one that's a new
-        // non-READ request, or a broadcast one that's processed or refused. A direct one rejected
-        // over budget, malformed or a repeat doesn't, nor does a broadcast one ignored or
-        // rejected over budget.
-        let stop_retries = function == FunctionCode::DisableUnsolicited
-            && match answer {
-                Answer::Respond(_) | Answer::Silent => direct,
-                Answer::Broadcast(BroadcastAction::Processed | BroadcastAction::Refused) => true,
-                Answer::Broadcast(_) | Answer::Rejected(_) => false,
-            };
-        if stop_retries {
-            wait.kind.stop_retries();
-        }
-
-        match answer {
-            Answer::Respond(sol) | Answer::Rejected(Some(sol)) => {
-                Self::stage_unsol(wait, UnsolTx::Solicited(sol))
-            }
-            Answer::Silent | Answer::Broadcast(_) | Answer::Rejected(None) => {
+        let (to, header) = (received.info.addr, received.header);
+        match ctx.admit(objects) {
+            Ok(objects) => {
+                ctx.defer_read(hash, header.control.seq, received.info, objects);
                 Self::unsol_wait(wait)
             }
+            Err(_) => match ctx.reject(&mut slots.sol, to, header, hash, Iin2::PARAMETER_ERROR) {
+                Some(sol) => Self::stage_unsol(wait, UnsolTx::Solicited(sol)),
+                None => Self::unsol_wait(wait),
+            },
         }
     }
 

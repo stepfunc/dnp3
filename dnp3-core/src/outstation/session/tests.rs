@@ -960,8 +960,8 @@ fn core_runs_a_borrowed_application_that_is_not_send() {
 }
 
 /// The most the future of `Input::handle` may take for an application whose callbacks are ready at
-/// once, as the bindings' are: room for growth, but not for a buffer held across an await
-const HANDLE_INPUT_FUTURE_BUDGET: usize = 2048;
+/// once, as the bindings' are: its size with `std` and `tracing`, so any growth shows up here
+const HANDLE_INPUT_FUTURE_BUDGET: usize = 1664;
 
 #[test]
 fn input_future_fits_its_budget() {

@@ -73,38 +73,47 @@ impl Driver {
         self.messages.close_and_drain().await;
     }
 
-    /// Run `session` until an error or a stop, or until `replaced` resolves while no input is
-    /// being handled, and return what it resolved to. The session ends when this returns, or is
-    /// dropped, after `replaced` drops
+    /// Run `session` until an error or a stop, or until the future `replaced` returns resolves
+    /// while no input is being handled, and return what it resolved to. The session ends when this
+    /// returns, or is dropped, after that future drops
     ///
     /// The loop keeps nothing from one step to the next: each step polls the core and does the
     /// one thing the poll returns. Writes and reads stay cancellable by `replaced` and by a
     /// disable or a shutdown, while input the core hands over is handled outside the race and
     /// always finishes before the session switches connections or stops
-    pub(super) async fn run<A: OutstationApplication, R, C: Future<Output = R>>(
-        &mut self,
-        io: &mut PhysLayer,
-        mut session: Session<'_, A>,
-        replaced: C,
-    ) -> Result<R, RunError> {
-        let mut replaced = pin!(replaced);
-        loop {
-            // biased, so a connection that replaces this one wins before the core is polled
-            let next = tokio::select! {
-                biased;
-                val = replaced.as_mut() => return Ok(val),
-                res = self.step(io, &mut session) => res?,
-            };
-            match next {
-                Next::Poll => {}
-                Next::Handle(input) => input.handle(now(self.clock)).await,
-                // here, since the step's result borrows the session
-                Next::Apply(level) => self.set_decode_level(level, session.manage()),
+    // an `async fn` would add 24 bytes to the future of a session
+    pub(super) fn run<'a, A, R, C, F>(
+        &'a mut self,
+        io: &'a mut PhysLayer,
+        mut session: Session<'a, A>,
+        replaced: F,
+    ) -> impl Future<Output = Result<R, RunError>> + 'a
+    where
+        A: OutstationApplication,
+        C: Future<Output = R> + 'a,
+        F: FnOnce() -> C + 'a,
+    {
+        async move {
+            // created here, not passed in, so the future isn't held twice
+            let mut replaced = pin!(replaced());
+            loop {
+                // biased, so a connection that replaces this one wins before the core is polled
+                let next = tokio::select! {
+                    biased;
+                    val = replaced.as_mut() => return Ok(val),
+                    res = self.step(io, &mut session) => res?,
+                };
+                match next {
+                    Next::Poll => (),
+                    Next::Handle(input) => input.handle(now(self.clock)).await,
+                    // here, since the step's result borrows the session
+                    Next::Apply(level) => self.set_decode_level(level, session.manage()),
+                }
+                // a step can complete without waiting on anything that spends the budget, as when a
+                // database change ends its read or it returns input whose callbacks are ready, so
+                // steps that keep doing so would keep other tasks on the worker from running
+                consume_budget().await;
             }
-            // a step can complete without waiting on anything that spends the budget, as when a
-            // database change ends its read or it returns input whose callbacks are ready, so
-            // steps that keep doing so would keep other tasks on the worker from running
-            consume_budget().await;
         }
     }
 

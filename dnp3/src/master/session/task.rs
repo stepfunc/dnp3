@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::Future;
+
 use dnp3_core::driver::LinkIdentity;
 use dnp3_core::master::{Master, MasterSetup};
 
@@ -80,7 +82,13 @@ impl<A: MasterApplication> MasterTask<A> {
 
     /// End the task for good: drain the request queue, so every queued request fails. Between
     /// sessions the associations have none queued
-    pub(crate) async fn finish(self) {
-        self.driver.close_and_drain().await;
+    // an `async fn` would add 432 bytes to the future of a serial or UDP master
+    pub(crate) fn finish(self) -> impl Future<Output = ()> {
+        let Self { core, driver } = self;
+        async move {
+            driver.close_and_drain().await;
+            // the core drops after the queue drains, as it did
+            drop(core);
+        }
     }
 }

@@ -6,6 +6,7 @@
 
 //! The Tokio loop of a master's sessions, and the handle messages it takes during and between them
 
+use std::future::Future;
 use std::mem::DropGuard;
 
 use dnp3_core::driver::Action;
@@ -63,21 +64,24 @@ impl<A: MasterApplication> Driver<A> {
     /// Returns what stopped it. An I/O or link failure becomes a shutdown if one is pending once
     /// the session has ended, as when the failed task's callbacks requested it, so the connection
     /// doesn't wait to retry. [`Self::close_and_drain`] fails the handles' requests
-    pub(super) async fn run(
-        &mut self,
-        io: &mut PhysLayer,
-        mut session: Session<'_, A>,
-    ) -> RunError {
-        let Err(err) = self.run_until_stopped(io, &mut session).await;
-        session.end(err.into());
-        match err {
-            // what stopped the session is reported as it is: after a disable the listener hears
-            // `Disabled`, and the wait to be enabled then sees the shutdown
-            RunError::Stop(_) => err,
-            RunError::Link(_) | RunError::Io(_) => match self.messages.run.stop() {
-                Some(StopReason::Shutdown) => RunError::Stop(StopReason::Shutdown),
-                _ => err,
-            },
+    // an `async fn` would add 24 bytes to the future of a session
+    pub(super) fn run<'a>(
+        &'a mut self,
+        io: &'a mut PhysLayer,
+        mut session: Session<'a, A>,
+    ) -> impl Future<Output = RunError> + 'a {
+        async move {
+            let Err(err) = self.run_until_stopped(io, &mut session).await;
+            session.end(err.into());
+            match err {
+                // what stopped the session is reported as it is: after a disable the listener
+                // hears `Disabled`, and the wait to be enabled then sees the shutdown
+                RunError::Stop(_) => err,
+                RunError::Link(_) | RunError::Io(_) => match self.messages.run.stop() {
+                    Some(StopReason::Shutdown) => RunError::Stop(StopReason::Shutdown),
+                    _ => err,
+                },
+            }
         }
     }
 

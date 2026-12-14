@@ -130,22 +130,22 @@ impl<A: OutstationApplication> OutstationTask<A> {
         io: &mut PhysLayer,
         master: Option<EndpointAddress>,
     ) -> RunError {
-        let Err(err) = self
-            .run_until(io, master, std::future::pending::<!>())
-            .await;
+        let Err(err) = self.run_until(io, master, std::future::pending::<!>).await;
         err
     }
 
     /// Run a communication session with `master`, or the configured master if `None`, until
-    /// either a `RunError` occurs or `cancel` resolves while no input is being handled.
+    /// either a `RunError` occurs or the future `cancel` returns resolves while no input is being
+    /// handled.
     ///
     /// Writes and idle waits stay cancellable by `cancel`, a disable and a shutdown, while input
     /// that is being handled always finishes before the session switches connections or stops.
-    pub(crate) async fn run_until<R, C: Future<Output = R>>(
+    /// `cancel` is called when the session starts.
+    pub(crate) async fn run_until<R, C: Future<Output = R>, F: FnOnce() -> C>(
         &mut self,
         io: &mut PhysLayer,
         master: Option<EndpointAddress>,
-        cancel: C,
+        cancel: F,
     ) -> Result<R, RunError> {
         let OutstationTask { core, driver } = self;
         // the session ends however the run does, when it drops: an error, the cancellation, or the

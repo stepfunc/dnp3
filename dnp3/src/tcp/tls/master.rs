@@ -131,7 +131,10 @@ impl TlsClientConfig {
         // a server that stalls the handshake would otherwise stop the client retrying or moving on to
         // its other endpoints
         let timeout = super::handshake_timeout();
-        super::handshake(timeout, connector.connect(self.server_name.clone(), socket)).await
+        super::handshake(timeout, || {
+            connector.connect(self.server_name.clone(), socket)
+        })
+        .await
     }
 }
 
