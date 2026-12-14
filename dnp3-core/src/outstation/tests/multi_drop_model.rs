@@ -67,23 +67,28 @@ use core::time::Duration;
 use proptest::prelude::*;
 
 use super::session_model::{
-    add_points, advance_choice, broadcast_mode, config, confirm_choice, database, function,
-    read_function, setup, update, update_op, AdvanceChoice, ConfirmChoice, Function, Input, Model,
-    Op, Request, Setup,
+    add_points, advance_choice, broadcast_mode, class_1_events, class_1_read, config,
+    confirm_choice, database, function, probe, read_every_class, read_function, setup,
+    solicited_only, unsolicited_with_retries, update_each, update_op, AdvanceChoice, ConfirmChoice,
+    Function, Input, Model, Op, Request, Setup,
 };
 use crate::app::Period;
 use crate::link::header::BroadcastConfirmMode;
 use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::outstation::config::{ChannelConfig, OutstationTransport};
-use crate::outstation::session::core_harness::Transmitted;
+use crate::outstation::database::UpdateInfo;
 use crate::outstation::tests::harness::*;
 use crate::util::test_support::Sent;
 
 /// the master every outstation answers: the default
 const MASTER: u16 = 1;
 
-/// the addresses of up to four outstations
-const ADDRESSES: [u16; 4] = [10, 20, 30, 40];
+/// the addresses of up to four outstations, the first two the same in their low byte
+const ADDRESSES: [u16; 4] = [10, 266, 30, 40];
+
+/// the longest random advance while the next deadline is 1 ms away, which a short timer that
+/// repeats, such as a null unsolicited response's, would otherwise visit thousands of times
+const SHORT_TIMER_ADVANCE_MS: u64 = 32;
 
 /// the outstations of a case, in the order they were added, and the channel's keep-alive
 #[derive(Clone, Debug)]
@@ -153,12 +158,17 @@ struct KeepAlive {
     next: u64,
 }
 
-/// The model of the channel: a session model of each outstation, in the order added, the
-/// keep-alive and the clock
+/// An outstation of the channel and its model
+struct Station {
+    address: u16,
+    model: Model,
+}
+
+/// The model of the channel: the outstations in the order added, the keep-alive and the clock
 struct Channel {
-    addresses: Vec<u16>,
+    stations: Vec<Station>,
+    /// how far an advance relative to the next deadline goes when there's none
     confirm_ms: u64,
-    models: Vec<Model>,
     keep_alive: Option<KeepAlive>,
     now: u64,
     next_broadcast_seq: u8,
@@ -167,18 +177,20 @@ struct Channel {
 impl Channel {
     fn new(case: &Case) -> Self {
         Self {
-            addresses: case.stations.iter().map(|(address, _)| *address).collect(),
+            stations: case
+                .stations
+                .iter()
+                .map(|(address, setup)| Station {
+                    address: *address,
+                    model: Model::new(*setup),
+                })
+                .collect(),
             confirm_ms: case
                 .stations
                 .iter()
                 .map(|(_, setup)| setup.confirm_ms)
                 .max()
                 .unwrap(),
-            models: case
-                .stations
-                .iter()
-                .map(|(_, setup)| Model::new(*setup))
-                .collect(),
             keep_alive: case.keep_alive_ms.map(|period| KeepAlive {
                 period,
                 next: period,
@@ -189,21 +201,21 @@ impl Channel {
     }
 
     fn count(&self) -> usize {
-        self.models.len()
+        self.stations.len()
     }
 
     /// The position of the outstation at the link address `address`
     fn position(&self, address: EndpointAddress) -> usize {
-        self.addresses
+        self.stations
             .iter()
-            .position(|x| EndpointAddress::raw(*x) == address)
+            .position(|x| EndpointAddress::raw(x.address) == address)
             .unwrap_or_else(|| panic!("a transmission came from {address}"))
     }
 
     /// The deadline of the outstation at `position`, as its model predicts it, with the keep-alive
     /// for the first one added while it awaits no confirm
     fn deadline_of(&self, position: usize) -> Option<u64> {
-        let model = &self.models[position];
+        let model = &self.stations[position].model;
         let keep_alive = self
             .keep_alive
             .filter(|_| position == 0 && model.is_idle())
@@ -225,7 +237,8 @@ impl Channel {
         match op {
             ChannelOp::To(position, op) => {
                 let position = position % count;
-                self.models[position]
+                self.stations[position]
+                    .model
                     .resolve(op)
                     .map(|input| Step::To(position, input))
             }
@@ -244,7 +257,8 @@ impl Channel {
                 } else {
                     Op::SolicitedConfirm(ConfirmChoice::Expected)
                 };
-                self.models[awaited_by]
+                self.stations[awaited_by]
+                    .model
                     .resolve(&op)
                     .map(|input| Step::To(sent_to, input))
             }
@@ -259,20 +273,16 @@ impl Channel {
                     },
                 ))
             }
-            ChannelOp::Advance(choice) => Some(Step::Advance(self.advance_ms(*choice))),
+            ChannelOp::Advance(choice) => {
+                let until = self.deadline().map(|deadline| deadline - self.now);
+                let ms = choice.ms(until, self.confirm_ms);
+                let ms = match (choice, until) {
+                    (AdvanceChoice::Millis(_), Some(1)) => ms.min(SHORT_TIMER_ADVANCE_MS),
+                    _ => ms,
+                };
+                Some(Step::Advance(ms))
+            }
             ChannelOp::Reconnect => Some(Step::Reconnect),
-        }
-    }
-
-    /// How far an advance moves the clock, relative to the channel's next deadline
-    fn advance_ms(&self, choice: AdvanceChoice) -> u64 {
-        let until = self.deadline().map(|deadline| deadline - self.now);
-        match (choice, until) {
-            (AdvanceChoice::BeforeDeadline, Some(ms)) => ms - 1,
-            (AdvanceChoice::AtDeadline, Some(ms)) => ms,
-            (AdvanceChoice::AfterDeadline, Some(ms)) => ms + 1,
-            (AdvanceChoice::Millis(ms), _) => ms,
-            (_, None) => self.confirm_ms,
         }
     }
 }
@@ -299,57 +309,33 @@ fn step(harness: &mut CoreHarness, channel: &mut Channel, step: &Step) {
 /// did against the models
 fn run(harness: &mut CoreHarness, channel: &mut Channel, step: &Step) {
     let context = format!("{step:?} at {} ms", channel.now);
-    let mut updates = Vec::new();
-    match step {
-        // the harness started the session
-        Step::Start | Step::Reconnect => {}
-        Step::To(position, input) => {
-            let address = channel.addresses[*position];
-            match input {
-                Input::Update { kind, index, ids } => {
-                    updates = harness.transaction_on(address, |db| {
-                        ids.clone()
-                            .map(|id| update(db, *kind, *index, id))
-                            .collect::<Vec<_>>()
-                    });
-                }
-                Input::Request(request) => harness.send_to(address, &request.bytes()),
-                Input::Confirm { uns: false, seq } => harness.send_to(address, &confirm(*seq)),
-                Input::Confirm { uns: true, seq } => {
-                    harness.send_to(address, &unsolicited_confirm(*seq));
-                }
-                input => panic!("{context}: not an input to one outstation: {input:?}"),
-            }
-        }
-        Step::Broadcast(mode, request) => harness.send_broadcast(*mode, &request.bytes()),
-        Step::Advance(ms) => harness.advance(Duration::from_millis(*ms)),
-    }
+    let updates = give(harness, channel, step, &context);
     if let Step::Advance(ms) = step {
         channel.now += ms;
     }
     let now = channel.now;
 
-    let sent: Vec<Transmitted> = core::iter::from_fn(|| harness.pop_transmitted()).collect();
-    // one instant's transmissions go in the order the outstations were added
-    for (a, b) in sent.iter().zip(sent.iter().skip(1)) {
-        if a.at == b.at {
-            assert!(
-                channel.position(a.source) <= channel.position(b.source),
-                "{context}: {} sent after {} at the same instant",
-                a.source,
-                b.source
-            );
-        }
-    }
+    // each outstation's responses, and the link status requests; one instant's transmissions go
+    // in the order the outstations were added
     let mut writes = vec![Vec::new(); channel.count()];
     let mut link_status = Vec::new();
-    for transmitted in sent {
+    let mut previous: Option<(Duration, usize)> = None;
+    while let Some(transmitted) = harness.pop_transmitted() {
         assert_eq!(
             transmitted.destination,
             EndpointAddress::raw(MASTER),
             "{context}"
         );
         let position = channel.position(transmitted.source);
+        if let Some((at, before)) = previous.filter(|(at, _)| *at == transmitted.at) {
+            assert!(
+                before <= position,
+                "{context}: {} sent after {} at {at:?}",
+                transmitted.source,
+                channel.stations[before].address
+            );
+        }
+        previous = Some((transmitted.at, position));
         let at = u64::try_from(transmitted.at.as_millis()).unwrap();
         match transmitted.sent {
             Sent::Fragment(bytes) => writes[position].push((at, bytes)),
@@ -358,14 +344,12 @@ fn run(harness: &mut CoreHarness, channel: &mut Channel, step: &Step) {
     }
 
     // each outstation's model gets its own responses, or there are none
-    let first_idle = channel.models[0].is_idle();
-    let mut first_callbacks = Vec::new();
-    for (position, writes) in writes.into_iter().enumerate() {
-        let address = channel.addresses[position];
+    for ((position, writes), station) in writes.into_iter().enumerate().zip(&mut channel.stations) {
+        let address = station.address;
         let callbacks = harness.drain_events_of(address);
         match step.input_of(position) {
             Some(input) => {
-                let outcome = channel.models[position].apply(&input, writes);
+                let outcome = station.model.apply(&input, writes);
                 assert_eq!(
                     callbacks, outcome.callbacks,
                     "{context}: callbacks of {address}"
@@ -377,33 +361,22 @@ fn run(harness: &mut CoreHarness, channel: &mut Channel, step: &Step) {
                 assert_eq!(callbacks, [], "{context}: callbacks of {address}");
             }
         }
-        if position == 0 {
-            first_callbacks = callbacks;
-        }
     }
 
-    // the first outstation added sends the keep-alive once it's due and the outstation has been
-    // idle at this instant: before the step, or after a confirm timeout. A new connection leaves
-    // it idle, and a fragment from the master restarts the keep-alive
+    // the first outstation added sends the keep-alive once it's due and the outstation is idle: it
+    // has no unsolicited responses with a keep-alive, so it's idle after a step that left it idle
+    // at this instant. A fragment from the master restarts the keep-alive
     let expected_link_status = match &mut channel.keep_alive {
         None => Vec::new(),
         Some(keep_alive) if step.is_from_master() => {
             keep_alive.next = now + keep_alive.period;
             Vec::new()
         }
-        Some(keep_alive) => {
-            let idle = first_idle
-                || matches!(step, Step::Reconnect)
-                || first_callbacks
-                    .iter()
-                    .any(|x| matches!(x, Event::SolicitedConfirmTimeout(_)));
-            if keep_alive.next <= now && idle {
-                keep_alive.next = now + keep_alive.period;
-                vec![(0, now)]
-            } else {
-                Vec::new()
-            }
+        Some(keep_alive) if keep_alive.next <= now && channel.stations[0].model.is_idle() => {
+            keep_alive.next = now + keep_alive.period;
+            vec![(0, now)]
         }
+        Some(_) => Vec::new(),
     };
     assert_eq!(link_status, expected_link_status, "{context}: link status");
 
@@ -423,6 +396,37 @@ fn run(harness: &mut CoreHarness, channel: &mut Channel, step: &Step) {
             .map(|x| channel.deadline_of(x))
             .collect::<Vec<_>>()
     );
+}
+
+/// Give the step to the harness, returning what an update did
+fn give(
+    harness: &mut CoreHarness,
+    channel: &Channel,
+    step: &Step,
+    context: &str,
+) -> Vec<UpdateInfo> {
+    match step {
+        // the harness started the session
+        Step::Start | Step::Reconnect => {}
+        Step::To(position, input) => {
+            let address = channel.stations[*position].address;
+            match input {
+                Input::Update { kind, index, ids } => {
+                    return harness
+                        .transaction_on(address, |db| update_each(db, *kind, *index, ids.clone()));
+                }
+                Input::Request(request) => harness.send_to(address, &request.bytes()),
+                Input::Confirm { uns: false, seq } => harness.send_to(address, &confirm(*seq)),
+                Input::Confirm { uns: true, seq } => {
+                    harness.send_to(address, &unsolicited_confirm(*seq));
+                }
+                input => panic!("{context}: not an input to one outstation: {input:?}"),
+            }
+        }
+        Step::Broadcast(mode, request) => harness.send_broadcast(*mode, &request.bytes()),
+        Step::Advance(ms) => harness.advance(Duration::from_millis(*ms)),
+    }
+    Vec::new()
 }
 
 fn check_channel(case: Case, ops: Vec<ChannelOp>) {
@@ -462,20 +466,20 @@ fn check_channel(case: Case, ops: Vec<ChannelOp>) {
 
     // every event left is reported and confirmed exactly once, one outstation at a time
     for position in 0..channel.count() {
-        let limit = channel.models[position].drain_limit();
+        let limit = channel.stations[position].model.drain_limit();
         for _ in 0..limit {
-            let Some(op) = channel.models[position].drain_op() else {
+            let model = &mut channel.stations[position].model;
+            let Some(op) = model.drain_op() else {
                 break;
             };
-            let input = channel.models[position]
-                .resolve(&op)
-                .expect("the drain's inputs always apply");
+            let input = model.resolve(&op).expect("the drain's inputs always apply");
             step(&mut harness, &mut channel, &Step::To(position, input));
         }
+        let station = &channel.stations[position];
         assert!(
-            channel.models[position].drain_op().is_none(),
+            station.model.drain_op().is_none(),
             "{} still holds events after {limit} inputs of the drain",
-            channel.addresses[position]
+            station.address
         );
     }
     // and the harness checks that the outstations have nothing more to say when it drops
@@ -521,26 +525,20 @@ fn start_unsolicited() -> impl Strategy<Value = Vec<ChannelOp>> {
     })
 }
 
-/// Events at two outstations, a READ of each at the same instant, and an advance to the first
-/// of their confirm timeouts, which coincide when they share it
+/// Events at two outstations, a READ of every class at each at the same instant, and an advance
+/// to the first of their confirm timeouts, which coincide when they share it
 fn reads_at_one_instant() -> impl Strategy<Value = Vec<ChannelOp>> {
-    (
-        position(),
-        position(),
-        update_op(),
-        update_op(),
-        read_function(),
-        read_function(),
-    )
-        .prop_map(|(a, b, update_a, update_b, read_a, read_b)| {
-            vec![
-                ChannelOp::To(a, update_a),
-                ChannelOp::To(b, update_b),
-                ChannelOp::To(a, Op::Request(read_a)),
-                ChannelOp::To(b, Op::Request(read_b)),
-                ChannelOp::Advance(AdvanceChoice::AtDeadline),
-            ]
-        })
+    (position(), update_op(), update_op()).prop_map(|(a, update_a, update_b)| {
+        // the next outstation, whatever their number
+        let b = a + 1;
+        vec![
+            ChannelOp::To(a, update_a),
+            ChannelOp::To(b, update_b),
+            ChannelOp::To(a, Op::Request(read_every_class())),
+            ChannelOp::To(b, Op::Request(read_every_class())),
+            ChannelOp::Advance(AdvanceChoice::AtDeadline),
+        ]
+    })
 }
 
 /// An event, which an outstation with unsolicited responses enabled reports and awaits the confirm
@@ -572,9 +570,49 @@ fn ops() -> impl Strategy<Value = Vec<ChannelOp>> {
     prop::collection::vec(run, 8..=16).prop_map(|runs| runs.concat())
 }
 
-/// Two to four outstations at shuffled addresses, added in a shuffled order, without a hold. Half
-/// the cases share a confirm timeout and half a retry delay. Half have a keep-alive, and then the
-/// first outstation added has no unsolicited responses
+/// the confirm timeout of the first outstation of a nested case, which answers READs
+const NESTED_SOLICITED_MS: u64 = 11;
+/// the confirm timeout of the second, which reports its events unsolicited
+const NESTED_UNSOLICITED_MS: u64 = 5;
+
+/// A case whose first two outstations, from `case`, reach an earlier solicited deadline nested in
+/// an unsolicited confirm wait, while the first awaits a READ's confirm, then start the session
+/// again, which returns the READ's event to the buffer.
+///
+/// A mandatory broadcast makes every solicited response ask for a confirm. The second outstation
+/// reports an event at 0 ms and awaits its confirm until 5 ms; at 4 ms its DELAY_MEASURE response
+/// awaits a confirm until 9 ms, and the first outstation's READ response one until 15 ms. The
+/// unsolicited retry at 5 ms awaits its confirm until 10 ms, after the solicited confirm's 9 ms
+fn nested(mut case: Case) -> (Case, Vec<ChannelOp>) {
+    case.stations[0].1 = Setup {
+        confirm_ms: NESTED_SOLICITED_MS,
+        ..solicited_only()
+    };
+    case.stations[1].1 = Setup {
+        confirm_ms: NESTED_UNSOLICITED_MS,
+        ..unsolicited_with_retries(Some(2))
+    };
+    let ops = vec![
+        ChannelOp::To(1, Op::UnsolicitedConfirm(ConfirmChoice::Expected)),
+        ChannelOp::To(1, Op::Request(Function::EnableUnsolicited([true; 3]))),
+        ChannelOp::Broadcast(BroadcastConfirmMode::Mandatory, Function::ClearRestart),
+        ChannelOp::To(0, class_1_events(1)),
+        ChannelOp::To(1, class_1_events(1)),
+        ChannelOp::Advance(AdvanceChoice::Millis(NESTED_UNSOLICITED_MS - 1)),
+        ChannelOp::To(1, probe()),
+        ChannelOp::To(0, class_1_read()),
+        // the retry, then the solicited confirm's timeout
+        ChannelOp::Advance(AdvanceChoice::AtDeadline),
+        ChannelOp::Advance(AdvanceChoice::AtDeadline),
+        ChannelOp::Reconnect,
+        ChannelOp::To(0, probe()),
+    ];
+    (case, ops)
+}
+
+/// Two to four outstations, added in a shuffled order, without a hold. Half the cases share a
+/// confirm timeout and half a retry delay. Half have a keep-alive, and then the first outstation
+/// added has no unsolicited responses
 fn case() -> impl Strategy<Value = Case> {
     (2usize..=4)
         .prop_flat_map(|count| {
@@ -617,11 +655,22 @@ fn case() -> impl Strategy<Value = Case> {
         })
 }
 
+/// A case and its ops: in one case in eight, the ops start with the nested deadline's
+fn case_and_ops() -> impl Strategy<Value = (Case, Vec<ChannelOp>)> {
+    prop_oneof![
+        7 => (case(), ops()),
+        1 => (case(), ops()).prop_map(|(case, ops)| {
+            let (case, prefix) = nested(case);
+            (case, [prefix, ops].concat())
+        }),
+    ]
+}
+
 proptest! {
     #![proptest_config(crate::util::test_support::proptest_config(64))]
 
     #[test]
-    fn a_channel_runs_each_outstation_on_its_own(case in case(), ops in ops()) {
+    fn a_channel_runs_each_outstation_on_its_own((case, ops) in case_and_ops()) {
         check_channel(case, ops);
     }
 }

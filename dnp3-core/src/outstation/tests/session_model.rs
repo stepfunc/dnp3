@@ -639,13 +639,7 @@ impl Model {
 
     fn advance_ms(&self, choice: AdvanceChoice) -> u64 {
         let until = self.next_deadline().map(|deadline| deadline - self.now);
-        match (choice, until) {
-            (AdvanceChoice::BeforeDeadline, Some(ms)) => ms - 1,
-            (AdvanceChoice::AtDeadline, Some(ms)) => ms,
-            (AdvanceChoice::AfterDeadline, Some(ms)) => ms + 1,
-            (AdvanceChoice::Millis(ms), _) => ms,
-            (_, None) => self.setup.confirm_ms,
-        }
+        choice.ms(until, self.setup.confirm_ms)
     }
 
     /// The input that moves the final drain on: confirm whatever is awaited, disable unsolicited
@@ -1549,6 +1543,20 @@ pub(super) enum AdvanceChoice {
     Millis(u64),
 }
 
+impl AdvanceChoice {
+    /// How far to advance with the next deadline `until` ms away, if any, or `fallback` ms if
+    /// there's none
+    pub(super) fn ms(self, until: Option<u64>, fallback: u64) -> u64 {
+        match (self, until) {
+            (AdvanceChoice::BeforeDeadline, Some(ms)) => ms - 1,
+            (AdvanceChoice::AtDeadline, Some(ms)) => ms,
+            (AdvanceChoice::AfterDeadline, Some(ms)) => ms + 1,
+            (AdvanceChoice::Millis(ms), _) => ms,
+            (_, None) => fallback,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Op {
     Update {
@@ -1621,7 +1629,7 @@ fn large_update_op() -> impl Strategy<Value = Op> {
     })
 }
 
-fn read_every_class() -> Function {
+pub(super) fn read_every_class() -> Function {
     Function::Read((0..3).map(|class| ReadHeader::Class(class, None)).collect())
 }
 
@@ -1997,8 +2005,18 @@ pub(super) fn add_points(db: &mut Database) {
     }
 }
 
+/// update the point once for each of `ids`
+pub(super) fn update_each(
+    db: &mut Database,
+    kind: Kind,
+    index: u16,
+    ids: Range<u64>,
+) -> Vec<UpdateInfo> {
+    ids.map(|id| update(db, kind, index, id)).collect()
+}
+
 /// update the point to `id + 1`, the value of the event `id` if the update creates one
-pub(super) fn update(db: &mut Database, kind: Kind, index: u16, id: u64) -> UpdateInfo {
+fn update(db: &mut Database, kind: Kind, index: u16, id: u64) -> UpdateInfo {
     let value = u32::try_from(id + 1).unwrap();
     let time = Time::synchronized(0);
     let options = UpdateOptions::detect_event();
@@ -2019,11 +2037,7 @@ fn step(harness: &mut CoreHarness, model: &mut Model, input: Input) {
         // the harness started the outstation
         Input::Start => {}
         Input::Update { kind, index, ids } => {
-            updates = harness.transaction(|db| {
-                ids.clone()
-                    .map(|id| update(db, *kind, *index, id))
-                    .collect::<Vec<_>>()
-            });
+            updates = harness.transaction(|db| update_each(db, *kind, *index, ids.clone()));
         }
         Input::Request(request) => harness.send_and_process(&request.bytes()),
         Input::Broadcast(mode, request) => harness.send_broadcast(*mode, &request.bytes()),
@@ -2151,7 +2165,7 @@ fn new_non_read_in_the_solicited_wait_comes_before_a_due_unsolicited_response() 
 }
 
 /// a case without unsolicited responses, with room for 100 class 1 events
-fn solicited_only() -> Setup {
+pub(super) fn solicited_only() -> Setup {
     Setup {
         unsolicited: false,
         broadcast: true,
@@ -2167,7 +2181,7 @@ fn solicited_only() -> Setup {
 }
 
 /// class 1 events, from counter 0
-fn class_1_events(count: u64) -> Op {
+pub(super) fn class_1_events(count: u64) -> Op {
     Op::Update {
         kind: Kind::Counter,
         index: 0,
@@ -2176,7 +2190,7 @@ fn class_1_events(count: u64) -> Op {
 }
 
 /// a READ of the class 1 events
-fn class_1_read() -> Op {
+pub(super) fn class_1_read() -> Op {
     Op::Request(Function::Read(vec![ReadHeader::Class(0, None)]))
 }
 
@@ -2237,7 +2251,7 @@ fn repeated_read_restarts_the_solicited_confirm_timeout() {
 
 /// A case with unsolicited responses and room for 100 class 1 events. The confirm timeout, the
 /// retry delay and the 5 s select timeout all differ, so that none can stand in for another
-fn unsolicited_with_retries(max_retries: Option<usize>) -> Setup {
+pub(super) fn unsolicited_with_retries(max_retries: Option<usize>) -> Setup {
     Setup {
         unsolicited: true,
         broadcast: true,
@@ -2473,7 +2487,7 @@ const BROADCAST_MODES: [BroadcastConfirmMode; 3] = [
 ];
 
 /// a request that changes nothing, whose response shows the IIN
-fn probe() -> Op {
+pub(super) fn probe() -> Op {
     Op::Request(Function::DelayMeasure)
 }
 
