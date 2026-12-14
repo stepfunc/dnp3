@@ -15,6 +15,7 @@ use crate::master::ReadRequest;
 use crate::master::TimeSyncProcedure;
 use dnp3_core::driver::PhysAddr;
 use dnp3_core::master::PollId;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::time::Duration;
@@ -209,11 +210,21 @@ impl<A: MasterApplication> Channel<A> {
             .await
     }
 
-    pub(crate) async fn get_decode_level(&self) -> Result<DecodeLevel, Shutdown> {
+    /// Send the message that `build` makes from the promise of its reply, and wait for the
+    /// reply: the result, or `Shutdown` if the master can't take the message or can't answer
+    async fn request<R, E, F>(&self, build: F) -> Result<R, E>
+    where
+        E: From<Shutdown>,
+        F: FnOnce(Promise<Result<R, E>>) -> Message<A>,
+    {
         let (promise, rx) = Promise::one_shot();
-        self.send_master_message(MasterMsg::GetDecodeLevel(promise))
-            .await?;
+        self.sender.send(build(promise)).await?;
         self.sender.reply(rx).await
+    }
+
+    pub(crate) async fn get_decode_level(&self) -> Result<DecodeLevel, Shutdown> {
+        self.request(move |promise| Message::Master(MasterMsg::GetDecodeLevel(promise)))
+            .await
     }
 
     async fn add_association(
@@ -223,19 +234,18 @@ impl<A: MasterApplication> Channel<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
-        let (promise, rx) = Promise::one_shot();
-        self.send_master_message(MasterMsg::AddAssociation(
-            address,
-            destination,
-            config,
-            Box::new(app),
-            promise,
-        ))
-        .await?;
-        self.sender
-            .reply(rx)
-            .await
-            .map(|_| AssociationHandle::new(address, self.clone()))
+        let app = Box::new(app);
+        self.request(move |promise| {
+            Message::Master(MasterMsg::AddAssociation(
+                address,
+                destination,
+                config,
+                app,
+                promise,
+            ))
+        })
+        .await
+        .map(|()| AssociationHandle::new(address, self.clone()))
     }
 
     pub(crate) async fn remove_association(
@@ -440,13 +450,13 @@ impl<A: MasterApplication> AssociationHandle<A> {
         request: ReadRequest,
         period: Period,
     ) -> Result<PollHandle<A>, PollError> {
-        let (promise, rx) = Promise::one_shot();
+        let address = self.address;
         // the message carries no handle: a handle left in a queue the task can't drain would keep
         // the task alive after every other handle is dropped
-        self.channel
-            .send_poll_message(PollMsg::Add(self.address, request, period, promise))
+        let id = self
+            .channel
+            .request(move |promise| Message::Poll(PollMsg::Add(address, request, period, promise)))
             .await?;
-        let id = self.channel.sender.reply(rx).await?;
         Ok(self.poll(id))
     }
 
@@ -464,10 +474,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
     ///
     /// The association's application receives the measurements
     pub async fn read(&self, request: ReadRequest) -> Result<(), TaskError> {
-        let (promise, rx) = Promise::one_shot();
-        self.send_request(RequestMsg::Read(request, promise))
-            .await?;
-        self.channel.sender.reply(rx).await
+        self.request(move |promise| RequestMsg::Read(request, promise))
+            .await
     }
 
     /// Perform an asynchronous request with the specified function code and object headers
@@ -485,10 +493,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
         function: FunctionCode,
         request: Request,
     ) -> Result<(), TaskError> {
-        let (promise, rx) = Promise::one_shot();
-        self.send_request(RequestMsg::ExpectEmptyResponse(function, request, promise))
-            .await?;
-        self.channel.sender.reply(rx).await
+        self.request(move |promise| RequestMsg::ExpectEmptyResponse(function, request, promise))
+            .await
     }
 
     /// Perform an asynchronous READ request whose measurements go to `reader` instead of the
@@ -571,10 +577,10 @@ impl<A: MasterApplication> AssociationHandle<A> {
         request: ReadRequest,
         reader: A::RequestReader,
     ) -> Result<A::RequestReader, TaskError> {
-        let (promise, rx) = Promise::one_shot();
-        self.send_request(RequestMsg::ReadWith(request, Box::new(reader), promise))
-            .await?;
-        self.channel.sender.reply(rx).await.map(|reader| *reader)
+        let reader = Box::new(reader);
+        self.request(move |promise| RequestMsg::ReadWith(request, reader, promise))
+            .await
+            .map(|reader| *reader)
     }
 
     /// Perform an asynchronous operate request
@@ -585,10 +591,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
         mode: CommandMode,
         headers: CommandHeaders,
     ) -> Result<(), CommandError> {
-        let (promise, rx) = Promise::one_shot();
-        self.send_request(RequestMsg::Operate(mode, headers, promise))
-            .await?;
-        self.channel.sender.reply(rx).await
+        self.request(move |promise| RequestMsg::Operate(mode, headers, promise))
+            .await
     }
 
     /// Perform an asynchronous `DIRECT_OPERATE_NO_ACK` (function code 0x06) request
@@ -598,28 +602,24 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// NOT mean that the outstation received, accepted, or executed the command, and gives no
     /// guarantee about the order or rate at which the outstation can process commands.
     pub async fn operate_no_ack(&self, headers: CommandHeaders) -> Result<(), TaskError> {
-        let (promise, rx) = Promise::one_shot();
-        self.send_request(RequestMsg::OperateNoAck(headers, promise))
-            .await?;
-        self.channel.sender.reply(rx).await
+        self.request(move |promise| RequestMsg::OperateNoAck(headers, promise))
+            .await
     }
 
     /// Perform a WARM_RESTART operation
     ///
     /// Returns the delay from the outstation's response as a [Duration]
     pub async fn warm_restart(&self) -> Result<Duration, TaskError> {
-        let (promise, rx) = Promise::one_shot();
-        self.send_request(RequestMsg::WarmRestart(promise)).await?;
-        self.channel.sender.reply(rx).await
+        self.request(move |promise| RequestMsg::WarmRestart(promise))
+            .await
     }
 
     /// Perform a COLD_RESTART operation
     ///
     /// Returns the delay from the outstation's response as a [Duration]
     pub async fn cold_restart(&self) -> Result<Duration, TaskError> {
-        let (promise, rx) = Promise::one_shot();
-        self.send_request(RequestMsg::ColdRestart(promise)).await?;
-        self.channel.sender.reply(rx).await
+        self.request(move |promise| RequestMsg::ColdRestart(promise))
+            .await
     }
 
     /// Perform the specified time synchronization operation
@@ -627,18 +627,14 @@ impl<A: MasterApplication> AssociationHandle<A> {
         &self,
         procedure: TimeSyncProcedure,
     ) -> Result<(), TimeSyncError> {
-        let (promise, rx) = Promise::one_shot();
-        self.send_request(RequestMsg::SynchronizeTime(procedure, promise))
-            .await?;
-        self.channel.sender.reply(rx).await
+        self.request(move |promise| RequestMsg::SynchronizeTime(procedure, promise))
+            .await
     }
 
     /// Perform write one or more headers of analog input dead-bands to the outstation
     pub async fn write_dead_bands(&self, headers: Vec<DeadBandHeader>) -> Result<(), TaskError> {
-        let (promise, rx) = Promise::one_shot();
-        self.send_request(RequestMsg::WriteDeadBands(headers, promise))
-            .await?;
-        self.channel.sender.reply(rx).await
+        self.request(move |promise| RequestMsg::WriteDeadBands(headers, promise))
+            .await
     }
 
     /// Trigger the master to issue a REQUEST_LINK_STATUS function in advance of the link status timeout
@@ -649,10 +645,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// If the link answers with something other than the expected `LINK_STATUS`, this returns a
     /// [`TaskError`] even though the link may still be alive.
     pub async fn check_link_status(&self) -> Result<(), TaskError> {
-        let (promise, rx) = Promise::one_shot();
-        self.send_request(RequestMsg::CheckLinkStatus(promise))
-            .await?;
-        self.channel.sender.reply(rx).await
+        self.request(move |promise| RequestMsg::CheckLinkStatus(promise))
+            .await
     }
 
     /// Obtain an [`AuthKey`] from the outstation which may then be used to open the file.
@@ -660,10 +654,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
         &self,
         credentials: FileCredentials,
     ) -> Result<AuthKey, FileError> {
-        let (promise, rx) = Promise::one_shot();
-        self.send_request(RequestMsg::GetFileAuthKey(credentials, promise))
-            .await?;
-        self.channel.sender.reply(rx).await
+        self.request(move |promise| RequestMsg::GetFileAuthKey(credentials, promise))
+            .await
     }
 
     /// Open a file on the outstation with the requested parameters
@@ -676,15 +668,13 @@ impl<A: MasterApplication> AssociationHandle<A> {
         file_mode: OpenMode,
         max_block_size: u16,
     ) -> Result<OpenFile, FileError> {
-        let (promise, rx) = Promise::one_shot();
         let request = OpenFileRequest::new(file_name.to_string(), file_mode)
             .auth_key(auth_key)
             .permissions(permissions)
             .file_size(file_size)
             .max_block_size(max_block_size);
-        self.send_request(RequestMsg::OpenFile(request, promise))
-            .await?;
-        self.channel.sender.reply(rx).await
+        self.request(move |promise| RequestMsg::OpenFile(request, promise))
+            .await
     }
 
     /// Write a file block to the outstation
@@ -700,18 +690,16 @@ impl<A: MasterApplication> AssociationHandle<A> {
         block_number: BlockNumber,
         block_data: Vec<u8>,
     ) -> Result<(), FileError> {
-        let (promise, rx) = Promise::one_shot();
-        let request = RequestMsg::WriteFileBlock(handle, block_number, block_data, promise);
-        self.send_request(request).await?;
-        self.channel.sender.reply(rx).await
+        self.request(move |promise| {
+            RequestMsg::WriteFileBlock(handle, block_number, block_data, promise)
+        })
+        .await
     }
 
     /// Close a file on the outstation
     pub async fn close_file(&self, handle: FileHandle) -> Result<(), FileError> {
-        let (promise, rx) = Promise::one_shot();
-        self.send_request(RequestMsg::CloseFile(handle, promise))
-            .await?;
-        self.channel.sender.reply(rx).await
+        self.request(move |promise| RequestMsg::CloseFile(handle, promise))
+            .await
     }
 
     /// Queue a READ of a file from the outstation, whose data goes to `reader`
@@ -753,27 +741,41 @@ impl<A: MasterApplication> AssociationHandle<A> {
         config: FileReadConfig,
         credentials: Option<FileCredentials>,
     ) -> Result<Vec<FileInfo>, FileError> {
-        let (promise, rx) = Promise::one_shot();
         let path = dir_path.to_string();
-        let request = RequestMsg::ReadDirectory(path, config, credentials, promise);
-        self.send_request(request).await?;
-        self.channel.sender.reply(rx).await
+        self.request(move |promise| RequestMsg::ReadDirectory(path, config, credentials, promise))
+            .await
     }
 
     /// Get information about a file
     pub async fn get_file_info<T: ToString>(&self, file_path: T) -> Result<FileInfo, FileError> {
-        let (promise, rx) = Promise::one_shot();
-        self.send_request(RequestMsg::GetFileInfo(file_path.to_string(), promise))
-            .await?;
-        self.channel.sender.reply(rx).await
+        let path = file_path.to_string();
+        self.request(move |promise| RequestMsg::GetFileInfo(path, promise))
+            .await
+    }
+
+    /// Send the request that `build` makes from the promise of its reply, and wait for the
+    /// reply: the request's result, or `Shutdown` if the master can't take it or can't answer
+    // not an `async fn`, which would hold `build` and the channel's future
+    fn request<'a, R: 'a, E: From<Shutdown> + 'a, F>(
+        &'a self,
+        build: F,
+    ) -> impl Future<Output = Result<R, E>> + 'a
+    where
+        F: FnOnce(Promise<Result<R, E>>) -> RequestMsg<A> + 'a,
+    {
+        let address = self.address;
+        self.channel
+            .request(move |promise| Message::Request(address, build(promise)))
     }
 
     /// Send a request for this association to the master. Tests also call it, to keep the
     /// request's promise
-    pub(crate) async fn send_request(&self, request: RequestMsg<A>) -> Result<(), Shutdown> {
+    pub(crate) fn send_request(
+        &self,
+        request: RequestMsg<A>,
+    ) -> impl Future<Output = Result<(), Shutdown>> + '_ {
         self.channel
             .sender
             .send(Message::Request(self.address, request))
-            .await
     }
 }

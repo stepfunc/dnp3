@@ -805,6 +805,25 @@ async fn a_directory_read_drained_at_shutdown_fails_with_the_shutdown() {
     .await;
 }
 
+// catches a handle call that waits for its reply alone: a request that outlives its task's queue,
+// as one published after a runtime teardown dropped the queue without a drain does
+// (tokio-rs/tokio#7714), keeps its reply sender alive, so that call would never return
+#[tokio::test]
+async fn a_request_that_outlives_the_queue_fails_its_call_with_shutdown() {
+    watchdog(async {
+        let (master, mut receiver) = MasterChannel::<TestApp>::create(DEFAULT_QUEUE_SIZE);
+        let association = AssociationHandle::new(endpoint(OUTSTATION), master.inner().clone());
+        let mut read = pin!(association.read(class_0()));
+        assert!(poll_once(read.as_mut()).is_pending());
+        // held, so dropping the receiver doesn't drop it, as nothing drops the stranded request
+        let _stranded = receiver.take_ready().await.unwrap();
+        drop(receiver);
+
+        assert_eq!(read.await, Err(shutdown()));
+    })
+    .await;
+}
+
 // catches a session that goes on to the next task after a request that can't be formatted without
 // looking for a shutdown: the second read, queued with the first, would start after the callback
 // that reported the first one's failure requested shutdown
