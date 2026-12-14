@@ -21,12 +21,8 @@ no_panic_check::queue::queue_with_unknown_input: test
 no_panic_check::respond::responses_with_unknown_input: test
 no_panic_check::rfc3339::rfc3339_with_unknown_input: test'
 
-if ! listing=$(cargo test -p dnp3-core --features std,tracing --lib --release -- --list --format terse no_panic_check::); then
-  echo "error: the no-panic check didn't link, or its test binary couldn't list its tests" >&2
-  exit 1
-fi
-
-if ! diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$listing" | LC_ALL=C sort); then
-  echo "error: the linked binary doesn't hold exactly the expected no-panic harnesses" >&2
-  exit 1
-fi
+# a diff means the binary doesn't hold exactly these harnesses; pipefail fails on cargo or sort too
+cargo test -p dnp3-core --features std,tracing --lib --release \
+  -- --list --format terse no_panic_check:: |
+  LC_ALL=C sort |
+  diff -u <(printf '%s\n' "$expected") -
