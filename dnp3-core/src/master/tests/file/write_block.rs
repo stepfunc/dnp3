@@ -9,17 +9,10 @@ use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::test_fixtures::Slot;
+use crate::master::tests::harness::requests::write_file_block_request;
 use crate::master::{BlockNumber, FileError, FileHandle, TaskType};
 
 const HANDLE: u32 = 0xDEADCAFE;
-
-/// WRITE of block 2, the last, of [`HANDLE`], with data 1, 2, 3, with sequence 0
-const WRITE_REQUEST: &[u8] = &[
-    0xC0, 0x02, 70, 5, 0x5B, 0x01, 0x0B, 0x00, // header, length = 11
-    0xFE, 0xCA, 0xAD, 0xDE, // file handle
-    0x02, 0x00, 0x00, 0x80, // block number 2, last
-    0x01, 0x02, 0x03, // data
-];
 
 /// Write the last block, 2, expecting the request, and answer it with `response`
 fn write_with_response(
@@ -31,7 +24,10 @@ fn write_with_response(
     block.increment().unwrap();
     block.set_last();
     let write = harness.write_file_block(FileHandle::new(HANDLE), block, vec![1, 2, 3]);
-    harness.expect_write_and_respond(WRITE_REQUEST, response);
+    harness.expect_write_and_respond(
+        &write_file_block_request(0, HANDLE, 0x8000_0002, &[1, 2, 3]),
+        response,
+    );
     write
 }
 

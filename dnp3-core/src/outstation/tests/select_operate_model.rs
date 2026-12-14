@@ -28,15 +28,18 @@
 //!
 //! The requests are SELECT, OPERATE, DIRECT_OPERATE (with and without an acknowledgment), READ,
 //! DELAY_MEASURE, malformed SELECT, OPERATE and READ requests, an unknown function, both kinds of
-//! CONFIRM and a fragment without FIR. Their objects come from eleven sets: a first set, sets that
+//! CONFIRM and a fragment without FIR. Their objects come from sixteen sets: a first set, sets that
 //! each differ from it in one way (value, index, qualifier, status, a second object, the order of
-//! two), a CROB and two sets whose object at one index fails once the handler's status changes, and
-//! an object at index 0. Sequence numbers are mostly the expected one and otherwise the
+//! two), a CROB and two sets whose object at one index fails once the handler's status changes, an
+//! object at index 0, and wide indices: 255, the highest a one-byte prefix holds, then 256, 263
+//! and 65535 with two-byte prefixes, each the index of another set (0, 7 and 255) with a high byte,
+//! and a set of two objects, at 7 and 263. Sequence numbers are mostly the expected one and otherwise the
 //! selection's, the next one or any, including the wrap from 15 to 0. Clock advances land just
 //! before, at and just after the select timeout, and the setup varies the timeout. Besides single
 //! requests, a run sends a SELECT, one request or clock advance, and the OPERATE that matches the
 //! SELECT, so each ruling on whether a request ends the selection is followed by the OPERATE that
-//! shows it. A failed new SELECT ending the selection comes up in only some runs, so
+//! shows it. Some of those put between them an OPERATE of objects that differ from the SELECT's
+//! only in the high byte of an index (7 and 263). A failed new SELECT ending the selection comes up in only some runs, so
 //! `failed_select_ends_the_previous_selection` pins it.
 //!
 //! Not modelled: broadcast controls, select-before-operate during the solicited and unsolicited
@@ -152,10 +155,15 @@ const FAILING_LAST: usize = 9;
 /// the set with one object at index 0
 const INDEX_0: usize = 10;
 
+/// the sets with one object at index 7 and at index 263, each with a two-byte prefix: they differ
+/// only in the high byte of the index
+const INDEX_7_TWO_BYTE: usize = 3;
+const INDEX_263: usize = 13;
+
 /// the first set, and sets that each differ from it in one way, plus the CROB whose handler
-/// status changes, two sets with another object at that index, first and last, and an object at
-/// index 0
-const SETS: [ObjectSet; 11] = [
+/// status changes, two sets with another object at that index, first and last, an object at
+/// index 0, and indices that need both bytes of a two-byte prefix
+const SETS: [ObjectSet; 16] = [
     ObjectSet {
         two_byte_prefix: false,
         objects: &[g41v2(7, 513, 0)],
@@ -208,6 +216,30 @@ const SETS: [ObjectSet; 11] = [
     ObjectSet {
         two_byte_prefix: false,
         objects: &[g41v2(0, 513, 0)],
+    },
+    // the highest index a one-byte prefix holds
+    ObjectSet {
+        two_byte_prefix: false,
+        objects: &[g41v2(255, 513, 0)],
+    },
+    // indices whose low byte is another set's index: 256 is 0 and 263 is 7 with a high byte, and
+    // 65535 is 255 with one
+    ObjectSet {
+        two_byte_prefix: true,
+        objects: &[g41v2(256, 513, 0)],
+    },
+    ObjectSet {
+        two_byte_prefix: true,
+        objects: &[g41v2(263, 513, 0)],
+    },
+    ObjectSet {
+        two_byte_prefix: true,
+        objects: &[g41v2(65535, 513, 0)],
+    },
+    // two objects that differ only in the high byte of their indices
+    ObjectSet {
+        two_byte_prefix: true,
+        objects: &[g41v2(7, 513, 0), g41v2(263, 513, 0)],
     },
 ];
 
@@ -820,6 +852,19 @@ fn op() -> impl Strategy<Value = Op> {
         .prop_map(Op::SetHandlerStatus),
         6 => (set_choice(), between())
             .prop_map(|(set, between)| Op::SelectThenOperate(set, between)),
+        // an OPERATE of objects that differ from the selection's only in an index's high byte,
+        // which ends the selection without operating (Rule 2)
+        2 => prop_oneof![
+            Just((INDEX_7_TWO_BYTE, INDEX_263)),
+            Just((INDEX_263, INDEX_7_TWO_BYTE)),
+        ]
+        .prop_map(|(selected, other)| Op::SelectThenOperate(
+            SetChoice::Fixed(selected),
+            Between::Request(RequestOp::Operate(
+                SetChoice::Fixed(other),
+                SeqChoice::AfterSelected
+            )),
+        )),
     ]
 }
 

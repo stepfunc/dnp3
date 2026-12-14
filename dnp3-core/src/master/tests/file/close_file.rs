@@ -9,7 +9,7 @@ use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::test_fixtures::Slot;
-use crate::master::tests::harness::requests::free_format_response;
+use crate::master::tests::harness::requests::{close_file_request, free_format_response};
 use crate::master::{FileError, FileHandle, TaskType};
 
 /// Every byte of it differs, so a handle written in the wrong byte order shows
@@ -18,21 +18,6 @@ const OTHER_HANDLE: u32 = 0xDEADCAFF;
 /// Its top bit is clear, unlike [`HANDLE`]'s, so a handle written with that bit set shows
 const SMALL_HANDLE: u32 = 42;
 
-/// Expected bytes of a CLOSE_FILE request, written out literally
-pub(super) fn close_request_bytes_for(control: u8, handle: u32) -> Vec<u8> {
-    let mut bytes = vec![
-        control, 0x1A, 70, 4, 0x5B, 0x01, 0x0D, 0x00, // header, length = 13
-    ];
-    bytes.extend_from_slice(&handle.to_le_bytes());
-    bytes.extend_from_slice(&[
-        0x00, 0x00, 0x00, 0x00, // file size
-        0x00, 0x00, // max block size
-        b'S', b'F', // request id
-        0x00, // status code (success)
-    ]);
-    bytes
-}
-
 /// Close `handle`, expecting the request, and answer it with `response`
 fn close_with_response(
     harness: &mut MasterHarness,
@@ -40,7 +25,7 @@ fn close_with_response(
     response: &[u8],
 ) -> Slot<Result<(), FileError>> {
     let close = harness.close_file(FileHandle::new(handle));
-    harness.expect_write_and_respond(&close_request_bytes_for(0xC0, handle), response);
+    harness.expect_write_and_respond(&close_file_request(0xC0, handle), response);
     close
 }
 

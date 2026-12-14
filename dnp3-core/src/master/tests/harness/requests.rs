@@ -139,15 +139,15 @@ pub(crate) fn latch_on_3_request(function: FunctionCode, seq: u8) -> Vec<u8> {
     request(Sequence::new(seq), function, &crob)
 }
 
-/// OPEN_FILE of `name` with the master's request ID, no time of creation and no permissions:
-/// one g70v3 in free format, whose fixed fields end 26 bytes in, where the name starts
+/// OPEN_FILE of `name` with the master's request ID and no time of creation: one g70v3 in free
+/// format, whose fixed fields end 26 bytes in, where the name starts
 pub(crate) fn open_file_request(seq: u8, name: &str, open: OpenFields) -> Vec<u8> {
     let name_size = u16::try_from(name.len()).unwrap();
     let mut object = Vec::new();
     object.extend_from_slice(&26u16.to_le_bytes());
     object.extend_from_slice(&name_size.to_le_bytes());
     object.extend_from_slice(&[0; 6]); // time of creation
-    object.extend_from_slice(&[0; 2]); // permissions
+    object.extend_from_slice(&open.permissions.to_le_bytes());
     object.extend_from_slice(&open.auth_key.to_le_bytes());
     object.extend_from_slice(&open.file_size.to_le_bytes());
     object.extend_from_slice(&open.mode.to_le_bytes());
@@ -168,6 +168,60 @@ pub(crate) struct OpenFields {
     /// 1 to read, 2 to write
     pub(crate) mode: u16,
     pub(crate) max_block_size: u16,
+    /// 0x01FF for every permission
+    pub(crate) permissions: u16,
+}
+
+/// AUTHENTICATE_FILE request for user "user" and password "pass" with sequence 0
+pub(crate) const AUTH_REQUEST: &[u8] = &[
+    0xC0, 0x1D, 70, 2, 0x5B, 0x01, 0x14, 0x00, // header, length = 20
+    0x0C, 0x00, 0x04, 0x00, // user name offset and size
+    0x10, 0x00, 0x04, 0x00, // password offset and size
+    0x00, 0x00, 0x00, 0x00, // auth key
+    b'u', b's', b'e', b'r', b'p', b'a', b's', b's',
+];
+
+/// CLOSE_FILE of `handle` with the control field `control`, written out literally
+pub(crate) fn close_file_request(control: u8, handle: u32) -> Vec<u8> {
+    let mut bytes = vec![
+        control, 0x1A, 70, 4, 0x5B, 0x01, 0x0D, 0x00, // header, length = 13
+    ];
+    bytes.extend_from_slice(&handle.to_le_bytes());
+    bytes.extend_from_slice(&[
+        0x00, 0x00, 0x00, 0x00, // file size
+        0x00, 0x00, // max block size
+        b'S', b'F', // request id
+        0x00, // status code (success)
+    ]);
+    bytes
+}
+
+/// WRITE of `block`, whose top bit marks the last, of the file with `handle`, with `data`: one
+/// g70v5 in free format
+pub(crate) fn write_file_block_request(seq: u8, handle: u32, block: u32, data: &[u8]) -> Vec<u8> {
+    let mut object = handle.to_le_bytes().to_vec();
+    object.extend_from_slice(&block.to_le_bytes());
+    object.extend_from_slice(data);
+    request(
+        Sequence::new(seq),
+        FunctionCode::Write,
+        &free_format(70, 5, &object),
+    )
+}
+
+/// GET_FILE_INFO of `name`: one g70v7 in free format with no type, size, time of creation or
+/// permissions and the request ID 0xCAFE, whose fixed fields end 20 bytes in, where the name starts
+pub(crate) fn get_file_info_request(seq: u8, name: &str) -> Vec<u8> {
+    let mut object = vec![20, 0];
+    object.extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+    object.extend_from_slice(&[0; 14]);
+    object.extend_from_slice(&[0xFE, 0xCA]);
+    object.extend_from_slice(name.as_bytes());
+    request(
+        Sequence::new(seq),
+        FunctionCode::GetFileInfo,
+        &free_format(70, 7, &object),
+    )
 }
 
 /// A READ of `block` of the file with `handle`: one g70v5 in free format, without data
