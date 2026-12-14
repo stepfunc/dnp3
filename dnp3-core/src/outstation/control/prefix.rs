@@ -4,7 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::parse::traits::{FixedSizeVariation, Index};
+use crate::app::parse::prefix::Prefix;
+use crate::app::parse::traits::{FixedSize, FixedSizeVariation, Index};
 use crate::outstation::patch::Patch;
 
 use scursor::{WriteCursor, WriteError};
@@ -37,13 +38,13 @@ where
 
     /// Write `value` at `index`, starting the header with the first, failing if it doesn't fit
     pub(crate) fn write(&mut self, value: V, index: I) -> Result<(), WriteError> {
+        let item = Prefix { index, value };
         let Some(count) = &mut self.count else {
             let count = self.cursor.transaction(|cur| {
                 V::VARIATION.write(cur)?;
                 I::COUNT_AND_PREFIX_QUALIFIER.write(cur)?;
                 let count = Patch::reserve(cur, I::one())?;
-                index.write(cur)?;
-                value.write(cur)?;
+                item.write(cur)?;
                 Ok(count)
             })?;
             self.count = Some(count);
@@ -51,17 +52,7 @@ where
         };
 
         let next = count.value.next().ok_or(WriteError::NumericOverflow)?;
-        // checked first, so the control is written whole or not at all
-        let size = usize::from(I::SIZE).saturating_add(V::SIZE.into());
-        let remaining = self.cursor.remaining();
-        if remaining < size {
-            return Err(WriteError::WriteOverflow {
-                remaining,
-                written: size,
-            });
-        }
-        index.write(self.cursor)?;
-        value.write(self.cursor)?;
+        self.cursor.transaction(|cur| item.write(cur))?;
         count.value = next;
         Ok(())
     }

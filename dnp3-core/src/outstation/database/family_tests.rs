@@ -2064,6 +2064,39 @@ fn static_octet_string_headers_at_exact_fit_and_one_byte_short() {
     );
 }
 
+// catches a fixed-size value written in part when it is one byte short of fitting, which leaves
+// its first bytes at the end of the fragment
+#[test]
+fn static_fixed_size_headers_at_exact_fit_and_one_byte_short() {
+    let mut handle = new_handle();
+    handle.with_database(|db| {
+        let config = AnalogInputConfig {
+            s_var: StaticAnalogInputVariation::Group30Var1,
+            ..Default::default()
+        };
+        // a range of two 5-byte values: 17 bytes
+        for (index, value) in [(0, 7.0), (1, 8.0)] {
+            db.add(index, None, config);
+            let analog = AnalogInput::new(value, Flags::ONLINE, time());
+            db.update(index, &analog, UpdateOptions::no_event());
+        }
+    });
+    assert_eq!(
+        read_fragments(&mut handle, &[30, 0, 0x06], 17),
+        vec![(
+            vec![30, 1, 1, 0, 0, 1, 0, 1, 7, 0, 0, 0, 1, 8, 0, 0, 0],
+            true
+        )]
+    );
+    assert_eq!(
+        read_fragments(&mut handle, &[30, 0, 0x06], 16),
+        vec![
+            (vec![30, 1, 1, 0, 0, 0, 0, 1, 7, 0, 0, 0], false),
+            (vec![30, 1, 1, 1, 0, 1, 0, 1, 8, 0, 0, 0], true)
+        ]
+    );
+}
+
 /// A class holds at most 65,535 events, which is also the largest count of one object header. A
 /// type with points in two classes can have more: an all-objects READ of its group returns every
 /// one, the event past the first header's count in a second header, or in a second fragment when
