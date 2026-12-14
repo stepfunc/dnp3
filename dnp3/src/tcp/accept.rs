@@ -344,6 +344,8 @@ mod tests {
         ] {
             assert_eq!(retry(Fault::Os(code)), Retry::Immediately, "{code}");
         }
+        // std maps ENOSYS to `Unsupported` too, but it isn't a pending network error
+        assert_eq!(retry(Fault::Os(libc::ENOSYS)), Retry::AfterDelay);
     }
 
     #[cfg(windows)]
