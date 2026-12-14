@@ -97,7 +97,8 @@ expects, which you can use as the channel's master address.
 
 You accept or reject the connection the same way, and the server then calls `startWithLinkId`. The frame isn't lost: the
 new channel processes it. `LinkIdConfig` sets how long the server waits for the frame, after which it closes the
-connection, and how many connections can wait at once.
+connection, and how many connections it identifies at once. While that many are waiting, it closes each new connection
+it's asked to identify, and the outstation retries: see [Bounded resources](../../about/security.mdx#bounded-resources).
 
 The outstation must send a frame within that time. An outstation built with this library sends one at once only if
 unsolicited responses are turned on, which they aren't by default.

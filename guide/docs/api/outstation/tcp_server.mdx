@@ -135,7 +135,9 @@ In Rust, `add_channel` takes the channel's `OutstationBuilder` and returns the `
 </TabItem>
 </Tabs>
 
-The examples above use `AddressFilter.any()` which allows any master IP to connect.
+The examples above use `AddressFilter.any()` which allows any master IP to connect. On an untrusted network, use a
+filter naming the masters' addresses instead: the server closes a connection no filter matches before any TLS handshake,
+as [Bounded resources](../../about/security.mdx#bounded-resources) describes.
 
 ```mermaid
 graph LR

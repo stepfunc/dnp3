@@ -19,7 +19,7 @@ proven rather than just enforced. For how to report a vulnerability, and for how
 | [Memory safety](#memory-safety) | `unsafe` code is forbidden in the Rust library | The compiler |
 | [Restricted sources of panics](#restricting-sources-of-panics) | Panic-prone constructs are denied, with documented exceptions | `clippy`, in CI |
 | [Proven panic freedom](#proven-panic-freedom) | Parsing what is received, and formatting and framing what is sent, can't panic, whatever the input | A link-time check, in CI |
-| [Bounded resources](#bounded-resources) | Fixed buffers, and limits on how much of a request is processed | Tests |
+| [Bounded resources](#bounded-resources) | Fixed buffers, and limits on how much of a request or a new connection is processed | Tests |
 | [Protocol validation](#protocol-validation) | IEEE 1815-2012 as amended by the technical bulletins | Tests, and [conformance testing](interoperability.mdx#conformance-testing) |
 | [TLS](#tls) | rustls, mutual authentication, and only the trust you configure | rustls |
 
@@ -166,6 +166,22 @@ request only if the echo of its controls fits a response. A request over any of 
 consuming the CPU: answered with an error, or ignored if it gets no response. The READ selection limit caps the memory a
 READ's selections take.
 
+The TCP servers also bound what a peer can make them do before a session starts. The outstation server checks each new
+connection against its channels' address filters before anything else, and closes one that no filter matches. It runs
+the TLS handshake of each connection it keeps in a task of its own, and the master server runs the link identification
+your `accept` callback asks for the same way, so a peer that stalls holds up only itself:
+
+| Server | Task | Limit | Default | Each lasts at most |
+|---|---|---|---|---|
+| Outstation | TLS handshake | `max_handshakes` | 16 | 5 seconds |
+| Master | Link identification | `max_tasks` | 128 | Its timeout, 5 seconds by default |
+
+The limit applies to each listener. While all of its tasks are taken, the server keeps accepting, closes each new
+connection that needs a task, and serves the others; the closed peers retry. Peers that stall on purpose can still take
+every task and refuse legitimate connections until they time out. On an untrusted network, give each outstation channel
+a filter naming its masters' addresses instead of accepting any address, and have the master server's `accept` callback
+reject addresses it doesn't expect.
+
 ## Protocol validation
 
 The library follows IEEE 1815-2012 as amended by the DNP Users Group technical bulletins. Requests and responses that
@@ -181,4 +197,5 @@ TLS is implemented with [rustls](https://github.com/rustls/rustls), not OpenSSL,
 * In self-signed mode, the peer's certificate is compared byte for byte with the one you configure, and
   certificate chains are rejected.
 
-See [TLS](../api/tls.mdx) for configuration.
+A server's handshakes run in a limited number of tasks, as [Bounded resources](#bounded-resources) describes. See
+[TLS](../api/tls.mdx) for configuration.

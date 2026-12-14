@@ -4,6 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::Future;
+
+use tokio::time::Sleep;
+
 /// How long a TLS handshake may take, on either side of the connection, so that a peer that stalls
 /// its handshake can't hold up whatever is waiting for it
 pub(crate) const TLS_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -32,13 +36,20 @@ impl HandshakeError {
     }
 }
 
-/// Run a handshake, giving up if it doesn't complete within [`TLS_HANDSHAKE_TIMEOUT`]
-pub(super) async fn handshake<S>(
-    handshake: impl std::future::Future<Output = std::io::Result<S>>,
+/// The timeout of a handshake that starts now, made before the handshake first runs so that a
+/// delay in running it counts too
+pub(super) fn handshake_timeout() -> Sleep {
+    tokio::time::sleep(TLS_HANDSHAKE_TIMEOUT)
+}
+
+/// Run a handshake, giving up if it doesn't complete before `timeout`
+pub(super) async fn handshake<S, F: Future<Output = std::io::Result<S>>>(
+    timeout: Sleep,
+    handshake: F,
 ) -> Result<S, HandshakeError> {
-    match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, handshake).await {
-        Err(_) => Err(HandshakeError::Timeout),
-        Ok(Err(err)) => Err(HandshakeError::Failed(err)),
-        Ok(Ok(stream)) => Ok(stream),
+    tokio::select! {
+        biased;
+        result = handshake => result.map_err(HandshakeError::Failed),
+        () = timeout => Err(HandshakeError::Timeout),
     }
 }

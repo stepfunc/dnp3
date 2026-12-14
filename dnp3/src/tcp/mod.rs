@@ -26,6 +26,7 @@ mod master;
 mod no_delay;
 mod outstation;
 mod server_handle;
+mod task_pool;
 mod transport;
 
 pub(crate) mod client;

@@ -158,10 +158,6 @@ impl OutstationChannel {
         self.sender.control().shutdown();
     }
 
-    pub(crate) fn is_shutdown(&self) -> bool {
-        self.sender.control().is_shutdown()
-    }
-
     /// An observer of the channel's run state, for a wait that isn't its task's
     pub(crate) fn observer(&self) -> RunObserver {
         self.sender.control().observer()

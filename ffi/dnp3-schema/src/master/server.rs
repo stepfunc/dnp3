@@ -80,7 +80,8 @@ fn define_link_id_config(
             "Number of tasks (0 is treated as 1)",
         )?
         .fails_with(shared.error_type.clone())?
-        .doc("Set the maximum number of connections identified at once (default: 16)")?
+        .doc(doc("Set the maximum number of connections identified at once (default: 128)")
+            .details("The server keeps accepting connections when the limit is reached, and closes each one the handler asks it to identify until an identification finishes; the outstation retries. Connections the handler accepts or rejects directly are served as usual. The limit applies to this server alone. A peer that connects and sends nothing holds its place for the timeout, so enough of them can refuse legitimate outstations: on an untrusted network, reject unknown addresses in {interface:connection_handler.accept()}."))?
         .build()?;
 
     let set_timeout = lib
@@ -126,7 +127,7 @@ fn define_connection_handler(
         "Callbacks to user code that determine how the server processes connections",
     )?
     // --- accept ---
-    .begin_callback("accept", "Filter the connection solely based on the remote address")?
+    .begin_callback("accept", doc("Filter the connection solely based on the remote address").details("The server calls it for every connection before any other work, so rejecting here is the cheapest way to refuse one. On an untrusted network, reject addresses you don't expect: each connection asked to be identified holds one of a limited number of places until its first frame arrives or it times out."))?
     .param("remote_addr", StringType, "Socket address of the remote outstation, e.g. 192.168.0.22:51532")?
     .param("acceptor", accept_handler.declaration(), "Class used to handle the accept")?
     .end_callback()?

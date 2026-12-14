@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use sfio_rustls_config::ClientNameVerification;
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -96,15 +97,19 @@ impl TlsServerConfig {
         })
     }
 
-    pub(crate) async fn handle_connection<S: Socket>(
+    /// Run the server's side of a TLS handshake on `socket`, in a future that owns what it needs,
+    /// so that it can run in a task of its own. The handshake's timeout runs from this call, not
+    /// from when the task first runs.
+    pub(crate) fn handle_connection<S: Socket>(
         &self,
         socket: S,
-    ) -> Result<PhysLayer, HandshakeError> {
-        let connector = tokio_rustls::TlsAcceptor::from(self.config.clone());
-        // the server accepts one connection at a time, so a handshake that stalls would stop it
-        // accepting any others
-        let stream = super::handshake(connector.accept(socket)).await?;
-        Ok(S::into_tls_phys(tokio_rustls::TlsStream::from(stream)))
+    ) -> impl Future<Output = Result<PhysLayer, HandshakeError>> + Send + 'static {
+        let acceptor = tokio_rustls::TlsAcceptor::from(self.config.clone());
+        let timeout = super::handshake_timeout();
+        async move {
+            let stream = super::handshake(timeout, acceptor.accept(socket)).await?;
+            Ok(S::into_tls_phys(tokio_rustls::TlsStream::from(stream)))
+        }
     }
 }
 
@@ -127,6 +132,24 @@ mod tests {
             let start = tokio::time::Instant::now();
             let result = config.handle_connection(socket).await;
             assert!(matches!(result, Err(HandshakeError::Timeout)));
+            assert_eq!(start.elapsed(), TLS_HANDSHAKE_TIMEOUT);
+        })
+        .await;
+    }
+
+    // catches a timeout that starts when the handshake first runs: a server that runs it in a
+    // task can poll it late, and the time until then would extend the peer's hold on its place
+    #[tokio::test(start_paused = true)]
+    async fn the_handshake_timeout_runs_from_when_the_handshake_is_made() {
+        watchdog(async {
+            let config = server_config(MinTlsVersion::V12);
+            // a peer that connects and never sends its ClientHello
+            let (socket, _peer) = tokio::io::duplex(PIPE);
+
+            let start = tokio::time::Instant::now();
+            let handshake = config.handle_connection(socket);
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            assert!(matches!(handshake.await, Err(HandshakeError::Timeout)));
             assert_eq!(start.elapsed(), TLS_HANDSHAKE_TIMEOUT);
         })
         .await;
