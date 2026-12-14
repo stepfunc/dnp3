@@ -67,7 +67,8 @@ use crate::transport::writer::{Chunk, Transmission};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
 use crate::util::test_support::{
-    feed, fill, poll_once, Sent, WallClockBound, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
+    feed, fill, poll_once, proptest_config, Sent, WallClockBound, MASTER_REPLY, MASTER_REQUEST,
+    OUTSTATION_REQUEST,
 };
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -1930,7 +1931,7 @@ fn queue_end() -> impl Strategy<Value = QueueEnd> {
 }
 
 proptest! {
-    #![proptest_config(crate::util::test_support::proptest_config(64))]
+    #![proptest_config(proptest_config(64))]
 
     #[test]
     fn user_requests_follow_the_bounded_queue_model(
