@@ -7,8 +7,8 @@
 use crate::app::{FileStatus, FunctionCode};
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
-use crate::master::tests::harness::requests::AUTH_REQUEST;
-use crate::master::{FileCredentials, TaskType};
+use crate::master::tests::harness::requests::{credentials, AUTH_REQUEST};
+use crate::master::TaskType;
 
 // catches a request that misplaces the credentials, an auth key of zero taken for permission, and
 // a response of another variation taken for an auth key
@@ -31,10 +31,7 @@ fn auth_sends_the_credentials_and_fails_without_an_auth_key() {
         FunctionCode::AuthenticateFile,
         cases,
         |harness, response| {
-            let auth = harness.get_file_auth_key(FileCredentials {
-                user_name: "user".to_string(),
-                password: "pass".to_string(),
-            });
+            let auth = harness.get_file_auth_key(credentials());
             harness.expect_write_and_respond(AUTH_REQUEST, response);
             auth
         },

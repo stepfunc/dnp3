@@ -12,6 +12,7 @@ mod close_file;
 mod get_info;
 mod open_file;
 mod read_file;
+mod read_model;
 mod write_block;
 
 mod fixtures;

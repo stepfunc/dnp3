@@ -25,7 +25,7 @@ use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};
 use crate::master::tests::harness::requests::{
-    close_file_request, empty_response, empty_response_custom_iin, open_file_request,
+    close_file_request, credentials, empty_response, empty_response_custom_iin, open_file_request,
     read_file_block_request, OpenFields, AUTH_REQUEST,
 };
 use crate::util::end::EndReason;
@@ -64,13 +64,6 @@ fn start_directory_read(
 /// The number of entries a directory read returned, or its error
 fn entries(reply: &Slot<DirectoryResult>) -> Option<Result<usize, FileError>> {
     reply.take().map(|x| x.map(|entries| entries.len()))
-}
-
-fn credentials() -> FileCredentials {
-    FileCredentials {
-        user_name: "user".to_string(),
-        password: "pass".to_string(),
-    }
 }
 
 /// The request to open "f.txt" to read with blocks of up to 256 bytes
