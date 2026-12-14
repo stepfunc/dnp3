@@ -648,7 +648,8 @@ enum Limit {
     Fixed(usize),
     /// one less than the bytes up to the end of a planned block, so that block crosses it
     Before(Index),
-    /// none for a file, and for a directory none or the listing's size, whichever is larger
+    /// the size of the content, which a correct transfer reaches exactly; none for a file larger
+    /// than the default limit of a directory, and none for a listing within that limit
     Unreached,
 }
 
@@ -818,7 +819,7 @@ impl Plan {
             Limit::Fixed(limit) => Some(limit),
             Limit::Before(index) => Some(end_of(index).saturating_sub(1)),
             Limit::Unreached => {
-                Some(content.len()).filter(|len| plan.directory && *len > DIRECTORY_LIMIT)
+                Some(content.len()).filter(|len| plan.directory == (*len > DIRECTORY_LIMIT))
             }
         };
         let mut reads: Vec<Answer> = blocks
