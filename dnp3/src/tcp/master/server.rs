@@ -414,10 +414,7 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         }
     }
 
-    #[expect(
-        clippy::manual_async_fn,
-        reason = "an async fn's future holds `self` twice, as its argument and as a local"
-    )]
+    // an `async fn` would hold `self` twice: 224 more bytes
     fn run(mut self) -> impl Future<Output = Shutdown> {
         async move {
             loop {
@@ -575,10 +572,7 @@ impl<A: MasterApplication> SessionTask<A> {
     }
 
     /// Run until shut down, disabled or the link fails, then end the session for good
-    #[expect(
-        clippy::manual_async_fn,
-        reason = "an async fn's future holds `self` twice, as its argument and as a local"
-    )]
+    // an `async fn` would hold `self` twice: 1,136 more bytes
     fn run(mut self) -> impl Future<Output = ()> {
         async move {
             let result = self.serve().await;
