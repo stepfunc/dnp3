@@ -5,79 +5,76 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::parse::traits::{FixedSizeVariation, Index};
+use crate::outstation::patch::Patch;
 
 use scursor::{WriteCursor, WriteError};
 
-#[derive(Copy, Clone)]
-struct State<I>
-where
-    I: Index,
-{
-    count: I,
-    count_pos: usize,
-}
-
-pub(crate) struct PrefixWriter<I, V>
+/// Writes the controls of one header with a count and index prefix. The count is written once,
+/// when the writer is dropped.
+pub(crate) struct PrefixWriter<'a, 'b, I, V>
 where
     I: Index,
     V: FixedSizeVariation,
 {
-    state: Option<State<I>>,
+    cursor: &'a mut WriteCursor<'b>,
+    /// the header's count, once its first control is written
+    count: Option<Patch<I>>,
     _phantom: core::marker::PhantomData<V>,
 }
 
-impl<I, V> PrefixWriter<I, V>
+impl<'a, 'b, I, V> PrefixWriter<'a, 'b, I, V>
 where
     I: Index,
     V: FixedSizeVariation,
 {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(cursor: &'a mut WriteCursor<'b>) -> Self {
         Self {
-            state: None,
+            cursor,
+            count: None,
             _phantom: core::marker::PhantomData,
         }
     }
 
-    pub(crate) fn write(
-        &mut self,
-        cursor: &mut WriteCursor,
-        value: V,
-        index: I,
-    ) -> Result<(), WriteError> {
-        let next_state = cursor.transaction(|cur| self.write_inner(cur, value, index))?;
-        self.state = Some(next_state);
-        Ok(())
-    }
-
-    fn write_inner(
-        &self,
-        cursor: &mut WriteCursor,
-        value: V,
-        index: I,
-    ) -> Result<State<I>, WriteError> {
-        // if this is successful, what will the next state be?
-        let next_state: State<I> = match self.state {
-            // need to write the header
-            None => {
-                V::VARIATION.write(cursor)?;
-                I::COUNT_AND_PREFIX_QUALIFIER.write(cursor)?;
-                let count_pos = cursor.position();
-                cursor.skip(I::SIZE.into())?;
-                State {
-                    count: I::one(),
-                    count_pos,
-                }
-            }
-            Some(s) => State {
-                count: s.count.next().ok_or(WriteError::NumericOverflow)?,
-                count_pos: s.count_pos,
-            },
+    /// Write `value` at `index`, starting the header with the first, failing if it doesn't fit
+    pub(crate) fn write(&mut self, value: V, index: I) -> Result<(), WriteError> {
+        let Some(count) = &mut self.count else {
+            let count = self.cursor.transaction(|cur| {
+                V::VARIATION.write(cur)?;
+                I::COUNT_AND_PREFIX_QUALIFIER.write(cur)?;
+                let count = Patch::reserve(cur, I::one())?;
+                index.write(cur)?;
+                value.write(cur)?;
+                Ok(count)
+            })?;
+            self.count = Some(count);
+            return Ok(());
         };
 
-        index.write(cursor)?;
-        value.write(cursor)?;
-        cursor.at_pos(next_state.count_pos, |cur| next_state.count.write(cur))?;
+        let next = count.value.next().ok_or(WriteError::NumericOverflow)?;
+        // checked first, so the control is written whole or not at all
+        let size = usize::from(I::SIZE).saturating_add(V::SIZE.into());
+        let remaining = self.cursor.remaining();
+        if remaining < size {
+            return Err(WriteError::WriteOverflow {
+                remaining,
+                written: size,
+            });
+        }
+        index.write(self.cursor)?;
+        value.write(self.cursor)?;
+        count.value = next;
+        Ok(())
+    }
+}
 
-        Ok(next_state)
+impl<I, V> Drop for PrefixWriter<'_, '_, I, V>
+where
+    I: Index,
+    V: FixedSizeVariation,
+{
+    fn drop(&mut self) {
+        if let Some(count) = self.count.take() {
+            count.finish(self.cursor);
+        }
     }
 }

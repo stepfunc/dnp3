@@ -925,21 +925,22 @@ impl EventDetector<OctetString> for OctetStringDetector {
 
 /// Write the selected `points` of a `range`, each as the requested variation or its own
 /// default, promoted for its value, or the rest of the range to resume at if one doesn't fit
-pub(crate) fn write_points<'a, T>(
+pub(crate) fn write_points<'a, T, P>(
     cursor: &mut WriteCursor,
     range: IndexRange,
     variation: Option<T::StaticVariation>,
-    points: impl Iterator<Item = (u16, &'a T, T::StaticVariation)>,
+    points: P,
 ) -> Result<(), VariationRange>
 where
     T: Family + 'a,
+    P: Iterator<Item = (u16, &'a T, T::StaticVariation)>,
 {
-    let mut writer = RangeWriter::new();
+    let mut writer = RangeWriter::new(cursor);
     for (index, value, default) in points {
         // first determine what variation should be written
         let selected = variation.unwrap_or(default).promote(value);
 
-        if writer.write(cursor, index, value, selected).is_err() {
+        if writer.write(index, value, selected).is_err() {
             // ran out of space, tell calling code to resume at this index, which the
             // range always includes
             return match range.resume_at(index) {
@@ -954,17 +955,20 @@ where
 
 /// Write the analog input dead-bands of a `range`, as the requested variation or g34v3, or the
 /// rest of the range to resume at if one doesn't fit
-pub(crate) fn write_dead_bands<'a>(
+pub(crate) fn write_dead_bands<'a, D>(
     cursor: &mut WriteCursor,
     range: IndexRange,
     variation: Option<AnalogInputDeadBandVariation>,
-    dead_bands: impl Iterator<Item = (u16, &'a f64)>,
-) -> Result<(), VariationRange> {
-    let mut writer = RangeWriter::new();
+    dead_bands: D,
+) -> Result<(), VariationRange>
+where
+    D: Iterator<Item = (u16, &'a f64)>,
+{
+    let mut writer = RangeWriter::new(cursor);
     // first determine what variation should be written
     let var = variation.unwrap_or(AnalogInputDeadBandVariation::Group34Var3);
     for (index, dead_band) in dead_bands {
-        if writer.write(cursor, index, dead_band, var).is_err() {
+        if writer.write(index, dead_band, var).is_err() {
             // ran out of space, tell calling code to resume at this index, which the
             // range always includes
             return match range.resume_at(index) {

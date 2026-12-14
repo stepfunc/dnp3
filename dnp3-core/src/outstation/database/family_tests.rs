@@ -2134,19 +2134,15 @@ fn a_full_header_count_starts_a_new_header() {
     let count = usize::from(u16::MAX) + 2;
     let mut buffer = vec![0u8; 2 * 5 + 3 * count];
     let mut cursor = WriteCursor::new(&mut buffer);
-    let mut writer = EventWriter::new();
+    let mut writer = EventWriter::new(&mut cursor);
     for index in 0..count {
         let value = BinaryInput::new(index % 2 == 0, Flags::ONLINE, time());
         let index = u16::try_from(index % 1000).unwrap();
         writer
-            .write(
-                &mut cursor,
-                &value,
-                index,
-                EventBinaryInputVariation::Group2Var1,
-            )
+            .write(&value, index, EventBinaryInputVariation::Group2Var1)
             .unwrap();
     }
+    drop(writer);
     let written = cursor.written();
     assert_eq!(written.len(), 2 * 5 + 3 * count);
     assert_eq!(written[..5], [2, 1, 0x28, 0xFF, 0xFF]);

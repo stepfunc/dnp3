@@ -218,18 +218,14 @@ impl Events {
             return (0, WriteProgress::Complete);
         }
         let written = &mut self.written;
-        let mut writer = EventWriter::new();
+        let mut writer = EventWriter::new(cursor);
         let mut count: usize = 0;
         let mut progress = WriteProgress::Complete;
         self.list.for_each_mut(|record| {
             if record.state != EventState::Selected {
                 return ControlFlow::Continue(());
             }
-            if record
-                .event
-                .write(record.index, cursor, &mut writer)
-                .is_err()
-            {
+            if record.event.write(record.index, &mut writer).is_err() {
                 progress = WriteProgress::Partial;
                 return ControlFlow::Break(());
             }
