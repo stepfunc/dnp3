@@ -1634,19 +1634,22 @@ mod tests {
             )
         }
 
-        fn spawn_with_gated_attr() -> (
+        /// [`spawn`] with an outstation whose `write_device_attr` callback holds its session
+        /// until the gate returned opens: a peer that connected and is in that callback, and the
+        /// gate
+        async fn spawn_held_in_a_write() -> (
             Fixture,
-            tokio::sync::oneshot::Receiver<()>,
+            tokio::io::DuplexStream,
             tokio::sync::oneshot::Sender<bool>,
         ) {
             use crate::app::attr::{AttrProp, AttrSet, OwnedAttrValue, OwnedAttribute};
-            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-            let (gate_tx, gate_rx) = tokio::sync::oneshot::channel();
+            let (started_tx, started) = tokio::sync::oneshot::channel();
+            let (gate, gate_rx) = tokio::sync::oneshot::channel();
             let app = GatedAttrApp {
                 started: Some(started_tx),
                 gate: Some(gate_rx),
             };
-            let fixture = spawn_with_app(app, |task| tokio::spawn(task.run()));
+            let mut fixture = spawn_with_app(app, |task| tokio::spawn(task.run()));
             fixture.outstation.transaction(|db| {
                 db.define_attr(
                     AttrProp::writable(),
@@ -1658,23 +1661,21 @@ mod tests {
                 )
                 .unwrap();
             });
-            (fixture, started_rx, gate_tx)
+
+            let (mut peer, _) = fixture.peers.connect(LOOPBACK);
+            fixture
+                .states
+                .expect(START, ConnectionState::Connected)
+                .await;
+            peer.write_all(&write_attr_frame()).await.unwrap();
+            started.await.unwrap();
+            (fixture, peer, gate)
         }
 
         #[tokio::test(start_paused = true)]
         async fn input_being_handled_completes_before_new_connection_switches_session() {
             watchdog(async {
-                let (mut fixture, started, gate) = spawn_with_gated_attr();
-
-                let (mut first, _) = fixture.peers.connect(LOOPBACK);
-                fixture
-                    .states
-                    .expect(START, ConnectionState::Connected)
-                    .await;
-
-                // Start handling input that awaits `write_device_attr`.
-                first.write_all(&write_attr_frame()).await.unwrap();
-                started.await.unwrap();
+                let (mut fixture, mut first, gate) = spawn_held_in_a_write().await;
 
                 // Connect a second peer while the input is being handled.
                 let (mut second, _) = fixture.peers.connect(LOOPBACK);
@@ -1707,16 +1708,7 @@ mod tests {
         #[tokio::test(start_paused = true)]
         async fn input_being_handled_completes_before_shutdown_ends_session() {
             watchdog(async {
-                let (mut fixture, started, gate) = spawn_with_gated_attr();
-
-                let (mut first, _) = fixture.peers.connect(LOOPBACK);
-                fixture
-                    .states
-                    .expect(START, ConnectionState::Connected)
-                    .await;
-
-                first.write_all(&write_attr_frame()).await.unwrap();
-                started.await.unwrap();
+                let (mut fixture, _first, gate) = spawn_held_in_a_write().await;
 
                 // Request shutdown while the input is being handled.
                 fixture.channel.shutdown();
@@ -1730,6 +1722,51 @@ mod tests {
                     .states
                     .expect(SETTLE, ConnectionState::Disconnected)
                     .await;
+            })
+            .await;
+        }
+
+        /// Connect a replacement while a session is held in a callback, `stop` the channel and
+        /// release the callback: the replacement wins over the stop, and is closed with the
+        /// session without being reported
+        async fn close_a_replacement_that_arrives_with(stop: fn(&OutstationChannel)) -> Fixture {
+            let (mut fixture, mut first, gate) = spawn_held_in_a_write().await;
+            let (mut second, _) = fixture.peers.connect(LOOPBACK);
+            settle().await;
+            stop(&fixture.channel);
+
+            gate.send(true).unwrap();
+            fixture
+                .states
+                .expect(SETTLE, ConnectionState::Disconnected)
+                .await;
+            assert_closed(&mut first).await;
+            assert_closed(&mut second).await;
+            settle().await;
+            fixture.states.assert_quiet();
+            fixture
+        }
+
+        // catches a replacement served without the admission a new connection gets, or with only
+        // a check for a shutdown: it would be reported `Connected`
+        #[tokio::test(start_paused = true)]
+        async fn a_replacement_that_arrives_with_a_disable_is_closed_unreported() {
+            watchdog(async {
+                let fixture =
+                    close_a_replacement_that_arrives_with(OutstationChannel::disable).await;
+                assert!(!fixture.outstation_task.is_finished());
+            })
+            .await;
+        }
+
+        // catches a replacement served without the admission a new connection gets, or with only
+        // a check for a disable: it would be reported `Connected`
+        #[tokio::test(start_paused = true)]
+        async fn a_replacement_that_arrives_with_a_shutdown_is_closed_unreported() {
+            watchdog(async {
+                let fixture =
+                    close_a_replacement_that_arrives_with(OutstationChannel::shutdown).await;
+                fixture.outstation_task.await.unwrap();
             })
             .await;
         }

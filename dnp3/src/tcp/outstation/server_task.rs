@@ -111,20 +111,11 @@ impl<A: OutstationApplication> SessionAdapter<A> {
         }
     }
 
-    async fn run_one_session(&mut self, io: &mut PhysLayer) -> Result<NewSession, RunError> {
-        // Let input that is being handled finish before switching to a new connection, while
-        // keeping writes and idle waits cancellable.
-        Ok(self
-            .task
-            .run_until(io, None, || self.inbox.next())
-            .await?
-            .ok_or(Shutdown::default())?)
-    }
-
-    /// Run a session that arrived, if the outstation is enabled, returning the connection that
-    /// replaced it, if one did
+    /// Run a session on a connection that arrived, if the outstation is enabled: report it, run
+    /// it until it fails, is stopped or is replaced, close it, and report that it's gone.
+    /// Returns the connection that replaced it, if one did
     // an `async fn` would add 136 bytes to the future of `SessionAdapter::run`
-    pub(crate) fn run_new_session(
+    fn run_session(
         &mut self,
         mut session: NewSession,
     ) -> impl Future<Output = Result<Option<NewSession>, Shutdown>> + '_ {
@@ -132,13 +123,16 @@ impl<A: OutstationApplication> SessionAdapter<A> {
             // the run state is read when a connection arrives, a replacement too: if the outstation
             // is enabled, this allows the session to run, whatever disables came before it
             if !self.task.messages().run.begin() {
-                tracing::warn!("Ignoring new connection while disabled: {}", session.id);
+                tracing::warn!("Closing new connection {}: not enabled", session.id);
                 return Ok(None);
             }
             let (id, remote) = (session.id, session.remote);
             self.listener.update(ConnectionState::Connected).get().await;
+            // input that is being handled finishes before a new connection replaces this one,
+            // while writes and idle waits stay cancellable
             let result = self
-                .run_one_session(&mut session.phys)
+                .task
+                .run_until(&mut session.phys, None, || self.inbox.next())
                 .instrument(tracing::info_span!("session", "id" = id, "remote" = ?remote))
                 .await;
             // the connection is closed before the listener hears that it's gone
@@ -149,17 +143,16 @@ impl<A: OutstationApplication> SessionAdapter<A> {
                 .await;
 
             match result {
-                Ok(new_session) => {
+                Ok(Some(new_session)) => {
                     tracing::warn!("closing session {} for new session {}", id, new_session.id);
-                    // go to next iteration with a new session
                     Ok(Some(new_session))
                 }
+                // shut down, or the server is gone
+                Ok(None) | Err(RunError::Stop(StopReason::Shutdown)) => Err(Shutdown::default()),
                 Err(err @ (RunError::Link(_) | RunError::Io(_))) => {
-                    // go to next iteration to get a new session
                     tracing::warn!("session error: {}", err);
                     Ok(None)
                 }
-                Err(RunError::Stop(StopReason::Shutdown)) => Err(Shutdown::default()),
                 Err(RunError::Stop(StopReason::Disable)) => {
                     tracing::info!("communication disabled");
                     Ok(None)
@@ -179,18 +172,12 @@ impl<A: OutstationApplication> SessionAdapter<A> {
 
     /// Serve connections from the server, one at a time, until shut down
     async fn run_sessions(&mut self) -> Result<!, Shutdown> {
-        let mut session = None;
-
         loop {
-            // a replacement connection can win over a shutdown request; don't start another
-            // `Connected` callback for it
-            if self.task.messages().run.stop() == Some(StopReason::Shutdown) {
-                return Err(Shutdown::default());
+            let mut session = self.wait_for_session().await?;
+            // a connection that replaces a session is served next, without waiting
+            while let Some(replacement) = self.run_session(session).await? {
+                session = replacement;
             }
-            session = match session {
-                None => Some(self.wait_for_session().await?),
-                Some(s) => self.run_new_session(s).await?,
-            };
         }
     }
 }
