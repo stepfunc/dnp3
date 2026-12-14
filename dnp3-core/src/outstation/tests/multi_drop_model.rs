@@ -579,10 +579,11 @@ const NESTED_UNSOLICITED_MS: u64 = 5;
 /// an unsolicited confirm wait, while the first awaits a READ's confirm, then start the session
 /// again, which returns the READ's event to the buffer.
 ///
-/// A mandatory broadcast makes every solicited response ask for a confirm. The second outstation
-/// reports an event at 0 ms and awaits its confirm until 5 ms; at 4 ms its DELAY_MEASURE response
-/// awaits a confirm until 9 ms, and the first outstation's READ response one until 15 ms. The
-/// unsolicited retry at 5 ms awaits its confirm until 10 ms, after the solicited confirm's 9 ms
+/// A mandatory broadcast at 1 ms, the last fragment from the master before the keep-alive, if
+/// any, falls due, makes every solicited response ask for a confirm. The second outstation reports
+/// an event at 1 ms and awaits its confirm until 6 ms; at 5 ms its DELAY_MEASURE response awaits a
+/// confirm until 10 ms, and the first outstation's READ response one until 16 ms. The unsolicited
+/// retry at 6 ms awaits its confirm until 11 ms, after the solicited confirm's 10 ms
 fn nested(mut case: Case) -> (Case, Vec<ChannelOp>) {
     case.stations[0].1 = Setup {
         confirm_ms: NESTED_SOLICITED_MS,
@@ -595,6 +596,7 @@ fn nested(mut case: Case) -> (Case, Vec<ChannelOp>) {
     let ops = vec![
         ChannelOp::To(1, Op::UnsolicitedConfirm(ConfirmChoice::Expected)),
         ChannelOp::To(1, Op::Request(Function::EnableUnsolicited([true; 3]))),
+        ChannelOp::Advance(AdvanceChoice::Millis(1)),
         ChannelOp::Broadcast(BroadcastConfirmMode::Mandatory, Function::ClearRestart),
         ChannelOp::To(0, class_1_events(1)),
         ChannelOp::To(1, class_1_events(1)),
