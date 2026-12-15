@@ -148,8 +148,9 @@ pub(crate) enum Formatted<'a> {
 ///
 /// A span is formatted once, taking the next transport sequence number for each data frame it
 /// holds, and offered unchanged until it's written. So a write that is interrupted and repeated
-/// sends the same bytes, and no sequence number is skipped or used twice. Today a span is one
-/// frame.
+/// sends the same bytes, and no sequence number is used twice. One is skipped only when a span
+/// formatted but not written is dropped with its transmission, as when the master removes the
+/// association it's for. Today a span is one frame.
 ///
 /// It keeps nothing about a transmission: [`Transmission`] says where one has got.
 pub(crate) struct FrameFormatter {
