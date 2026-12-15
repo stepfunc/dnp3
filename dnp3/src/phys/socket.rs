@@ -20,7 +20,7 @@ pub(crate) trait Socket: AsyncRead + AsyncWrite + Unpin + Send + 'static {
     fn into_phys(self) -> PhysLayer;
 
     /// A physical layer that runs a session over TLS on this stream
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     fn into_tls_phys(stream: tokio_rustls::TlsStream<Self>) -> PhysLayer
     where
         Self: Sized;
@@ -35,7 +35,7 @@ impl Socket for tokio::net::TcpStream {
         PhysLayer::tcp(self)
     }
 
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     fn into_tls_phys(stream: tokio_rustls::TlsStream<Self>) -> PhysLayer {
         PhysLayer::tls(stream)
     }
@@ -51,7 +51,7 @@ impl Socket for tokio::io::DuplexStream {
         PhysLayer::duplex(self)
     }
 
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     fn into_tls_phys(stream: tokio_rustls::TlsStream<Self>) -> PhysLayer {
         PhysLayer::TlsDuplex(Box::new(stream))
     }

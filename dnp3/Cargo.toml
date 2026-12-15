@@ -44,8 +44,6 @@ proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 [features]
 default = ["tls", "serial"]
-enable-tls = [] # not enabled directly
 ffi = [] # this feature flag is only used when building the FFI
-tls = ["enable-tls", "sfio-rustls-config/crypto-ring", "tokio-rustls"]
-tls-aws-lc = ["enable-tls", "sfio-rustls-config/crypto-aws-lc", "tokio-rustls"]
+tls = ["sfio-rustls-config/crypto-aws-lc", "tokio-rustls"]
 serial = ["tokio-serial"]

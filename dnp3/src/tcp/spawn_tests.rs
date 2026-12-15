@@ -22,7 +22,7 @@ use crate::master::{
 use crate::outstation::{OutstationChannel, OutstationConfig};
 use crate::phys::{PhysAddr, PhysLayer, PhysSettings, DEFAULT_WRITE_TIMEOUT};
 use crate::tcp::client::BLACK_HOLE;
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 use crate::tcp::tls::MinTlsVersion;
 use crate::tcp::{
     ClientConnectionHandler, ClientState, ConnectionInfo, Endpoint, EndpointList, TcpClient,
@@ -175,7 +175,7 @@ fn spawn_master(
 }
 
 /// Spawn a master TLS client that reports its states
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 fn spawn_tls_master(
     endpoints: EndpointList,
     strategy: ConnectStrategy,
@@ -354,7 +354,7 @@ async fn outstation_tcp_client_keeps_the_master_address_until_a_successful_open_
     .await;
 }
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 mod tls {
     use super::*;
     use crate::tcp::tls::MinTlsVersion;
@@ -1194,7 +1194,7 @@ mod lifecycle {
         .await;
     }
 
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     mod tls {
         use super::*;
 

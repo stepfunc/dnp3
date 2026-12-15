@@ -14,7 +14,7 @@ pub use server_handle::*;
 pub use transport::*;
 
 /// Entry points and types for TLS
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 pub mod tls;
 
 mod accept;

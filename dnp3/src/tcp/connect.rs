@@ -10,7 +10,7 @@ use tokio::net::TcpStream;
 
 pub(crate) enum PostConnectionHandler {
     Tcp,
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     Tls(crate::tcp::tls::TlsClientConfig),
 }
 
@@ -22,7 +22,7 @@ impl PostConnectionHandler {
     ) -> Option<PhysLayer> {
         match self {
             Self::Tcp => Some(PhysLayer::tcp(socket)),
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             Self::Tls(config) => config.handle_connection(socket, _endpoint).await.ok(),
         }
     }

@@ -213,7 +213,7 @@ pub(crate) fn spawn_null_outstation(task: OutstationTask<NullApplication>) {
 
 /// The self-signed certificates in `certs/self_signed`: the client (master, or outstation client)
 /// holds entity1's key and expects entity2's certificate, and the server the reverse
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 pub(crate) mod tls {
     use std::net::Ipv4Addr;
     use std::path::PathBuf;

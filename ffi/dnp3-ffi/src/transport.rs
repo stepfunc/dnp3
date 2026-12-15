@@ -132,7 +132,7 @@ pub(crate) unsafe fn tcp_client_set_listener(
     Slot::update(instance, |x| x.listener(Box::new(listener)))
 }
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 pub(crate) unsafe fn tcp_client_set_tls(
     instance: *mut TcpClient,
     config: ffi::TlsClientConfig,
@@ -143,7 +143,7 @@ pub(crate) unsafe fn tcp_client_set_tls(
     Slot::update(instance, |x| x.tls(config))
 }
 
-#[cfg(not(feature = "enable-tls"))]
+#[cfg(not(feature = "tls"))]
 pub(crate) unsafe fn tcp_client_set_tls(
     instance: *mut TcpClient,
     _config: ffi::TlsClientConfig,

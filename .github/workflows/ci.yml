@@ -46,10 +46,8 @@ jobs:
       # the workspace clippy above and the tests skip bench targets
       - name: Clippy the benchmarks
         run: cargo clippy -p dnp3-benches --all-targets -- -D warnings
-      - name: Clippy the core crate and its tests with all features (ring)
+      - name: Clippy the core crate and its tests with all features
         run: cargo clippy -p dnp3 --all-targets --features ffi -- -D warnings
-      - name: Clippy the core crate with all features (AWS-LC)
-        run: cargo clippy -p dnp3 --no-default-features --features ffi,serial,tls-aws-lc -- -D warnings
       - name: Clippy the no_std crate and its tests without features
         run: cargo clippy -p dnp3-core --all-targets -- -D warnings
       - name: Clippy the no_std crate and its tests with std
@@ -74,7 +72,6 @@ jobs:
           - "--no-default-features"
           - "--no-default-features --features serial"
           - "--no-default-features --features tls"
-          - "--no-default-features --features tls-aws-lc"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -133,10 +130,6 @@ jobs:
         env:
           MSRV: ${{ steps.msrv.outputs.version }}
         run: cargo "+$MSRV" check --locked --workspace --all-targets
-      - name: Check the AWS-LC TLS backend
-        env:
-          MSRV: ${{ steps.msrv.outputs.version }}
-        run: cargo "+$MSRV" check --locked -p dnp3 --no-default-features --features tls-aws-lc,serial
       - name: Check the no_std crate without features
         env:
           MSRV: ${{ steps.msrv.outputs.version }}
@@ -164,9 +157,6 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run Rust unit tests
         run: cargo test --workspace
-      - name: Run the core crate's tests with the AWS-LC TLS backend
-        if: matrix.os == 'ubuntu-latest'
-        run: cargo test -p dnp3 --no-default-features --features serial,tls-aws-lc
       # the workspace run unifies std and tracing on, so it never tests the no_std crate without
       # them
       - name: Run the no_std crate's tests without features
@@ -214,7 +204,7 @@ jobs:
           rust-toolchain: manual
           package: dnp3
           # the features with public API that semver covers: not ffi, which only serves the FFI
-          # crates; tls and tls-aws-lc can't be enabled together
+          # crates
           feature-group: only-explicit-features
           features: default
           # every change must be at most a minor release; derived from a pre-release version
@@ -399,10 +389,10 @@ jobs:
         run: mkdir ffi-modules\${{ matrix.target }}
       - name: Build FFI
         shell: bash
-        run: bash .github/scripts/build-evidence.sh evidence/ffi/${{ matrix.target }} cargo -p dnp3-ffi-c --target ${{ matrix.target }} --no-default-features --features serial,tls-aws-lc
+        run: bash .github/scripts/build-evidence.sh evidence/ffi/${{ matrix.target }} cargo -p dnp3-ffi-c --target ${{ matrix.target }} --no-default-features --features serial,tls
       - name: Build JNI
         shell: bash
-        run: bash .github/scripts/build-evidence.sh evidence/java/${{ matrix.target }} cargo -p dnp3-ffi-java --target ${{ matrix.target }} --no-default-features --features serial,tls-aws-lc
+        run: bash .github/scripts/build-evidence.sh evidence/java/${{ matrix.target }} cargo -p dnp3-ffi-java --target ${{ matrix.target }} --no-default-features --features serial,tls
       - name: Copy the FFI and JNI libs
         shell: pwsh
         run: |
@@ -451,9 +441,9 @@ jobs:
       - name: Create FFI modules dir
         run: mkdir -p ffi-modules/${{ matrix.target }}
       - name: Build FFI
-        run: bash .github/scripts/build-evidence.sh evidence/ffi/${{ matrix.target }} cargo -p dnp3-ffi-c --target ${{ matrix.target }} --no-default-features --features serial,tls-aws-lc
+        run: bash .github/scripts/build-evidence.sh evidence/ffi/${{ matrix.target }} cargo -p dnp3-ffi-c --target ${{ matrix.target }} --no-default-features --features serial,tls
       - name: Build JNI
-        run: bash .github/scripts/build-evidence.sh evidence/java/${{ matrix.target }} cargo -p dnp3-ffi-java --target ${{ matrix.target }} --no-default-features --features serial,tls-aws-lc
+        run: bash .github/scripts/build-evidence.sh evidence/java/${{ matrix.target }} cargo -p dnp3-ffi-java --target ${{ matrix.target }} --no-default-features --features serial,tls
       - name: Copy the FFI and JNI libs
         run: |
           cp ./target/${{ matrix.target }}/release/libdnp3_ffi.dylib ./ffi-modules/${{ matrix.target }}
@@ -512,9 +502,9 @@ jobs:
       - name: Create FFI modules dir
         run: mkdir -p ffi-modules/${{ matrix.target }}
       - name: Build FFI
-        run: bash .github/scripts/build-evidence.sh evidence/ffi/${{ matrix.target }} cross -p dnp3-ffi-c --target ${{ matrix.target }} --no-default-features --features serial,tls-aws-lc
+        run: bash .github/scripts/build-evidence.sh evidence/ffi/${{ matrix.target }} cross -p dnp3-ffi-c --target ${{ matrix.target }} --no-default-features --features serial,tls
       - name: Build JNI
-        run: bash .github/scripts/build-evidence.sh evidence/java/${{ matrix.target }} cross -p dnp3-ffi-java --target ${{ matrix.target }} --no-default-features --features serial,tls-aws-lc
+        run: bash .github/scripts/build-evidence.sh evidence/java/${{ matrix.target }} cross -p dnp3-ffi-java --target ${{ matrix.target }} --no-default-features --features serial,tls
       - name: Copy the FFI and JNI libs
         run: |
           cp ./target/${{ matrix.target }}/release/libdnp3_ffi.so ./ffi-modules/${{ matrix.target }}

@@ -14,11 +14,11 @@
 
 pub use master::*;
 pub use outstation::*;
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 pub use tls::*;
 
 mod master;
 mod outstation;
 pub mod requests;
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 mod tls;
