@@ -34,8 +34,14 @@ but it's never called.
 ## Creating masters and outstations
 
 In Rust, a builder replaces the `spawn_*` functions: it gives you a task to spawn and a handle to control what it runs.
-In the bindings, `start_*` functions replace the `create_*` ones. Either way, configuration is built with setters, not
-by filling in structs.
+In the bindings, `start_*` functions replace the `create_*` ones.
+
+## Configuration built with setters
+
+Configuration is now built with setters instead of filled in as a struct. In Rust, configuration types have private
+fields and a method for each option. In the bindings, the configurations of channels, associations, outstations and
+databases are classes with a setter for each option. You set only what you change, and everything else keeps its
+default. This is what lets 2.x releases add options without breaking your code.
 
 ## Events are buffered per class
 
