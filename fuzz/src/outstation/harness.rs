@@ -9,6 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::fmt::Debug;
 use std::future::Future;
 use std::pin::pin;
 use std::rc::Rc;
@@ -22,7 +23,8 @@ use dnp3_core::app::measurement::{
 };
 use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr, Read, Transmit};
 use dnp3_core::outstation::database::{
-    Database, EventMode, Remove, Update, UpdateFlags, UpdateFlagsType, UpdateInfo, UpdateOptions,
+    Database, EventMode, Get, Remove, Update, UpdateFlags, UpdateFlagsType, UpdateInfo,
+    UpdateOptions,
 };
 
 use super::app::Record;
@@ -765,17 +767,17 @@ impl Harness {
         let point_type = value.point_type();
         let spacing = point_type.spacing(self.config.contiguous);
         let mode = how.event.mode();
-        let mut options = UpdateOptions::new(!how.keep_static, mode);
+        let mut keep_static = how.keep_static;
         let mut unsendable = false;
         let mut variation = None;
         let info = match value {
             Value::Binary { value, flags } => {
                 let value = BinaryInput {
                     value: *value,
-                    flags: Flags::new(*flags),
+                    flags: flags_of(*flags),
                     time,
                 };
-                self.write_point(session, station, index, &value, options)
+                self.write_point(session, station, index, &value, mode, keep_static)
             }
             Value::DoubleBit { state, flags } => {
                 let state = match state & 0x03 {
@@ -786,50 +788,50 @@ impl Harness {
                 };
                 let value = DoubleBitBinaryInput {
                     value: state,
-                    flags: Flags::new(*flags),
+                    flags: flags_of(*flags),
                     time,
                 };
-                self.write_point(session, station, index, &value, options)
+                self.write_point(session, station, index, &value, mode, keep_static)
             }
             Value::BinaryOutput { value, flags } => {
                 let value = BinaryOutputStatus {
                     value: *value,
-                    flags: Flags::new(*flags),
+                    flags: flags_of(*flags),
                     time,
                 };
-                self.write_point(session, station, index, &value, options)
+                self.write_point(session, station, index, &value, mode, keep_static)
             }
             Value::Counter { value, flags } => {
                 let value = Counter {
                     value: *value,
-                    flags: Flags::new(*flags),
+                    flags: flags_of(*flags),
                     time,
                 };
-                self.write_point(session, station, index, &value, options)
+                self.write_point(session, station, index, &value, mode, keep_static)
             }
             Value::FrozenCounter { value, flags } => {
                 let value = FrozenCounter {
                     value: *value,
-                    flags: Flags::new(*flags),
+                    flags: flags_of(*flags),
                     time,
                 };
-                self.write_point(session, station, index, &value, options)
+                self.write_point(session, station, index, &value, mode, keep_static)
             }
             Value::Analog { value, flags } => {
                 let value = AnalogInput {
                     value: *value,
-                    flags: Flags::new(*flags),
+                    flags: flags_of(*flags),
                     time,
                 };
-                self.write_point(session, station, index, &value, options)
+                self.write_point(session, station, index, &value, mode, keep_static)
             }
             Value::AnalogOutput { value, flags } => {
                 let value = AnalogOutputStatus {
                     value: *value,
-                    flags: Flags::new(*flags),
+                    flags: flags_of(*flags),
                     time,
                 };
-                self.write_point(session, station, index, &value, options)
+                self.write_point(session, station, index, &value, mode, keep_static)
             }
             Value::OctetString(bytes) => {
                 let bytes = &bytes[..bytes.len().min(usize::from(u8::MAX))];
@@ -838,7 +840,7 @@ impl Harness {
                 // outstation drops if no response it meets can carry it
                 let fits = |buffer: usize| bytes.len() + ONE_VALUE_OVERHEAD <= buffer;
                 if !fits(self.max_response[0]) {
-                    options = UpdateOptions::new(false, mode);
+                    keep_static = true;
                 }
                 // a response of either kind that meets the event drops it, if it can't carry it
                 let smallest = if self.config.unsolicited {
@@ -849,7 +851,7 @@ impl Harness {
                 unsendable = !fits(smallest);
                 variation = Some(u8::try_from(bytes.len()).expect("255 bytes at most"));
                 let value = OctetString::new(bytes).expect("an octet string of 255 bytes at most");
-                self.write_point(session, station, index, &value, options)
+                self.write_point(session, station, index, &value, mode, keep_static)
             }
             Value::Flags { point_type, flags } => {
                 let Some(flags_type) = flags_type(*point_type) else {
@@ -860,7 +862,13 @@ impl Harness {
                     .manage()
                     .database(endpoint(STATIONS[station]))
                     .expect("the outstation's database")
-                    .update_flags(index, flags_type, Flags::new(*flags), time, options)
+                    .update_flags(
+                        index,
+                        flags_type,
+                        flags_of(*flags),
+                        time,
+                        UpdateOptions::new(!keep_static, mode),
+                    )
             }
         };
         let exists = self.points[station].contains(&(point_type, index));
@@ -925,7 +933,7 @@ impl Harness {
                 PointType::OctetString => Value::OctetString(vec![0]),
                 point_type => Value::Flags {
                     point_type,
-                    flags: 0,
+                    flags: None,
                 },
             };
             let how = How {
@@ -937,23 +945,41 @@ impl Harness {
         }
     }
 
-    /// Update the point at `index` of `station` with `options`
+    /// Update the point at `index` of `station` to `value`, creating events in `mode`, and
+    /// leaving its current value as it is if `keep_static`. ORACLE: the current value is then
+    /// `value`, or what it was if `keep_static`
     fn write_point<T>(
         &mut self,
         session: &mut ChannelSession<'_>,
         station: usize,
         index: u16,
         value: &T,
-        options: UpdateOptions,
+        mode: EventMode,
+        keep_static: bool,
     ) -> UpdateInfo
     where
-        Database: Update<T>,
+        Database: Update<T> + Get<T>,
+        T: Debug,
     {
-        session
-            .manage()
+        let mut manage = session.manage();
+        let database = manage
             .database(endpoint(STATIONS[station]))
-            .expect("the outstation's database")
-            .update(index, value, options)
+            .expect("the outstation's database");
+        // compared as text, so a NaN equals itself
+        let current = |database: &Database| format!("{:?}", database.get(index));
+        let before = current(database);
+        let info = database.update(index, value, UpdateOptions::new(!keep_static, mode));
+        let expected = if keep_static || info == UpdateInfo::NoPoint {
+            before
+        } else {
+            format!("{:?}", Some(value))
+        };
+        assert_eq!(
+            current(database),
+            expected,
+            "the current value of point {index}"
+        );
+        info
     }
 
     /// Let `millis` pass, running the channel at each deadline it reports on the way, as a
@@ -1090,6 +1116,11 @@ fn initial_points(config: &ChannelCase) -> HashSet<(PointType, u16)> {
         points.extend((0..POINTS).map(|point| (point_type, point * spacing)));
     }
     points
+}
+
+/// The flags of a new value: ONLINE alone unless `flags` says otherwise
+fn flags_of(flags: Option<u8>) -> Flags {
+    flags.map_or(Flags::ONLINE, Flags::new)
 }
 
 /// The type of the flags of `point_type`, unless it has none

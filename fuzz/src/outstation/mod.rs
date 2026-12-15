@@ -77,7 +77,9 @@
 //!   but for an octet string too large for an empty fragment of a response buffer it may be met
 //!   by, which the outstation may drop without a callback, and it then reports no events;
 //! - an update finds a point if and only if the database has it, adding a point succeeds only if
-//!   it's new and removing one only if it exists; a suppressed update creates no event;
+//!   it's new and removing one only if it exists; an update of a value leaves the point's
+//!   current value the new one, or what it was if the update keeps it; a suppressed update
+//!   creates no event;
 //! - while an outstation refuses ASSIGN_CLASS, an update creates an event only in a class with
 //!   room, and discards one only from a full class, its oldest that may still be buffered; a
 //!   forced update of a point creates one if and only if its class buffers events; and a confirm

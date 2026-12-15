@@ -232,43 +232,44 @@ pub(crate) struct PointUpdate {
     pub(crate) how: How,
 }
 
-/// A new value of a point
+/// A new value of a point. Its flags are ONLINE alone if they're `None`, which the static
+/// variations without flags need, as they're otherwise sent with flags
 #[derive(Arbitrary, Debug)]
 pub(crate) enum Value {
     Binary {
         value: bool,
-        flags: u8,
+        flags: Option<u8>,
     },
     /// the two bits of the state
     DoubleBit {
         state: u8,
-        flags: u8,
+        flags: Option<u8>,
     },
     BinaryOutput {
         value: bool,
-        flags: u8,
+        flags: Option<u8>,
     },
     Counter {
         value: u32,
-        flags: u8,
+        flags: Option<u8>,
     },
     FrozenCounter {
         value: u32,
-        flags: u8,
+        flags: Option<u8>,
     },
     Analog {
         value: f64,
-        flags: u8,
+        flags: Option<u8>,
     },
     AnalogOutput {
         value: f64,
-        flags: u8,
+        flags: Option<u8>,
     },
     OctetString(Vec<u8>),
     /// new flags, the value kept, of a point of any type but an octet string, which has none
     Flags {
         point_type: PointType,
-        flags: u8,
+        flags: Option<u8>,
     },
 }
 
