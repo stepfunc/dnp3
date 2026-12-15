@@ -13,6 +13,8 @@ pub(crate) const CONFIRM: u8 = 0;
 pub(crate) const READ: u8 = 1;
 /// The function code SELECT
 pub(crate) const SELECT: u8 = 3;
+/// The function code OPERATE
+pub(crate) const OPERATE: u8 = 4;
 /// The function code ENABLE_UNSOLICITED
 pub(crate) const ENABLE_UNSOLICITED: u8 = 20;
 /// The function codes of requests that are never answered: DIRECT_OPERATE_NR,
@@ -25,6 +27,12 @@ const UNSOLICITED_RESPONSE: u8 = 130;
 
 /// The bytes of a response header: control, function and the two IIN octets
 const RESPONSE_HEADER_LENGTH: usize = 4;
+
+/// The bytes a response with a single value takes besides the value: the response header, the
+/// object header (group, variation and qualifier) and four more, which are the 16-bit start and
+/// stop of a static range, the 16-bit count and index of an event, or the 8-bit set range, data
+/// type and length of a device attribute
+pub(crate) const ONE_VALUE_OVERHEAD: usize = RESPONSE_HEADER_LENGTH + 3 + 4;
 
 /// The control field of a fragment
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -77,7 +85,7 @@ impl Control {
             | (self.seq & Self::SEQ)
     }
 
-    fn from_byte(byte: u8) -> Self {
+    pub(crate) fn from_byte(byte: u8) -> Self {
         Self {
             fir: byte & Self::FIR != 0,
             fin: byte & Self::FIN != 0,
@@ -123,20 +131,22 @@ pub(crate) struct Response {
 }
 
 impl Response {
-    /// The header of `fragment`, which an outstation sent. ORACLE: the fragment fits in
-    /// `max_size` and is a response, whose function and UNS agree; an unsolicited response is a
-    /// single fragment that asks to be confirmed
-    pub(crate) fn from_outstation(fragment: &[u8], max_size: usize) -> Self {
+    /// The header of `fragment`, which an outstation sent. ORACLE: the fragment is a response
+    /// that fits in the first of `max_size` if it's solicited and in the second if it isn't, whose
+    /// function and UNS agree; an unsolicited response is a single fragment that asks to be
+    /// confirmed
+    pub(crate) fn from_outstation(fragment: &[u8], max_size: [usize; 2]) -> Self {
         assert!(
             fragment.len() >= RESPONSE_HEADER_LENGTH,
             "a response shorter than its header"
         );
-        assert!(
-            fragment.len() <= max_size,
-            "a response of {} bytes",
-            fragment.len()
-        );
         let control = Control::from_byte(fragment[0]);
+        assert!(
+            fragment.len() <= max_size[usize::from(control.uns)],
+            "a response of {} bytes, unsolicited: {}",
+            fragment.len(),
+            control.uns
+        );
         match fragment[1] {
             RESPONSE => assert!(!control.uns, "a solicited response with UNS"),
             UNSOLICITED_RESPONSE => {

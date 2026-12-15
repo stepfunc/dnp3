@@ -15,24 +15,30 @@ use std::slice;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use dnp3_core::app::measurement::{AnalogInput, BinaryInput, Counter, Flags, Time};
+use dnp3_core::app::measurement::{
+    AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, Counter, DoubleBit,
+    DoubleBitBinaryInput, Flags, FrozenCounter, OctetString, Time,
+};
 use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr, Read, Transmit};
-use dnp3_core::outstation::database::{Database, Update, UpdateOptions};
+use dnp3_core::outstation::database::{Database, EventMode, Update, UpdateInfo, UpdateOptions};
 
 use super::app::Record;
+use super::assembly::{Assembly, Delivered, Head};
 use super::case::{
-    Case, ChannelCase, Header, Op, Request, Station, BROADCAST, MASTER, OTHER_MASTER, SELF_ADDRESS,
-    STATIONS,
+    Case, ChannelCase, Corruption, Header, KnownFunction, Op, Request, SegmentCase, SegmentData,
+    SegmentSeq, Station, Value, BROADCAST, MASTER, OTHER_MASTER, SELF_ADDRESS, STATIONS,
 };
 use super::channel::{
-    channel, endpoint, event_class, response_buffer, Channel, ChannelSession, ANALOG_SPACING,
-    BINARY_SPACING, COUNTER_SPACING,
+    channel, endpoint, event_class, max_events, select_timeout, self_station, Channel,
+    ChannelSession, PointType, POINTS,
 };
+use super::events::Events;
+use super::links::{Links, Owed};
 use super::observer::Observer;
-use super::requests::Requests;
+use super::requests::{Incoming, Requests};
 use crate::wire::{
-    could_begin_frame, encode_frame, Control, Segmenter, CONFIRM, ENABLE_UNSOLICITED, NO_RESPONSE,
-    READ, SELECT,
+    could_begin_frame, is_valid_frame, Control, OutFrame, Segmenter, CONFIRM, ENABLE_UNSOLICITED,
+    MASTER_USER_DATA, MAX_SEGMENT_DATA, NO_RESPONSE, ONE_VALUE_OVERHEAD, READ, SELECT, START,
 };
 
 /// How often the channel may be polled at one instant, besides once for each byte it reads,
@@ -45,9 +51,19 @@ const MAX_REQUEST: usize = 2048;
 /// The broadcast address whose requests ask for a confirm of the response that reports them
 const BROADCAST_CONFIRM: u16 = 0xFFFE;
 
+/// The bytes of a request header: the control field and the function
+const REQUEST_HEADER_LENGTH: usize = 2;
+
+/// The lowest address that isn't an endpoint's: reserved, self and broadcast addresses
+const FIRST_RESERVED: u16 = 0xFFF0;
+
 /// Run `case` and check every oracle
 pub fn run(case: &Case) {
-    let records = [Rc::default(), Rc::default()];
+    let record = || {
+        let events = Events::new(max_events(&case.channel), !case.application.assign_class);
+        Rc::new(RefCell::new(Record::new(events)))
+    };
+    let records = [record(), record()];
     let mut channel = channel(case, &records);
     let mut harness = Harness::new(case, records);
     let mut ops = case.ops.iter();
@@ -69,10 +85,17 @@ pub(super) struct Harness {
     segmenter: Segmenter,
     /// the sequence of the last request sent with the next sequence
     seq: u8,
-    last_request: Option<SentRequest>,
+    /// what the harness last sent, but for confirms
+    last: Option<Sent>,
     observer: Observer,
     /// what each outstation was sent in the session
     requests: Requests,
+    /// the fragments the segments sent may complete
+    assembly: Assembly,
+    /// who last reset each outstation's link
+    links: Links,
+    /// the solicited and the unsolicited response buffers
+    max_response: [usize; 2],
     /// the master the session began with, or `None` for the configured one
     master: Option<u16>,
     /// whether the session has read only whole frames, so the next frame the harness sends is
@@ -90,24 +113,34 @@ pub(super) enum Next {
     Drain,
 }
 
-/// A request the harness sent
+/// Frames the harness sent, and the request they carry, if it built one
+pub(super) struct Sent {
+    frames: Vec<OutFrame>,
+    request: Option<SentRequest>,
+}
+
+/// A request the harness built
 pub(super) struct SentRequest {
-    /// its frames
-    bytes: Vec<u8>,
-    control: Control,
-    function: u8,
-    /// its object headers
-    objects: Vec<u8>,
+    fragment: Vec<u8>,
+    destination: u16,
+}
+
+/// A request a run may deliver to the outstations: who sent it where, its control field and
+/// function, if the fragment is long enough to have them, and its objects, if the harness knows
+/// the whole fragment
+#[derive(Clone, Debug)]
+pub(super) struct Delivery {
+    control: Option<Control>,
+    function: Option<u8>,
+    objects: Option<Vec<u8>>,
     source: u16,
     destination: u16,
-    /// whether it's a valid request with the next sequence, rather than one with fuzzed fields
-    well_formed: bool,
 }
 
 /// What a run of the channel is for, which decides what it may do
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(super) enum RunOf {
-    /// a request, whose answers [`Harness::check_answers`] checks
+    /// requests that may be delivered, whose answers [`Harness::check_answers`] checks
     Request,
     /// anything else: bytes, a confirm, an update, a deadline reached
     Other,
@@ -115,23 +148,67 @@ pub(super) enum RunOf {
     Quiet,
 }
 
+impl Delivery {
+    /// A request that begins with `head`, and is `fragment` if the harness knows it whole
+    fn new(head: &Head, fragment: Option<&[u8]>) -> Self {
+        Self {
+            control: head.bytes.first().copied().map(Control::from_byte),
+            function: head.bytes.get(1).copied(),
+            objects: fragment.map(|x| x.get(REQUEST_HEADER_LENGTH..).unwrap_or_default().to_vec()),
+            source: head.source,
+            destination: head.destination,
+        }
+    }
+}
+
+impl Value {
+    /// The type of the points it's a value of
+    fn point_type(&self) -> PointType {
+        match self {
+            Self::Binary { .. } => PointType::Binary,
+            Self::DoubleBit { .. } => PointType::DoubleBit,
+            Self::BinaryOutput { .. } => PointType::BinaryOutput,
+            Self::Counter(_) => PointType::Counter,
+            Self::FrozenCounter(_) => PointType::FrozenCounter,
+            Self::Analog(_) => PointType::Analog,
+            Self::AnalogOutput(_) => PointType::AnalogOutput,
+            Self::OctetString(_) => PointType::OctetString,
+        }
+    }
+}
+
+impl SentRequest {
+    /// The object headers
+    fn objects(&self) -> &[u8] {
+        self.fragment.get(2..).unwrap_or_default()
+    }
+}
+
 impl Harness {
     fn new(case: &Case, records: [Rc<RefCell<Record>>; 2]) -> Self {
         let config = case.channel;
+        let max_response = [
+            config.solicited_buffer.size().value(),
+            config.unsolicited_buffer.size().value(),
+        ];
         Self {
             config,
             millis: 0,
             deadline: None,
             segmenter: Segmenter::default(),
             seq: 0,
-            last_request: None,
+            last: None,
+            max_response,
             observer: Observer::new(
                 records,
-                response_buffer(&config).value(),
+                max_response,
+                config.max_unsolicited_retries.map(usize::from),
                 case.application.iin,
                 !case.application.assign_class,
             ),
-            requests: Requests::default(),
+            requests: Requests::new(select_timeout(&config), config.max_controls),
+            links: Links::new(self_station(&config)),
+            assembly: Assembly::new(config.rx_buffer.size().value()),
             master: None,
             whole_frames: true,
         }
@@ -145,7 +222,7 @@ impl Harness {
         ops: &mut slice::Iter<'_, Op>,
     ) -> Next {
         self.begin_session(master);
-        if let next @ Next::Session(_) = self.run(session, &[], RunOf::Other) {
+        if let next @ Next::Session(_) = self.run_idle(session, RunOf::Other) {
             return next;
         }
         for op in ops.by_ref() {
@@ -160,6 +237,8 @@ impl Harness {
     pub(super) fn begin_session(&mut self, master: Option<u16>) {
         self.master = master;
         self.whole_frames = true;
+        self.assembly.reset();
+        self.links.reset();
         self.observer.begin_session();
         self.requests.begin_session();
     }
@@ -176,29 +255,33 @@ impl Harness {
     fn apply(&mut self, session: &mut ChannelSession<'_>, op: &Op) -> Next {
         match op {
             Op::Request(request) => {
-                let request = self.fuzzed_request(request);
-                self.send_request(session, request)
+                let sent = self.fuzzed_request(request);
+                self.send(session, sent)
             }
             Op::Known {
                 to,
                 function,
                 headers,
             } => {
-                let request = self.next_request(function.code(), headers, to.address());
-                self.send_request(session, request)
+                let sent = self.next_request(function.code(), headers, to.address());
+                self.send(session, sent)
             }
-            Op::Repeat => match self.last_request.take() {
-                Some(request) => self.send_request(session, request),
+            Op::Repeat => match self.last.take() {
+                Some(sent) => self.send(session, sent),
                 None => Next::Op,
             },
-            Op::Again { function } => match self.last_request.take() {
-                Some(last) => {
-                    let headers = [Header::Raw(last.objects)];
-                    let request = self.next_request(function.code(), &headers, last.destination);
-                    self.send_request(session, request)
-                }
-                None => Next::Op,
-            },
+            Op::Again { function } => {
+                let Some(last) = self.last.take() else {
+                    return Next::Op;
+                };
+                let Some(request) = &last.request else {
+                    self.last = Some(last);
+                    return Next::Op;
+                };
+                let headers = [Header::Raw(request.objects().to_vec())];
+                let sent = self.next_request(function.code(), &headers, request.destination);
+                self.send(session, sent)
+            }
             Op::Confirm {
                 station,
                 unsolicited,
@@ -215,57 +298,76 @@ impl Harness {
             }
             Op::Bytes(bytes) => {
                 if could_begin_frame(bytes) {
-                    self.whole_frames = false;
-                    self.observer.may_have_broadcast(true);
-                    for station in 0..STATIONS.len() {
-                        self.observer.may_have_enabled(station);
-                    }
+                    self.lose_frames();
                 }
-                self.run(session, bytes, RunOf::Other)
+                // bytes that can't begin a frame hold none
+                let owed = self.whole_frames.then(Vec::new);
+                self.run(session, bytes, RunOf::Other, owed)
             }
-            Op::LinkHeader {
+            Op::LinkFrame {
                 control,
-                destination,
-                source,
+                to,
+                from,
+                request,
             } => {
-                let mut bytes = Vec::new();
-                encode_frame(*control, *destination, *source, &[], &mut bytes);
-                self.run(session, &bytes, RunOf::Other)
+                let source = from.address(self.master_address());
+                let destination = to.address();
+                let request = request.as_ref().map(|(function, headers)| {
+                    let control = Control::request(self.next_seq());
+                    self.request(
+                        control,
+                        function.code(),
+                        headers,
+                        destination,
+                        MAX_SEGMENT_DATA,
+                    )
+                });
+                let segment = request
+                    .as_ref()
+                    .map(|x| self.segmenter.segment(true, true, None, x.fragment.clone()));
+                let frame = OutFrame::new(control.to_byte(), destination, source, segment);
+                self.send(
+                    session,
+                    Sent {
+                        frames: vec![frame],
+                        request,
+                    },
+                )
             }
+            Op::Segment(segment) => {
+                let sent = self.segment(segment);
+                self.send(session, sent)
+            }
+            Op::Corrupt { frame, at, how } => self.corrupt(session, *frame, *at, *how),
             Op::Advance { seconds, millis } => {
                 let millis = u64::from(*seconds) * 1000 + u64::from(*millis);
                 self.advance(session, millis)
             }
-            Op::Binary {
-                station,
-                index,
-                value,
-                flags,
-            } => {
-                let value = BinaryInput::new(*value, Flags::new(*flags), self.time());
-                self.update(session, *station, *index, BINARY_SPACING, &value)
+            Op::Update(updates) => {
+                for update in updates {
+                    let index = u16::from(update.index);
+                    self.update(session, update.station, index, &update.value);
+                }
+                self.run_idle(session, RunOf::Other)
             }
-            Op::Analog {
+            Op::Scan {
                 station,
-                index,
+                first,
+                count,
                 value,
             } => {
-                let value = AnalogInput::new(*value, Flags::ONLINE, self.time());
-                self.update(session, *station, *index, ANALOG_SPACING, &value)
-            }
-            Op::Counter {
-                station,
-                index,
-                value,
-            } => {
-                let value = Counter::new(*value, Flags::ONLINE, self.time());
-                self.update(session, *station, *index, COUNTER_SPACING, &value)
+                let spacing = value.point_type().spacing(self.config.contiguous);
+                for point in 0..u16::from(*count).min(POINTS) {
+                    let index = u16::from(*first) + point * spacing;
+                    self.update(session, *station, index, value);
+                }
+                self.run_idle(session, RunOf::Other)
             }
             Op::NewSession { other_master } => Next::Session(other_master.then_some(OTHER_MASTER)),
         }
     }
 
-    fn fuzzed_request(&mut self, request: &Request) -> SentRequest {
+    fn fuzzed_request(&mut self, request: &Request) -> Sent {
         let control = Control {
             fir: !request.clear_fir,
             fin: !request.clear_fin,
@@ -278,15 +380,20 @@ impl Harness {
         } else {
             MASTER
         };
-        let mut sent = self.request(
+        let request = self.request(
             control,
             request.function,
             &request.headers,
-            source,
             request.to.address(),
+            MAX_REQUEST,
         );
-        sent.well_formed = false;
-        sent
+        self.frames(request, source)
+    }
+
+    /// The next sequence of a request
+    fn next_seq(&mut self) -> u8 {
+        self.seq = self.seq.wrapping_add(1);
+        self.seq
     }
 
     /// A request from the session's master to `destination` with the next sequence
@@ -295,141 +402,294 @@ impl Harness {
         function: u8,
         headers: &[Header],
         destination: u16,
-    ) -> SentRequest {
-        self.seq = self.seq.wrapping_add(1);
-        let control = Control::request(self.seq);
+    ) -> Sent {
+        let control = Control::request(self.next_seq());
+        let request = self.request(control, function, headers, destination, MAX_REQUEST);
         let source = self.master_address();
-        self.request(control, function, headers, source, destination)
+        self.frames(request, source)
     }
 
-    /// The frames of a request with `headers`
+    /// A request with `headers`, cut to `max` bytes
     fn request(
-        &mut self,
+        &self,
         control: Control,
         function: u8,
         headers: &[Header],
-        source: u16,
         destination: u16,
+        max: usize,
     ) -> SentRequest {
         let mut fragment = vec![control.to_byte(), function];
         for header in headers {
             header.encode(&mut fragment);
         }
-        fragment.truncate(MAX_REQUEST);
-        let mut bytes = Vec::new();
-        self.segmenter
-            .encode(&fragment, destination, source, &mut bytes);
+        fragment.truncate(max);
         SentRequest {
-            bytes,
-            control,
-            function,
-            objects: fragment.split_off(2),
-            source,
+            fragment,
             destination,
-            well_formed: true,
         }
     }
 
-    pub(super) fn send_request(
+    /// `request` from `source`, in frames of unconfirmed user data
+    fn frames(&mut self, request: SentRequest, source: u16) -> Sent {
+        let frames = self
+            .segmenter
+            .encode(&request.fragment, request.destination, source);
+        Sent {
+            frames,
+            request: Some(request),
+        }
+    }
+
+    /// The frame of one segment with a fuzzed transport header
+    fn segment(&mut self, case: &SegmentCase) -> Sent {
+        let destination = case.to.address();
+        let (request, data) = match &case.data {
+            SegmentData::Request { function, headers } => {
+                let control = Control::request(self.next_seq());
+                let request = self.request(
+                    control,
+                    function.code(),
+                    headers,
+                    destination,
+                    MAX_SEGMENT_DATA,
+                );
+                let data = request.fragment.clone();
+                (Some(request), data)
+            }
+            SegmentData::Raw(bytes) => (None, bytes[..bytes.len().min(MAX_SEGMENT_DATA)].to_vec()),
+        };
+        let seq = match case.seq {
+            SegmentSeq::Next => None,
+            SegmentSeq::Same => Some(self.segmenter.last_seq()),
+            SegmentSeq::Other(seq) => Some(seq),
+        };
+        let segment = self.segmenter.segment(case.fir, case.fin, seq, data);
+        let source = case.from.address(self.master_address());
+        let frame = OutFrame::new(MASTER_USER_DATA, destination, source, Some(segment));
+        Sent {
+            frames: vec![frame],
+            request,
+        }
+    }
+
+    /// Send the frames last sent again, with one of them corrupted so the link layer drops it
+    fn corrupt(
         &mut self,
         session: &mut ChannelSession<'_>,
-        request: SentRequest,
+        frame: u8,
+        at: u8,
+        how: Corruption,
     ) -> Next {
-        self.note_request(&request);
-        // a CONFIRM isn't a request: it can bring the next fragment of a response, or a READ
-        // that waited for it
-        let of = if request.function == CONFIRM {
-            RunOf::Other
-        } else {
-            RunOf::Request
+        let Some(last) = self.last.take() else {
+            return Next::Op;
         };
-        let next = self.run(session, &request.bytes, of);
-        if self.whole_frames && of == RunOf::Request {
-            self.check_answers(&request, &next);
+        let index = usize::from(frame) % last.frames.len();
+        let mut bytes = last.frames[index].bytes.clone();
+        let at = usize::from(at) % bytes.len();
+        match how {
+            Corruption::Flip(mask) => bytes[at] ^= if mask == 0 { 0xFF } else { mask },
+            Corruption::Shift => {
+                bytes.remove(at);
+                bytes.push(0);
+            }
         }
-        self.last_request = Some(request);
+        if is_valid_frame(&bytes) {
+            // still a frame, maybe another one
+            self.last = Some(last);
+            return Next::Op;
+        }
+        // the link layer looks for a frame from each byte after an invalid one's first
+        let rest = &bytes[1..];
+        if rest.windows(START.len()).any(|x| x == START) || rest.last() == Some(&START[0]) {
+            self.lose_frames();
+        }
+        let next = self.send_frames(session, &last.frames, Some((index, &bytes)));
+        self.last = Some(last);
         next
     }
 
-    /// Note what `request` may do to each outstation it may reach
-    fn note_request(&mut self, request: &SentRequest) {
-        if request.destination >= BROADCAST {
-            self.observer
-                .may_have_broadcast(request.destination == BROADCAST_CONFIRM);
-        }
-        for (station, address) in STATIONS.into_iter().enumerate() {
-            if request.destination != address && request.destination < SELF_ADDRESS {
-                continue;
-            }
-            if request.function == ENABLE_UNSOLICITED {
-                self.observer.may_have_enabled(station);
-            }
-            let confirms_last = self.observer.confirms_last(station, request.control);
-            self.requests.sent(
-                station,
-                request.function,
-                request.control.seq,
-                self.millis,
-                confirms_last,
-            );
-        }
+    pub(super) fn send(&mut self, session: &mut ChannelSession<'_>, sent: Sent) -> Next {
+        let next = self.send_frames(session, &sent.frames, None);
+        self.last = Some(sent);
+        next
     }
 
-    /// ORACLE: solicited responses come only from the outstations a request is addressed to,
-    /// if they accept its master and its function is ever answered, so nothing answers a
-    /// broadcast. They go to the request's master, and each is built now as the first fragment
-    /// of a response, echoing the request's sequence, or is a response sent again, as a
-    /// repeated READ gets the fragment that awaits a confirm. A valid request from the
-    /// session's master to an outstation is answered exactly once, unless it's a READ, which
-    /// waits during an unsolicited confirm wait, or a SELECT, which is discarded if it repeats
-    /// the selection's sequence with other contents
-    fn check_answers(&self, request: &SentRequest, next: &Next) {
-        let answers = || self.observer.sent().iter().filter(|x| !x.control.uns);
-        for sent in answers() {
-            assert!(
-                self.answers(request, sent.station),
-                "outstation {} answered a request of function {} from {} to {:#06X}",
-                STATIONS[sent.station],
-                request.function,
-                request.source,
-                request.destination
-            );
-            assert_eq!(
-                sent.destination, request.source,
-                "a response to another master"
-            );
-            if sent.fresh {
-                assert!(sent.control.fir, "a response to a request without FIR");
-                assert_eq!(
-                    sent.control.seq, request.control.seq,
-                    "a response with another sequence"
+    /// Send `frames`, with the one at the index of `corrupt` replaced by its bytes, which the
+    /// link layer drops
+    fn send_frames(
+        &mut self,
+        session: &mut ChannelSession<'_>,
+        frames: &[OutFrame],
+        corrupt: Option<(usize, &[u8])>,
+    ) -> Next {
+        let mut input = Vec::new();
+        let mut owed = Vec::new();
+        let mut delivered = Vec::new();
+        for (index, frame) in frames.iter().enumerate() {
+            if let Some((_, bytes)) = corrupt.filter(|(x, _)| *x == index) {
+                input.extend_from_slice(bytes);
+                continue;
+            }
+            input.extend_from_slice(&frame.bytes);
+            if self.whole_frames {
+                self.links.read(frame, &mut owed);
+            }
+            if let Some(segment) = &frame.segment {
+                let certain = self.reaches_transport(frame);
+                self.assembly.segment(
+                    frame.source,
+                    frame.destination,
+                    segment,
+                    certain,
+                    &mut delivered,
                 );
             }
         }
-        let Some(station) = STATIONS.iter().position(|x| *x == request.destination) else {
-            return;
+        let mut deliveries = Vec::new();
+        let mut exact = 0;
+        for delivery in delivered {
+            match delivery {
+                // a fragment shorter than a request header is no request
+                Delivered::Exact(_, fragment) if fragment.len() < REQUEST_HEADER_LENGTH => {}
+                Delivered::Exact(head, fragment) => {
+                    deliveries.push(Delivery::new(&head, Some(&fragment)));
+                    exact += 1;
+                }
+                Delivered::Possible(head) => deliveries.push(Delivery::new(&head, None)),
+                Delivered::Unknown => self.lose_frames(),
+            }
+        }
+        for delivery in &deliveries {
+            self.note_delivery(delivery);
+        }
+        if !self.whole_frames {
+            self.lose_frames();
+        }
+        // a CONFIRM isn't a request: it can bring the next fragment of a response, or a READ
+        // that waited for it
+        let of = if deliveries.iter().any(|x| x.function != Some(CONFIRM)) {
+            RunOf::Request
+        } else {
+            RunOf::Other
         };
-        let answered_once = request.well_formed
-            && request.source == self.master_address()
-            && !matches!(request.function, READ | SELECT)
-            && !NO_RESPONSE.contains(&request.function)
-            && matches!(next, Next::Op);
-        if answered_once {
-            let count = answers().filter(|x| x.station == station).count();
-            assert_eq!(
-                count, 1,
-                "answers to a request of function {}",
-                request.function
-            );
+        let owed = self.whole_frames.then_some(owed);
+        let next = self.run(session, &input, of, owed);
+        let known = deliveries
+            .iter()
+            .all(|x| x.function.is_some_and(|x| x != CONFIRM));
+        if self.whole_frames && of == RunOf::Request && known {
+            // the one request delivered for certain, if it's a valid request of a function the
+            // outstation implements, with the next sequence
+            let once = deliveries.first().filter(|x| {
+                deliveries.len() == 1
+                    && exact == 1
+                    && x.control == Some(Control::request(self.seq))
+                    && x.function.is_some_and(KnownFunction::is_known)
+            });
+            self.check_answers(&deliveries, once, &next);
+        }
+        next
+    }
+
+    /// Whether `frame` certainly reaches the transport layer: it's unconfirmed user data from
+    /// an endpoint to an address an outstation of the channel accepts, read as a whole frame
+    fn reaches_transport(&self, frame: &OutFrame) -> bool {
+        let accepted = STATIONS.contains(&frame.destination)
+            || frame.destination >= BROADCAST
+            || (frame.destination == SELF_ADDRESS && self_station(&self.config).is_some());
+        self.whole_frames
+            && frame.control == MASTER_USER_DATA
+            && frame.source < FIRST_RESERVED
+            && accepted
+    }
+
+    /// The link layer may have read frames the harness doesn't know, so it can't tie what the
+    /// channel does to what it sent until the session ends, and they may have been anything
+    fn lose_frames(&mut self) {
+        self.whole_frames = false;
+        self.assembly.lost();
+        self.links.lost();
+        self.observer.may_have_broadcast(true);
+        for station in 0..STATIONS.len() {
+            self.observer.may_have_enabled(station);
         }
     }
 
-    /// Whether `station` may answer `request`
-    fn answers(&self, request: &SentRequest, station: usize) -> bool {
-        let accepted = self.config.any_master || request.source == self.master_address();
-        let addressed = request.destination == STATIONS[station]
-            || (request.destination == SELF_ADDRESS && self.config.self_address);
-        accepted && addressed && !NO_RESPONSE.contains(&request.function)
+    /// Note what a request that may be delivered may do to each outstation it may reach
+    fn note_delivery(&mut self, delivery: &Delivery) {
+        if delivery.destination >= BROADCAST {
+            self.observer
+                .may_have_broadcast(delivery.destination == BROADCAST_CONFIRM);
+        }
+        for (station, address) in STATIONS.into_iter().enumerate() {
+            if delivery.destination != address && delivery.destination < SELF_ADDRESS {
+                continue;
+            }
+            if delivery.function.is_none_or(|x| x == ENABLE_UNSOLICITED) {
+                self.observer.may_have_enabled(station);
+            }
+            let confirms_last = delivery
+                .control
+                .is_none_or(|x| self.observer.confirms_last(station, x));
+            let request = Incoming {
+                function: delivery.function,
+                seq: delivery.control.map(|x| x.seq),
+                objects: delivery.objects.as_deref(),
+                confirms_last,
+            };
+            self.requests.sent(station, &request, self.millis);
+        }
+    }
+
+    /// ORACLE: solicited responses come only from the outstations a request that may have been
+    /// delivered is addressed to, if they accept its master and its function is ever answered,
+    /// so nothing answers a broadcast. They go to the request's master, and each is built now
+    /// as the first fragment of a response, echoing the request's sequence, or is a response
+    /// sent again, as a repeated READ gets the fragment that awaits a confirm. A valid request
+    /// from the session's master to an outstation, `once`, is answered exactly once, unless it's
+    /// a READ, which waits during an unsolicited confirm wait, or a SELECT, which is discarded if
+    /// it repeats the selection's sequence with other contents
+    fn check_answers(&self, deliveries: &[Delivery], once: Option<&Delivery>, next: &Next) {
+        let answers = || self.observer.sent().iter().filter(|x| !x.control.uns);
+        for sent in answers() {
+            let answers_one = deliveries.iter().any(|delivery| {
+                self.answers(delivery, sent.station)
+                    && sent.destination == delivery.source
+                    && (!sent.fresh
+                        || (sent.control.fir
+                            && delivery.control.is_none_or(|x| x.seq == sent.control.seq)))
+            });
+            assert!(
+                answers_one,
+                "outstation {} sent {sent:?}, which answers none of {deliveries:?}",
+                STATIONS[sent.station]
+            );
+        }
+        let Some(request) = once else {
+            return;
+        };
+        let Some(station) = STATIONS.iter().position(|x| *x == request.destination) else {
+            return;
+        };
+        let function = request.function.expect("a function");
+        let answered_once = request.source == self.master_address()
+            && !matches!(function, READ | SELECT)
+            && !NO_RESPONSE.contains(&function)
+            && matches!(next, Next::Op);
+        if answered_once {
+            let count = answers().filter(|x| x.station == station).count();
+            assert_eq!(count, 1, "answers to a request of function {function}");
+        }
+    }
+
+    /// Whether `station` may answer `delivery`
+    fn answers(&self, delivery: &Delivery, station: usize) -> bool {
+        let accepted = self.config.any_master || delivery.source == self.master_address();
+        let addressed = delivery.destination == STATIONS[station]
+            || (delivery.destination == SELF_ADDRESS
+                && self_station(&self.config) == Some(station));
+        let answered = delivery.function.is_none_or(|x| !NO_RESPONSE.contains(&x));
+        accepted && addressed && answered
     }
 
     pub(super) fn send_confirm(
@@ -438,39 +698,105 @@ impl Harness {
         station: usize,
         control: Control,
     ) -> Next {
-        let mut bytes = Vec::new();
         let fragment = [control.to_byte(), CONFIRM];
         let master = self.master_address();
-        self.segmenter
-            .encode(&fragment, STATIONS[station], master, &mut bytes);
-        let confirms_last = self.observer.confirms_last(station, control);
-        self.requests
-            .sent(station, CONFIRM, control.seq, self.millis, confirms_last);
-        self.run(session, &bytes, RunOf::Other)
+        let frames = self.segmenter.encode(&fragment, STATIONS[station], master);
+        self.send_frames(session, &frames, None)
     }
 
-    /// Update the point at `index` of a type whose indices are `spacing` apart
-    fn update<T>(
+    /// Update a point of a station's database
+    fn update(
         &mut self,
         session: &mut ChannelSession<'_>,
         station: Station,
-        index: u8,
-        spacing: u16,
+        index: u16,
+        value: &Value,
+    ) {
+        let time = self.time();
+        let flags = |x: u8| Flags::new(x);
+        let station = station.index();
+        let spacing = value.point_type().spacing(self.config.contiguous);
+        let mut options = UpdateOptions::detect_event();
+        let mut unsendable = false;
+        let info = match value {
+            Value::Binary { value, flags: x } => {
+                let value = BinaryInput::new(*value, flags(*x), time);
+                self.write_point(session, station, index, &value, options)
+            }
+            Value::DoubleBit { state, flags: x } => {
+                let state = match state & 0x03 {
+                    0 => DoubleBit::Intermediate,
+                    1 => DoubleBit::DeterminedOff,
+                    2 => DoubleBit::DeterminedOn,
+                    _ => DoubleBit::Indeterminate,
+                };
+                let value = DoubleBitBinaryInput::new(state, flags(*x), time);
+                self.write_point(session, station, index, &value, options)
+            }
+            Value::BinaryOutput { value, flags: x } => {
+                let value = BinaryOutputStatus::new(*value, flags(*x), time);
+                self.write_point(session, station, index, &value, options)
+            }
+            Value::Counter(value) => {
+                let value = Counter::new(*value, Flags::ONLINE, time);
+                self.write_point(session, station, index, &value, options)
+            }
+            Value::FrozenCounter(value) => {
+                let value = FrozenCounter::new(*value, Flags::ONLINE, time);
+                self.write_point(session, station, index, &value, options)
+            }
+            Value::Analog(value) => {
+                let value = AnalogInput::new(*value, Flags::ONLINE, time);
+                self.write_point(session, station, index, &value, options)
+            }
+            Value::AnalogOutput(value) => {
+                let value = AnalogOutputStatus::new(*value, Flags::ONLINE, time);
+                self.write_point(session, station, index, &value, options)
+            }
+            Value::OctetString(bytes) => {
+                let bytes = &bytes[..bytes.len().min(usize::from(u8::MAX))];
+                // a static value too large for an empty solicited fragment could never be read,
+                // which is the application's to avoid, so it creates only the event, which the
+                // outstation drops if no response it meets can carry it
+                let fits = |buffer: usize| bytes.len() + ONE_VALUE_OVERHEAD <= buffer;
+                if !fits(self.max_response[0]) {
+                    options = UpdateOptions::new(false, EventMode::Detect);
+                }
+                // a response of either kind that meets the event drops it, if it can't carry it
+                let smallest = if self.config.unsolicited {
+                    self.max_response[0].min(self.max_response[1])
+                } else {
+                    self.max_response[0]
+                };
+                unsendable = !fits(smallest);
+                let value = OctetString::new(bytes).expect("an octet string of 255 bytes at most");
+                self.write_point(session, station, index, &value, options)
+            }
+        };
+        let class = event_class(index, spacing);
+        self.observer
+            .record(station)
+            .events
+            .updated(info, class, unsendable);
+    }
+
+    /// Update the point at `index` of `station` with `options`
+    fn write_point<T>(
+        &mut self,
+        session: &mut ChannelSession<'_>,
+        station: usize,
+        index: u16,
         value: &T,
-    ) -> Next
+        options: UpdateOptions,
+    ) -> UpdateInfo
     where
         Database: Update<T>,
     {
-        let station = station.index();
-        let index = u16::from(index);
-        let info = session
+        session
             .manage()
             .database(endpoint(STATIONS[station]))
             .expect("the outstation's database")
-            .update(index, value, UpdateOptions::detect_event());
-        let class = event_class(index, spacing);
-        self.observer.record(station).events.updated(info, class);
-        self.run(session, &[], RunOf::Other)
+            .update(index, value, options)
     }
 
     /// Let `millis` pass, running the channel at each deadline it reports on the way, as a
@@ -479,18 +805,18 @@ impl Harness {
         let end = self.millis + millis;
         while let Some(deadline) = self.deadline_by(end) {
             self.millis = deadline;
-            if let next @ Next::Session(_) = self.run(session, &[], RunOf::Other) {
+            if let next @ Next::Session(_) = self.run_idle(session, RunOf::Other) {
                 return next;
             }
         }
         self.millis = end;
-        self.run(session, &[], RunOf::Quiet)
+        self.run_idle(session, RunOf::Quiet)
     }
 
     /// Let `millis` pass at once, running the channel only at the end
     pub(super) fn jump(&mut self, session: &mut ChannelSession<'_>, millis: u64) -> Next {
         self.millis += millis;
-        self.run(session, &[], RunOf::Other)
+        self.run_idle(session, RunOf::Other)
     }
 
     /// The deadline the channel reported, in milliseconds, if it's no later than `end`
@@ -512,16 +838,25 @@ impl Harness {
         MonotonicTime::from_elapsed(Duration::from_millis(self.millis))
     }
 
-    /// Poll the channel until it waits with nothing due, reading `input` as it asks for bytes,
-    /// then check what the run did
+    /// Run the channel with nothing to read
+    pub(super) fn run_idle(&mut self, session: &mut ChannelSession<'_>, of: RunOf) -> Next {
+        self.run(session, &[], of, Some(Vec::new()))
+    }
+
+    /// Poll the channel until it waits with nothing due, reading `input`, whole frames that call
+    /// for the link replies `owed` if the harness knows them, as it asks for bytes, then check
+    /// what the run did
     pub(super) fn run(
         &mut self,
         session: &mut ChannelSession<'_>,
         input: &[u8],
         of: RunOf,
+        owed: Option<Vec<Owed>>,
     ) -> Next {
-        self.observer.begin_run();
+        self.observer.begin_run(owed);
         let next = self.poll_until_waiting(session, input, of);
+        self.observer
+            .check_replies(matches!(next, Next::Session(_)));
         if self.whole_frames {
             self.requests
                 .check_run(&self.observer, self.millis, of == RunOf::Request);
@@ -555,7 +890,7 @@ impl Harness {
                 Action::Input { input, .. } => block_on(input.handle(now)),
                 Action::Wait { read, deadline, .. } => {
                     if !input.is_empty() {
-                        input = &input[read_from(read, input)..];
+                        input = &input[read_from(read, input, self.config.read_chunk)..];
                     } else if deadline.is_none_or(|deadline| deadline > self.monotonic()) {
                         self.deadline = deadline;
                         return Next::Op;
@@ -585,10 +920,14 @@ impl Harness {
     }
 }
 
-/// Give `read` as much of `input`, which isn't empty, as it has space for. Returns how much
-fn read_from(mut read: Read<'_, Channel>, input: &[u8]) -> usize {
+/// Give `read` as much of `input`, which isn't empty, as it has space for, but no more than
+/// `chunk` bytes unless it's 0. Returns how much
+fn read_from(mut read: Read<'_, Channel>, input: &[u8], chunk: u8) -> usize {
     let space = read.space();
-    let count = space.len().min(input.len());
+    let mut count = space.len().min(input.len());
+    if chunk > 0 {
+        count = count.min(usize::from(chunk));
+    }
     assert!(count > 0, "no space to read into");
     space[..count].copy_from_slice(&input[..count]);
     read.received(count, PhysAddr::NONE);

@@ -10,11 +10,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dnp3_core::outstation::database::UpdateInfo;
+use dnp3_core::outstation::ClassCount;
 
-#[derive(Default)]
 pub(crate) struct Events {
-    /// events created, and neither cleared nor discarded, with the class of each, 1 to 3
-    outstanding: BTreeMap<u64, u8>,
+    /// the events classes 1, 2 and 3 buffer
+    max: [u16; 3],
+    /// whether each event's class is the class the harness gave its point, which holds while the
+    /// outstations refuse ASSIGN_CLASS
+    classes_fixed: bool,
+    /// events created, and neither cleared nor discarded
+    outstanding: BTreeMap<u64, Outstanding>,
     /// events cleared or discarded
     gone: BTreeSet<u64>,
     /// how many events the outstation cleared since the run began
@@ -24,20 +29,65 @@ pub(crate) struct Events {
     /// whether an update has discarded an event since the outstation last cleared one, which is
     /// what can make room in a full class
     discarded_since_clear: bool,
+    /// whether an update has discarded an event since the outstation last cleared one or sent a
+    /// response: only a response can drop an event too large to send
+    discard_unreported: bool,
+}
+
+/// An event created, and neither cleared nor discarded
+#[derive(Copy, Clone)]
+struct Outstanding {
+    /// 1 to 3
+    class: u8,
+    /// whether it's too large for an empty fragment of a response buffer, so the outstation
+    /// drops it, without a callback, when a response meets it: it may be gone
+    unsendable: bool,
 }
 
 impl Events {
-    /// Record what an update of a point of `class` did. ORACLE: a new event's id is new, and an
-    /// event an update discards was outstanding
-    pub(crate) fn updated(&mut self, info: UpdateInfo, class: u8) {
+    pub(crate) fn new(max: [u16; 3], classes_fixed: bool) -> Self {
+        Self {
+            max,
+            classes_fixed,
+            outstanding: BTreeMap::new(),
+            gone: BTreeSet::new(),
+            cleared_in_run: 0,
+            ever_discarded: false,
+            discarded_since_clear: false,
+            discard_unreported: false,
+        }
+    }
+
+    /// Record what an update of a point of `class` did, which, if it created an event that may
+    /// not fit an empty fragment of a response buffer, is `unsendable`. ORACLE: a new event's id
+    /// is new, and an event an update discards was outstanding; while classes are fixed, an
+    /// update makes room only in a full class, by discarding the class's oldest event that may
+    /// still be buffered, and creates one only in a class that buffers events. A class holds at
+    /// least its outstanding events that can be sent, and at most all its outstanding events
+    pub(crate) fn updated(&mut self, info: UpdateInfo, class: u8, unsendable: bool) {
+        let event = Outstanding { class, unsendable };
         match info {
             UpdateInfo::NoPoint | UpdateInfo::NoEvent => {}
-            UpdateInfo::Created(id) => self.created(id, class),
+            UpdateInfo::Created(id) => {
+                if self.classes_fixed {
+                    let (least, _) = self.count_of(class);
+                    assert!(
+                        least < self.max_of(class),
+                        "event {id} created in class {class}, which holds at least {least} of {}",
+                        self.max_of(class)
+                    );
+                }
+                self.created(id, event);
+            }
             UpdateInfo::Overflow { created, discarded } => {
-                self.created(created, class);
+                if self.classes_fixed {
+                    self.check_discarded(discarded, class);
+                }
+                self.created(created, event);
                 self.finish(discarded, "discarded");
                 self.ever_discarded = true;
                 self.discarded_since_clear = true;
+                self.discard_unreported = true;
             }
         }
     }
@@ -47,6 +97,12 @@ impl Events {
         self.finish(id, "cleared");
         self.cleared_in_run += 1;
         self.discarded_since_clear = false;
+        self.discard_unreported = false;
+    }
+
+    /// The outstation sent a response
+    pub(crate) fn responded(&mut self) {
+        self.discard_unreported = false;
     }
 
     /// A run of the channel begins
@@ -66,30 +122,101 @@ impl Events {
 
     /// Whether the buffer may hold events of `class`
     pub(crate) fn any_outstanding_of(&self, class: u8) -> bool {
-        self.outstanding.values().any(|x| *x == class)
+        self.outstanding.values().any(|x| x.class == class)
     }
 
     pub(crate) fn ever_discarded(&self) -> bool {
         self.ever_discarded
     }
 
-    /// Whether an update discarded an event, and the outstation hasn't cleared one since
-    pub(crate) fn discarded_since_clear(&self) -> bool {
-        self.discarded_since_clear
+    /// Whether a response must report an overflow: an update discarded an event, and since then
+    /// the outstation hasn't cleared one, nor sent a response while it may have held an event
+    /// too large to send, whose drop can also make room in a full class
+    pub(crate) fn overflow_due(&self) -> bool {
+        let none_unsendable = self.outstanding.values().all(|x| !x.unsendable);
+        self.discard_unreported || (self.discarded_since_clear && none_unsendable)
     }
 
-    /// ORACLE: every event created was cleared or discarded
+    /// Whether the buffer holds events that can be sent, which a READ and its confirms clear
+    pub(crate) fn any_owed(&self) -> bool {
+        self.outstanding.values().any(|x| !x.unsendable)
+    }
+
+    /// ORACLE: every event created was cleared or discarded, or may have been dropped as too
+    /// large to send
     pub(crate) fn assert_drained(&self) {
+        let owed: Vec<_> = self
+            .outstanding
+            .iter()
+            .filter(|(_, x)| !x.unsendable)
+            .map(|(id, _)| id)
+            .collect();
         assert!(
-            self.outstanding.is_empty(),
-            "events never cleared or discarded: {:?}",
-            self.outstanding.keys()
+            owed.is_empty(),
+            "events never cleared or discarded: {owed:?}"
         );
     }
 
-    fn created(&mut self, id: u64, class: u8) {
+    /// ORACLE: while classes are fixed, the events a confirm leaves in each class are at least
+    /// its outstanding events that can be sent, and at most all its outstanding events
+    pub(crate) fn check_remaining(&self, remaining: ClassCount) {
+        if !self.classes_fixed {
+            return;
+        }
+        let counts = [
+            remaining.num_class_1,
+            remaining.num_class_2,
+            remaining.num_class_3,
+        ];
+        for (class, count) in (1..).zip(counts) {
+            let (least, most) = self.count_of(class);
+            assert!(
+                (least..=most).contains(&count),
+                "a confirm left {count} events in class {class}, which holds {least} to {most}"
+            );
+        }
+    }
+
+    /// ORACLE: an event discarded to make room in a full `class` is its oldest that may still be
+    /// buffered, and the class was full: it held at least its events that can be sent, and at most
+    /// all its outstanding events
+    fn check_discarded(&self, discarded: u64, class: u8) {
+        let max = self.max_of(class);
+        let (least, most) = self.count_of(class);
         assert!(
-            !self.gone.contains(&id) && self.outstanding.insert(id, class).is_none(),
+            max > 0 && least <= max && max <= most,
+            "event {discarded} discarded from class {class} of {max}, which holds {least} to {most}"
+        );
+        let mut older = self
+            .outstanding
+            .range(..discarded)
+            .map(|(_, x)| x)
+            .filter(|x| x.class == class);
+        assert!(
+            self.outstanding.get(&discarded).map(|x| x.class) == Some(class)
+                && older.all(|x| x.unsendable),
+            "event {discarded} discarded from class {class}, not its oldest"
+        );
+    }
+
+    /// The least and the most events of `class` the buffer may hold: the outstanding ones that
+    /// can be sent, and all the outstanding ones
+    fn count_of(&self, class: u8) -> (usize, usize) {
+        let of_class = || self.outstanding.values().filter(|x| x.class == class);
+        let least = of_class().filter(|x| !x.unsendable).count();
+        (least, of_class().count())
+    }
+
+    /// The events `class` buffers, or 0 for class 0, which has none
+    fn max_of(&self, class: u8) -> usize {
+        usize::from(class)
+            .checked_sub(1)
+            .map_or(0, |x| usize::from(self.max[x]))
+    }
+
+    fn created(&mut self, id: u64, event: Outstanding) {
+        assert!(
+            !self.gone.contains(&id) && self.outstanding.insert(id, event).is_none(),
             "an update created event {id} again"
         );
     }

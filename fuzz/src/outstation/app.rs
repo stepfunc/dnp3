@@ -10,33 +10,48 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use dnp3_core::app::control::{CommandStatus, Group12Var1, Group41Var2};
+use dnp3_core::app::attr::Attribute;
+use dnp3_core::app::control::{
+    CommandStatus, Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4,
+};
 use dnp3_core::app::Timestamp;
 use dnp3_core::outstation::database::DatabaseAccess;
 use dnp3_core::outstation::{
-    ApplicationIin, FreezeType, OperateType, OutstationApplication, PointIndices, RequestError,
-    RestartDelay,
+    ApplicationIin, BufferState, FreezeType, OperateType, OutstationApplication, PointIndices,
+    RequestError, RestartDelay,
 };
 
+use super::attrs;
 use super::case::{Answer, ApplicationCase};
 use super::events::Events;
 
 /// What the harness knows of one outstation: what it did to its database, and what the
 /// outstation reported through its callbacks
-#[derive(Default)]
 pub(crate) struct Record {
     pub(crate) events: Events,
     /// whether the outstation reported that the master cleared its restart indication
     pub(crate) restart_cleared: bool,
     /// whether a control was operated after its select since the run began
     pub(crate) operated_after_select: bool,
+    /// how many controls were selected or operated since the run began
+    pub(crate) controls_in_run: usize,
 }
 
 impl Record {
+    pub(crate) fn new(events: Events) -> Self {
+        Self {
+            events,
+            restart_cleared: false,
+            operated_after_select: false,
+            controls_in_run: 0,
+        }
+    }
+
     /// A run of the channel begins
     pub(crate) fn begin_run(&mut self) {
         self.events.begin_run();
         self.operated_after_select = false;
+        self.controls_in_run = 0;
     }
 }
 
@@ -51,7 +66,9 @@ impl FuzzApp {
         Self { case, record }
     }
 
+    /// A control was selected or operated: what the application answers
     fn command_status(&self) -> CommandStatus {
+        self.record.borrow_mut().controls_in_run += 1;
         if self.case.controls_succeed {
             CommandStatus::Success
         } else {
@@ -130,6 +147,25 @@ impl OutstationApplication for FuzzApp {
         self.operated(op_type)
     }
 
+    async fn select_analog_output_i32(
+        &mut self,
+        _control: Group41Var1,
+        _index: u16,
+        _database: &mut impl DatabaseAccess,
+    ) -> CommandStatus {
+        self.command_status()
+    }
+
+    async fn operate_analog_output_i32(
+        &mut self,
+        _control: Group41Var1,
+        _index: u16,
+        op_type: OperateType,
+        _database: &mut impl DatabaseAccess,
+    ) -> CommandStatus {
+        self.operated(op_type)
+    }
+
     async fn select_analog_output_i16(
         &mut self,
         _control: Group41Var2,
@@ -147,6 +183,71 @@ impl OutstationApplication for FuzzApp {
         _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
         self.operated(op_type)
+    }
+
+    async fn select_analog_output_f32(
+        &mut self,
+        _control: Group41Var3,
+        _index: u16,
+        _database: &mut impl DatabaseAccess,
+    ) -> CommandStatus {
+        self.command_status()
+    }
+
+    async fn operate_analog_output_f32(
+        &mut self,
+        _control: Group41Var3,
+        _index: u16,
+        op_type: OperateType,
+        _database: &mut impl DatabaseAccess,
+    ) -> CommandStatus {
+        self.operated(op_type)
+    }
+
+    async fn select_analog_output_f64(
+        &mut self,
+        _control: Group41Var4,
+        _index: u16,
+        _database: &mut impl DatabaseAccess,
+    ) -> CommandStatus {
+        self.command_status()
+    }
+
+    async fn operate_analog_output_f64(
+        &mut self,
+        _control: Group41Var4,
+        _index: u16,
+        op_type: OperateType,
+        _database: &mut impl DatabaseAccess,
+    ) -> CommandStatus {
+        self.operated(op_type)
+    }
+
+    /// ORACLE: only an attribute the database defines as writable reaches the application, with
+    /// a value of the type it was defined with
+    async fn write_device_attr(&mut self, attr: Attribute<'_>) -> bool {
+        let defined = attrs::find(attr.set, attr.variation)
+            .expect("a write of an attribute the database doesn't define");
+        assert!(
+            defined.writable,
+            "a write of the read-only attribute {:?} {}",
+            attr.set, attr.variation
+        );
+        assert_eq!(
+            attrs::kind(&attr.value),
+            Some(defined.kind),
+            "the type of a write of attribute {:?} {}",
+            attr.set,
+            attr.variation
+        );
+        self.case.accept_attr_writes
+    }
+
+    async fn end_confirm(&mut self, remaining: BufferState) {
+        self.record
+            .borrow()
+            .events
+            .check_remaining(remaining.classes());
     }
 
     fn event_cleared(&mut self, id: u64) {
