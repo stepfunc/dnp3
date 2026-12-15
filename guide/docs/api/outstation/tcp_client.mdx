@@ -1,0 +1,81 @@
+---
+id: tcp_client
+title: TCP and TLS client
+sidebar_label: TCP and TLS client
+slug: /api/outstation/tcp_client
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+An outstation channel can connect to its master instead of waiting for the master to connect, for a master that listens
+for its outstations. Create a `TcpClient` from the master's endpoints, and start the channel on it with
+`OutstationBuilder.startTcpClient` (Rust: `OutstationBuilder::tcp_client`). Starting the channel consumes the client.
+
+<Tabs
+groupId="language"
+defaultValue="Rust"
+values={[
+{label: 'Rust', value: 'Rust'},
+{label: 'C', value: 'C'},
+{label: 'C++', value: 'C++'},
+{label: 'Java', value: 'Java'},
+{label: 'C#', value: 'C#'},
+]}>
+<TabItem value="Rust">
+
+```rust
+{{#include ../examples/outstation/src/main.rs:create_tcp_client}}
+{{#include ../examples/outstation/src/main.rs:run_outstation_task}}
+```
+
+</TabItem>
+<TabItem value="C">
+
+```c
+{{#include ../ffi/bindings/c/outstation_example.c:create_tcp_client}}
+// check error
+```
+
+</TabItem>
+<TabItem value="C++">
+
+```cpp
+{{#include ../ffi/bindings/c/outstation_example.cpp:create_tcp_client}}
+```
+
+</TabItem>
+<TabItem value="Java">
+
+```java
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/OutstationExample.java:create_tcp_client}}
+```
+
+</TabItem>
+<TabItem value="C#">
+
+```csharp
+{{#include ../ffi/bindings/dotnet/examples/outstation/Program.cs:create_tcp_client}}
+```
+
+</TabItem>
+</Tabs>
+
+The channel starts disabled, like any other. Once [enabled](./outstation.mdx), it connects in the background, and
+reconnects after the connection fails.
+
+## The client
+
+An outstation's `TcpClient` is the same as a master's: the master's [TCP client](../master/tcp_client.mdx) page
+describes the `EndpointList`, the `ConnectStrategy` that sets the delays between attempts, the `ClientStateListener`
+that reports the client's state, and the `ClientConnectionHandler` that decides each attempt itself.
+
+On an outstation, a `ClientConnectionHandler` can also change the master's address, for every outstation of the channel,
+when it picks an endpoint: `ConnectionInfo.setMasterAddress` (Rust: `ConnectionInfo::master_address`). That suits an
+outstation that fails over to a backup master with an address of its own.
+
+## TLS
+
+To connect with TLS, give the client a `TlsClientConfig` with `TcpClient.setTls` (Rust: `TcpClient::tls`) before you
+start the channel. The configuration holds the outstation's certificate and key, and what it accepts from the master's
+certificate. See [TLS](../tls.mdx) for its options and for generating certificates.

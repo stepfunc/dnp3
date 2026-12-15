@@ -8,11 +8,13 @@ slug: /api/master/association/controls
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Construct sequences of binary and analog output headers using a builder class, then send them to a particular outstation using the association id.
+Build the binary and analog output commands to send in a `CommandSet` (Rust: `CommandBuilder`), then send them to one
+outstation with `operate`: on the `MasterChannel` with the association's id in the bindings, or on its
+`AssociationHandle` in Rust.
 
 ## Choosing a mode
 
-`operate` sends the commands in one of two modes, and `operate_no_ack` sends them without asking for a response:
+`operate` sends the commands in one of two modes, and `operateNoAck` sends them without asking for a response:
 
 | Mode | Exchanges | Why |
 |------|-----------|-----|
@@ -78,15 +80,22 @@ Calling `operate` begins an asynchronous operation that will complete successful
 The master checks that the outstation echoed each command. Success means the outstation accepted it, not that the output
 changed; watch the output status points for that.
 
-The operation fails if the outstation returns a status other than `CommandStatus::Success` for any of the commands. In Rust,
-call `CommandError::command_status()` to retrieve the status of the first command that failed; it returns `None` if the
-failure was not a command status error (for example, a mismatched echo or timeout). The bindings report `BadStatus` without
-the status, and `HeaderMismatch` for a response that doesn't echo the request. Consult the language-specific documentation
-for the meaning of each error code.
+The operation fails if the outstation returns a status other than success for any of the commands. The error says
+why:
+
+| Error | Meaning |
+|-------|---------|
+| `BadStatus` | A command's status isn't success |
+| `HeaderMismatch` | The response doesn't echo the request |
+| A task error | Any other failure, such as a timeout |
+
+In Rust, match `CommandError::kind`: `CommandErrorKind::BadStatus` carries the status of the first command that failed,
+and `CommandErrorKind::Task` the task error. The bindings' `CommandError` has the same cases, without the status.
+Consult the API documentation for the meaning of each task error.
 
 ## Direct operate without acknowledgement
 
-`operate_no_ack` sends the commands using `DIRECT_OPERATE_NO_ACK`. The outstation never responds to this function code, not even to report an error.
+`operateNoAck` sends the commands using `DIRECT_OPERATE_NO_ACK`. The outstation never responds to this function code, not even to report an error.
 
 <Tabs
 groupId="language"

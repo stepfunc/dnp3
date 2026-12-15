@@ -21,7 +21,8 @@ pub struct MasterConfig {
 }
 
 impl MasterConfig {
-    /// Create a configuration with default buffer sizes
+    /// Create a configuration for the master at `master_address`, with default buffer sizes and
+    /// parsing options
     pub fn new(master_address: EndpointAddress) -> Self {
         Self {
             master_address,
@@ -101,7 +102,8 @@ pub enum TaskType {
     Restart,
     /// Write dead-bands
     WriteDeadBands,
-    /// Generic task which
+    /// A request with the given function code, such as a WRITE or a freeze, whose response
+    /// carries no objects
     GenericEmptyResponse(FunctionCode),
     /// Read a file or directory from the outstation
     ///

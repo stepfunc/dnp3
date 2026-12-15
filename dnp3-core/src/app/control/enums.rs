@@ -113,7 +113,7 @@ pub enum CommandStatus {
     FormatError,
     ///  command is not implemented (value == 4)
     NotSupported,
-    ///  command is all ready in progress or its all ready in that mode (value == 5)
+    ///  command is already in progress or the point is already in that mode (value == 5)
     AlreadyActive,
     ///  something is stopping the command, often a local/remote interlock (value == 6)
     HardwareError,

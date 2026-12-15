@@ -1,20 +1,15 @@
 ---
 id: configuration
-title: Outstation configuration
-sidebar_label: OutstationConfig
+title: Configuration
+sidebar_label: Configuration
 slug: /api/outstation/configuration
 ---
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-You create outstations using three types of components:
-
-* Static configuration values
-* Callback interfaces
-* Connection-specific configuration (e.g., TCP vs. serial parameters)
-
-The following static configuration is required to create an outstation.
+An outstation channel takes its settings at three levels: each outstation's behavior in an `OutstationConfig`, each
+outstation's database in a `DatabaseConfig`, and the settings of the channel they share on its `OutstationBuilder`.
 
 ### OutstationConfig
 
@@ -22,9 +17,9 @@ The following static configuration is required to create an outstation.
 
 Optional features are off until you turn them on: supporting unsolicited responses, processing broadcast requests, responding to the self address, and responding to any master. With unsolicited responses supported, the outstation sends a null unsolicited response when it starts, repeating it until the master confirms it, and reports events that way only for the classes the master enables. Both carry over from one connection to the next. By default, events go out in an unsolicited response as soon as they're queued. An unsolicited hold gathers them instead, for a set time after the first one or until a number of them is queued, so fewer responses carry them. The example outstations turn on unsolicited responses.
 
-Some settings limit what one request may ask of the outstation: `max_non_read_headers` caps the object headers of a
-request other than a READ (default 128), `max_controls_per_request` caps how many controls of a request are selected or
-operated, and the READ selection limit in `DatabaseConfig` caps the memory of a READ's selections. The
+Some settings limit what one request may ask of the outstation: `maxNonReadHeaders` caps the object headers of a
+request other than a READ (default 128), `maxControlsPerRequest` caps how many controls of a request are selected or
+operated, and `maxReadSelection` in `DatabaseConfig` caps the memory of a READ's selections. The
 [Security](../../about/security.mdx#bounded-resources) page says how the outstation refuses a request over its limits.
 
 <Tabs
@@ -77,14 +72,17 @@ values={[
 
 ### OutstationBuilder
 
-The event buffers, the class 0 contents and the READ selection limit are part of a `DatabaseConfig`. An
-`OutstationBuilder` builds a channel: one or more outstations that share one connection to their master, each with its
-own link address, database and callbacks. Its `add_outstation` takes an outstation's `OutstationConfig`, its
-`DatabaseConfig` and its callbacks, creates its database, and returns its `Outstation`, through which you add the points
-before the channel starts. The channel's settings are its initial decode level, its write timeout (default: 30 seconds),
-which is how long one write to the connection may take before it fails and ends the session, its receive buffer size and
-its keep-alive period, which the first outstation added sends. In the bindings they are set on the builder, at any time
-before it starts. Starting the channel on a connection, or adding it to an `OutstationServer`, consumes the builder.
+The event buffers, the class 0 contents and the READ selection limit are part of a `DatabaseConfig`. By default, class
+0 includes every type of point except octet strings; its `ClassZeroConfig` changes which types it includes.
+
+An `OutstationBuilder` builds a channel: one or more outstations that share one connection to their master, each with
+its own link address, database and callbacks. Its `addOutstation` takes an outstation's `OutstationConfig`, its
+`DatabaseConfig` and its `OutstationApplication`, creates its database, and returns its `Outstation` (Rust:
+`OutstationHandle`), through which you add the points before the channel starts. The channel's settings are its
+initial decode level, its write timeout (default: 30 seconds), which is how long one write to the connection may take
+before it fails and ends the session, its receive buffer size and its keep-alive period, which the first outstation
+added sends. In the bindings they are set on the builder, at any time before it starts. Starting the channel on a
+connection, or adding it to an `OutstationServer`, consumes the builder.
 
 The outstations are fixed once the channel starts. The callbacks of all the outstations on a channel run one at a time,
 and a channel's `enable`, `disable` and `shutdown` act on all of its outstations.
@@ -159,10 +157,25 @@ Each of the builder's connection methods returns the channel's `OutstationTask`.
 </TabItem>
 </Tabs>
 
+### Multi-drop
+
+To serve several outstations over one connection, such as a gateway that presents several devices to its master, add
+each one to the builder with its own link address, database and application. A channel refuses a second outstation with the same address. The
+example outstation's `tcp-server-multi-drop` command adds a second outstation this way:
+
+```rust
+{{#include ../examples/outstation/src/main.rs:add_second_outstation}}
+```
+
+The channel routes each request to the outstation whose link address it's sent to. A broadcast reaches each outstation,
+in the order they were added. Only the first outstation added with `respondToSelfAddress` answers a request sent to the
+self address, and the first one added sends the channel's keep-alive.
+
 ### EventBufferConfig
 
 
-`EventBufferConfig` sets the maximum number of events buffered in each of the three event classes. Events of every type share their class's space, in the order they occurred. The space for all three classes is allocated once, when the outstation is created. When a class is full, a new event discards the oldest event of that class, whatever its type, and the master is told that the buffer overflowed.
+`EventBufferConfig` sets the maximum number of events buffered in each of the three event classes. Events of every type share their class's space, in the order they occurred. The space for all three classes is allocated once, when the database is created: by `Database::new` in Rust, and by
+`addOutstation` in the bindings. When a class is full, a new event discards the oldest event of that class, whatever its type, and the master is told that the buffer overflowed.
 
 There's a tradeoff between preserving events and memory usage. Consider these factors when sizing each class:
 

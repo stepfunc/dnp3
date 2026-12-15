@@ -8,11 +8,10 @@ slug: /api/master/time_sync
 An outstation timestamps its events with its own clock, and many outstations rely on the master to set it. The master
 synchronizes the outstation's time automatically when the outstation asks for it, if you configure automatic time
 synchronization in the [AssociationConfig](./association_config.mdx). You can also synchronize it on demand with
-`synchronizeTime` on the `MasterChannel` (`synchronize_time` on the association in Rust), which reports whether it
-succeeded.
+`MasterChannel.synchronizeTime`, which reports whether it succeeded.
 
 Either way, the time comes from the `getCurrentTime` callback of your [MasterApplication](./master_application.mdx)
-(`current_time` in Rust, which receives the system time and returns the time to send).
+(Rust: `current_time`, which receives the system time and returns the time to send).
 
 ## Choosing a procedure
 
@@ -30,7 +29,7 @@ Either way, the time comes from the `getCurrentTime` callback of your [MasterApp
 Typically you return the system time, synchronized by NTP. You can use another clock, for example in a data concentrator
 that receives its time from an upstream DNP3 master.
 
-Return an invalid timestamp from `getCurrentTime` (`None` in Rust) when you don't have a trustworthy time. The sync then
+Return an invalid timestamp from `getCurrentTime` (Rust: `None`) when you don't have a trustworthy time. The sync then
 fails with "system time not available" instead of sending a wrong time: an automatic sync reports it to `taskFail`, and
 `synchronizeTime` fails with it.
 

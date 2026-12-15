@@ -21,9 +21,8 @@ receives its values.
 | `taskFail` | A task fails. It receives the reason |
 | `unsolicitedResponse` | The master processes an unsolicited response, or receives a repeat of the last one |
 
-Every callback but `getCurrentTime` does nothing by default, so implement only the ones you want. `getCurrentTime` has
-no default: return an invalid timestamp if the association never synchronizes time. In C, a callback left `NULL` keeps
-its default, and a `NULL` `getCurrentTime` supplies no time.
+Every callback but `getCurrentTime` does nothing by default, so implement only the ones you want; in C, leave the others
+`NULL`. [Supplying the time](./time_sync.mdx#supplying-the-time) describes `getCurrentTime`.
 
 The master calls them one at a time and waits for each one before it goes on, so keep them quick.
 
@@ -43,6 +42,8 @@ without confirming, because it's invalid or arrives before the startup procedure
 A successful file read task doesn't mean that the transfer succeeded. The [FileReader](./file_transfer.mdx) is the source
 of truth for the transfer.
 
+The examples log each task failure, and supply the system time.
+
 <Tabs
 groupId="language"
 defaultValue="Rust"
@@ -61,7 +62,7 @@ values={[
 
 :::note
 In Rust, `MasterApplication` is also the association's `ReadHandler`, and its callbacks are `current_time` and the `on_`
-methods, such as `on_task_fail`. `current_time` returns the system time by default.
+methods, such as `on_task_fail`.
 :::
 
 </TabItem>

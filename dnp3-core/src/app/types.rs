@@ -42,6 +42,7 @@ impl Timestamp {
     /// Attempt to create a Timestamp from a SystemTime: `None` before the epoch, or past
     /// [`Timestamp::MAX_VALUE`] milliseconds after it
     #[cfg(feature = "std")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn try_from_system_time(system_time: std::time::SystemTime) -> Option<Timestamp> {
         let millis = system_time
             .duration_since(std::time::SystemTime::UNIX_EPOCH)

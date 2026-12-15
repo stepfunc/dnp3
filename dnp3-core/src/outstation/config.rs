@@ -172,9 +172,9 @@ impl OutstationConfig {
     /// Address of the master the outstation answers (default: 1)
     ///
     /// The outstation discards a request from any other master, unless
-    /// [`respond_to_any_master`](Self::respond_to_any_master) is on. A session begun with a master
-    /// address ([`Outstation::begin_session`](crate::outstation::Outstation::begin_session)) uses
-    /// that address instead.
+    /// [`respond_to_any_master`](Self::respond_to_any_master) is on. A session begun with another
+    /// master address uses that address instead: in `dnp3`, a TCP client given one with
+    /// `ConnectionInfo::master_address`, and in `dnp3-core`, `Outstation::begin_session`.
     #[must_use]
     pub fn master_address(self, value: EndpointAddress) -> Self {
         Self {

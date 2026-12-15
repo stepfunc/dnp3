@@ -114,11 +114,11 @@ Class "member functions" are simply functions that take a pointer to the opaque 
 int opaque_type_get_special_value(opaque_type_t* instance);
 ```
 
-Channels and servers also have a `_shutdown` function, which stops them without freeing them. Afterwards,
-functions that need the object fail with `DNP3_PARAM_ERROR_ALREADY_SHUTDOWN`, including requests such as `read`, which
-are refused without calling their callback, and an outstation's `transaction` still runs. A shut-down `OutstationServer` fails
-`add_channel` and `bind` with `DNP3_PARAM_ERROR_CONSUMED`. Calling `_shutdown` again does nothing. You still own the object afterwards
-and must call its destroy function, but not while another thread is using it.
+Channels and servers also have a `_shutdown` function, which stops them without freeing them. Afterwards, `_enable`,
+`_disable` and `_shutdown` do nothing, and functions that can fail return `DNP3_PARAM_ERROR_ALREADY_SHUTDOWN`, including
+requests such as `read`, which are refused without calling their callback. An outstation's `transaction` still runs. A
+shut-down `OutstationServer` fails `add_channel` and `bind` with `DNP3_PARAM_ERROR_CONSUMED`. You still own the object
+afterwards and must call its destroy function, but not while another thread is using it.
 
 ### Interfaces
 
@@ -145,8 +145,11 @@ Always use [C99 struct initialization](https://en.cppreference.com/w/c/language/
 as this will guarantee that fields you don't explicitly initialize are set to NULL.
 :::
 
-The FFI library will interpret NULL function pointers as "not-defined" and will use an intelligent default for this method of
-the interface. The `ctx` value may be NULL as well if your interface is stateless.
+A NULL function pointer does what the callback's documentation gives as its default, which for most callbacks is
+nothing. Callbacks without a default must be set for their feature to work: `get_current_time` of a
+`master_application` (NULL supplies no time, so time synchronization fails), `opened` and `block_received` of a
+`file_reader` (NULL aborts the read), and those of a master server's `connection_handler` (NULL closes the
+connection). The `ctx` value may be NULL as well if your interface is stateless.
 
 ### Iterators
 

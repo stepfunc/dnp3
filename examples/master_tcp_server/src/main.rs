@@ -102,12 +102,13 @@ impl dnp3::tcp::ConnectionHandler for ConnectionHandler {
         &mut self,
         addr: SocketAddr,
         source: u16,
-        _destination: u16,
+        destination: u16,
     ) -> Result<AcceptConfig, Reject> {
         tracing::info!("accepted from {addr:?}:{source}");
-        let master = MasterConfig::new(EndpointAddress::try_new(1).unwrap());
-        let config =
-            MasterChannelConfig::new(master).decode_level(AppDecodeLevel::ObjectValues.into());
+        // the master answers with the address the outstation sent to
+        let address = EndpointAddress::try_new(destination).map_err(|_| Reject)?;
+        let config = MasterChannelConfig::new(MasterConfig::new(address))
+            .decode_level(AppDecodeLevel::ObjectValues.into());
         Ok(AcceptConfig::new(config))
     }
 

@@ -30,7 +30,7 @@ so keep them quick. Each callback covers one job:
 
 ## IIN bits
 
-The outstation calls `getApplicationIin()` for every response and merges your bits with the ones it manages itself. You
+The outstation calls `getApplicationIin()` (Rust: `application_iin`) for every response and merges your bits with the ones it manages itself. You
 control four:
 
 * `needTime`: the outstation needs time synchronization
@@ -164,9 +164,10 @@ values={[
 
 ## Saving what the master changes
 
-A master can change three kinds of settings in the outstation. The outstation applies each change to its database itself;
-the callbacks let you save it to non-volatile memory and apply it again when you add your points at startup. An outstation
-that doesn't save them returns to its configured values when it restarts.
+A master can change three kinds of settings in the outstation. The outstation applies deadbands and event classes to
+its database itself, and a device attribute only if your callback accepts it. The callbacks let you save each change to
+non-volatile memory and apply it again when you add your points at startup. An outstation that doesn't save them returns
+to its configured values when it restarts.
 
 | Setting | Callbacks | Notes |
 |---------|-----------|-------|
@@ -180,7 +181,7 @@ An attribute write callback is called only for attributes you define as writable
 true, or rejects it, for example when it's out of range, by returning false. The outstation itself rejects writes to
 attributes that aren't defined or writable, or whose type doesn't match.
 
-The example outstations log each batch where a device would save it:
+The example outstations log each batch where a device would save it, and accept every attribute written:
 
 <Tabs
 groupId="language"
@@ -230,10 +231,13 @@ values={[
 </Tabs>
 
 :::note
-The example master can `WRITE` the User Defined Location attribute of the example outstation.
+The example master can `WRITE` the User-Assigned Location attribute of the example outstation.
 :::
 
 ## Event confirmations
 
-When the master confirms events, `eventCleared` reports each one delivered, by the ID its update returned. Most applications don't need
-this; it helps when the source of the events wants to know which ones have been delivered.
+When the master confirms events, `beginConfirm` starts the report, `eventCleared` reports each event delivered, by the
+ID its update returned, and `endConfirm` ends it with a `BufferState`: the events left in the buffer, by class and by
+type. In the bindings, only `updateFlags` and the `update*2` methods, such as `updateBinaryInput2`, return the ID of the
+event an update creates. Most applications don't need these callbacks; they help when the source of the events wants to
+know which ones have been delivered.

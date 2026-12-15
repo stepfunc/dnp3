@@ -9,15 +9,11 @@ enum Value<T> {
     Async(core::pin::Pin<Box<dyn core::future::Future<Output = T> + Send + 'static>>),
 }
 
-/// Represents a result that may be computed synchronously or asynchronously
+/// A result that is either ready now or computed by a future
 ///
-/// Rust does not currently allow `async fn` in trait methods, we need
-/// a workaround. There are crates such as `async_trait` which provide proc_macros
-/// that do this, but they don't provide an optimization to *avoid* the heap allocation
-/// if the underlying implementation is synchronous.
-///
-/// This allows us to use `async` operations in Rust if desired, but just have synchronous callbacks
-/// in the FFI without a heap allocation
+/// It's the return type of [`Listener::update`](crate::app::Listener::update): a listener
+/// that finishes at once returns [`MaybeAsync::ready`], which doesn't allocate, and one that
+/// needs to await something returns [`MaybeAsync::asynchronous`].
 #[must_use]
 pub struct MaybeAsync<T> {
     inner: Value<T>,

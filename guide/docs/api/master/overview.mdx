@@ -29,16 +29,36 @@ flowchart LR
 
 Setting up a master takes four steps: create a channel, add an association for each outstation, add polls to the
 associations, and enable the channel. Until it's enabled, the channel doesn't communicate, so everything can be
-configured first.
-
-## Calling operations
-
-In Rust, adding an association returns an `AssociationHandle`, and you call operations such as reads and controls on it.
-In the bindings, it returns an `AssociationId`, and you pass that to the same operation on the `MasterChannel`. This
-guide names each operation once; the API documentation has both forms.
+configured first. In Rust, you also give the builder its connection and spawn the future that `MasterTask::run`
+returns.
 
 :::note
 It's typical to have one association per channel over TCP, but a single TCP endpoint can also host several virtual
 outstations. Serial channels are often part of a multi-drop network, where one serial channel talks to several
 independent outstations.
 :::
+
+## Calling operations
+
+In the bindings, adding an association returns an `AssociationId`, and you pass it to operations such as reads and
+controls on the `MasterChannel`. In Rust, you call those operations on an `AssociationHandle`. This guide names each
+operation once; the API documentation has both forms.
+
+The guide writes the bindings' names in camelCase as `Type.method`, as Java does (`MasterChannel.addAssociation`).
+C, C++ and Rust write them in snake_case, and C# in PascalCase. Where Rust uses a different identifier, not just a
+different case, it follows in parentheses, for example `readWithHandler` (Rust: `read_with`). Rust-only notes use Rust's
+names.
+
+## Rust: builder or running channel
+
+In Rust, `MasterBuilder::new` (`UdpMasterBuilder::new` on UDP) returns a builder and the channel. You add associations
+and polls through the builder before the master runs, or through the channel and its handles once it runs:
+
+| Add | Before it runs | Once it runs |
+|-----|----------------|--------------|
+| Association | `MasterBuilder::add_association` | `MasterChannel::add_association` |
+| Poll | `AssociationBuilder::add_poll` | `AssociationHandle::add_poll` |
+
+On the builder, `add_association` returns an `AssociationBuilder`, whose synchronous `add_poll` returns a `PollHandle`;
+its `into_handle` then gives you the `AssociationHandle`. On a running master, both methods are `async`:
+`add_association` returns the `AssociationHandle`, and its `add_poll` returns `Result<PollHandle, PollError>`.

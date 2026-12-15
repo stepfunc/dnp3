@@ -10,15 +10,15 @@ import TabItem from '@theme/TabItem';
 
 The library runs on [Tokio](https://tokio.rs/), the state-of-the-art asynchronous runtime behind much of Rust's
 networking software. Its work-stealing scheduler runs thousands of lightweight tasks on a small pool of threads, and its
-I/O uses each operating system's most efficient mechanism. Every master channel and outstation session is one of those
-tasks, so a single runtime scales from one session to thousands without a thread per connection.
+I/O uses each operating system's most efficient mechanism. Every master channel and outstation channel is one of those
+tasks, so a single runtime scales from one channel to thousands without a thread per connection.
 
 One `Runtime` runs any mix of masters and outstations. A protocol gateway, for example, can poll its field devices as a
 master and serve its control center as an outstation, all on the same runtime.
 
 ## Lifetime
 
-Create a `Runtime` before any communication can take place. It's a shared resource for multiple sessions, typically created just after initializing logging and shut down last when exiting.
+Create a `Runtime` before any communication can take place. It's a shared resource for multiple channels, typically created just after initializing logging and shut down last when exiting.
 
 Rust users can share the runtime with other libraries that also use Tokio. The bindings don't support sharing a runtime.
 
@@ -40,6 +40,7 @@ values={[
 {{#include ../examples/master/src/main.rs:runtime_init}}
     // do things within the context of the runtime
     // it is automatically shut down when this async fn returns
+    Ok(())
 }
 ```
 
@@ -94,7 +95,7 @@ thread pool.
 
 :::note
 Binding methods that wait for the runtime to complete an operation, such as adding an association or a poll, or changing an
-outstation's decode level, can't be called from a callback running on the runtime's threads. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter error.
+outstation channel's decode level, can't be called from a callback running on the runtime's threads. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter error.
 :::
 
 If you have a case where some blocking is unavoidable, set the number of worker threads to a multiple of the number of system cores, such as 2x or 3x.
@@ -115,12 +116,12 @@ If you cannot ensure a clean shutdown, use `Runtime.set_shutdown_timeout(..)` to
 use this method if you are exiting the process anyway.
 :::
 
-Objects created on the runtime outlive it, and behave as if they had been shut down: calls fail with
-`AlreadyShutdown`, including requests that would complete through a callback or a future, which are refused before
-they're made, and an outstation's `transaction` still works. Creating a new channel or server fails with `RuntimeDestroyed`. An
-`OutstationServer` still being configured is the exception: `addChannel` returns a channel that never runs, and
-`bind` fails with `ServerBindError`. A request made at the instant the runtime shuts down can report its shutdown error,
-or a file read its `aborted`, only when its channel is destroyed.
+Objects created on the runtime outlive it, and behave as if they had been shut down: `enable`, `disable` and `shutdown`
+do nothing, and other calls that can fail return `AlreadyShutdown`, including requests that would complete through a
+callback or a future, which are refused before they're made. An outstation's `transaction` still works. Creating a new
+channel or server fails with `RuntimeDestroyed`. An `OutstationServer` still being configured is the exception:
+`add_channel` returns a channel that never runs, and `bind` fails with `ServerBindError`. A request made at the instant
+the runtime shuts down can report its shutdown error, or a file read its `aborted`, only when its channel is destroyed.
 
 Don't shut the runtime down from inside a callback. It fails there with `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC`, since the
 callback is running on one of the threads the shutdown would wait for. From an outstation's `transaction` it can

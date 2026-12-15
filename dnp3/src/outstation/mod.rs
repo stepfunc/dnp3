@@ -18,7 +18,8 @@ pub use handle::*;
 
 pub(crate) mod builder;
 mod connection_state;
-/// database API to add/remove/update values
+/// An outstation's database: its points, their configuration and events, and the updates
+/// that change them
 pub mod database;
 mod handle;
 pub(crate) mod session;

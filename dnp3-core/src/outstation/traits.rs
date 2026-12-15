@@ -30,7 +30,7 @@ pub struct ApplicationIin {
 /// Enumeration returned for cold/warm restart
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum RestartDelay {
-    /// corresponds to g51v1
+    /// corresponds to g52v1
     Seconds(u16),
     /// corresponds to g52v2
     Milliseconds(u16),
@@ -268,7 +268,7 @@ pub trait OutstationApplication {
     /// If supported, return Some(RestartDelay) indicating how long the restart
     /// will take to complete
     ///
-    /// returning None, will cause the outstation to return IIN2.0 NO_FUNC_CODE_SUPPORT
+    /// Returning `None` makes the outstation respond with IIN2.0 NO_FUNC_CODE_SUPPORT
     ///
     /// The outstation will not automatically restart. It is the responsibility of the user
     /// application to handle this request and take the appropriate action.
@@ -281,7 +281,7 @@ pub trait OutstationApplication {
     /// If supported, return Some(RestartDelay) indicating how long the restart
     /// will take to complete
     ///
-    /// returning None, will cause the outstation to return IIN2.0 NO_FUNC_CODE_SUPPORT
+    /// Returning `None` makes the outstation respond with IIN2.0 NO_FUNC_CODE_SUPPORT
     ///
     /// The outstation will not automatically restart. It is the responsibility of the user
     /// application to handle this request and take the appropriate action.
@@ -330,8 +330,9 @@ pub trait OutstationApplication {
     ///
     /// A negative dead-band written by the master is stored, and reported here, as 0
     ///
-    /// This runs with the database locked, so it must not call `transaction` on the same
-    /// outstation.
+    /// This runs with the database locked, so it must not lock the database again, for example
+    /// with `OutstationHandle::transaction` in `dnp3`, or through your own
+    /// [`DatabaseAccess`](crate::outstation::database::DatabaseAccess).
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
@@ -586,8 +587,9 @@ pub trait OutstationApplication {
 
     /// Called when an event is cleared from the buffer due to master confirmation
     ///
-    /// This runs with the database locked, so it must not call `transaction` on the same
-    /// outstation.
+    /// This runs with the database locked, so it must not lock the database again, for example
+    /// with `OutstationHandle::transaction` in `dnp3`, or through your own
+    /// [`DatabaseAccess`](crate::outstation::database::DatabaseAccess).
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"

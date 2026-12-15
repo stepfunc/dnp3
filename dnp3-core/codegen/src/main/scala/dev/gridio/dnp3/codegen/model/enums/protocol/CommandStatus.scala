@@ -26,7 +26,7 @@ object CommandStatus extends EnumModel {
     EnumValue("NoSelect", 2, "command requires being selected before operate, configuration issue"),
     EnumValue("FormatError", 3, "bad control code or timing values"),
     EnumValue("NotSupported", 4, "command is not implemented"),
-    EnumValue("AlreadyActive", 5, "command is all ready in progress or its all ready in that mode"),
+    EnumValue("AlreadyActive", 5, "command is already in progress or the point is already in that mode"),
     EnumValue("HardwareError", 6, "something is stopping the command, often a local/remote interlock"),
     EnumValue("Local", 7, "the function governed by the control is in local only control"),
     EnumValue("TooManyOps", 8, "the command has been done too often and has been throttled"),

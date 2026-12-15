@@ -171,6 +171,7 @@ int run_tcp_server(dnp3_runtime_t *runtime, const char *endpoint)
 int run_tcp_client(dnp3_runtime_t *runtime, const char *endpoint)
 {
     printf("Starting TCP client to %s\n", endpoint);
+    // ANCHOR: create_tcp_client
     dnp3_outstation_t *outstation = NULL;
     dnp3_outstation_builder_t *builder = create_outstation_builder(&outstation);
     dnp3_outstation_channel_t *channel = NULL;
@@ -181,9 +182,11 @@ int run_tcp_client(dnp3_runtime_t *runtime, const char *endpoint)
         dnp3_tcp_client_set_listener(client, get_client_state_listener());
         err = dnp3_outstation_builder_start_tcp_client(builder, runtime, client, &channel);
     }
+    // starting the channel took the builder and the client, so they can be freed
     dnp3_tcp_client_destroy(client);
     dnp3_endpoint_list_destroy(endpoints);
     dnp3_outstation_builder_destroy(builder);
+    // ANCHOR_END: create_tcp_client
 
     int ret = EXIT_FAILURE;
     if (err) {
@@ -636,14 +639,14 @@ void assign_class_range(dnp3_point_type_t point_type, uint16_t start, uint16_t s
 }
 
 void end_assign_class(void *context) { printf("end assigning classes: save them here\n"); }
-// ANCHOR_END: save_changes
 
 bool write_string_attr(uint8_t set, uint8_t variation, dnp3_string_attr_t attr, const char *value, void *context)
 {
     printf("write device attribute: %s set=%u variation=%u value=%s\n", dnp3_string_attr_to_string(attr), set, variation, value);
-    // allow writing any attribute that has been defined as writable
+    // accept the value: a device would check it and save it here
     return true;
 }
+// ANCHOR_END: save_changes
 
 // controls
 // ANCHOR: control_handler

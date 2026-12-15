@@ -31,11 +31,17 @@ impl TlsServerConfig {
     /// Create a TLS server configuration that expects a full PKI with an authority, and possibly
     /// intermediate CA certificates.
     ///
-    /// If `client_subject_name` is specified, than the server will verify name is present in the
+    /// If `client_subject_name` is specified, then the server checks that the name is present in the
     /// SAN extension or in the Common Name of the client certificate.
     ///
-    /// If `client_subject_name` is set to None, then no client name validate is performed, and
+    /// If `client_subject_name` is set to None, then no client name validation is performed, and
     /// any authenticated client is allowed.
+    ///
+    /// * `peer_cert_path`: PEM file with the CA certificates that verify the client's chain
+    /// * `local_cert_path`: PEM file with this endpoint's certificate chain
+    /// * `private_key_path`: PEM file with this endpoint's private key
+    /// * `password`: password of an encrypted (PKCS#8) private key, or `None` if it isn't encrypted
+    /// * `min_tls_version`: the lowest TLS version to accept
     pub fn full_pki(
         client_subject_name: Option<String>,
         peer_cert_path: &Path,
@@ -76,6 +82,11 @@ impl TlsServerConfig {
     /// 2) That the certificate is a byte-for-byte match with the one loaded in `peer_cert_path`.
     /// 3) That the certificate's Validity (not before / not after) is currently valid.
     ///
+    /// * `peer_cert_path`: PEM file with the client's one certificate
+    /// * `local_cert_path`: PEM file with this endpoint's one certificate
+    /// * `private_key_path`: PEM file with this endpoint's private key
+    /// * `password`: password of an encrypted (PKCS#8) private key, or `None` if it isn't encrypted
+    /// * `min_tls_version`: the lowest TLS version to accept
     pub fn self_signed(
         peer_cert_path: &Path,
         local_cert_path: &Path,

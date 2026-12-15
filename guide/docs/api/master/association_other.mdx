@@ -13,12 +13,12 @@ they're methods of the `AssociationHandle`; in the bindings they're `MasterChann
 
 | Request | Why |
 |---------|-----|
-| Time synchronization (`synchronize_time`) | Sets the outstation's clock now, rather than when it asks for the time. See [Time Synchronization](./time_sync.mdx). |
-| Cold or warm restart (`cold_restart`, `warm_restart`) | Restarts the outstation, and returns its estimate of how long the restart takes. |
+| Time synchronization (`synchronizeTime`) | Sets the outstation's clock now, rather than when it asks for the time. See [Time Synchronization](./time_sync.mdx). |
+| Cold or warm restart (`coldRestart`, `warmRestart`) | Restarts the outstation, and returns its estimate of how long the restart takes. |
 | [Freeze counters](#freezing-counters) | Captures the counters' values at the same moment, or on a schedule. |
-| [Write deadbands](#writing-deadbands) (`write_dead_bands`) | Tunes analog event reporting remotely. |
-| Generic request (`send_and_expect_empty_response`) | Sends writes and freezes that have no dedicated method. It succeeds when the outstation answers with no objects and doesn't reject the request. |
-| Link status check (`check_link_status`) | Checks that the outstation's link layer answers. It's for testing: prefer the keep-alive, which the master sends on its own (see [Scheduling](./scheduling.mdx)). |
+| [Write deadbands](#writing-deadbands) (`writeDeadBands`) | Tunes analog event reporting remotely. |
+| Generic request (`sendAndExpectEmptyResponse`) | Sends writes and freezes that have no dedicated method. It succeeds when the outstation answers with no objects and doesn't reject the request. |
+| Link status check (`checkLinkStatus`) | Checks that the outstation's link layer answers. It's for testing: prefer the keep-alive, which the master sends on its own (see [Scheduling](./scheduling.mdx)). |
 
 ## Freezing counters
 

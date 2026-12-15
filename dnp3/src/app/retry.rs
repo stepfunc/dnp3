@@ -7,6 +7,9 @@
 use crate::app::{Period, RetryStrategy};
 
 /// Parameterizes connection attempts
+///
+/// The default waits 1 second after the first failed attempt, doubling up to 10 seconds, and 1
+/// second before reconnecting after a disconnect.
 #[derive(Copy, Clone, Debug)]
 pub struct ConnectStrategy {
     /// Delays between two connection attempts: the minimum, doubling up to the maximum

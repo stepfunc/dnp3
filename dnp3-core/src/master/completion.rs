@@ -21,6 +21,41 @@ pub trait Complete<T> {
 
 /// A family of sinks, one for each result type, so a single type parameter of the master covers
 /// the results of every kind of request
+///
+/// The sink is how the caller waits. An async runtime can use the sender of a one-shot channel,
+/// as `dnp3` does on Tokio. A loop that polls the session itself can share a cell with the sink
+/// and check it after each poll:
+///
+/// ```
+/// use std::cell::Cell;
+/// use std::rc::Rc;
+///
+/// use dnp3_core::master::{Complete, Completions, TaskError};
+///
+/// /// Each result lands in a cell that the caller keeps a clone of
+/// struct Cells;
+///
+/// impl Completions for Cells {
+///     type Sink<T: 'static> = Slot<T>;
+///     type ReadSink<R> = Slot<Result<Box<R>, TaskError>>;
+/// }
+///
+/// struct Slot<T>(Rc<Cell<Option<T>>>);
+///
+/// impl<T> Complete<T> for Slot<T> {
+///     fn complete(self, value: T) {
+///         self.0.set(Some(value));
+///     }
+/// }
+///
+/// // the caller keeps one end, and gives the other to the request
+/// let result = Rc::new(Cell::new(None));
+/// let sink = Slot(result.clone());
+///
+/// // the master completes the sink when the request ends
+/// sink.complete(Ok::<(), TaskError>(()));
+/// assert!(matches!(result.take(), Some(Ok(()))));
+/// ```
 pub trait Completions {
     /// The sink of a result of type `T`
     type Sink<T: 'static>: Complete<T>;

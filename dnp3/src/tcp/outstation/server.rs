@@ -151,6 +151,7 @@ impl Server {
     /// handshake that takes longer than 5 seconds, and runs at most
     /// [`max_handshakes`](Self::max_handshakes) at once.
     #[cfg(feature = "tls")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
     pub fn tls(&mut self, config: crate::tcp::tls::TlsServerConfig) {
         self.router.connection_handler = ServerConnectionHandler::Tls(config);
     }
@@ -164,6 +165,7 @@ impl Server {
     /// legitimate masters while they hold every place: on an untrusted network, give each
     /// channel a restrictive [`AddressFilter`].
     #[cfg(feature = "tls")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
     pub fn max_handshakes(&mut self, max: NonZeroUsize) {
         self.router.handshakes = TaskPool::new(max, MAX_HANDSHAKES_SETTING);
     }

@@ -28,13 +28,21 @@ the published library for the tag's version, so you don't need to build the libr
 
 ## Connections and arguments
 
-Each language's master and outstation behave the same way and accept the same commands. Run them from the root of the
-repository, so that they find the TLS certificates in `./certs`. Both take the connection as their first argument:
+Each language's master and outstation accept the same console commands and behave the same way, apart from the Rust-only
+connection and options described below. Run them from the root of the repository, so that they find the TLS
+certificates in `./certs`. Both take the connection as their first argument:
 
 | Example | Connections |
 |---------|-------------|
 | Outstation | `tcp-server`, `tcp-client`, `udp`, `serial`, `tls-ca`, `tls-self-signed` |
 | Master | `tcp-client`, `udp`, `serial`, `tls-ca`, `tls-self-signed` |
+
+The Rust outstation also takes `tcp-server-multi-drop`, which serves two outstations, at the outstation address and at a
+second address (`--second-address`, 1025 by default), over one channel.
+
+A separate example shows a master that accepts connections from outstations instead of connecting to them: in Rust
+`cargo run -p example-master-tcp-server`, and in Java `MasterTcpServerExample`. It listens on `127.0.0.1:20000`; start
+an outstation with `tcp-client` to connect to it. See [TCP server](../api/master/tcp_server.mdx) for how it works.
 
 The C, C++, Java and .NET examples take one more optional argument: the endpoint to listen on or connect to, or the serial
 port. Everything else, such as the DNP3 addresses, is a constant at the top of each program. The Rust examples take

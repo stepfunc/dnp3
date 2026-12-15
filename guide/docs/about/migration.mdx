@@ -1,0 +1,97 @@
+---
+id: migration
+title: Migrating from 1.x
+sidebar_label: Migrating from 1.x
+slug: /migration
+---
+
+Version 2.0 changes how channels are built and started, merges the callback interfaces, and renames several settings.
+This page lists what a 1.x program must change, in Rust and in the bindings. The compiler reports most of these
+changes. The ones it can't report are marked **Not reported by the compiler**. The [changelog](versioning.mdx#changelog)
+has the full list of changes.
+
+## Run state
+
+* **Not reported by the compiler.** Every master and outstation channel starts disabled, on every transport. In 1.x,
+  outstations on a serial port, on UDP or on a TCP server started enabled. Call `enable` once the channel is set up, or
+  it never communicates.
+* `enable`, `disable` and `shutdown` never wait and can't fail. In Rust they are plain methods that return nothing, so
+  remove `.await?` after them. In the bindings they no longer return or throw an error.
+
+## Outstations
+
+An outstation channel now serves one or more outstations over one connection, each with its own address, database and
+callbacks. See the [outstation overview](../api/outstation/overview.mdx).
+
+* In Rust, build an outstation channel with `OutstationBuilder` instead of the `spawn_outstation_*` functions.
+  `OutstationBuilder::new(OutstationChannelConfig)` returns the builder and an `OutstationChannel`. Create a
+  `Database`, add its points, and pass it to `add_outstation(config, database, application)`, which returns an
+  `OutstationHandle` for `transaction`. Give the builder a transport (`tcp_client`, `serial` or `udp`) and spawn the
+  returned task's `run()`, or add the builder to a `Server` with `add_channel` (which replaces `add_outstation`).
+* In the bindings, create an `OutstationBuilder` and call `add_outstation(config, database_config, application)`. Add
+  the points with the returned `Outstation`'s `transaction` before the channel starts. Start the channel with
+  `start_tcp_client`, `start_serial` or `start_udp`, which replace the `create_*` functions, or add it to an
+  `OutstationServer` with `add_channel` (which replaces `add_outstation`).
+* The `OutstationChannel` enables, disables and shuts down every outstation on the channel, and sets their decode level.
+* The receive buffer size, the keep-alive and the decode level moved from the outstation configuration to the
+  channel's settings: `OutstationChannelConfig` in Rust, and the `OutstationBuilder` in the bindings. The new write
+  timeout is set there too.
+* One `OutstationApplication` takes all of an outstation's callbacks: `OutstationInformation` and `ControlHandler` are
+  merged into it, and the control handler's `begin_fragment` and `end_fragment` are now `begin_controls` and
+  `end_controls`. **Not reported by the compiler** in C#: a method with the old name still compiles but is never
+  called, so rename it. In C, each outstation has one `ctx` and one `on_destroy`.
+
+## Masters
+
+* In Rust, build a master with `MasterBuilder` (or `UdpMasterBuilder`) instead of the `spawn_master_*` functions.
+  `MasterBuilder::new(MasterChannelConfig)` returns the builder and the `MasterChannel`. Add associations and their
+  polls, give the builder a transport (`tcp_client` or `serial`), and spawn the returned task's `run()`.
+* In the bindings, start a master with `start_tcp_client`, `start_serial` or `start_udp`, which take a `TcpClient`
+  (with TLS set on it if you use TLS), a `SerialPort` or a `UdpEndpoint`. They replace the `create_*` functions.
+* One `MasterApplication` takes an association's callbacks. In Rust it also takes the `ReadHandler` callbacks, and its
+  `current_time` replaces `get_current_time`. In the bindings it merges `AssociationHandler` and
+  `AssociationInformation`, and `add_association` takes a `ReadHandler` and a `MasterApplication`. See
+  [master application](../api/master/master_application.mdx).
+* `ReadHandler`'s `end_fragment` returns a `ReadAction`. Return `Continue` (`continue_reading` in the bindings) to
+  keep the 1.x behavior.
+
+## Database configuration
+
+* Events are buffered per class instead of per type. `EventBufferConfig` takes a maximum for each of classes 1, 2 and
+  3, and events of every type share their class's space. To keep a 1.x configuration's capacity, set each class's
+  maximum to the sum of the old per-type maximums of the points assigned to that class, up to 65,535.
+* The event buffer, the class 0 settings and the limit on headers a READ may select (`max_read_request_headers`, now
+  `max_read_selection`) moved from the outstation configuration to the new `DatabaseConfig`, which each outstation is
+  added with. See [database](../api/outstation/database.mdx).
+
+## Configuration
+
+* In Rust, configuration types have private fields and consuming setters instead of public fields. In the bindings,
+  `MasterChannelConfig`, `AssociationConfig`, `OutstationConfig`, `LinkIdConfig` and `OutstationUdpConfig` are classes
+  with setters instead of structs, and so is the new `DatabaseConfig`.
+* In Rust, `OutstationConfig::new(outstation_address)` takes only the outstation's address. Set the master's with
+  `master_address` (default 1). The bindings' `OutstationConfig` constructor still takes both.
+* Renamed outstation settings: `respond_to_self_address` (was `self_address`), `process_broadcast` (was `broadcast`)
+  and `support_unsolicited` (was `unsolicited`), with `set_` in front in the bindings.
+* In Rust, timeouts and delays take a `Period` instead of a `Timeout` or a `Duration`. Build one with
+  `Period::from_secs`, `Period::from_millis` or `Period::saturating`. A `Period` is at least 1 ms and has no maximum. In
+  the bindings, a timeout below 1 ms is raised to 1 ms instead of being rejected, so 0 doesn't turn a timeout off.
+* `BufferSize::saturating` replaces `BufferSize::new`: a size below the minimum (249 bytes, or 2048 for the master's
+  receive buffer) is raised to it instead of rejected, in Rust and in the bindings.
+
+## Write timeout
+
+**Not reported by the compiler.** Each write now has a timeout, 30 seconds by default. A write that doesn't complete in
+time ends the session, as any I/O error does, so a peer that stops reading can't hold a channel forever. Change it with
+`MasterChannelConfig::write_timeout` or `OutstationChannelConfig::write_timeout` in Rust, and `set_write_timeout` in the
+bindings. See [bounded resources](security.mdx#bounded-resources).
+
+## Rust only
+
+* Callbacks that returned `MaybeAsync`, and others such as `cold_restart` and `write_absolute_time`, now return a
+  future. Implement them as `async fn`. Some callbacks are also renamed, and the outstation's control callbacks are one
+  per control type, such as `select_crob` and `operate_crob`.
+* The `serialization` feature is removed, so configuration types no longer implement serde's traits.
+* The `unstable` feature is removed. Its preview APIs are now the builders, so remove the feature from your
+  `Cargo.toml`.
+* The minimum supported Rust version is 1.100.

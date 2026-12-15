@@ -15,6 +15,7 @@ pub use transport::*;
 
 /// Entry points and types for TLS
 #[cfg(feature = "tls")]
+#[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
 pub mod tls;
 
 mod accept;

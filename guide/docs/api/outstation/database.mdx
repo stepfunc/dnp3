@@ -10,20 +10,21 @@ import TabItem from '@theme/TabItem';
 
 Use the `Database` class to manage measurements the outstation exposes to the master. Despite the name, it's just an in-memory data structure protected by a mutex.
 
-All database operations are executed inside a transaction protected by a mutex. Operations within a transaction are applied to the database and the
-event buffers atomically. If unsolicited responses are enabled, the outstation will automatically decide if an unsolicited response
-should be sent at the end of the transaction.
+Once an outstation is added, every change to its database runs in a transaction, which holds the database's mutex. (In
+Rust, you add the first points to the `Database` you own, before you pass it to `add_outstation`.) The changes of a
+transaction are applied to the database and the event buffers atomically. If unsolicited responses are enabled, the
+outstation decides at the end of the transaction whether to send an unsolicited response.
 
 Access the database in a transaction two ways:
 
 1. Call `Outstation.transaction` to acquire a locked reference and make changes.
 
-2. The control and freeze callbacks of `OutstationApplication` provide a `DatabaseHandle` with an identical `transaction` method.
-   In Rust, they provide a `DatabaseAccess`, whose `with_database` method works the same way.
+2. The control and freeze callbacks of `OutstationApplication` provide a `DatabaseHandle` (Rust: `DatabaseAccess`, whose
+   `with_database` works the same way) with an identical `transaction` method.
 
 The database stays locked while a transaction runs, so the transaction must not wait for space in the channel's
-request queue, as `set_decode_level` can; the channel's own `enable`, `disable` and `shutdown` never wait. For the
-same reason, `OutstationApplication::event_cleared` and `OutstationApplication::write_analog_dead_band`, which run with
+request queue, as `setDecodeLevel` can; the channel's own `enable`, `disable` and `shutdown` never wait. For the
+same reason, `OutstationApplication.eventCleared` and `OutstationApplication.writeAnalogDeadBand`, which run with
 the database locked, must not start a transaction on the same outstation.
 
 :::tip
@@ -32,7 +33,7 @@ Structure any common update code to operate on the `Database` type and not depen
 
 ## Adding points
 
-Initialize points before the outstation exposes measurement data: add them in a `transaction` on the `Outstation` that `add_outstation` returns, before the channel starts (in Rust, add them to the `Database` you pass to `add_outstation`). You can also add points to a running outstation in a `transaction`. Each measurement type has unique configuration:
+Initialize points before the outstation exposes measurement data: add them in a `transaction` on the `Outstation` that `addOutstation` returns, before the channel starts (in Rust, add them to the `Database` you pass to `add_outstation`). You can also add points to a running outstation in a `transaction`. Each measurement type has unique configuration:
 
 * An optional event class assignment for the point, which a master can change at runtime (see [saving what the master changes](./outstation_application.mdx#saving-what-the-master-changes))
 * Default static and event variations for the type
@@ -114,13 +115,14 @@ values={[
 ## Updating points
 
 You can update a point value in a new transaction or in the same transaction you used to initialize it. This is useful if the outstation
-has local access to values at startup, such as via a local ADC. When initializing point values, it is recommended to use the
-`UpdateOptions::no_event()`.
+has local access to values at startup, such as via a local ADC. When initializing point values, it is recommended to use
+`UpdateOptions.noEvent()`.
 
 The `Flags` value can be built by ORing values from the constants available in `Flag`. Note that not all `Flag` values are available
 in every point type.
 
-The `UpdateOptions` struct lets you precisely control how a point update is processed. Use the default constructor to:
+The `UpdateOptions` struct lets you precisely control how a point update is processed. Use `UpdateOptions.detectEvent()`,
+the default, to:
 
 * Update the static value
 * Produce an event if the point value changes in a way that exceeds the deadband or if the flags change
@@ -150,7 +152,7 @@ until they are reported and cleared by confirmation, unless an event can't fit a
 
 Specific attributes from Group 0 may be defined using the database. As you can see in the examples above, this should typically be done during database initialization. Rust
 uses a single method for defining attributes whereas the bindings have different methods for each type of attribute. Only attributes that are defined as writable are eligible
-to receive WRITE callbacks in the [OutstationApplication](application) interface.
+to receive WRITE callbacks in the [OutstationApplication](./outstation_application.mdx#saving-what-the-master-changes) interface.
 
 The default set (set 0) holds attributes the standard defines. The database checks their types and lets only the
 user-assigned ones, such as location, owner and device name, be writable. Any other set is private, and you choose its

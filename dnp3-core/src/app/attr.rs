@@ -115,7 +115,7 @@ pub mod var {
     pub const DEVICE_MANUFACTURER_SOFTWARE_VERSION: u8 = 242;
     /// Variation 243
     pub const DEVICE_MANUFACTURER_HARDWARE_VERSION: u8 = 243;
-    /// Variation 243
+    /// Variation 244
     pub const USER_ASSIGNED_OWNER_NAME: u8 = 244;
     /// Variation 245
     pub const USER_ASSIGNED_LOCATION: u8 = 245;
@@ -204,7 +204,7 @@ impl VariationListAttr {
         ))
     }
 
-    /// The variation associated with this string attribute
+    /// The variation of this attribute
     pub fn variation(self) -> u8 {
         match self {
             VariationListAttr::ListOfVariations => 255,
@@ -264,7 +264,7 @@ impl StringAttr {
         Ok(KnownAttribute::String(self, value.expect_vstr()?))
     }
 
-    /// The variation associated with this string attribute
+    /// The variation of this attribute
     pub fn variation(self) -> u8 {
         match self {
             StringAttr::ConfigId => var::CONFIG_ID,
@@ -294,7 +294,7 @@ impl StringAttr {
         }
     }
 
-    /// Construct an ['OwnedAttribute'] given a value
+    /// Construct an [`OwnedAttribute`] given a value
     pub fn with_value<S: Into<String>>(self, value: S) -> OwnedAttribute {
         OwnedAttribute::new(
             AttrSet::Default,
@@ -366,7 +366,7 @@ impl UIntAttr {
         Ok(KnownAttribute::UInt(self, value.expect_uint()?))
     }
 
-    /// The variation associated with this string attribute
+    /// The variation of this attribute
     pub fn variation(self) -> u8 {
         match self {
             UIntAttr::SecureAuthVersion => var::SECURE_AUTH_VERSION,
@@ -397,7 +397,7 @@ impl UIntAttr {
         }
     }
 
-    /// Construct an ['OwnedAttribute'] given a value
+    /// Construct an [`OwnedAttribute`] given a value
     pub fn with_value(self, value: u32) -> OwnedAttribute {
         OwnedAttribute::new(
             AttrSet::Default,
@@ -443,7 +443,7 @@ impl BoolAttr {
         Ok(KnownAttribute::Bool(self, value.expect_bool()?))
     }
 
-    /// The variation associated with this string attribute
+    /// The variation of this attribute
     pub fn variation(self) -> u8 {
         match self {
             BoolAttr::SupportsAnalogOutputEvents => var::SUPPORTS_ANALOG_OUTPUT_EVENTS,
@@ -460,7 +460,7 @@ impl BoolAttr {
         }
     }
 
-    /// Construct an ['OwnedAttribute'] given a value
+    /// Construct an [`OwnedAttribute`] given a value
     pub fn with_value(self, value: bool) -> OwnedAttribute {
         OwnedAttribute::new(
             AttrSet::Default,
@@ -479,7 +479,7 @@ impl From<BoolAttr> for u8 {
 /// Enumeration of all the known DNP3 Time attributes
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TimeAttr {
-    /// Variation 198 - Time and date that the outstation's current configuration was built defined
+    /// Variation 198 - Time and date that the outstation's current configuration was built
     ConfigBuildDate,
     /// Variation 199 - Time and date that the outstation's configuration was last modified
     ConfigLastChangeDate,
@@ -490,7 +490,7 @@ impl TimeAttr {
         Ok(KnownAttribute::DNP3Time(self, value.expect_time()?))
     }
 
-    /// The variation associated with this string attribute
+    /// The variation of this attribute
     pub fn variation(self) -> u8 {
         match self {
             TimeAttr::ConfigBuildDate => var::CONFIG_BUILD_DATE,
@@ -498,7 +498,7 @@ impl TimeAttr {
         }
     }
 
-    /// Construct an ['OwnedAttribute'] given a value
+    /// Construct an [`OwnedAttribute`] given a value
     pub fn with_value(self, value: Timestamp) -> OwnedAttribute {
         OwnedAttribute::new(
             AttrSet::Default,
@@ -517,7 +517,7 @@ impl From<TimeAttr> for u8 {
 /// Enumeration of all known octet-string attributes
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OctetStringAttr {
-    /// Variation 201 - Digest (aka fingerprint) of the configuration using a CRC, HASH, MAC, or public key signature
+    /// Variation 200 - Digest (aka fingerprint) of the configuration using a CRC, HASH, MAC, or public key signature
     ConfigDigest,
 }
 
@@ -529,14 +529,14 @@ impl OctetStringAttr {
         ))
     }
 
-    /// The variation associated with this string attribute
+    /// The variation of this attribute
     pub fn variation(self) -> u8 {
         match self {
             OctetStringAttr::ConfigDigest => var::CONFIG_DIGEST,
         }
     }
 
-    /// Construct an ['OwnedAttribute'] given a value
+    /// Construct an [`OwnedAttribute`] given a value
     pub fn with_value(self, value: Vec<u8>) -> OwnedAttribute {
         OwnedAttribute::new(
             AttrSet::Default,
@@ -568,7 +568,7 @@ impl FloatAttr {
         Ok(KnownAttribute::Float(self, value.expect_float()?))
     }
 
-    /// The variation associated with this string attribute
+    /// The variation of this attribute
     pub fn variation(self) -> u8 {
         match self {
             FloatAttr::DeviceLocationAltitude => var::DEVICE_LOCATION_ALTITUDE,
@@ -577,7 +577,7 @@ impl FloatAttr {
         }
     }
 
-    /// Construct an ['OwnedAttribute'] given a value
+    /// Construct an [`OwnedAttribute`] given a value
     pub fn with_value(self, value: FloatType) -> OwnedAttribute {
         OwnedAttribute::new(
             AttrSet::Default,
@@ -776,7 +776,7 @@ pub(crate) enum AttrDataType {
     UnsignedInt,
     /// Int - Signed integer
     SignedInt,
-    /// FLT - Floating-point
+    /// FLT - Floating point
     FloatingPoint,
     /// OSTR - Octet string
     OctetString,
@@ -926,9 +926,9 @@ pub enum AttrValue<'a> {
     VisibleString(&'a str),
     /// UINT - Unsigned integer
     UnsignedInt(u32),
-    /// Signed integer
-    SignedInt(i32),
     /// Int - Signed integer
+    SignedInt(i32),
+    /// FLT - Floating point
     FloatingPoint(FloatType),
     /// OSTR - Octet string
     OctetString(&'a [u8]),
@@ -979,9 +979,9 @@ pub enum OwnedAttrValue {
     VisibleString(String),
     /// UINT - Unsigned integer
     UnsignedInt(u32),
-    /// Signed integer
-    SignedInt(i32),
     /// Int - Signed integer
+    SignedInt(i32),
+    /// FLT - Floating point
     FloatingPoint(FloatType),
     /// OSTR - Octet string
     OctetString(Vec<u8>),
@@ -1307,7 +1307,7 @@ impl<'a> AttrValue<'a> {
     }
 }
 
-/// Attribute value and the set to which it belongs parsed the underlying buffer.
+/// Attribute value and the set to which it belongs, parsed from the underlying buffer.
 ///
 /// This type is zero-allocation and variable sized content is borrowed from the underlying buffer.
 #[derive(Copy, Clone, Debug, PartialEq)]

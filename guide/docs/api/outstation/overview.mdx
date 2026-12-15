@@ -10,11 +10,12 @@ An outstation needs three things:
 1. **Configuration**: its DNP3 address, the master's address, its event buffer sizes and how it behaves.
 2. **Your application**: one `OutstationApplication`, whose callbacks the outstation uses to ask your application for
    what only it knows, hand it the master's controls, and tell it what the session is doing.
-3. **A connection**: a TCP or TLS server that hosts one or more outstations, a TCP or TLS client, a serial port, or UDP.
+3. **A connection**: a TCP or TLS server that hosts one or more channels, a TCP or TLS client, a serial port, or UDP.
 
 An `OutstationBuilder` builds a channel: one or more outstations sharing one connection. Adding an outstation to it gives
-you that outstation's `Outstation`, through which you update the points in its database. Starting the builder on its
-connection gives you the channel's `OutstationChannel`, which enables, disables or adjusts the channel while it runs.
+you that outstation's `Outstation` (Rust: `OutstationHandle`), through which you update the points in its database.
+Starting the builder on its connection gives you the channel's `OutstationChannel` (in Rust, `OutstationBuilder::new`
+returns it with the builder), which enables, disables or adjusts the channel while it runs.
 
 ```mermaid
 flowchart LR
@@ -28,5 +29,6 @@ flowchart LR
 ```
 
 The pages in this section follow the same order: [configuration](./configuration.mdx), the
-[application](./outstation_application.mdx), the [connections](./tcp_server.mdx), and then the
+[application](./outstation_application.mdx), the connections (a [TCP or TLS server](./tcp_server.mdx), a
+[TCP or TLS client](./tcp_client.mdx), a [serial port](./serial.mdx) or [UDP](./udp.mdx)), and then the
 [Outstation and OutstationChannel](./outstation.mdx) and the [database](./database.mdx).

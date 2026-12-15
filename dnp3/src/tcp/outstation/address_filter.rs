@@ -85,8 +85,6 @@ impl WildcardIPv4 {
 ///
 /// Two filters conflict when at least one address matches both. An empty [`AddressFilter::AnyOf`]
 /// matches no address, so it conflicts with no filter, including [`AddressFilter::Any`].
-///
-/// Note: User code not exhaustively match against this enum as new variants may be added in the future.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddressFilter {

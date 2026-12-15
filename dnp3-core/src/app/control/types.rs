@@ -42,7 +42,7 @@ impl ControlCode {
         }
     }
 
-    /// Create a `ControlField` from an `OpType` only.
+    /// Create a `ControlCode` from an `OpType` only.
     ///
     /// `tcc` is set to Nul
     /// `clear` is set to false
@@ -50,7 +50,7 @@ impl ControlCode {
         Self::new(TripCloseCode::Nul, value, false)
     }
 
-    /// Create a `ControlField` from a `TripCloseCode` and an `OpType`
+    /// Create a `ControlCode` from a `TripCloseCode` and an `OpType`
     ///
     /// `clear` is set to false
     pub fn from_tcc_and_op_type(tcc: TripCloseCode, op_type: OpType) -> Self {

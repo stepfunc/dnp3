@@ -131,6 +131,7 @@ void run_tcp_server(Runtime &runtime, const std::string &endpoint)
 void run_tcp_client(Runtime &runtime, const std::string &endpoint)
 {
     std::cout << "Starting TCP client to " << endpoint << std::endl;
+    // ANCHOR: create_tcp_client
     EndpointList endpoints(endpoint);
     TcpClient client(endpoints);
     client.set_listener(client_state_listener([](ClientState state) { std::cout << "client state: " << to_string(state) << std::endl; }));
@@ -138,6 +139,7 @@ void run_tcp_client(Runtime &runtime, const std::string &endpoint)
     OutstationBuilder builder;
     auto outstation = add_outstation(builder);
     auto channel = builder.start_tcp_client(runtime, client);
+    // ANCHOR_END: create_tcp_client
 
     run_outstation(channel, outstation);
 }
@@ -540,15 +542,15 @@ public:
     }
 
     void end_assign_class() override { std::cout << "end assigning classes: save them here" << std::endl; }
-    // ANCHOR_END: save_changes
 
     bool write_string_attr(uint8_t set, uint8_t variation, StringAttr attr_type, const char *value) override
     {
         std::cout << "write device attribute: " << to_string(attr_type) << " set=" << static_cast<unsigned>(set)
                   << " variation=" << static_cast<unsigned>(variation) << " value=" << value << std::endl;
-        // allow writing any attribute that has been defined as writable
+        // accept the value: a device would check it and save it here
         return true;
     }
+    // ANCHOR_END: save_changes
 
     // ANCHOR: control_handler
     CommandStatus select_g12v1(const Group12Var1 &control, uint16_t index, DatabaseHandle &database) override

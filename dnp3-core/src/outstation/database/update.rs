@@ -19,9 +19,9 @@ pub enum EventMode {
     Suppress,
 }
 
-/// Options that control how the update is performed. 99% of the time
-/// the default() method should be used to initialize this struct. Very
-/// few applications need to use the other options.
+/// Options that control how the update is performed
+///
+/// Most applications use [`UpdateOptions::default`]. Few need the other options.
 #[derive(Debug, Copy, Clone)]
 pub struct UpdateOptions {
     /// optionally bypass updating the static_db (current value)
@@ -80,10 +80,10 @@ pub trait Add<T> {
 
 /// Trait for removing a type from the database
 pub trait Remove<T> {
-    /// Remove a type by index, return true of the value existed, false otherwise
+    /// Remove a type by index, returning true if the value existed and false otherwise
     ///
-    /// Note: this remove the static value and configuration only. Any previously
-    /// buffered events will be reported normally
+    /// This removes the static value and configuration only. Events already buffered are
+    /// still reported.
     ///
     /// A point removed while a READ response that selected it is being sent is left out of the
     /// static objects not yet written into a fragment.

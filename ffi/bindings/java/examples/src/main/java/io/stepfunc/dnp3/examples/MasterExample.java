@@ -710,11 +710,16 @@ class ExampleReadHandler implements ReadHandler {
 // ANCHOR_END: read_handler
 
 // ANCHOR: master_application
-// the task callbacks keep their default: do nothing
+// the other task callbacks keep their default: do nothing
 class ExampleMasterApplication implements MasterApplication {
   @Override
   public UtcTimestamp getCurrentTime() {
     return UtcTimestamp.valid(ulong(System.currentTimeMillis()));
+  }
+
+  @Override
+  public void taskFail(TaskType taskType, TaskError error) {
+    System.out.println("task " + taskType + " failed: " + error);
   }
 }
 // ANCHOR_END: master_application

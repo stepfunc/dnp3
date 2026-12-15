@@ -21,7 +21,7 @@ first send an empty response and report the outcome of a file request later as a
 
 ## Get file info
 
-Information about a single file or directory may be retrieved from outstation using a single method invocation.
+`getFileInfo` returns the information the outstation has about one file or directory.
 
 <Tabs
 groupId="language"
@@ -80,8 +80,9 @@ values={[
 
 ## Read a file
 
-File data may be asynchronously read from the outstation using a callback interface. Reading a file consists of multiple
-DNP3 requests. Obtaining an authentication key from the outstation is optional, depending on outstation requirements.
+`readFile` reads a file from the outstation in the background and passes its data to a callback interface. Reading a
+file takes several DNP3 requests. An outstation that requires [credentials](#credentials) first gives the master an
+authentication key for them.
 
 ```mermaid
 sequenceDiagram
@@ -95,8 +96,8 @@ sequenceDiagram
     Outstation->>Master: response;
 ```
 
-The `FileReader` interface is used to receive data from the outstation as it is read. Your code is responsible for doing
-something with this data, e.g. writing it to a local file.
+The `FileReader` interface receives the data as it's read. Your code does something with it, such as writing it to a
+local file.
 
 <Tabs
 groupId="language"
@@ -175,13 +176,12 @@ left idle on its own.
 
 ## Read a directory
 
-A directory listing in DNP3 is just a special kind of file with a special encoding. We implement this feature by starting
-a background file transfer, accumulating the file data over possibly multiple blocks, and then parsing it into a collection
-of `FileInfo` instances.
+A directory listing in DNP3 is a file with a special encoding. `readDirectory` reads it in the background, accumulates
+its blocks, and parses the result into a list of `FileInfo`.
 
 :::warning
 The master limits the size of a directory listing it accumulates, to 2048 bytes unless the read configuration sets a
-maximum file size (`FileReadConfig` in Rust, `DirReadConfig` in the bindings). Raise it if listings are large.
+maximum file size (`DirReadConfig`; Rust: `FileReadConfig`). Raise it if listings are large.
 :::
 
 <Tabs
@@ -290,3 +290,11 @@ values={[
 
 </TabItem>
 </Tabs>
+
+## Credentials
+
+An outstation can require a user name and password before it opens a file. To read a file or a directory with them,
+call `readFileWithAuth` or `readDirectoryWithAuth` (Rust: pass `Some(FileCredentials)` as the `credentials` of
+`read_file` or `read_directory`); the master gets an authentication key before it opens the file. To write a file, get
+the key yourself with `getFileAuthKey` and pass it to `openFile`. The examples use no credentials: they read with
+`readFile`, and write with a key of 0 (Rust: `AuthKey::none`).

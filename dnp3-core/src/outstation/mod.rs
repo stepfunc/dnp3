@@ -9,7 +9,8 @@ pub use session::*;
 pub use setup::*;
 pub use traits::*;
 
-/// database API to add/remove/update values
+/// An outstation's database: its points, their configuration and events, and the updates
+/// that change them
 pub mod database;
 
 mod config;

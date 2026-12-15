@@ -697,7 +697,7 @@ dnp3_association_config_t *get_association_config(void)
 dnp3_tls_client_config_t get_tls_ca_config(void)
 {
     // ANCHOR: tls_ca_chain_config
-    dnp3_tls_client_config_t config = dnp3_tls_client_config_init(
+    dnp3_tls_client_config_t tls_config = dnp3_tls_client_config_init(
         TLS_DOMAIN,
         CA_CHAIN_CA_CERT,
         CA_CHAIN_ENTITY_CERT,
@@ -705,22 +705,22 @@ dnp3_tls_client_config_t get_tls_ca_config(void)
         "" // no password
     );
     // ANCHOR_END: tls_ca_chain_config
-    return config;
+    return tls_config;
 }
 
 dnp3_tls_client_config_t get_tls_self_signed_config(void)
 {
     // ANCHOR: tls_self_signed_config
-    dnp3_tls_client_config_t config = dnp3_tls_client_config_init(
+    dnp3_tls_client_config_t tls_config = dnp3_tls_client_config_init(
         TLS_DOMAIN,
         SELF_SIGNED_PEER_CERT,
         SELF_SIGNED_ENTITY_CERT,
         SELF_SIGNED_ENTITY_KEY,
         "" // no password
     );
-    config.certificate_mode = DNP3_CERTIFICATE_MODE_SELF_SIGNED;
+    tls_config.certificate_mode = DNP3_CERTIFICATE_MODE_SELF_SIGNED;
     // ANCHOR_END: tls_self_signed_config
-    return config;
+    return tls_config;
 }
 
 // ANCHOR: logging_interface
@@ -1040,11 +1040,17 @@ void print_bytes(dnp3_byte_iterator_t *bytes)
 // ANCHOR: master_application
 dnp3_utc_timestamp_t get_system_time(void *context) { return dnp3_utc_timestamp_valid(now_ms()); }
 
+void on_task_fail(dnp3_task_type_t task_type, dnp3_task_error_t error, void *context)
+{
+    printf("task %s failed: %s\n", dnp3_task_type_to_string(task_type), dnp3_task_error_to_string(error));
+}
+
 dnp3_master_application_t get_master_application(void)
 {
-    // the task callbacks are NULL, so they keep their default: do nothing
+    // the other task callbacks are NULL, so they keep their default: do nothing
     return (dnp3_master_application_t){
         .get_current_time = &get_system_time,
+        .task_fail = &on_task_fail,
         .on_destroy = NULL,
         .ctx = NULL,
     };

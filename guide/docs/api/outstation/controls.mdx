@@ -26,7 +26,7 @@ The outstation accepts a control request only if the echo of its controls fits a
 `select` or `operate` callback. On the wire, it answers the refused request with IIN2.2 (parameter error), or sends
 nothing for a `DIRECT_OPERATE_NO_RESPONSE`. A refused broadcast still calls `broadcastReceived`, as every broadcast does.
 
-The outstation configuration's `max_controls_per_request` limits how many controls of an accepted request are selected or
+The outstation configuration's `maxControlsPerRequest` limits how many controls of an accepted request are selected or
 operated. The controls past it are echoed with `TOO_MANY_OPS`. A `SELECT` with any of them selects nothing, so the
 `OPERATE` that follows it echoes every control with `NO_SELECT`.
 
@@ -45,7 +45,7 @@ sequenceDiagram
     Outstation->>Master: response;
 ```
 
-DNP3 masters can also use a "select-before-operate" strategy. The library handles these two-pass control messages automatically.
+This two-pass exchange is select-before-operate; the library matches the `OPERATE` to its `SELECT`.
 
 ## Handling OPERATE
 
@@ -55,15 +55,18 @@ The `operate` callbacks are called when the outstation receives either:
 * `DIRECT_OPERATE` function code (single-pass control with response).
 * `DIRECT_OPERATE_NO_RESPONSE` function code (single-pass control without a response).
 
-A `DatabaseHandle` reference (in Rust, a `DatabaseAccess` with a `with_database` method) lets you update point values in response to controls. Typically used for `BinaryOutputStatus` and `AnalogOutputStatus`, but you can update other types too—for example, tracking control operations in a counter.
+A `DatabaseHandle` (Rust: `DatabaseAccess`, whose `with_database` works like `transaction`) lets you update point
+values in response to controls. It's typically used for `BinaryOutputStatus` and `AnalogOutputStatus`, but you can
+update other types too, for example to count control operations in a counter.
 
 :::tip
-Every call to `DatabaseHandle.transaction` locks and unlocks a mutex. Since DNP3 can carry multiple controls in a single message, the most
-efficient way to update feedback points is to do a single transaction in `endControls`.
+Every call to `DatabaseHandle.transaction` locks and unlocks the database. The examples update each output in its
+`operate` callback, which is simplest. For a request that carries many controls, you can instead collect the changes in
+the `operate` callbacks and apply them in one transaction in `endControls`, which receives a `DatabaseHandle` too.
 :::
 
-The OperateType enum lets you identify which of the three operate function codes invoked the method. You can probably ignore this value. The specification
-requires all three control methodologies to be supported and result in the same action.
+The `OperateType` enum tells you which of the three operate function codes invoked the method. You can usually ignore
+it: most devices treat them the same.
 
 The example below implements the controls in each language.
 
