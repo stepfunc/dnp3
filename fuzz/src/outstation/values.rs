@@ -5,18 +5,19 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! The values of points as the harness compares them: bit for bit, as a flags-only update
-//! changes them, and as a dead-band measures them
+//! changes them, as a dead-band measures them, and as an event carries them
 
 use std::fmt::Debug;
 
 use dnp3_core::app::measurement::{
-    AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, Counter,
+    AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, Counter, DoubleBit,
     DoubleBitBinaryInput, Flags, FrozenCounter, OctetString, Time,
 };
 use dnp3_core::outstation::database::UpdateFlagsType;
 
 use super::case::PointType;
 use super::points::Band;
+use crate::wire::{EventValue, Payload};
 
 /// The value of a point of one type
 pub(crate) trait Measurement: Clone + Debug {
@@ -31,6 +32,19 @@ pub(crate) trait Measurement: Clone + Debug {
 
     /// The flags and the value a dead-band measures, if the type has a dead-band
     fn level(&self) -> Option<Level>;
+
+    /// What an event of this value carries in a variation that carries its value as `payload`
+    fn event_value(&self, payload: Payload) -> EventValue;
+}
+
+/// The flags of a binary input or an output status with `value` as its state, in the top bit
+fn state(payload: Payload, flags: Flags, value: bool) -> EventValue {
+    assert_eq!(
+        payload,
+        Payload::State,
+        "a binary value in another variation"
+    );
+    EventValue::State(flags.value & 0x7F | u8::from(value) << 7)
 }
 
 /// What a dead-band measures of a value: its flags and its value
@@ -107,6 +121,10 @@ impl Measurement for BinaryInput {
     fn level(&self) -> Option<Level> {
         None
     }
+
+    fn event_value(&self, payload: Payload) -> EventValue {
+        state(payload, self.flags, self.value)
+    }
 }
 
 impl Measurement for DoubleBitBinaryInput {
@@ -127,6 +145,21 @@ impl Measurement for DoubleBitBinaryInput {
     fn level(&self) -> Option<Level> {
         None
     }
+
+    fn event_value(&self, payload: Payload) -> EventValue {
+        assert_eq!(
+            payload,
+            Payload::State,
+            "a double-bit value in another variation"
+        );
+        let bits = match self.value {
+            DoubleBit::Intermediate => 0,
+            DoubleBit::DeterminedOff => 1,
+            DoubleBit::DeterminedOn => 2,
+            DoubleBit::Indeterminate => 3,
+        };
+        EventValue::State(self.flags.value & 0x3F | bits << 6)
+    }
 }
 
 impl Measurement for BinaryOutputStatus {
@@ -146,6 +179,10 @@ impl Measurement for BinaryOutputStatus {
 
     fn level(&self) -> Option<Level> {
         None
+    }
+
+    fn event_value(&self, payload: Payload) -> EventValue {
+        state(payload, self.flags, self.value)
     }
 }
 
@@ -170,6 +207,10 @@ impl Measurement for Counter {
             amount: Amount::Count(self.value),
         })
     }
+
+    fn event_value(&self, payload: Payload) -> EventValue {
+        payload.count(self.flags.value, self.value)
+    }
 }
 
 impl Measurement for FrozenCounter {
@@ -192,6 +233,10 @@ impl Measurement for FrozenCounter {
             flags: self.flags.value,
             amount: Amount::Count(self.value),
         })
+    }
+
+    fn event_value(&self, payload: Payload) -> EventValue {
+        payload.count(self.flags.value, self.value)
     }
 }
 
@@ -218,6 +263,10 @@ impl Measurement for AnalogInput {
             amount: Amount::Analog(self.value),
         })
     }
+
+    fn event_value(&self, payload: Payload) -> EventValue {
+        payload.analog(self.flags.value, self.value)
+    }
 }
 
 impl Measurement for AnalogOutputStatus {
@@ -243,6 +292,10 @@ impl Measurement for AnalogOutputStatus {
             amount: Amount::Analog(self.value),
         })
     }
+
+    fn event_value(&self, payload: Payload) -> EventValue {
+        payload.analog(self.flags.value, self.value)
+    }
 }
 
 impl Measurement for OctetString {
@@ -259,5 +312,14 @@ impl Measurement for OctetString {
 
     fn level(&self) -> Option<Level> {
         None
+    }
+
+    fn event_value(&self, payload: Payload) -> EventValue {
+        assert_eq!(
+            payload,
+            Payload::Octets,
+            "an octet string in another variation"
+        );
+        EventValue::Octets(self.value().to_vec())
     }
 }

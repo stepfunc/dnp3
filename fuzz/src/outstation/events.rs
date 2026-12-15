@@ -7,12 +7,16 @@
 //! The events of an outstation's database, as the harness knows them: from what its updates
 //! returned, and from the events the outstation reported clearing
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use dnp3_core::outstation::database::{EventMode, UpdateInfo};
 use dnp3_core::outstation::ClassCount;
 
 use crate::wire::EventObject;
+
+/// The event groups of binary and double-bit inputs
+const BINARY: u8 = 2;
+const DOUBLE_BIT: u8 = 4;
 
 pub(crate) struct Events {
     /// the events classes 1, 2 and 3 buffer
@@ -37,7 +41,7 @@ pub(crate) struct Events {
 }
 
 /// An event an update may create
-#[derive(Copy, Clone)]
+#[derive(Clone)]
 pub(crate) struct Outstanding {
     /// 0 to 3, where 0 is no class, which creates no event
     pub(crate) class: u8,
@@ -137,14 +141,15 @@ impl Events {
         self.classes_fixed && self.max_of(class) > 0
     }
 
-    /// Whether an outstanding event, not one of `used`, is `object`, which a response built now
-    /// carries; it's then used
-    pub(crate) fn take(&self, object: EventObject, used: &mut HashSet<u64>) -> bool {
-        let found = self
-            .outstanding
-            .iter()
-            .find(|(id, x)| x.object == object && !used.contains(*id));
-        found.is_some_and(|(id, _)| used.insert(*id))
+    /// The events of a fragment built now, to match to outstanding ones in the order the
+    /// fragment carries them
+    pub(crate) fn matching(&self) -> Matching<'_> {
+        Matching {
+            events: self,
+            used: HashSet::new(),
+            binary: None,
+            points: HashMap::new(),
+        }
     }
 
     /// Whether the buffer may hold events: some created haven't been cleared or discarded
@@ -265,5 +270,58 @@ impl Events {
             self.gone.contains(&id)
         );
         self.gone.insert(id);
+    }
+}
+
+/// The events of a fragment built now, matched to outstanding ones in the order the fragment
+/// carries them. TB2018-001 orders the binary and double-bit input events of a fragment by
+/// their occurrence, whatever their group, variation, index or class (its example answers a poll
+/// of classes 1, 2 and 3), and IEEE 1815-2012 5.1.5.1.2 the events of any other point among
+/// themselves; events of other types may be grouped by type or mixed
+pub(crate) struct Matching<'a> {
+    events: &'a Events,
+    /// the events matched
+    used: HashSet<u64>,
+    /// the last binary or double-bit input event matched
+    binary: Option<u64>,
+    /// the last event of each point matched, by group and index
+    points: HashMap<(u8, u16), u64>,
+}
+
+impl Matching<'_> {
+    /// Match `object`, the next event of the fragment. ORACLE: it's an outstanding event not
+    /// matched yet, which occurred after the binary and double-bit input events matched before
+    /// it if it's one of them, and after the events of its point matched before it. Of the
+    /// events it may be, the first to occur after those is taken, which leaves the most room for
+    /// the rest
+    pub(crate) fn take(&mut self, object: &EventObject) {
+        let binary = matches!(object.group, BINARY | DOUBLE_BIT);
+        let point = (object.group, object.index);
+        let after = self
+            .points
+            .get(&point)
+            .copied()
+            .max(self.binary.filter(|_| binary));
+        let mut candidates = self
+            .events
+            .outstanding
+            .iter()
+            .filter(|(id, x)| x.object == *object && !self.used.contains(*id))
+            .map(|(id, _)| *id)
+            .peekable();
+        assert!(
+            candidates.peek().is_some(),
+            "{object:?}, which is no outstanding event"
+        );
+        let id = candidates
+            .find(|id| after.is_none_or(|after| *id > after))
+            .unwrap_or_else(|| {
+                panic!("{object:?}, which occurred before event {after:?} the fragment carries before it")
+            });
+        self.used.insert(id);
+        self.points.insert(point, id);
+        if binary {
+            self.binary = Some(id);
+        }
     }
 }

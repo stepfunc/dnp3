@@ -33,7 +33,6 @@ impl Harness {
     pub(super) fn drain(&mut self, channel: &mut Channel) {
         let mut session = channel.begin_session(None);
         self.begin_session(None);
-        self.observer.expect_only_events();
         self.run_idle(&mut session, RunOf::Other);
         for station in 0..STATIONS.len() {
             self.drain_station(&mut session, station);

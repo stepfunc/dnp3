@@ -616,6 +616,7 @@ impl Harness {
         self.assembly.lost();
         self.links.lost();
         self.observer.may_have_broadcast(true);
+        self.observer.may_have_sent_anything();
         for station in 0..STATIONS.len() {
             self.observer.may_have_enabled(station);
         }
@@ -643,6 +644,8 @@ impl Harness {
                 objects: delivery.objects.as_deref(),
                 confirms_last,
             };
+            self.observer
+                .may_deliver(station, request.function, request.seq, request.objects);
             self.requests.sent(station, &request, self.millis);
         }
     }
@@ -769,6 +772,7 @@ impl Harness {
                 .check_run(&self.observer, self.millis, of == RunOf::Request);
         }
         self.requests.end_run();
+        self.observer.end_run();
         next
     }
 

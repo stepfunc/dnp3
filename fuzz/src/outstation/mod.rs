@@ -76,8 +76,7 @@
 //! - an event is cleared only once, only if it was created and not discarded, and only in a run
 //!   that confirms the outstation's last response that asked for a confirm, no more of them
 //!   than the responses it may confirm carried, where the harness walked those responses (the
-//!   unsolicited ones and the drain's); and once the harness has read and confirmed what is
-//!   left, every event created was cleared or discarded, but for an octet string too large for
+//!   responses of events below); and once the harness has read and confirmed what is left, every event created was cleared or discarded, but for an octet string too large for
 //!   an empty fragment of a response buffer it may be met by, which the outstation may drop
 //!   without a callback, and it then reports no events;
 //! - an update finds a point if and only if the database has it, adding a point succeeds only if
@@ -93,12 +92,22 @@
 //!   aside, and for analog inputs while the application refuses WRITEs of dead-bands); and a
 //!   confirm leaves in each class no fewer events than can be sent and no more than are
 //!   outstanding;
-//! - a response of events, unsolicited or the drain's, holds only common times of occurrence
-//!   (CTOs) and event headers, with the qualifiers the standard allows for them, in the sizes of
-//!   their variations; a CTO has a count of one, and a header of events with relative time
-//!   follows it at once; and in a response built now, each event is a different one of those
-//!   outstanding, in the variation its point is configured for as the time of its value calls
-//!   for, with that time: absolute, or relative to a CTO of the time's quality, exactly;
+//! - a response of events holds only common times of occurrence (CTOs) and event headers, with
+//!   the qualifiers the standard allows for them, in the sizes of their variations; a CTO has a
+//!   count of one, and an event with relative time follows one. A response of events is an
+//!   unsolicited one, or a solicited one whose series answers a READ of events only (classes 1
+//!   to 3, or event types in their default variations), as the harness knows from what it sent:
+//!   no READ of the session that may ask for more, and no other request of the run that may be
+//!   answered, has the sequence of the series' first fragment;
+//! - in a response of events built now, each event is a different one of those outstanding, in
+//!   the variation its point is configured for as the time of its value calls for, with that
+//!   time, absolute or relative to the last CTO before it, which has the time's quality, and with
+//!   its update's flags and value as the variation's conversion documents them: a counter's low
+//!   16 bits in a 16-bit variation; an analog value in an integer one truncated toward zero, past
+//!   the range clamped and NaN as 0, both with OVER_RANGE; in single precision rounded to the
+//!   nearest, past its range clamped with OVER_RANGE, any NaN as one; in double precision bit for
+//!   bit. Its binary and double-bit input events come in the order they occurred, whatever their
+//!   class, as do the events of each point;
 //! - a control is operated after its select only in the run of an OPERATE, within the select
 //!   timeout of a SELECT, and an OPERATE the harness knows whole has the objects of a SELECT it
 //!   may match and the sequence after it; the application is passed no more controls than the
@@ -111,7 +120,21 @@
 //!
 //! The checks that tie a response or a clear to what the harness sent hold while the session has
 //! read only whole frames, and the checks of IIN bits that change hold for responses built now,
-//! since a response sent again repeats the bits of when it was built.
+//! since a response sent again repeats the bits of when it was built. A response is sent again
+//! when its bytes are those of one the outstation may send again: the last of its kind,
+//! solicited or unsolicited, it sent in the session, which a repeat, a confirm wait's echo and an
+//! unsolicited retry repeat, or a solicited one before it if each one after may answer a request
+//! of a function the outstation doesn't implement, which it answers without keeping the answer.
+//!
+//! The order of events follows TB2018-001, which replaces IEEE 1815-2012 5.1.5.1.1: binary and
+//! double-bit input events in a fragment in the order they occurred, whatever their group,
+//! variation or index; its example answers a poll of classes 1, 2 and 3, so across classes too.
+//! Other events are ordered only among those of one point (5.1.5.1.2), which lets an outstation
+//! group them by type; the core keeps every event in the order it occurred, but that's more
+//! than the standard asks, so it isn't checked. TB2018-001 adds a relative time to the most
+//! recent CTO before it in the fragment and allows several CTOs in one, and nothing in it
+//! requires a CTO to be used, so neither is a header right after a CTO, nor a relative time
+//! after each CTO, required.
 
 mod app;
 mod assembly;

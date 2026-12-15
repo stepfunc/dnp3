@@ -26,7 +26,9 @@ use super::events::Outstanding;
 use super::harness::{Harness, Next, RunOf};
 use super::points::Band;
 use super::values::{same, Level, Measurement};
-use crate::wire::{time_form, EventObject, EventTime, TimeForm, ONE_VALUE_OVERHEAD};
+use crate::wire::{
+    layout_of, EventObject, EventTime, EventValue, Payload, TimeForm, ONE_VALUE_OVERHEAD,
+};
 
 /// The points of an outstation's database, and for each with a dead-band, what the dead-band
 /// measures of its last event, or of its value when it was added if it has none, if the harness
@@ -53,6 +55,8 @@ struct Changed {
     info: UpdateInfo,
     /// what a dead-band measures of the point's new value, if the point exists and has one
     level: Option<Level>,
+    /// what an event of the new value carries, if the point exists
+    event: Option<EventValue>,
 }
 
 impl Harness {
@@ -67,19 +71,29 @@ impl Harness {
         how: How,
     ) {
         let point_type = value.point_type();
+        let points = &self.config.points;
+        let variation = match value {
+            Value::OctetString(bytes) => u8::try_from(bytes.len().min(MAX_OCTETS))
+                .expect("an octet string of 255 bytes at most"),
+            // an octet string has no flags
+            Value::Flags(PointType::OctetString) => return,
+            _ => points.event_variation(point_type, index, how.time),
+        };
+        let group = point_type.event_group();
+        let (payload, form) = layout_of(group, variation);
         let time = self.time(how.time);
         let flags = how.flags.map_or(Flags::ONLINE, Flags::new);
         let mut how = how;
         let mut unsendable = false;
-        let mut variation = None;
         let at = Target {
             session,
             station,
             index,
+            payload,
         };
         let changed = match value {
             Value::OctetString(bytes) => {
-                let bytes = &bytes[..bytes.len().min(usize::from(u8::MAX))];
+                let bytes = &bytes[..usize::from(variation)];
                 // a static value too large for an empty solicited fragment could never be read,
                 // which is the application's to avoid, so it creates only the event, which the
                 // outstation drops if no response it meets can carry it
@@ -94,29 +108,24 @@ impl Harness {
                     self.max_response[0]
                 };
                 unsendable = !fits(smallest);
-                variation = Some(u8::try_from(bytes.len()).expect("255 bytes at most"));
                 let value = OctetString::new(bytes).expect("an octet string of 255 bytes at most");
                 at.write(&value, how)
             }
-            Value::Flags(point_type) => match at.write_flags(*point_type, flags, time, how) {
-                Some(changed) => changed,
-                // an octet string has no flags
-                None => return,
-            },
+            Value::Flags(point_type) => at.write_flags(*point_type, flags, time, how),
             value => at.write_value(value, flags, time, how),
         };
-        let Changed { info, level } = changed;
-        let points = &self.config.points;
+        let Changed { info, level, event } = changed;
         let exists = self.points[station].exists(point_type, index);
         assert_eq!(
             info != UpdateInfo::NoPoint,
             exists,
             "an update of {point_type:?} {index}, which exists: {exists}"
         );
+        let Some(value) = event else {
+            // a flags-only update of a point the database doesn't have, which finds none
+            return;
+        };
         let class = points.class(point_type, index);
-        let variation =
-            variation.unwrap_or_else(|| points.event_variation(point_type, index, how.time));
-        let group = point_type.event_group();
         let event = Outstanding {
             class,
             unsendable,
@@ -124,7 +133,8 @@ impl Harness {
                 group,
                 variation,
                 index,
-                time: event_time(time_form(group, variation), time),
+                time: event_time(form, time),
+                value,
             },
         };
         let mode = how.event.mode();
@@ -268,11 +278,13 @@ impl Harness {
     }
 }
 
-/// A point of an outstation's database an update is for
+/// A point of an outstation's database an update is for, whose events carry their value as
+/// `payload`
 struct Target<'a, 'b> {
     session: &'a mut ChannelSession<'b>,
     station: usize,
     index: u16,
+    payload: Payload,
 }
 
 impl Target<'_, '_> {
@@ -312,16 +324,15 @@ impl Target<'_, '_> {
         }
     }
 
-    /// Update the flags and time of the point of `point_type`, keeping its value, unless the
-    /// type has no flags
+    /// Update the flags and time of the point of `point_type`, keeping its value
     fn write_flags(
         self,
         point_type: PointType,
         flags: Flags,
         time: Option<Time>,
         how: How,
-    ) -> Option<Changed> {
-        let changed = match point_type {
+    ) -> Changed {
+        match point_type {
             PointType::Binary => self.flags_of::<BinaryInput>(flags, time, how),
             PointType::DoubleBit => self.flags_of::<DoubleBitBinaryInput>(flags, time, how),
             PointType::BinaryOutput => self.flags_of::<BinaryOutputStatus>(flags, time, how),
@@ -329,9 +340,8 @@ impl Target<'_, '_> {
             PointType::FrozenCounter => self.flags_of::<FrozenCounter>(flags, time, how),
             PointType::Analog => self.flags_of::<AnalogInput>(flags, time, how),
             PointType::AnalogOutput => self.flags_of::<AnalogOutputStatus>(flags, time, how),
-            PointType::OctetString => return None,
-        };
-        Some(changed)
+            PointType::OctetString => unreachable!("an octet string has no flags"),
+        }
     }
 
     /// Update the point to `value`
@@ -373,7 +383,7 @@ impl Target<'_, '_> {
         N: FnOnce(Option<&T>) -> Option<T>,
         U: Fn(&mut Database) -> UpdateInfo,
     {
-        let index = self.index;
+        let (index, payload) = (self.index, self.payload);
         let mut manage = self.session.manage();
         let database = manage
             .database(endpoint(STATIONS[self.station]))
@@ -398,14 +408,17 @@ impl Target<'_, '_> {
             same(&current, &expected),
             "the current value of point {index}: {current:?}, not {expected:?}"
         );
+        let exists = info != UpdateInfo::NoPoint;
         Changed {
             info,
-            level: new
-                .and_then(|x| x.level())
-                .filter(|_| info != UpdateInfo::NoPoint),
+            level: new.as_ref().and_then(|x| x.level()).filter(|_| exists),
+            event: new.map(|x| x.event_value(payload)).filter(|_| exists),
         }
     }
 }
+
+/// The longest octet string
+const MAX_OCTETS: usize = u8::MAX as usize;
 
 /// Add the point of `point_type` at `index` of `database`, or remove it, returning whether it
 /// changed. ORACLE: an add that fails leaves the point as it was
