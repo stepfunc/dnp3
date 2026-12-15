@@ -15,7 +15,7 @@ use std::time::Duration;
 use dnp3_core::driver::{Action, MonotonicTime, Now, Transmit};
 
 use super::app::Record;
-use super::assembly::{Assembly, Delivered, Head};
+use super::assembly::{Assembly, Delivery};
 use super::case::{
     Case, ChannelCase, Corruption, Header, KnownFunction, Op, Request, SegmentCase, SegmentData,
     SegmentSeq, BROADCAST, MASTER, OTHER_MASTER, SELF_ADDRESS, STATIONS,
@@ -27,7 +27,7 @@ use super::channel::{
 use super::events::Events;
 use super::links::{Links, Owed};
 use super::observer::Observer;
-use super::requests::{Incoming, Requests};
+use super::requests::Requests;
 use super::updates::Points;
 use crate::wire::{
     block_on, could_begin_frame, is_valid_frame, read_from, Control, OutFrame, Segmenter, CONFIRM,
@@ -48,9 +48,6 @@ const MAX_REQUEST: usize = 2048;
 
 /// The broadcast address whose requests ask for a confirm of the response that reports them
 const BROADCAST_CONFIRM: u16 = 0xFFFE;
-
-/// The bytes of a request header: the control field and the function
-const REQUEST_HEADER_LENGTH: usize = 2;
 
 /// The lowest address that isn't an endpoint's: reserved, self and broadcast addresses
 const FIRST_RESERVED: u16 = 0xFFF0;
@@ -128,18 +125,6 @@ pub(super) struct SentRequest {
     destination: u16,
 }
 
-/// A request a run may deliver to the outstations: who sent it where, its control field and
-/// function, if the fragment is long enough to have them, and its objects, if the harness knows
-/// the whole fragment
-#[derive(Clone, Debug)]
-pub(super) struct Delivery {
-    control: Option<Control>,
-    function: Option<u8>,
-    objects: Option<Vec<u8>>,
-    source: u16,
-    destination: u16,
-}
-
 /// What a run of the channel is for, which decides what it may do
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(super) enum RunOf {
@@ -149,19 +134,6 @@ pub(super) enum RunOf {
     Other,
     /// time passing short of the deadline the channel reported, which may bring nothing
     Quiet,
-}
-
-impl Delivery {
-    /// A request that begins with `head`, and is `fragment` if the harness knows it whole
-    fn new(head: &Head, fragment: Option<&[u8]>) -> Self {
-        Self {
-            control: head.bytes.first().copied().map(Control::from_byte),
-            function: head.bytes.get(1).copied(),
-            objects: fragment.map(|x| x.get(REQUEST_HEADER_LENGTH..).unwrap_or_default().to_vec()),
-            source: head.source,
-            destination: head.destination,
-        }
-    }
 }
 
 impl SentRequest {
@@ -190,6 +162,7 @@ impl Harness {
                 records,
                 max_response,
                 config.max_unsolicited_retries.map(usize::from),
+                config.unsolicited,
             ),
             requests: Requests::new(select_timeout(&config), config.max_controls),
             links: Links::new(self_station(&config)),
@@ -527,7 +500,8 @@ impl Harness {
     ) -> Next {
         let mut input = Vec::new();
         let mut owed = Vec::new();
-        let mut delivered = Vec::new();
+        let mut deliveries = Vec::new();
+        let mut known = true;
         for (index, frame) in frames.iter().enumerate() {
             if let Some((_, bytes)) = corrupt.filter(|(x, _)| *x == index) {
                 input.extend_from_slice(bytes);
@@ -539,29 +513,21 @@ impl Harness {
             }
             if let Some(segment) = &frame.segment {
                 let certain = self.reaches_transport(frame);
-                self.assembly.segment(
+                known &= self.assembly.segment(
                     frame.source,
                     frame.destination,
                     segment,
                     certain,
-                    &mut delivered,
+                    &mut deliveries,
                 );
             }
         }
-        let mut deliveries = Vec::new();
-        let mut exact = 0;
-        for delivery in delivered {
-            match delivery {
-                // a fragment shorter than a request header is no request
-                Delivered::Exact(_, fragment) if fragment.len() < REQUEST_HEADER_LENGTH => {}
-                Delivered::Exact(head, fragment) => {
-                    deliveries.push(Delivery::new(&head, Some(&fragment)));
-                    exact += 1;
-                }
-                Delivered::Possible(head) => deliveries.push(Delivery::new(&head, None)),
-                Delivered::Unknown => self.lose_frames(),
-            }
+        if !known {
+            self.lose_frames();
         }
+        // a fragment shorter than a request header is no request
+        deliveries.retain(|x| x.objects.is_none() || x.function.is_some());
+        let exact = deliveries.iter().filter(|x| x.objects.is_some()).count();
         for delivery in &deliveries {
             self.note_delivery(delivery);
         }
@@ -619,11 +585,15 @@ impl Harness {
         }
     }
 
-    /// Note what a request that may be delivered may do to each outstation it may reach
+    /// Note what a request that may be delivered may do to each outstation it may reach. A
+    /// broadcast the outstations don't process reaches none, though they still report it
     fn note_delivery(&mut self, delivery: &Delivery) {
         if delivery.destination >= BROADCAST {
             self.observer
                 .may_have_broadcast(delivery.destination == BROADCAST_CONFIRM);
+            if !self.config.broadcast {
+                return;
+            }
         }
         for (station, address) in STATIONS.into_iter().enumerate() {
             if delivery.destination != address && delivery.destination < SELF_ADDRESS {
@@ -635,15 +605,9 @@ impl Harness {
             let confirms_last = delivery
                 .control
                 .is_none_or(|x| self.observer.confirms_last(station, x));
-            let request = Incoming {
-                function: delivery.function,
-                seq: delivery.control.map(|x| x.seq),
-                objects: delivery.objects.as_deref(),
-                confirms_last,
-            };
-            self.observer
-                .may_deliver(station, request.function, request.seq, request.objects);
-            self.requests.sent(station, &request, self.millis);
+            self.observer.may_deliver(station, delivery);
+            self.requests
+                .sent(station, delivery, confirms_last, self.millis);
         }
     }
 

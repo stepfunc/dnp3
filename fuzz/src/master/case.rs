@@ -9,6 +9,7 @@
 //! choice, so a short input runs a well-behaved outstation
 
 use arbitrary::Arbitrary;
+use dnp3_core::app::BufferSize;
 
 /// The master's link address
 pub(crate) const MASTER: u16 = 1;
@@ -43,6 +44,26 @@ pub(crate) struct MasterCase {
     pub(crate) wall: Option<u32>,
     /// whether the master logs, and at what decode level
     pub(crate) log: Option<LogCase>,
+}
+
+impl MasterCase {
+    /// The transmit buffer: the largest request the master may send
+    pub(crate) fn tx_buffer(&self) -> BufferSize {
+        if self.small_tx {
+            BufferSize::min()
+        } else {
+            BufferSize::default()
+        }
+    }
+
+    /// The receive buffer: the largest response the master may accept
+    pub(crate) fn rx_buffer(&self) -> usize {
+        if self.large_rx {
+            4096
+        } else {
+            2048
+        }
+    }
 }
 
 /// The decode levels of the application, transport and link layers, modulo how many there are
@@ -346,7 +367,7 @@ pub(crate) enum Object {
 }
 
 /// The qualifier of measurements
-#[derive(Arbitrary, Debug, Copy, Clone)]
+#[derive(Arbitrary, Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) enum Qualifier {
     Range8,
     Range16,

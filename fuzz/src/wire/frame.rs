@@ -134,41 +134,34 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    /// The frame `bytes` holds, which an outstation sent. ORACLE: `bytes` is exactly one frame,
-    /// its CRCs are correct, DIR is clear, and only UNCONFIRMED_USER_DATA carries user data
-    pub(crate) fn from_outstation(bytes: &[u8]) -> Self {
+    /// The frame `bytes` holds, which a master sent if `from_master`, or else an outstation.
+    /// ORACLE: `bytes` is exactly one frame, its CRCs are correct and DIR says who sent it; a
+    /// primary frame is UNCONFIRMED_USER_DATA or REQUEST_LINK_STATUS, without FCB or FCV; a
+    /// secondary one is an ACK or a LINK_STATUS; and only user data carries user data
+    pub(crate) fn from_core(bytes: &[u8], from_master: bool) -> Self {
         let frame = Self::parse(bytes);
-        assert_eq!(
-            frame.control & DIR,
-            0,
-            "DIR set in a frame from an outstation"
-        );
-        frame.check_user_data();
-        frame
-    }
-
-    /// The frame `bytes` holds, which a master sent. ORACLE: `bytes` is exactly one frame, its
-    /// CRCs are correct, DIR is set, and only UNCONFIRMED_USER_DATA carries user data
-    pub(crate) fn from_master(bytes: &[u8]) -> Self {
-        let frame = Self::parse(bytes);
-        assert_ne!(frame.control & DIR, 0, "DIR clear in a frame from a master");
-        frame.check_user_data();
-        frame
-    }
-
-    fn check_user_data(&self) {
-        if !self.is_user_data() {
+        let control = frame.control;
+        assert_eq!(control & DIR != 0, from_master, "DIR in {control:#04X}");
+        let function = frame.function();
+        if frame.is_primary() {
             assert!(
-                self.data.is_empty(),
-                "user data in a frame of control {:#04X}",
-                self.control
+                matches!(function, UNCONFIRMED_USER_DATA | REQUEST_LINK_STATUS),
+                "a core sent the primary frame {control:#04X}"
+            );
+            assert_eq!(control & (FCB | FCV), 0, "FCB or FCV in {control:#04X}");
+        } else {
+            assert!(
+                matches!(function, ACK | LINK_STATUS),
+                "a core sent the secondary frame {control:#04X}"
             );
         }
-    }
-
-    /// The control field
-    pub(crate) fn control(&self) -> u8 {
-        self.control
+        if !frame.is_user_data() {
+            assert!(
+                frame.data.is_empty(),
+                "user data in a frame of control {control:#04X}"
+            );
+        }
+        frame
     }
 
     /// The function bits of the control field

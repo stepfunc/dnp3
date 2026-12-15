@@ -9,12 +9,9 @@
 
 use std::collections::HashMap;
 
-use dnp3_core::app::measurement::{
-    AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, Counter, DoubleBit,
-    DoubleBitBinaryInput, Flags, FrozenCounter, OctetString, Time,
-};
+use dnp3_core::app::measurement::{Flags, Time};
 use dnp3_core::outstation::database::{
-    Database, EventMode, Get, Remove, Update, UpdateFlags, UpdateInfo, UpdateOptions,
+    Database, EventMode, UpdateFlags, UpdateInfo, UpdateOptions,
 };
 
 use super::case::{
@@ -25,10 +22,8 @@ use super::channel::{endpoint, ChannelSession};
 use super::events::Outstanding;
 use super::harness::{Harness, Next, RunOf};
 use super::points::Band;
-use super::values::{same, Level, Measurement};
-use crate::wire::{
-    layout_of, EventObject, EventTime, EventValue, Payload, TimeForm, ONE_VALUE_OVERHEAD,
-};
+use super::values::{Level, Reading};
+use crate::wire::{layout_of, EventObject, EventTime, TimeForm, ONE_VALUE_OVERHEAD};
 
 /// The points of an outstation's database, and for each with a dead-band, what the dead-band
 /// measures of its last event, or of its value when it was added if it has none, if the harness
@@ -50,15 +45,6 @@ struct Detected {
     buffers: bool,
 }
 
-/// What an update did
-struct Changed {
-    info: UpdateInfo,
-    /// what a dead-band measures of the point's new value, if the point exists and has one
-    level: Option<Level>,
-    /// what an event of the new value carries, if the point exists
-    event: Option<EventValue>,
-}
-
 impl Harness {
     /// Update the point at `index` of `station` to `value` as `how` says. ORACLE: an update
     /// finds a point if and only if the database has it
@@ -72,49 +58,63 @@ impl Harness {
     ) {
         let point_type = value.point_type();
         let points = &self.config.points;
-        let variation = match value {
-            Value::OctetString(bytes) => u8::try_from(bytes.len().min(MAX_OCTETS))
-                .expect("an octet string of 255 bytes at most"),
-            // an octet string has no flags
-            Value::Flags(PointType::OctetString) => return,
+        // an octet string has no flags
+        if matches!(value, Value::Flags(PointType::OctetString)) {
+            return;
+        }
+        let time = self.time(how.time);
+        let flags = how.flags.map_or(Flags::ONLINE, Flags::new);
+        let new = Reading::of(value, flags, time);
+        let variation = match &new {
+            Some(Reading::OctetString(x)) => x.len(),
             _ => points.event_variation(point_type, index, how.time),
         };
         let group = point_type.event_group();
         let (payload, form) = layout_of(group, variation);
-        let time = self.time(how.time);
-        let flags = how.flags.map_or(Flags::ONLINE, Flags::new);
         let mut how = how;
         let mut unsendable = false;
-        let at = Target {
-            session,
-            station,
-            index,
-            payload,
-        };
-        let changed = match value {
-            Value::OctetString(bytes) => {
-                let bytes = &bytes[..usize::from(variation)];
-                // a static value too large for an empty solicited fragment could never be read,
-                // which is the application's to avoid, so it creates only the event, which the
-                // outstation drops if no response it meets can carry it
-                let fits = |buffer: usize| bytes.len() + ONE_VALUE_OVERHEAD <= buffer;
-                if !fits(self.max_response[0]) {
-                    how.keep_static = true;
-                }
-                // a response of either kind that meets the event drops it, if it can't carry it
-                let smallest = if self.config.unsolicited {
-                    self.max_response[0].min(self.max_response[1])
-                } else {
-                    self.max_response[0]
-                };
-                unsendable = !fits(smallest);
-                let value = OctetString::new(bytes).expect("an octet string of 255 bytes at most");
-                at.write(&value, how)
+        if point_type == PointType::OctetString {
+            // a static value too large for an empty solicited fragment could never be read,
+            // which is the application's to avoid, so it creates only the event, which the
+            // outstation drops if no response it meets can carry it
+            let fits = |buffer: usize| usize::from(variation) + ONE_VALUE_OVERHEAD <= buffer;
+            if !fits(self.max_response[0]) {
+                how.keep_static = true;
             }
-            Value::Flags(point_type) => at.write_flags(*point_type, flags, time, how),
-            value => at.write_value(value, flags, time, how),
+            // a response of either kind that meets the event drops it, if it can't carry it
+            let smallest = if self.config.unsolicited {
+                self.max_response[0].min(self.max_response[1])
+            } else {
+                self.max_response[0]
+            };
+            unsendable = !fits(smallest);
+        }
+        let mut manage = session.manage();
+        let database = manage
+            .database(endpoint(STATIONS[station]))
+            .expect("the outstation's database");
+        let change = Change {
+            point_type,
+            index,
+            how,
         };
-        let Changed { info, level, event } = changed;
+        let (info, new) = match new {
+            Some(new) => change.apply(
+                database,
+                |_| Some(new.clone()),
+                |x| new.update(x, index, how.options()),
+            ),
+            None => {
+                let flags_type = point_type.flags_type().expect("a type with flags");
+                change.apply(
+                    database,
+                    |before| before.map(|x| x.with_flags(flags, time)),
+                    |x| x.update_flags(index, flags_type, flags, time, how.options()),
+                )
+            }
+        };
+        let level = new.as_ref().and_then(Reading::level);
+        let event = new.map(|x| x.event_value(payload));
         let exists = self.points[station].exists(point_type, index);
         assert_eq!(
             info != UpdateInfo::NoPoint,
@@ -169,32 +169,7 @@ impl Harness {
             .database(endpoint(STATIONS[station]))
             .expect("the outstation's database");
         let points = &self.config.points;
-        let changed = match point_type {
-            PointType::Binary => {
-                add_or_remove::<BinaryInput>(database, points, point_type, index, add)
-            }
-            PointType::DoubleBit => {
-                add_or_remove::<DoubleBitBinaryInput>(database, points, point_type, index, add)
-            }
-            PointType::BinaryOutput => {
-                add_or_remove::<BinaryOutputStatus>(database, points, point_type, index, add)
-            }
-            PointType::Counter => {
-                add_or_remove::<Counter>(database, points, point_type, index, add)
-            }
-            PointType::FrozenCounter => {
-                add_or_remove::<FrozenCounter>(database, points, point_type, index, add)
-            }
-            PointType::Analog => {
-                add_or_remove::<AnalogInput>(database, points, point_type, index, add)
-            }
-            PointType::AnalogOutput => {
-                add_or_remove::<AnalogOutputStatus>(database, points, point_type, index, add)
-            }
-            PointType::OctetString => {
-                add_or_remove::<OctetString>(database, points, point_type, index, add)
-            }
-        };
+        let changed = add_or_remove(database, points, point_type, index, add);
         let existed = self.points[station].add_or_remove(point_type, index, add);
         assert_eq!(
             changed,
@@ -278,168 +253,83 @@ impl Harness {
     }
 }
 
-/// A point of an outstation's database an update is for, whose events carry their value as
-/// `payload`
-struct Target<'a, 'b> {
-    session: &'a mut ChannelSession<'b>,
-    station: usize,
+/// An update of the point of `point_type` at `index`, done as `how` says
+struct Change {
+    point_type: PointType,
     index: u16,
-    payload: Payload,
+    how: How,
 }
 
-impl Target<'_, '_> {
-    /// Update the point to `value`, of any type but an octet string, with `flags` and `time`
-    fn write_value(self, value: &Value, flags: Flags, time: Option<Time>, how: How) -> Changed {
-        match *value {
-            Value::Binary(value) => self.write(&BinaryInput { value, flags, time }, how),
-            Value::DoubleBit(state) => {
-                let value = match state & 0x03 {
-                    0 => DoubleBit::Intermediate,
-                    1 => DoubleBit::DeterminedOff,
-                    2 => DoubleBit::DeterminedOn,
-                    _ => DoubleBit::Indeterminate,
-                };
-                self.write(&DoubleBitBinaryInput { value, flags, time }, how)
-            }
-            Value::BinaryOutput(value) => {
-                self.write(&BinaryOutputStatus { value, flags, time }, how)
-            }
-            Value::Counter(value) => {
-                let value = value.value();
-                self.write(&Counter { value, flags, time }, how)
-            }
-            Value::FrozenCounter(value) => {
-                let value = value.value();
-                self.write(&FrozenCounter { value, flags, time }, how)
-            }
-            Value::Analog(value) => {
-                let value = value.value();
-                self.write(&AnalogInput { value, flags, time }, how)
-            }
-            Value::AnalogOutput(value) => {
-                let value = value.value();
-                self.write(&AnalogOutputStatus { value, flags, time }, how)
-            }
-            Value::OctetString(_) | Value::Flags(_) => unreachable!("not a value with flags"),
-        }
-    }
-
-    /// Update the flags and time of the point of `point_type`, keeping its value
-    fn write_flags(
+impl Change {
+    /// Update the point with `update`, which gives it the value `new` makes of its current one,
+    /// returning what the update did and the new value, if the point exists. ORACLE: its current
+    /// value is then the new one, or what it was if the update keeps it or finds no point; and a
+    /// detected update repeated at once creates no event
+    fn apply<N, U>(
         self,
-        point_type: PointType,
-        flags: Flags,
-        time: Option<Time>,
-        how: How,
-    ) -> Changed {
-        match point_type {
-            PointType::Binary => self.flags_of::<BinaryInput>(flags, time, how),
-            PointType::DoubleBit => self.flags_of::<DoubleBitBinaryInput>(flags, time, how),
-            PointType::BinaryOutput => self.flags_of::<BinaryOutputStatus>(flags, time, how),
-            PointType::Counter => self.flags_of::<Counter>(flags, time, how),
-            PointType::FrozenCounter => self.flags_of::<FrozenCounter>(flags, time, how),
-            PointType::Analog => self.flags_of::<AnalogInput>(flags, time, how),
-            PointType::AnalogOutput => self.flags_of::<AnalogOutputStatus>(flags, time, how),
-            PointType::OctetString => unreachable!("an octet string has no flags"),
-        }
-    }
-
-    /// Update the point to `value`
-    fn write<T>(self, value: &T, how: How) -> Changed
+        database: &mut Database,
+        new: N,
+        update: U,
+    ) -> (UpdateInfo, Option<Reading>)
     where
-        T: Measurement,
-        Database: Update<T> + Get<T>,
-    {
-        let (index, options) = (self.index, how.options());
-        self.change(
-            how,
-            |_| Some(value.clone()),
-            |x| x.update(index, value, options),
-        )
-    }
-
-    /// Update the flags and time of the point of type `T`, keeping its value
-    fn flags_of<T>(self, flags: Flags, time: Option<Time>, how: How) -> Changed
-    where
-        T: Measurement,
-        Database: Get<T>,
-    {
-        let flags_type = T::FLAGS.expect("a type with flags");
-        let (index, options) = (self.index, how.options());
-        self.change::<T, _, _>(
-            how,
-            |before| before.map(|x| x.with_flags(flags, time)),
-            |x| x.update_flags(index, flags_type, flags, time, options),
-        )
-    }
-
-    /// Update the point with `update`, which gives it the value `new` makes of its current one.
-    /// ORACLE: its current value is then the new one, or what it was if the update keeps it or
-    /// finds no point; and a detected update repeated at once creates no event
-    fn change<T, N, U>(self, how: How, new: N, update: U) -> Changed
-    where
-        T: Measurement,
-        Database: Get<T>,
-        N: FnOnce(Option<&T>) -> Option<T>,
+        N: FnOnce(Option<&Reading>) -> Option<Reading>,
         U: Fn(&mut Database) -> UpdateInfo,
     {
-        let (index, payload) = (self.index, self.payload);
-        let mut manage = self.session.manage();
-        let database = manage
-            .database(endpoint(STATIONS[self.station]))
-            .expect("the outstation's database");
-        let before: Option<T> = database.get(index);
+        let Self {
+            point_type,
+            index,
+            how,
+        } = self;
+        let before = Reading::get(database, point_type, index);
         let new = new(before.as_ref());
         let info = update(database);
-        if how.event == EventModeCase::Detect && info != UpdateInfo::NoPoint {
+        let exists = info != UpdateInfo::NoPoint;
+        if how.event == EventModeCase::Detect && exists {
             assert_eq!(
                 update(database),
                 UpdateInfo::NoEvent,
                 "a detected update of point {index} repeated at once"
             );
         }
-        let expected = if how.keep_static || info == UpdateInfo::NoPoint {
+        let expected = if how.keep_static || !exists {
             before
         } else {
             new.clone()
         };
-        let current = database.get(index);
+        let current = Reading::get(database, point_type, index);
         assert!(
             same(&current, &expected),
             "the current value of point {index}: {current:?}, not {expected:?}"
         );
-        let exists = info != UpdateInfo::NoPoint;
-        Changed {
-            info,
-            level: new.as_ref().and_then(|x| x.level()).filter(|_| exists),
-            event: new.map(|x| x.event_value(payload)).filter(|_| exists),
-        }
+        (info, new.filter(|_| exists))
     }
 }
 
-/// The longest octet string
-const MAX_OCTETS: usize = u8::MAX as usize;
+/// Whether two values are the same, or both missing
+fn same(a: &Option<Reading>, b: &Option<Reading>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.same(b),
+        (None, None) => true,
+        _ => false,
+    }
+}
 
 /// Add the point of `point_type` at `index` of `database`, or remove it, returning whether it
 /// changed. ORACLE: an add that fails leaves the point as it was
-fn add_or_remove<T>(
+fn add_or_remove(
     database: &mut Database,
     points: &PointsCase,
     point_type: PointType,
     index: u16,
     add: bool,
-) -> bool
-where
-    T: Measurement,
-    Database: Get<T> + Remove<T>,
-{
+) -> bool {
     if !add {
-        return Remove::<T>::remove(database, index);
+        return point_type.remove(database, index);
     }
-    let before: Option<T> = database.get(index);
+    let before = Reading::get(database, point_type, index);
     let added = points.add(database, point_type, index);
     if !added {
-        let after = database.get(index);
+        let after = Reading::get(database, point_type, index);
         assert!(
             same(&before, &after),
             "an add of {point_type:?} {index}, which exists, changed it from {before:?} to {after:?}"

@@ -373,7 +373,7 @@ impl Ledger {
     }
 
     /// ORACLE: a handler of `station` sees only fragments that outstation sent, in order, each
-    /// once, with their values as [`SentFragment::accepts`] says; and not an unsolicited
+    /// once, with their values as [`accepts`] says; and not an unsolicited
     /// response equal to the last one delivered, which is a duplicate
     pub(crate) fn see(&mut self, station: usize, header: Header, values: &[Observed]) {
         let sent = &mut self.sent[station];

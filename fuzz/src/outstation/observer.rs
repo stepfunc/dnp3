@@ -10,11 +10,12 @@ use std::cell::{RefCell, RefMut};
 use std::rc::Rc;
 
 use super::app::Record;
+use super::assembly::Delivery;
 use super::case::{KnownFunction, STATIONS};
 use super::links::Owed;
 use crate::wire::{
-    iin1, iin2, reads_only_events, walk_events, Control, Frame, Iin, Reassembly, Response, ACK,
-    CONFIRM, LINK_STATUS, NO_RESPONSE, READ, RESPONSE_HEADER_LENGTH,
+    iin1, iin2, reads_only_events, walk_events, Control, Frame, Iin, Reassembly, Response, CONFIRM,
+    NO_RESPONSE, READ, RESPONSE_HEADER_LENGTH,
 };
 
 /// The IIN1 bit of each class of events
@@ -33,12 +34,12 @@ pub(crate) struct Observer {
     max_response: [usize; 2],
     /// the most times the outstations send an unsolicited response again, if there's a limit
     max_retries: Option<usize>,
+    /// whether the outstations support unsolicited responses
+    unsolicited: bool,
     /// the link replies the frames the current run read call for, if the harness knows them all
     owed: Option<Vec<Owed>>,
     /// the link replies sent in the current run: from which outstation, to whom, and the function
     replies: Vec<(usize, u16, u8)>,
-    /// whether anything sent to the channel may have been a broadcast
-    may_have_broadcast: bool,
     /// the responses sent in the current run
     sent: Vec<SentResponse>,
 }
@@ -101,15 +102,16 @@ impl Observer {
         records: [Rc<RefCell<Record>>; 2],
         max_response: [usize; 2],
         max_retries: Option<usize>,
+        unsolicited: bool,
     ) -> Self {
         Self {
             stations: records.map(StationView::new),
             reassembly: Reassembly::default(),
             max_response,
             max_retries,
+            unsolicited,
             owed: None,
             replies: Vec::new(),
-            may_have_broadcast: false,
             sent: Vec::new(),
         }
     }
@@ -140,7 +142,6 @@ impl Observer {
     /// The harness sent something that may be a broadcast, one that asks for a confirm if
     /// `confirm_possible`
     pub(crate) fn may_have_broadcast(&mut self, confirm_possible: bool) {
-        self.may_have_broadcast = true;
         for view in &mut self.stations {
             view.broadcast_unreported = true;
             view.broadcast_confirm_possible |= confirm_possible;
@@ -152,18 +153,18 @@ impl Observer {
         self.stations[station].enable_possible = true;
     }
 
-    /// The current run may deliver `station` a request of `function`, with `seq` and `objects`,
-    /// each if the harness knows it
-    pub(crate) fn may_deliver(
-        &mut self,
-        station: usize,
-        function: Option<u8>,
-        seq: Option<u8>,
-        objects: Option<&[u8]>,
-    ) {
+    /// The current run may deliver `station` the request `delivery`
+    pub(crate) fn may_deliver(&mut self, station: usize, delivery: &Delivery) {
+        let Delivery {
+            control,
+            function,
+            objects,
+            ..
+        } = delivery;
+        let (seq, objects) = (control.map(|x| x.seq), objects.as_deref());
         let view = &mut self.stations[station];
         let seqs = seq.map_or(u16::MAX, |seq| 1 << seq);
-        match function {
+        match *function {
             Some(READ) if objects.is_some_and(reads_only_events) => {}
             Some(READ) => view.static_reads |= seqs,
             Some(function) if function == CONFIRM || NO_RESPONSE.contains(&function) => {}
@@ -227,7 +228,7 @@ impl Observer {
     /// Check a frame the channel sent in a session with `master`. ORACLE: it comes from one of
     /// the channel's outstations
     pub(crate) fn frame(&mut self, bytes: &[u8], master: u16) {
-        let frame = Frame::from_outstation(bytes);
+        let frame = Frame::from_core(bytes, false);
         let station = STATIONS
             .iter()
             .position(|address| *address == frame.source)
@@ -235,11 +236,17 @@ impl Observer {
         if !frame.is_primary() {
             self.check_reply(&frame, station);
         }
-        if !frame.is_user_data() {
-            return;
-        }
-        if let Some(fragment) = self.reassembly.push(&frame) {
-            self.response(station, frame.destination, fragment, master);
+        if frame.is_user_data() {
+            if let Some(fragment) = self.reassembly.push(&frame) {
+                self.response(station, frame.destination, fragment, master);
+            }
+        } else if frame.is_primary() {
+            // the channel's keep-alive
+            assert_eq!(
+                (station, frame.destination),
+                (0, master),
+                "a link status request from another outstation than the first, or to another master"
+            );
         }
     }
 
@@ -247,10 +254,6 @@ impl Observer {
     /// read calls for, to its source from the outstation it reaches
     fn check_reply(&mut self, reply: &Frame, station: usize) {
         let function = reply.function();
-        assert!(
-            matches!(function, ACK | LINK_STATUS),
-            "a link reply with function {function}"
-        );
         self.replies.push((station, reply.destination, function));
         let Some(owed) = &self.owed else {
             return;
@@ -294,11 +297,16 @@ impl Observer {
 
     /// Check a response sent to `destination` in a session with `master`, walking its events
     /// if it carries nothing else: an unsolicited one, or a solicited one that answers a READ
-    /// of events only. ORACLE: an unsolicited response goes to the session's master, and has
-    /// objects only once ENABLE_UNSOLICITED may have been sent
+    /// of events only. ORACLE: an unsolicited response comes only from an outstation that
+    /// supports them, goes to the session's master, and has objects only once
+    /// ENABLE_UNSOLICITED may have been sent
     fn response(&mut self, station: usize, destination: u16, fragment: Vec<u8>, master: u16) {
         let Response { control, iin } = Response::from_outstation(&fragment, self.max_response);
         if control.uns {
+            assert!(
+                self.unsolicited,
+                "an unsolicited response from an outstation that doesn't support them"
+            );
             assert_eq!(
                 destination, master,
                 "an unsolicited response to another master"
@@ -356,9 +364,6 @@ impl Observer {
             "the application's IIN bits"
         );
         assert_eq!(iin.iin2 & iin2::RESERVED, 0, "a reserved IIN2 bit");
-        if iin.iin1 & iin1::BROADCAST != 0 {
-            assert!(self.may_have_broadcast, "IIN1.0 with no broadcast sent");
-        }
         if iin.iin2 & iin2::EVENT_BUFFER_OVERFLOW != 0 {
             assert!(
                 record.events.ever_discarded(),

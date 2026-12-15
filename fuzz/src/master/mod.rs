@@ -27,7 +27,8 @@
 //! it. As it runs, and after it, the harness checks, without a model of the master:
 //!
 //! - nothing panics, and the master waits within a budget of polls at each instant, besides the
-//!   reads of its input: a few for each frame it may read;
+//!   reads of its input: a few for each frame it may read, and for each request queued and
+//!   poll added;
 //! - with malformed frames skipped, the session never closes, and with them closing it, it closes
 //!   only once it read bytes the harness didn't build as frames;
 //! - polled before the deadline it reported, with nothing read, the master sends nothing;
@@ -38,10 +39,11 @@
 //!   source, once, and each one due is sent before the master waits; a frame whose token was
 //!   dropped is offered again; the segments of a fragment have its first segment's source and
 //!   destination, and reassemble into whole fragments; the segments of a session are numbered in
-//!   one sequence, across fragments too, a segment after one the master abandoned unsent having
-//!   that one's number or the next. Numbering across fragments is the core's rule, not the
+//!   one sequence, across fragments too, a segment the master abandoned unsent taking its number.
+//!   Numbering across fragments is the core's rule, not the
 //!   standard's: IEEE 1815-2012 lets a fragment's first segment have any sequence;
-//! - every fragment is a request in one fragment that doesn't ask for a confirm, or a confirm. A
+//! - every fragment fits the transmit buffer, and is a request in one fragment that doesn't ask
+//!   for a confirm, or a confirm. A
 //!   request has no UNS and the sequence after the last request to that outstation, a request
 //!   the master formatted but didn't finish sending included; the first request of a task has
 //!   the sequence and function its start reported; an OPERATE follows a SELECT with its objects;
@@ -75,7 +77,7 @@
 //! - a read handler, the application's or a request's own, is told of fragments in pairs of begin
 //!   and end with the same header; of a solicited one only while a read of its type runs at that
 //!   outstation, and of an unsolicited one exactly when its function is; and only of fragments that
-//!   outstation sent, in order, each once, with an unsolicited response equal to the last one
+//!   outstation sent that fit the receive buffer, in order, each once, with an unsolicited response equal to the last one
 //!   delivered taken for a duplicate, which isn't delivered. A fragment's values are delivered in
 //!   order, every value of a header the harness encoded with its variation's usual qualifier among
 //!   them; the values of a header with a fuzzed qualifier, and device attributes, which the master

@@ -35,7 +35,8 @@
 //!
 //! The harness doesn't model reassembly: it knows the fragment a series of segments completes
 //! only while each reached the transport layer in sequence, and otherwise only how each fragment
-//! that may be open begins, which says who may answer it and how.
+//! that may be open begins, which says who may answer it and how. A series that grows longer
+//! than the receive buffer delivers nothing.
 //!
 //! After every operation it checks, without a model of the outstation:
 //!
@@ -43,23 +44,25 @@
 //! - with malformed frames skipped, the session never closes;
 //! - polled before the deadline it reported, with nothing read and nothing updated, the channel
 //!   sends nothing;
-//! - every frame sent is one frame with correct CRCs, from an outstation of the channel, and only
-//!   user data carries data; segments reassemble in sequence;
+//! - every frame sent is one frame with correct CRCs, from an outstation of the channel; a
+//!   primary one is unconfirmed user data or a link status request, without FCB or FCV, and only
+//!   user data carries data; a link status request is the channel's keep-alive, from its first
+//!   outstation to the session's master; segments reassemble in sequence;
 //! - a link reply is an ACK or a LINK_STATUS, to the source of a frame the run read that calls
 //!   for it, from the outstation that frame reaches: an ACK to RESET_LINK_STATES, and to
 //!   TEST_LINK_STATES or confirmed user data from the master that reset the link, a LINK_STATUS
 //!   to REQUEST_LINK_STATUS; unless the session closed, each reply due is sent once, and none
 //!   more often than frames call for it;
 //! - every fragment is a response that fits the configured solicited or unsolicited buffer, whose
-//!   function, UNS, FIR, FIN and CON agree; an unsolicited response goes to the session's master,
-//!   and carries events only once ENABLE_UNSOLICITED may have been sent, and one with events is
+//!   function, UNS, FIR, FIN and CON agree; an unsolicited response comes only from an
+//!   outstation that supports them, goes to the session's master, and carries events only once ENABLE_UNSOLICITED may have been sent, and one with events is
 //!   sent again, unchanged, no more often than the retry limit;
 //! - a solicited fragment that isn't the last asks for a confirm; one built now without FIR
 //!   continues the last solicited fragment with the next sequence; an unsolicited response built
 //!   now has the sequence after the last unsolicited one;
 //! - solicited responses in the run of requests that may be delivered come only from the
-//!   outstations one is addressed to and that accept its master, never to a function that's never
-//!   answered, so nothing answers a broadcast; they go to the request's master, and one built now
+//!   outstations one is addressed to and that accept its master, a broadcast only if they process
+//!   broadcasts, never to a function that's never answered, so nothing answers a broadcast; they go to the request's master, and one built now
 //!   echoes its sequence with FIR; a valid request from the session's master to an outstation,
 //!   which fits the receive buffer, is answered exactly once, unless it's a READ or a SELECT;
 //! - outside the run of a request, the first fragment of a response built now has the sequence

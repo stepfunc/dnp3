@@ -6,6 +6,7 @@
 
 //! What the harness sent each outstation in a session, which bounds what a run may make it do
 
+use super::assembly::Delivery;
 use super::observer::Observer;
 use crate::wire::{CONFIRM, OPERATE, READ, SELECT};
 
@@ -16,18 +17,6 @@ pub(crate) struct Requests {
     select_timeout: u64,
     /// the most controls of one request the application is passed, if there's a limit
     max_controls: Option<usize>,
-}
-
-/// A request an outstation may get
-pub(crate) struct Incoming<'a> {
-    /// its function, if the fragment is long enough to have one
-    pub(crate) function: Option<u8>,
-    /// its sequence, if the fragment is long enough to have one
-    pub(crate) seq: Option<u8>,
-    /// its objects, if the harness knows the whole fragment
-    pub(crate) objects: Option<&'a [u8]>,
-    /// whether, if it's a CONFIRM, it confirms the last response that asked for one
-    pub(crate) confirms_last: bool,
 }
 
 /// The SELECTs whose selection an OPERATE may match: those since the last one with another
@@ -71,21 +60,28 @@ impl Requests {
         self.stations = Default::default();
     }
 
-    /// `station` may get `request` at `millis`
-    pub(crate) fn sent(&mut self, station: usize, request: &Incoming<'_>, millis: u64) {
+    /// `station` may get `request` at `millis`, which, if it's a CONFIRM, confirms the last
+    /// response that asked for one if `confirms_last`
+    pub(crate) fn sent(
+        &mut self,
+        station: usize,
+        request: &Delivery,
+        confirms_last: bool,
+        millis: u64,
+    ) {
         let asked = &mut self.stations[station];
         let is = |code: u8| request.function.is_none_or(|x| x == code);
         let exact = |code: u8| {
-            let seq = request.seq?;
-            let objects = request.objects?;
-            (request.function == Some(code)).then(|| (seq, objects.to_vec()))
+            let seq = request.control?.seq;
+            let objects = request.objects.as_ref()?;
+            (request.function == Some(code)).then(|| (seq, objects.clone()))
         };
         asked.delivered_in_run += 1;
         if is(CONFIRM) {
-            asked.confirmed |= request.confirms_last;
+            asked.confirmed |= confirms_last;
         }
         if is(READ) {
-            asked.reads |= request.seq.map_or(u16::MAX, |seq| 1 << seq);
+            asked.reads |= request.control.map_or(u16::MAX, |x| 1 << x.seq);
         }
         if is(SELECT) {
             asked.selected_at = Some(millis);
