@@ -16,13 +16,13 @@ talks to anyone. Call `enable` once it's ready. In 1.x an outstation on a serial
 enabled: without the call it now never communicates, which is **not reported by the compiler**. Enabling, disabling and
 shutting down also no longer wait or fail.
 
-## Outstations share a channel
+## Multi-drop outstations
 
-In 1.x each outstation had a connection of its own. In 2.0 the connection is a channel that holds one or more
-outstations, each with its own address, database and callbacks, so one serial line or socket can serve several
-outstations. You create the channel, add its outstations, then start it on a transport. Settings of the connection
-itself, such as the receive buffer, the keep-alive and the decode level, move from the outstation's configuration to
-the channel's. See the [outstation overview](../api/outstation/overview.mdx).
+Outstations now support multi-drop: one connection, such as a serial line or a socket, can serve several outstations,
+each with its own address, database and callbacks. The connection is a channel: you create it, add its outstations to
+it, even if there's only one, then start it on a transport. Settings of the connection itself, such as the receive
+buffer, the keep-alive and the decode level, move from the outstation's configuration to the channel's. See
+[multi-drop](../api/outstation/configuration.mdx#multi-drop).
 
 ## One callback interface per role
 
