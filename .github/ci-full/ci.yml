@@ -225,6 +225,12 @@ jobs:
           if git cat-file -e "$BASE:dnp3-core/Cargo.toml"; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
           fi
+      # cargo-semver-checks can't follow a re-export into another crate, so it misses one removed
+      - name: Compare dnp3's re-exports of the no_std crate with the base revision
+        if: steps.core-base.outputs.exists == 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: .github/scripts/check-core-reexports.sh "$BASE"
       - name: Compare the no_std crate's public API with the base revision
         if: steps.core-base.outputs.exists == 'true'
         uses: obi1kenobi/cargo-semver-checks-action@6b69fcf40e9b5fb17adeb57e4b6ecd020649a239 # v2.9
