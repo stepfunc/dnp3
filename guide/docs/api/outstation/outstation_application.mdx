@@ -24,9 +24,9 @@ so keep them quick. Each callback covers one job:
 | [Restarts](#restarts) | The master asks for a cold or warm restart | Usually reports that restarts aren't supported |
 | [Counter freezes](#counter-freezes) | The master freezes counters | Copies counters to frozen counters |
 | [Saving changes](#saving-what-the-master-changes) | The master writes deadbands, event classes or device attributes | Saves them so they survive a restart |
-| [Controls](./control_handler.mdx) | The master selects or operates an output | Checks the control, and operates the output |
+| [Controls](./controls.mdx) | The master selects or operates an output | Checks the control, and operates the output |
 | [Event confirmations](#event-confirmations) | The master confirms events | Tracks which events were delivered, if it needs to |
-| [Diagnostics](./outstation_info.mdx) | The session does something | Counts or displays it, if it wants to |
+| [Diagnostics](./diagnostics.mdx) | The session does something | Counts or displays it, if it wants to |
 
 ## IIN bits
 

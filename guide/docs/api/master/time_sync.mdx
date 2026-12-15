@@ -1,8 +1,8 @@
 ---
-id: association_handler
+id: time_sync
 title: Time synchronization
 sidebar_label: Time synchronization
-slug: /api/master/association_handler
+slug: /api/master/time_sync
 ---
 
 An outstation timestamps its events with its own clock, and many outstations rely on the master to set it. The master
@@ -11,7 +11,7 @@ synchronization in the [AssociationConfig](./association_config.mdx). You can al
 `synchronizeTime` on the `MasterChannel` (`synchronize_time` on the association in Rust), which reports whether it
 succeeded.
 
-Either way, the time comes from the `getCurrentTime` callback of your [MasterApplication](./association_information.mdx)
+Either way, the time comes from the `getCurrentTime` callback of your [MasterApplication](./master_application.mdx)
 (`current_time` in Rust, which receives the system time and returns the time to send).
 
 ## Choosing a procedure
@@ -34,5 +34,5 @@ Return an invalid timestamp from `getCurrentTime` (`None` in Rust) when you don'
 fails with "system time not available" instead of sending a wrong time: an automatic sync reports it to `taskFail`, and
 `synchronizeTime` fails with it.
 
-The examples on the [MasterApplication](./association_information.mdx) page return the system time. In Rust,
+The examples on the [MasterApplication](./master_application.mdx) page return the system time. In Rust,
 `current_time` returns the system time it's given by default, so the Rust example doesn't implement it.

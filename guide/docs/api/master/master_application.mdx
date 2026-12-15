@@ -1,8 +1,8 @@
 ---
-id: association_information
+id: master_application
 title: MasterApplication
 sidebar_label: MasterApplication
-slug: /api/master/association_information
+slug: /api/master/master_application
 ---
 
 import Tabs from '@theme/Tabs';
@@ -15,7 +15,7 @@ receives its values.
 
 | Callback | Called when |
 |----------|-------------|
-| `getCurrentTime` | The master synchronizes the outstation's time. See [Time synchronization](./association_handler.mdx) |
+| `getCurrentTime` | The master synchronizes the outstation's time. See [Time synchronization](./time_sync.mdx) |
 | `taskStart` | The master starts a task. It receives the task type, function code and sequence number |
 | `taskSuccess` | A task completes successfully |
 | `taskFail` | A task fails. It receives the reason |

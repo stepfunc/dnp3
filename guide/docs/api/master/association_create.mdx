@@ -16,7 +16,7 @@ An association is how the master talks to one outstation on a channel. Add one t
 | Outstation address | Which outstation on the channel the association talks to |
 | [AssociationConfig](./association_config.mdx) | The startup sequence, time synchronization, how the master reacts to the outstation, and timeouts |
 | [ReadHandler](./read_handler.mdx) | Receives every value the outstation reports |
-| [MasterApplication](./association_information.mdx) | Supplies the [time](./association_handler.mdx), and reports each task |
+| [MasterApplication](./master_application.mdx) | Supplies the [time](./time_sync.mdx), and reports each task |
 
 :::note
 In Rust, the two interfaces are one application type that implements `MasterApplication`, a `ReadHandler` with the time

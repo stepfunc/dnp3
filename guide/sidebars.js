@@ -15,6 +15,7 @@ module.exports = {
     'examples/summary',
     {Project: [
         'about/versioning',
+        'about/migration',
         'about/license',
         'about/dependencies',
     ]},
@@ -41,11 +42,11 @@ module.exports = {
                     Application: [
                         'api/outstation/application',
                         'api/outstation/controls',
-                        'api/outstation/outstation_info',
+                        'api/outstation/diagnostics',
                     ],
                     Connections: [
                         'api/outstation/tcp_server',
-                        'api/outstation/tls_server',
+                        'api/outstation/tcp_client',
                         'api/outstation/serial_outstation',
                         'api/outstation/udp_outstation',
                     ],
@@ -58,12 +59,11 @@ module.exports = {
         },
         {
             Master: [
-                'api/master/terminology',
+                'api/master/overview',
                 {
                     Channels: [
                         'api/master/channel_config',
                         'api/master/tcp_client',
-                        'api/master/tls_client',
                         'api/master/tcp_server',
                         'api/master/serial_master',
                         'api/master/udp',
@@ -73,8 +73,8 @@ module.exports = {
                     Associations: [
                         'api/master/assoc_create',
                         'api/master/assoc_config',
-                        'api/master/association_information',
-                        'api/master/association_handler',
+                        'api/master/master_application',
+                        'api/master/time_sync',
                     ]
                 },
                 {
