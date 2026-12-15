@@ -43,11 +43,11 @@ The event buffer now has a maximum for each of classes 1, 2 and 3, shared by eve
 for each type. To keep a 1.x configuration's capacity, give each class the sum of the old maximums of the points
 assigned to it. The buffer is now part of each outstation's database configuration, with the class 0 settings.
 
-## Writes time out
+## Stalled connections are closed
 
-Every write now times out, after 30 seconds by default, and ends the session as any I/O error does, so a peer that
-stops reading can't hold a channel forever. This is **not reported by the compiler**; change the timeout in the
-channel's settings if your links need longer.
+Sending bytes on a connection now has a timeout, 30 seconds by default. If the peer stops reading and the bytes can't
+be sent in time, the session ends as with any I/O error, so a stalled peer can't hold a channel forever. This is **not
+reported by the compiler**; raise the channel's `write_timeout` if your links need longer.
 
 ## Smaller changes
 
