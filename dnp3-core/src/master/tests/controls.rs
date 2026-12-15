@@ -182,7 +182,8 @@ fn response_to_operate_no_ack_while_idle_is_ignored() {
 }
 
 // catches a DIRECT_OPERATE_NO_ACK too large for the transmit buffer that is reported as anything
-// but a write error, or that writes part of itself
+// but a write error, that writes part of itself, or that takes a sequence: after 15 such, the next
+// command would repeat the sequence and objects of the last one sent, and be taken for a repeat
 #[test]
 fn operate_no_ack_fails_if_the_request_does_not_fit() {
     let mut master = quiet_association();
@@ -204,6 +205,7 @@ fn operate_no_ack_fails_if_the_request_does_not_fit() {
             AssocInfoEvent::TaskFailure(TaskType::Command, TaskErrorDetail::WriteError.into()),
         ]
     );
+    operate_no_ack(&mut harness, 0);
 }
 
 // catches a session end that leaves a queued DIRECT_OPERATE_NO_ACK unanswered, fails it with

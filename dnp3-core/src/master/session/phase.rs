@@ -468,14 +468,16 @@ fn request<A: MasterApplication, S: Completions>(
     }
 }
 
-/// Consume the association's next sequence for a request to `dest`, returning it with how long to
-/// wait for the response
+/// The sequence the next request to `dest` will have, with how long to wait for its response. The
+/// association's counter advances only once the request is formatted (IEEE 1815-2012 4.3 rule 14:
+/// each new request has the sequence after the last one sent), so a request that can't be
+/// formatted, or that the session drops before formatting it, takes none
 fn next_request<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
     address: EndpointAddress,
 ) -> Result<(Sequence, Period), TaskErrorDetail> {
     let association = associations.get_mut(address)?;
-    Ok((association.increment_seq(), association.response_timeout()))
+    Ok((association.seq(), association.response_timeout()))
 }
 
 /// When a task stops waiting for a response
@@ -830,7 +832,10 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
     ) -> Option<Sending<A, S>> {
         match self {
             Self::Fragment(fragment) => match fragment.serialize(tx) {
-                Ok(len) => Some(Sending::new(Self::Fragment(fragment), Some(len))),
+                Ok(len) => {
+                    fragment.take_sequence(associations);
+                    Some(Sending::new(Self::Fragment(fragment), Some(len)))
+                }
                 Err(err) => {
                     fragment.fail_format(associations, err);
                     None
@@ -943,6 +948,22 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
             Self::Request { task, seq, .. } => format(tx, *seq, &task.task),
             Self::NoResponse { task, seq } => format(tx, *seq, &task.task),
             Self::Confirm { control, .. } => format_confirm(tx, *control),
+        }
+    }
+
+    /// Advance the association's sequence past a request's, once the request is formatted: from
+    /// then on its frames may reach the outstation, so the sequence isn't used again even if the
+    /// session ends before they're all written. A confirm echoes the response's sequence and takes
+    /// none
+    fn take_sequence(&self, associations: &mut AssociationMap<A, S>) {
+        let dest = match self {
+            Self::Request { task, .. } => task.meta.dest(),
+            Self::NoResponse { task, .. } => task.meta.dest(),
+            Self::Confirm { .. } => return,
+        };
+        // a staged request is dropped with its association, so the association is there
+        if let Ok(association) = associations.get_mut(dest.link) {
+            association.advance_seq();
         }
     }
 

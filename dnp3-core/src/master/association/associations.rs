@@ -393,8 +393,8 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
     pub(crate) fn seq(&self) -> Sequence {
         self.seq
     }
-    pub(crate) fn increment_seq(&mut self) -> Sequence {
-        self.seq.increment()
+    pub(crate) fn advance_seq(&mut self) {
+        self.seq.increment();
     }
 
     pub(crate) fn is_integrity_complete(&self) -> bool {

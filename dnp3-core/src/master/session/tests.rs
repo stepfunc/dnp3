@@ -37,6 +37,7 @@ use crate::app::control::{Group12Var1, OpType};
 use crate::app::gen::count::CountVariation;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
+use crate::app::ControlField as AppControlField;
 use crate::app::{
     BufferSize, EventClasses, FileStatus, FunctionCode, Group70Var4, Group70Var5, Iin, Iin1, Iin2,
     Period, ResponseHeader, RetryStrategy, Sequence, Timestamp, Variation,
@@ -58,8 +59,8 @@ use crate::master::request::{
 use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::test_fixtures::{null, test_result, NullHandler, TestCompletions, TestSink};
 use crate::master::tests::harness::requests::{
-    class_0_request, delay_measure_response, empty_response, free_format_response, unsol_confirm,
-    unsol_null,
+    class_0_request, delay_measure_response, empty_response, free_format_response,
+    latch_on_3_request, response, unsol_confirm, unsol_null,
 };
 use crate::master::{
     BlockNumber, FileAction, FileError, FileHandle, FileReadConfig, FileReader, MasterApplication,
@@ -1015,11 +1016,11 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
         poll(&mut session, failed),
         Polled::Wait(Some(after(period).monotonic))
     );
-    // the other poll still runs, with the sequence after the one the failed poll took
+    // the other poll still runs, with the sequence the failed poll didn't take
     send(&mut session, after(period));
     receive(
         &mut session,
-        &empty_response(Sequence::new(1)),
+        &empty_response(Sequence::new(0)),
         after(period),
     );
     assert_eq!(
@@ -2630,6 +2631,72 @@ fn a_session_that_ends_mid_request_fails_it_and_the_next_session_starts_over() {
         session.formatting(),
         (Some((FORTY_CROBS, Transmission::Next(249))), 1)
     );
+}
+
+// catches a request whose sequence is taken back when the session ends, or taken only once its
+// first frame is written: a request offered unwritten may still have reached the outstation, and
+// the next request with its sequence and objects would be taken for a repeat
+#[test]
+fn a_request_offered_unwritten_at_session_end_keeps_its_sequence() {
+    let _bound = WallClockBound::new();
+    let mut master = core(null());
+    let mut session = master.begin_session(None);
+    let rx = queue_read(&mut session, class0());
+    assert_eq!(poll(&mut session, START), Polled::Transmit);
+    let lost = EndReason::Disconnected;
+    let master = session.end(lost);
+    assert_eq!(rx.try_recv(), Ok(Err(TaskErrorDetail::from(lost).into())));
+
+    let mut session = master.begin_session(None);
+    let _rx = queue_read(&mut session, class0());
+    assert_eq!(
+        send(&mut session, START),
+        Sent::Fragment(class_0_request(Sequence::new(1)))
+    );
+}
+
+// catches a sequence taken when a request is staged rather than when it's formatted: the OPERATE
+// staged by its SELECT's response, dropped by the session's end before it's formatted, would leave
+// the next request a sequence past the one after the SELECT's
+#[test]
+fn an_operate_dropped_before_it_is_formatted_takes_no_sequence() {
+    let _bound = WallClockBound::new();
+    let mut master = core(null());
+    let mut session = master.begin_session(None);
+    let (promise, rx) = test_result();
+    session
+        .operate(
+            OUTSTATION,
+            CommandMode::SelectBeforeOperate,
+            crob(),
+            promise,
+        )
+        .unwrap();
+    let select = latch_on_3_request(FunctionCode::Select, 0);
+    assert_eq!(send(&mut session, START), Sent::Fragment(select.clone()));
+    // the SELECT's echo, which stages the OPERATE
+    let control = AppControlField::response(Sequence::new(0), true, true, false);
+    let objects = select.get(2..).unwrap();
+    receive(
+        &mut session,
+        &response(control, Iin::default(), objects),
+        START,
+    );
+    let lost = EndReason::Disconnected;
+    let master = session.end(lost);
+    assert_eq!(rx.try_recv(), Ok(Err(TaskErrorDetail::from(lost).into())));
+
+    let mut session = master.begin_session(None);
+    let _rx = queue_read(&mut session, class0());
+    assert_eq!(
+        send(&mut session, START),
+        Sent::Fragment(class_0_request(Sequence::new(1)))
+    );
+}
+
+/// A CROB that latches output 3 on
+fn crob() -> CommandHeaders {
+    CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3)
 }
 
 // catches a transmission kept by the removal of another association that starts over at its

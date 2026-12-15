@@ -181,6 +181,9 @@ pub trait MasterApplication: ReadHandler {
     }
 
     /// Called when a new task is started, with the sequence number of its first request
+    ///
+    /// A task that fails before its first request is sent, such as one whose request can't be
+    /// formatted, leaves that sequence number to the next request.
     fn on_task_start(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {}
 
     /// Called when a task successfully completes

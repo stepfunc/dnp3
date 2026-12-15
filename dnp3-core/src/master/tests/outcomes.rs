@@ -1470,7 +1470,7 @@ fn reading_group0_var0_sends_nothing() {
     assert_eq!(
         harness.assoc_events.pop(),
         [
-            AssocInfoEvent::TaskStart(TaskType::PeriodicPoll, FunctionCode::Read, Sequence::new(2)),
+            AssocInfoEvent::TaskStart(TaskType::PeriodicPoll, FunctionCode::Read, Sequence::new(0)),
             AssocInfoEvent::TaskFailure(TaskType::PeriodicPoll, err),
         ]
     );
