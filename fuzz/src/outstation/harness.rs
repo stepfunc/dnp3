@@ -8,8 +8,6 @@
 //! every event left
 
 use std::cell::RefCell;
-use std::collections::HashSet;
-use std::fmt::Debug;
 use std::future::Future;
 use std::pin::pin;
 use std::rc::Rc;
@@ -17,34 +15,26 @@ use std::slice;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use dnp3_core::app::measurement::{
-    AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, Counter, DoubleBit,
-    DoubleBitBinaryInput, Flags, FrozenCounter, OctetString, Time,
-};
 use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr, Read, Transmit};
-use dnp3_core::outstation::database::{
-    Database, EventMode, Get, Remove, Update, UpdateFlags, UpdateFlagsType, UpdateInfo,
-    UpdateOptions,
-};
 
 use super::app::Record;
 use super::assembly::{Assembly, Delivered, Head};
 use super::case::{
-    Case, ChannelCase, Corruption, EventModeCase, Header, How, KnownFunction, Op, PointType,
-    Request, SegmentCase, SegmentData, SegmentSeq, TimeCase, Value, BROADCAST, MASTER,
-    OTHER_MASTER, SELF_ADDRESS, STATIONS,
+    Case, ChannelCase, Corruption, Header, KnownFunction, Op, Request, SegmentCase, SegmentData,
+    SegmentSeq, BROADCAST, MASTER, OTHER_MASTER, SELF_ADDRESS, STATIONS,
 };
 use super::channel::{
-    channel, class_of, classes_fixed, endpoint, event_class, max_events, select_timeout,
-    self_station, Channel, ChannelSession, POINTS, POINT_TYPES,
+    channel, endpoint, max_events, select_timeout, self_station, Channel, ChannelSession, POINTS,
+    POINT_NUMBERS,
 };
 use super::events::Events;
 use super::links::{Links, Owed};
 use super::observer::Observer;
 use super::requests::{Incoming, Requests};
+use super::updates::Points;
 use crate::wire::{
     could_begin_frame, is_valid_frame, Control, OutFrame, Segmenter, CONFIRM, ENABLE_UNSOLICITED,
-    MASTER_USER_DATA, MAX_SEGMENT_DATA, NO_RESPONSE, ONE_VALUE_OVERHEAD, READ, SELECT, START,
+    MASTER_USER_DATA, MAX_SEGMENT_DATA, NO_RESPONSE, READ, SELECT, START,
 };
 
 /// How often the channel may be polled at one instant, besides [`POLLS_PER_BYTE`] for each byte
@@ -71,9 +61,11 @@ const FIRST_RESERVED: u16 = 0xFFF0;
 /// Run `case` and check every oracle
 pub fn run(case: &Case) {
     let record = |station: usize| {
-        let fixed = classes_fixed(&case.application, station);
-        let events = Events::new(max_events(&case.channel), fixed);
-        Rc::new(RefCell::new(Record::new(events)))
+        let application = &case.application[station];
+        // the class of each event is the class the harness gave its point while the
+        // application refuses ASSIGN_CLASS
+        let events = Events::new(max_events(&case.channel), !application.assign_class);
+        Rc::new(RefCell::new(Record::new(events, application)))
     };
     let records = [record(0), record(1)];
     let mut channel = channel(case, &records);
@@ -84,15 +76,14 @@ pub fn run(case: &Case) {
         let mut session = channel.begin_session(master.map(endpoint));
         next = harness.run_session(&mut session, master, &mut ops);
     }
-    harness.observer.expect_only_events();
     harness.drain(&mut channel);
 }
 
 /// The state of a case's run that outlives its sessions
 pub(super) struct Harness {
-    config: ChannelCase,
+    pub(super) config: ChannelCase,
     /// the monotonic time, in milliseconds
-    millis: u64,
+    pub(super) millis: u64,
     /// the deadline the channel reported when it last waited
     deadline: Option<MonotonicTime>,
     segmenter: Segmenter,
@@ -100,7 +91,7 @@ pub(super) struct Harness {
     seq: u8,
     /// what the harness last sent, but for confirms
     last: Option<Sent>,
-    observer: Observer,
+    pub(super) observer: Observer,
     /// what each outstation was sent in the session
     requests: Requests,
     /// the fragments the segments sent may complete
@@ -108,14 +99,14 @@ pub(super) struct Harness {
     /// who last reset each outstation's link
     links: Links,
     /// the solicited and the unsolicited response buffers
-    max_response: [usize; 2],
+    pub(super) max_response: [usize; 2],
     /// the master the session began with, or `None` for the configured one
     master: Option<u16>,
     /// whether the session has read only whole frames, so the next frame the harness sends is
     /// read as one: no raw bytes since it began that could have left part of a frame unread
-    whole_frames: bool,
-    /// the points of each outstation's database: their types and indices
-    points: [HashSet<(PointType, u16)>; 2],
+    pub(super) whole_frames: bool,
+    /// the points of each outstation's database
+    pub(super) points: [Points; 2],
 }
 
 /// What comes after an operation, or after a session
@@ -176,33 +167,6 @@ impl Delivery {
     }
 }
 
-impl Value {
-    /// The type of the points it's a value of
-    fn point_type(&self) -> PointType {
-        match self {
-            Self::Binary { .. } => PointType::Binary,
-            Self::DoubleBit { .. } => PointType::DoubleBit,
-            Self::BinaryOutput { .. } => PointType::BinaryOutput,
-            Self::Counter { .. } => PointType::Counter,
-            Self::FrozenCounter { .. } => PointType::FrozenCounter,
-            Self::Analog { .. } => PointType::Analog,
-            Self::AnalogOutput { .. } => PointType::AnalogOutput,
-            Self::OctetString(_) => PointType::OctetString,
-            Self::Flags { point_type, .. } => *point_type,
-        }
-    }
-}
-
-impl EventModeCase {
-    fn mode(self) -> EventMode {
-        match self {
-            Self::Detect => EventMode::Detect,
-            Self::Force => EventMode::Force,
-            Self::Suppress => EventMode::Suppress,
-        }
-    }
-}
-
 impl SentRequest {
     /// The object headers
     fn objects(&self) -> &[u8] {
@@ -229,14 +193,15 @@ impl Harness {
                 records,
                 max_response,
                 config.max_unsolicited_retries.map(usize::from),
-                &case.application,
             ),
             requests: Requests::new(select_timeout(&config), config.max_controls),
             links: Links::new(self_station(&config)),
             assembly: Assembly::new(config.rx_buffer.size().value()),
             master: None,
             whole_frames: true,
-            points: [0, 1].map(|_| initial_points(&config)),
+            points: case
+                .application
+                .map(|x| Points::new(config.points.initial(), !x.write_dead_bands)),
         }
     }
 
@@ -269,12 +234,8 @@ impl Harness {
         self.requests.begin_session();
     }
 
-    pub(super) fn observer(&self) -> &Observer {
-        &self.observer
-    }
-
     /// The master of the session
-    fn master_address(&self) -> u16 {
+    pub(super) fn master_address(&self) -> u16 {
         self.master.unwrap_or(MASTER)
     }
 
@@ -371,7 +332,8 @@ impl Harness {
             }
             Op::Update(updates) => {
                 for update in updates {
-                    let index = u16::from(update.index);
+                    let point_type = update.value.point_type();
+                    let index = self.config.points.pick(point_type, update.point);
                     let station = update.station.index();
                     self.update(session, station, index, &update.value, update.how);
                 }
@@ -384,9 +346,9 @@ impl Harness {
                 value,
                 how,
             } => {
-                let spacing = value.point_type().spacing(self.config.contiguous);
                 for point in 0..u16::from(*count).min(POINTS) {
-                    let index = u16::from(*first) + point * spacing;
+                    let point = (u16::from(*first) + point) % u16::from(POINT_NUMBERS);
+                    let index = self.config.points.index(value.point_type(), point);
                     self.update(session, station.index(), index, value, *how);
                 }
                 self.run_idle(session, RunOf::Other)
@@ -394,10 +356,11 @@ impl Harness {
             Op::Point {
                 station,
                 point_type,
-                index,
+                point,
                 add,
             } => {
-                self.add_or_remove(session, station.index(), *point_type, (*index).into(), *add);
+                let index = self.config.points.pick(*point_type, *point);
+                self.add_or_remove(session, station.index(), *point_type, index, *add);
                 self.run_idle(session, RunOf::Other)
             }
             Op::DefineAttr {
@@ -405,18 +368,7 @@ impl Harness {
                 which,
                 writable,
                 value,
-            } => {
-                let station = station.index();
-                let mut manage = session.manage();
-                let database = manage
-                    .database(endpoint(STATIONS[station]))
-                    .expect("the outstation's database");
-                self.observer
-                    .record(station)
-                    .attrs
-                    .define(database, *which, *writable, value);
-                self.run_idle(session, RunOf::Other)
-            }
+            } => self.define_attr(session, station.index(), *which, *writable, value),
             Op::NewSession { other_master } => Next::Session(other_master.then_some(OTHER_MASTER)),
         }
     }
@@ -758,234 +710,6 @@ impl Harness {
         self.send_frames(session, &frames, None)
     }
 
-    /// Update a point of a station's database. ORACLE: an update finds a point if and only if
-    /// the database has it
-    fn update(
-        &mut self,
-        session: &mut ChannelSession<'_>,
-        station: usize,
-        index: u16,
-        value: &Value,
-        how: How,
-    ) {
-        let time = self.time(how.time);
-        let point_type = value.point_type();
-        let spacing = point_type.spacing(self.config.contiguous);
-        let mode = how.event.mode();
-        let mut keep_static = how.keep_static;
-        let mut unsendable = false;
-        let mut variation = None;
-        let info = match value {
-            Value::Binary { value, flags } => {
-                let value = BinaryInput {
-                    value: *value,
-                    flags: flags_of(*flags),
-                    time,
-                };
-                self.write_point(session, station, index, &value, mode, keep_static)
-            }
-            Value::DoubleBit { state, flags } => {
-                let state = match state & 0x03 {
-                    0 => DoubleBit::Intermediate,
-                    1 => DoubleBit::DeterminedOff,
-                    2 => DoubleBit::DeterminedOn,
-                    _ => DoubleBit::Indeterminate,
-                };
-                let value = DoubleBitBinaryInput {
-                    value: state,
-                    flags: flags_of(*flags),
-                    time,
-                };
-                self.write_point(session, station, index, &value, mode, keep_static)
-            }
-            Value::BinaryOutput { value, flags } => {
-                let value = BinaryOutputStatus {
-                    value: *value,
-                    flags: flags_of(*flags),
-                    time,
-                };
-                self.write_point(session, station, index, &value, mode, keep_static)
-            }
-            Value::Counter { value, flags } => {
-                let value = Counter {
-                    value: *value,
-                    flags: flags_of(*flags),
-                    time,
-                };
-                self.write_point(session, station, index, &value, mode, keep_static)
-            }
-            Value::FrozenCounter { value, flags } => {
-                let value = FrozenCounter {
-                    value: *value,
-                    flags: flags_of(*flags),
-                    time,
-                };
-                self.write_point(session, station, index, &value, mode, keep_static)
-            }
-            Value::Analog { value, flags } => {
-                let value = AnalogInput {
-                    value: *value,
-                    flags: flags_of(*flags),
-                    time,
-                };
-                self.write_point(session, station, index, &value, mode, keep_static)
-            }
-            Value::AnalogOutput { value, flags } => {
-                let value = AnalogOutputStatus {
-                    value: *value,
-                    flags: flags_of(*flags),
-                    time,
-                };
-                self.write_point(session, station, index, &value, mode, keep_static)
-            }
-            Value::OctetString(bytes) => {
-                let bytes = &bytes[..bytes.len().min(usize::from(u8::MAX))];
-                // a static value too large for an empty solicited fragment could never be read,
-                // which is the application's to avoid, so it creates only the event, which the
-                // outstation drops if no response it meets can carry it
-                let fits = |buffer: usize| bytes.len() + ONE_VALUE_OVERHEAD <= buffer;
-                if !fits(self.max_response[0]) {
-                    keep_static = true;
-                }
-                // a response of either kind that meets the event drops it, if it can't carry it
-                let smallest = if self.config.unsolicited {
-                    self.max_response[0].min(self.max_response[1])
-                } else {
-                    self.max_response[0]
-                };
-                unsendable = !fits(smallest);
-                variation = Some(u8::try_from(bytes.len()).expect("255 bytes at most"));
-                let value = OctetString::new(bytes).expect("an octet string of 255 bytes at most");
-                self.write_point(session, station, index, &value, mode, keep_static)
-            }
-            Value::Flags { point_type, flags } => {
-                let Some(flags_type) = flags_type(*point_type) else {
-                    // an octet string has no flags
-                    return;
-                };
-                session
-                    .manage()
-                    .database(endpoint(STATIONS[station]))
-                    .expect("the outstation's database")
-                    .update_flags(
-                        index,
-                        flags_type,
-                        flags_of(*flags),
-                        time,
-                        UpdateOptions::new(!keep_static, mode),
-                    )
-            }
-        };
-        let exists = self.points[station].contains(&(point_type, index));
-        assert_eq!(
-            info != UpdateInfo::NoPoint,
-            exists,
-            "an update of {point_type:?} {index}, which exists: {exists}"
-        );
-        let class = event_class(index, spacing);
-        let mut record = self.observer.record(station);
-        if let UpdateInfo::Created(_) | UpdateInfo::Overflow { .. } = info {
-            let variation = variation.unwrap_or_else(|| {
-                self.config
-                    .points
-                    .event_variation(point_type, index, spacing, how.time)
-            });
-            record
-                .variations
-                .created(point_type.event_group(), index, variation);
-        }
-        record.events.updated(info, class, unsendable, mode);
-    }
-
-    /// Add the point of `point_type` at `index` of `station`, with the class and configuration
-    /// of its index, or remove it, then force an update of a point removed, which finds none.
-    /// ORACLE: adding a point succeeds if and only if the database doesn't have it, and removing
-    /// one if and only if it does
-    fn add_or_remove(
-        &mut self,
-        session: &mut ChannelSession<'_>,
-        station: usize,
-        point_type: PointType,
-        index: u16,
-        add: bool,
-    ) {
-        let spacing = point_type.spacing(self.config.contiguous);
-        let mut manage = session.manage();
-        let database = manage
-            .database(endpoint(STATIONS[station]))
-            .expect("the outstation's database");
-        let changed = if add {
-            let class = class_of(event_class(index, spacing));
-            self.config
-                .points
-                .add(database, point_type, index, spacing, class)
-        } else {
-            remove(database, point_type, index)
-        };
-        let points = &mut self.points[station];
-        let existed = if add {
-            !points.insert((point_type, index))
-        } else {
-            points.remove(&(point_type, index))
-        };
-        assert_eq!(
-            changed,
-            existed != add,
-            "{point_type:?} {index}, which existed: {existed}, added: {add}"
-        );
-        if !add {
-            let value = match point_type {
-                PointType::OctetString => Value::OctetString(vec![0]),
-                point_type => Value::Flags {
-                    point_type,
-                    flags: None,
-                },
-            };
-            let how = How {
-                time: TimeCase::Synchronized,
-                event: EventModeCase::Force,
-                keep_static: false,
-            };
-            self.update(session, station, index, &value, how);
-        }
-    }
-
-    /// Update the point at `index` of `station` to `value`, creating events in `mode`, and
-    /// leaving its current value as it is if `keep_static`. ORACLE: the current value is then
-    /// `value`, or what it was if `keep_static`
-    fn write_point<T>(
-        &mut self,
-        session: &mut ChannelSession<'_>,
-        station: usize,
-        index: u16,
-        value: &T,
-        mode: EventMode,
-        keep_static: bool,
-    ) -> UpdateInfo
-    where
-        Database: Update<T> + Get<T>,
-        T: Clone + Debug + PartialEq,
-    {
-        let mut manage = session.manage();
-        let database = manage
-            .database(endpoint(STATIONS[station]))
-            .expect("the outstation's database");
-        let before = database.get(index);
-        let info = database.update(index, value, UpdateOptions::new(!keep_static, mode));
-        let expected = if keep_static || info == UpdateInfo::NoPoint {
-            before
-        } else {
-            Some(value.clone())
-        };
-        let current = database.get(index);
-        // as text too, so a NaN equals itself
-        assert!(
-            current == expected || format!("{current:?}") == format!("{expected:?}"),
-            "the current value of point {index}: {current:?}, not {expected:?}"
-        );
-        info
-    }
-
     /// Let `millis` pass, running the channel at each deadline it reports on the way, as a
     /// driver that sleeps until the deadline does
     fn advance(&mut self, session: &mut ChannelSession<'_>, millis: u64) -> Next {
@@ -1011,15 +735,6 @@ impl Harness {
         self.deadline
             .map(|x| u64::try_from(x.to_elapsed().as_millis()).expect("milliseconds"))
             .filter(|x| *x <= end)
-    }
-
-    /// The time of a new value, now
-    fn time(&self, time: TimeCase) -> Option<Time> {
-        match time {
-            TimeCase::Synchronized => Some(Time::synchronized(self.millis)),
-            TimeCase::Unsynchronized => Some(Time::unsynchronized(self.millis)),
-            TimeCase::None => None,
-        }
     }
 
     fn now(&self) -> Now {
@@ -1109,50 +824,6 @@ impl Harness {
             self.observer.frame(tx.chunk().bytes(), master);
             next = tx.written(now);
         }
-    }
-}
-
-/// The points each outstation starts with
-fn initial_points(config: &ChannelCase) -> HashSet<(PointType, u16)> {
-    let mut points = HashSet::new();
-    for point_type in POINT_TYPES {
-        let spacing = point_type.spacing(config.contiguous);
-        points.extend((0..POINTS).map(|point| (point_type, point * spacing)));
-    }
-    points
-}
-
-/// The flags of a new value: ONLINE alone unless `flags` says otherwise
-fn flags_of(flags: Option<u8>) -> Flags {
-    flags.map_or(Flags::ONLINE, Flags::new)
-}
-
-/// The type of the flags of `point_type`, unless it has none
-fn flags_type(point_type: PointType) -> Option<UpdateFlagsType> {
-    let flags_type = match point_type {
-        PointType::Binary => UpdateFlagsType::BinaryInput,
-        PointType::DoubleBit => UpdateFlagsType::DoubleBitBinaryInput,
-        PointType::BinaryOutput => UpdateFlagsType::BinaryOutputStatus,
-        PointType::Counter => UpdateFlagsType::Counter,
-        PointType::FrozenCounter => UpdateFlagsType::FrozenCounter,
-        PointType::Analog => UpdateFlagsType::AnalogInput,
-        PointType::AnalogOutput => UpdateFlagsType::AnalogOutputStatus,
-        PointType::OctetString => return None,
-    };
-    Some(flags_type)
-}
-
-/// Remove the point of `point_type` at `index` from `database`, returning whether it had it
-fn remove(database: &mut Database, point_type: PointType, index: u16) -> bool {
-    match point_type {
-        PointType::Binary => Remove::<BinaryInput>::remove(database, index),
-        PointType::DoubleBit => Remove::<DoubleBitBinaryInput>::remove(database, index),
-        PointType::BinaryOutput => Remove::<BinaryOutputStatus>::remove(database, index),
-        PointType::Counter => Remove::<Counter>::remove(database, index),
-        PointType::FrozenCounter => Remove::<FrozenCounter>::remove(database, index),
-        PointType::Analog => Remove::<AnalogInput>::remove(database, index),
-        PointType::AnalogOutput => Remove::<AnalogOutputStatus>::remove(database, index),
-        PointType::OctetString => Remove::<OctetString>::remove(database, index),
     }
 }
 

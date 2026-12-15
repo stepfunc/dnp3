@@ -13,7 +13,7 @@ use dnp3_core::app::attr::{
 use dnp3_core::app::Timestamp;
 use dnp3_core::outstation::database::{AttrDefErrorKind, Database};
 
-use super::case::{AttrDefinition, MAX_ATTR_VALUE};
+use super::case::{cut, cut_str, AttrValueCase};
 
 /// An attribute an outstation defines
 #[derive(Copy, Clone, Debug)]
@@ -58,27 +58,31 @@ pub(crate) const ATTRS: [Defined; 12] = [
     Defined::new(2, 1, false, Kind::UnsignedInt),
 ];
 
-/// The set and variation of the attributes an operation may define after the others: some of
-/// the default set, of a private set and a new one, reserved variations, and one of [`ATTRS`]
-pub(crate) const MORE_ATTRS: [(u8, u8); 10] = [
-    (0, var::USER_ASSIGNED_OWNER_NAME),
-    (0, var::USER_ASSIGNED_ID),
-    (0, var::DEVICE_LOCATION_ALTITUDE),
-    (0, var::CONFIG_BUILD_DATE),
-    (0, var::NUM_BINARY_INPUT),
+/// The set and variation of the attributes an operation may define after the others: new ones of
+/// a private set and of new sets, those of [`ATTRS`] in private sets, and reserved variations.
+/// The default set is left out, whose types and writable attributes the core knows, so the
+/// harness knows the result of each definition
+pub(crate) const DEFINABLE: [(u8, u8); 12] = [
     (1, 8),
-    (1, var::ALL_ATTRIBUTES_REQUEST),
+    (1, 253),
+    (2, 2),
     (3, 1),
     (3, 2),
+    (200, 1),
+    (1, 1),
+    (1, 6),
     (2, 1),
+    (1, 0),
+    (3, var::ALL_ATTRIBUTES_REQUEST),
+    (2, var::LIST_OF_ATTRIBUTE_VARIATIONS),
 ];
 
-/// The set and variation of the attribute `which` picks from [`ATTRS`] and [`MORE_ATTRS`]
+/// The set and variation of the attribute `which` picks from [`ATTRS`] and [`DEFINABLE`]
 pub(crate) fn address(which: u8) -> (u8, u8) {
-    let which = usize::from(which) % (ATTRS.len() + MORE_ATTRS.len());
+    let which = usize::from(which) % (ATTRS.len() + DEFINABLE.len());
     match ATTRS.get(which) {
         Some(attr) => (attr.set, attr.variation),
-        None => MORE_ATTRS[which - ATTRS.len()],
+        None => DEFINABLE[which - ATTRS.len()],
     }
 }
 
@@ -100,70 +104,82 @@ impl Attrs {
             .find(|x| AttrSet::new(x.set) == set && x.variation == variation)
     }
 
-    /// Define the attribute `which` picks in `database`, with `value` cut to what a READ can
-    /// return. ORACLE: the database refuses it as already defined if and only if it is
+    /// Define the attribute of [`DEFINABLE`] that `which` picks in `database`, with `value`,
+    /// unless it's [`AttrValueCase::Other`], returning its set and variation if it's defined.
+    /// ORACLE: the database refuses a reserved variation as reserved, one already defined as
+    /// such, and defines the others
     pub(crate) fn define(
         &mut self,
         database: &mut Database,
         which: u8,
         writable: bool,
-        value: &AttrDefinition,
-    ) {
-        let (set, variation) = address(which);
-        let (value, kind) = owned(value);
+        value: &AttrValueCase,
+    ) -> Option<(u8, u8)> {
+        let (set, variation) = DEFINABLE[usize::from(which) % DEFINABLE.len()];
+        let (value, kind) = owned(value)?;
         let prop = if writable {
             AttrProp::writable()
         } else {
             AttrProp::default()
         };
-        let defined = self.find(AttrSet::new(set), variation).is_some();
+        let expected = if RESERVED.contains(&variation) {
+            Err(AttrDefErrorKind::ReservedVariation)
+        } else if self.find(AttrSet::new(set), variation).is_some() {
+            Err(AttrDefErrorKind::AlreadyDefined)
+        } else {
+            Ok(())
+        };
         let attr = OwnedAttribute::new(AttrSet::new(set), variation, value);
-        match database.define_attr(prop, attr) {
-            Ok(()) => {
-                assert!(!defined, "attribute {set} {variation} defined again");
-                self.0.push(Defined::new(set, variation, writable, kind));
-            }
-            Err(error) => {
-                if error.kind() == AttrDefErrorKind::AlreadyDefined {
-                    assert!(
-                        defined,
-                        "attribute {set} {variation} refused as already defined"
-                    );
-                }
-            }
-        }
+        let result = database.define_attr(prop, attr).map_err(|x| x.kind());
+        assert_eq!(
+            result, expected,
+            "a definition of attribute {set} {variation}"
+        );
+        result.ok()?;
+        self.0.push(Defined::new(set, variation, writable, kind));
+        Some((set, variation))
     }
 }
 
-/// The value `definition` defines, no longer than a READ can return, and its type
-fn owned(definition: &AttrDefinition) -> (OwnedAttrValue, Kind) {
-    let cut = |bytes: &[u8]| bytes[..bytes.len().min(MAX_ATTR_VALUE)].to_vec();
-    match definition {
-        AttrDefinition::VisibleString(x) => {
-            let mut end = x.len().min(MAX_ATTR_VALUE);
-            while !x.is_char_boundary(end) {
-                end -= 1;
-            }
-            let value = OwnedAttrValue::VisibleString(x[..end].to_string());
-            (value, Kind::VisibleString)
-        }
-        AttrDefinition::UnsignedInt(x) => (OwnedAttrValue::UnsignedInt(*x), Kind::UnsignedInt),
-        AttrDefinition::SignedInt(x) => (OwnedAttrValue::SignedInt(*x), Kind::SignedInt),
-        AttrDefinition::Float32(x) => {
+/// The variations that name a request or a list rather than an attribute
+const RESERVED: [u8; 3] = [
+    0,
+    var::ALL_ATTRIBUTES_REQUEST,
+    var::LIST_OF_ATTRIBUTE_VARIATIONS,
+];
+
+/// The value `value` defines, no longer than a READ can return, and its type, unless it's
+/// [`AttrValueCase::Other`]
+fn owned(value: &AttrValueCase) -> Option<(OwnedAttrValue, Kind)> {
+    let owned = match value {
+        AttrValueCase::VisibleString(x) => (
+            OwnedAttrValue::VisibleString(cut_str(x).to_string()),
+            Kind::VisibleString,
+        ),
+        AttrValueCase::UnsignedInt(x) => (OwnedAttrValue::UnsignedInt(*x), Kind::UnsignedInt),
+        AttrValueCase::SignedInt(x) => (OwnedAttrValue::SignedInt(*x), Kind::SignedInt),
+        AttrValueCase::Float32(x) => {
             let value = OwnedAttrValue::FloatingPoint(FloatType::F32(*x));
             (value, Kind::Float)
         }
-        AttrDefinition::Float64(x) => {
+        AttrValueCase::Float64(x) => {
             let value = OwnedAttrValue::FloatingPoint(FloatType::F64(*x));
             (value, Kind::Float)
         }
-        AttrDefinition::OctetString(x) => (OwnedAttrValue::OctetString(cut(x)), Kind::OctetString),
-        AttrDefinition::BitString(x) => (OwnedAttrValue::BitString(cut(x)), Kind::BitString),
-        AttrDefinition::Time(x) => {
+        AttrValueCase::OctetString(x) => (
+            OwnedAttrValue::OctetString(cut(x).to_vec()),
+            Kind::OctetString,
+        ),
+        AttrValueCase::BitString(x) => {
+            (OwnedAttrValue::BitString(cut(x).to_vec()), Kind::BitString)
+        }
+        AttrValueCase::Time(x) => {
             let value = OwnedAttrValue::Dnp3Time(Timestamp::new(*x));
             (value, Kind::Time)
         }
-    }
+        AttrValueCase::Other(..) => return None,
+    };
+    Some(owned)
 }
 
 impl Defined {

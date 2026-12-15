@@ -7,10 +7,12 @@
 //! The events of an outstation's database, as the harness knows them: from what its updates
 //! returned, and from the events the outstation reported clearing
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use dnp3_core::outstation::database::{EventMode, UpdateInfo};
 use dnp3_core::outstation::ClassCount;
+
+use crate::wire::EventObject;
 
 pub(crate) struct Events {
     /// the events classes 1, 2 and 3 buffer
@@ -34,14 +36,16 @@ pub(crate) struct Events {
     discard_unreported: bool,
 }
 
-/// An event created, and neither cleared nor discarded
+/// An event an update may create
 #[derive(Copy, Clone)]
-struct Outstanding {
-    /// 1 to 3
-    class: u8,
+pub(crate) struct Outstanding {
+    /// 0 to 3, where 0 is no class, which creates no event
+    pub(crate) class: u8,
     /// whether it's too large for an empty fragment of a response buffer, so the outstation
     /// drops it, without a callback, when a response meets it: it may be gone
-    unsendable: bool,
+    pub(crate) unsendable: bool,
+    /// what a response carries of it, sent by default
+    pub(crate) object: EventObject,
 }
 
 impl Events {
@@ -58,21 +62,14 @@ impl Events {
         }
     }
 
-    /// Record what an update of a point of `class` in `mode` did, which, if it created an event
-    /// that may not fit an empty fragment of a response buffer, is `unsendable`. ORACLE: a new
+    /// Record what an update in `mode` did, which may have created `event`. ORACLE: a new
     /// event's id is new, and an event an update discards was outstanding; a suppressed update
     /// creates no event; while classes are fixed, an update makes room only in a full class, by
     /// discarding the class's oldest event that may still be buffered, and creates one only in a
     /// class that buffers events, which a forced update of a point always does. A class holds
     /// at least its outstanding events that can be sent, and at most all its outstanding events
-    pub(crate) fn updated(
-        &mut self,
-        info: UpdateInfo,
-        class: u8,
-        unsendable: bool,
-        mode: EventMode,
-    ) {
-        let event = Outstanding { class, unsendable };
+    pub(crate) fn updated(&mut self, info: UpdateInfo, mode: EventMode, event: Outstanding) {
+        let class = event.class;
         let created = matches!(info, UpdateInfo::Created(_) | UpdateInfo::Overflow { .. });
         if mode == EventMode::Suppress {
             assert!(!created, "a suppressed update created an event: {info:?}");
@@ -80,7 +77,7 @@ impl Events {
         if mode == EventMode::Force && self.classes_fixed && info != UpdateInfo::NoPoint {
             assert_eq!(
                 created,
-                self.max_of(class) > 0,
+                self.buffers(class),
                 "a forced update of a point of class {class} buffering {}: {info:?}",
                 self.max_of(class)
             );
@@ -129,9 +126,25 @@ impl Events {
         self.cleared_in_run = 0;
     }
 
-    /// Whether the outstation cleared an event in this run
-    pub(crate) fn cleared_any_in_run(&self) -> bool {
-        self.cleared_in_run > 0
+    /// How many events the outstation cleared in this run
+    pub(crate) fn cleared_in_run(&self) -> usize {
+        self.cleared_in_run
+    }
+
+    /// Whether an event created in `class` stays in it and is buffered: an update of a point of
+    /// the class that detects a change creates one
+    pub(crate) fn buffers(&self, class: u8) -> bool {
+        self.classes_fixed && self.max_of(class) > 0
+    }
+
+    /// Whether an outstanding event, not one of `used`, is `object`, which a response built now
+    /// carries; it's then used
+    pub(crate) fn take(&self, object: EventObject, used: &mut HashSet<u64>) -> bool {
+        let found = self
+            .outstanding
+            .iter()
+            .find(|(id, x)| x.object == object && !used.contains(*id));
+        found.is_some_and(|(id, _)| used.insert(*id))
     }
 
     /// Whether the buffer may hold events: some created haven't been cleared or discarded
@@ -139,9 +152,14 @@ impl Events {
         !self.outstanding.is_empty()
     }
 
-    /// Whether the buffer may hold events of `class`
-    pub(crate) fn any_outstanding_of(&self, class: u8) -> bool {
-        self.outstanding.values().any(|x| x.class == class)
+    /// Whether a response may report events of `class`: an event of the class, or of any class
+    /// if ASSIGN_CLASS may have moved points, is outstanding
+    pub(crate) fn may_report(&self, class: u8) -> bool {
+        if self.classes_fixed {
+            self.outstanding.values().any(|x| x.class == class)
+        } else {
+            self.any_outstanding()
+        }
     }
 
     pub(crate) fn ever_discarded(&self) -> bool {

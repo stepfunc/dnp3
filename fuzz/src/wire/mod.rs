@@ -8,9 +8,11 @@
 //! own code, so a bug in the core's link or transport layer can't hide itself
 
 mod app;
+mod events;
 mod frame;
 mod transport;
 
 pub(crate) use app::*;
+pub(crate) use events::*;
 pub(crate) use frame::*;
 pub(crate) use transport::*;

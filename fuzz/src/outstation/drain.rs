@@ -33,12 +33,13 @@ impl Harness {
     pub(super) fn drain(&mut self, channel: &mut Channel) {
         let mut session = channel.begin_session(None);
         self.begin_session(None);
+        self.observer.expect_only_events();
         self.run_idle(&mut session, RunOf::Other);
         for station in 0..STATIONS.len() {
             self.drain_station(&mut session, station);
         }
         for station in 0..STATIONS.len() {
-            self.observer().record(station).events.assert_drained();
+            self.observer.record(station).events.assert_drained();
         }
         for station in 0..STATIONS.len() {
             self.check_no_events(&mut session, station);
@@ -47,12 +48,12 @@ impl Harness {
 
     fn drain_station(&mut self, session: &mut ChannelSession<'_>, station: usize) {
         // a first round even if only events too large to send are left, so a READ meets them
-        if !self.observer().record(station).events.any_outstanding() {
+        if !self.observer.record(station).events.any_outstanding() {
             return;
         }
         self.read_events(session, station);
         for _ in 1..DRAIN_ROUNDS {
-            if !self.observer().record(station).events.any_owed() {
+            if !self.observer.record(station).events.any_owed() {
                 return;
             }
             self.read_events(session, station);
@@ -64,7 +65,7 @@ impl Harness {
     fn check_no_events(&mut self, session: &mut ChannelSession<'_>, station: usize) {
         let request = self.next_request(READ, &[], STATIONS[station]);
         self.send(session, request);
-        for sent in self.observer().sent() {
+        for sent in self.observer.sent() {
             if sent.station == station && sent.fresh && !sent.control.uns {
                 let classes = iin1::CLASS_1_EVENTS | iin1::CLASS_2_EVENTS | iin1::CLASS_3_EVENTS;
                 assert_eq!(
@@ -91,14 +92,14 @@ impl Harness {
     /// Confirm each response of the last run that asks for it, and each that those confirms bring
     fn confirm_all(&mut self, session: &mut ChannelSession<'_>) {
         let mut pending: VecDeque<SentResponse> = VecDeque::new();
-        pending.extend(self.observer().sent().iter().filter(|x| x.control.con));
+        pending.extend(self.observer.sent().iter().filter(|x| x.control.con));
         for _ in 0..DRAIN_CONFIRMS {
             let Some(sent) = pending.pop_front() else {
                 return;
             };
             let control = Control::confirm(sent.control.seq, sent.control.uns);
             self.send_confirm(session, sent.station, control);
-            pending.extend(self.observer().sent().iter().filter(|x| x.control.con));
+            pending.extend(self.observer.sent().iter().filter(|x| x.control.con));
         }
     }
 }

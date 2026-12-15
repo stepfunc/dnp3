@@ -4,14 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! How each point is configured, from the case: the variations it's reported with by default
-//! and its dead-band, and the variation its events are sent with
+//! How each point is configured, from the case: its index, the class and variations it's
+//! reported with by default and its dead-band, and the variation its events are sent with
 
 use dnp3_core::outstation::database::{
     Add, AnalogDeadband, AnalogInputConfig, AnalogOutputStatusConfig, BinaryInputConfig,
     BinaryOutputStatusConfig, CounterConfig, Database, DoubleBitBinaryInputConfig,
     EventAnalogInputVariation as Ai, EventAnalogOutputStatusVariation as Ao,
-    EventBinaryInputVariation as Bi, EventBinaryOutputStatusVariation as Bo, EventClass,
+    EventBinaryInputVariation as Bi, EventBinaryOutputStatusVariation as Bo,
     EventCounterVariation as Ctr, EventDoubleBitBinaryInputVariation as Dbi,
     EventFrozenCounterVariation as Fc, FrozenCounterConfig, OctetStringConfig,
     StaticAnalogInputVariation as SAi, StaticAnalogOutputStatusVariation as SAo,
@@ -21,6 +21,7 @@ use dnp3_core::outstation::database::{
 };
 
 use super::case::{PointType, PointsCase, TimeCase, VariationsCase};
+use super::channel::{class_of, POINTS, POINT_NUMBERS, POINT_TYPES};
 
 const BINARY_STATIC: [SBi; 2] = [SBi::Group1Var1, SBi::Group1Var2];
 const BINARY_EVENTS: [(Bi, u8); 3] = [
@@ -114,25 +115,38 @@ impl PointType {
 }
 
 impl PointsCase {
-    /// Add the point of `point_type` at `index` of a type whose indices are `spacing` apart to
-    /// `database`, with `class` and the configuration of its point number, returning whether
-    /// it's new
-    pub(crate) fn add(
-        &self,
-        database: &mut Database,
-        point_type: PointType,
-        index: u16,
-        spacing: u16,
-        class: Option<EventClass>,
-    ) -> bool {
-        let point = index / spacing;
-        // every other point has the dead-band
-        let banded = point % 2 == 1;
-        let counter_band = |band: u32| if banded { band } else { 0 };
-        let analog_band = |band: f64| {
-            let band = if banded { band } else { 0.0 };
-            AnalogDeadband::new(band).unwrap_or_default()
-        };
+    /// The points each outstation starts with: their types and indices
+    pub(crate) fn initial(&self) -> impl Iterator<Item = (PointType, u16)> + '_ {
+        POINT_TYPES
+            .into_iter()
+            .flat_map(move |x| (0..POINTS).map(move |point| (x, self.index(x, point))))
+    }
+
+    /// The index of the point of `point_type` that an operation's `point` picks: one of the
+    /// points each outstation starts with, or one of a few more
+    pub(crate) fn pick(&self, point_type: PointType, point: u8) -> u16 {
+        self.index(point_type, u16::from(point % POINT_NUMBERS))
+    }
+
+    /// The index of the point of `point_type` numbered `point`
+    pub(crate) fn index(&self, point_type: PointType, point: u16) -> u16 {
+        point * self.spacing(point_type)
+    }
+
+    /// The class, 1 to 3, of the events of the point of `point_type` at `index`, or 0 if it has
+    /// none
+    pub(crate) fn class(&self, point_type: PointType, index: u16) -> u8 {
+        u8::try_from(self.number(point_type, index) % 4).expect("a class")
+    }
+
+    /// Add the point of `point_type` at `index` to `database`, with the class and configuration
+    /// of its number, returning whether it's new
+    pub(crate) fn add(&self, database: &mut Database, point_type: PointType, index: u16) -> bool {
+        let class = class_of(self.class(point_type, index));
+        let point = self.number(point_type, index);
+        let counter_band = self.counter_band(point_type, index);
+        let analog_band = AnalogDeadband::new(self.analog_band(point_type, index))
+            .expect("a dead-band, as the harness keeps it");
         match point_type {
             PointType::Binary => {
                 let config = BinaryInputConfig::default()
@@ -156,21 +170,21 @@ impl PointsCase {
                 let config = CounterConfig::default()
                     .s_var(pick(&COUNTER_STATIC, self.counter, point, false))
                     .e_var(pick(&COUNTER_EVENTS, self.counter, point, true).0)
-                    .deadband(counter_band(self.counter_dead_band));
+                    .deadband(counter_band);
                 database.add(index, class, config)
             }
             PointType::FrozenCounter => {
                 let config = FrozenCounterConfig::default()
                     .s_var(pick(&FROZEN_STATIC, self.frozen_counter, point, false))
                     .e_var(pick(&FROZEN_EVENTS, self.frozen_counter, point, true).0)
-                    .deadband(counter_band(self.frozen_counter_dead_band));
+                    .deadband(counter_band);
                 database.add(index, class, config)
             }
             PointType::Analog => {
                 let config = AnalogInputConfig::default()
                     .s_var(pick(&ANALOG_STATIC, self.analog, point, false))
                     .e_var(pick(&ANALOG_EVENTS, self.analog, point, true).0)
-                    .deadband(analog_band(self.analog_dead_band));
+                    .deadband(analog_band);
                 database.add(index, class, config)
             }
             PointType::AnalogOutput => {
@@ -182,26 +196,30 @@ impl PointsCase {
                         false,
                     ))
                     .e_var(pick(&ANALOG_OUTPUT_EVENTS, self.analog_output, point, true).0)
-                    .deadband(analog_band(self.analog_output_dead_band));
+                    .deadband(analog_band);
                 database.add(index, class, config)
             }
             PointType::OctetString => database.add(index, class, OctetStringConfig::default()),
         }
     }
 
-    /// The variation in which an event of the point of `point_type` at `index`, whose indices are
-    /// `spacing` apart, is sent by default, if it has `time`, as its event variation's docs say:
-    /// without time, a variation with time is sent as the one without; with unsynchronized time,
-    /// a binary or double-bit event with absolute time is sent with relative time. An octet
-    /// string's is its length
-    pub(crate) fn event_variation(
-        &self,
-        point_type: PointType,
-        index: u16,
-        spacing: u16,
-        time: TimeCase,
-    ) -> u8 {
-        let point = index / spacing;
+    /// The dead-band of the point of `point_type` at `index`, which is 0 for every other point
+    /// and for the types without one
+    pub(crate) fn dead_band(&self, point_type: PointType, index: u16) -> Band {
+        match point_type {
+            PointType::Counter | PointType::FrozenCounter => {
+                Band::Count(self.counter_band(point_type, index))
+            }
+            _ => Band::Analog(self.analog_band(point_type, index)),
+        }
+    }
+
+    /// The variation in which an event of the point of `point_type` at `index` is sent by
+    /// default, if it has `time`, as its event variation's docs say: without time, a variation
+    /// with time is sent as the one without; with unsynchronized time, a binary or double-bit
+    /// event with absolute time is sent with relative time. An octet string's is its length
+    pub(crate) fn event_variation(&self, point_type: PointType, index: u16, time: TimeCase) -> u8 {
+        let point = self.number(point_type, index);
         let configured = match point_type {
             PointType::Binary => pick(&BINARY_EVENTS, self.binary, point, true).1,
             PointType::DoubleBit => pick(&DOUBLE_BIT_EVENTS, self.double_bit, point, true).1,
@@ -216,7 +234,7 @@ impl PointsCase {
         };
         match (point_type, configured, time) {
             (PointType::Binary | PointType::DoubleBit, 2 | 3, TimeCase::None) => 1,
-            (PointType::Binary | PointType::DoubleBit, 2, TimeCase::Unsynchronized) => 3,
+            (PointType::Binary | PointType::DoubleBit, 2, TimeCase::Unsynchronized(_)) => 3,
             (PointType::BinaryOutput, 2, TimeCase::None) => 1,
             (PointType::Counter | PointType::FrozenCounter, 5 | 6, TimeCase::None) => {
                 configured - 4
@@ -227,6 +245,62 @@ impl PointsCase {
             _ => configured,
         }
     }
+
+    /// How far apart the indices of the points of `point_type` are: 1 if they're `contiguous`,
+    /// so packed headers hold several values
+    fn spacing(&self, point_type: PointType) -> u16 {
+        if self.contiguous {
+            1
+        } else {
+            point_type as u16
+        }
+    }
+
+    /// The number of the point of `point_type` at `index`, which picks its class and
+    /// configuration
+    fn number(&self, point_type: PointType, index: u16) -> u16 {
+        index / self.spacing(point_type)
+    }
+
+    /// Every other point has a dead-band
+    fn banded(&self, point_type: PointType, index: u16) -> bool {
+        self.number(point_type, index) % 2 == 1
+    }
+
+    fn counter_band(&self, point_type: PointType, index: u16) -> u32 {
+        let band = match point_type {
+            PointType::Counter => self.counter_dead_band.value(),
+            PointType::FrozenCounter => self.frozen_counter_dead_band.value(),
+            _ => 0,
+        };
+        if self.banded(point_type, index) {
+            band
+        } else {
+            0
+        }
+    }
+
+    /// An analog dead-band, 0 if the case's is negative or NaN, which isn't a dead-band
+    fn analog_band(&self, point_type: PointType, index: u16) -> f64 {
+        let band = match point_type {
+            PointType::Analog => self.analog_dead_band.value(),
+            PointType::AnalogOutput => self.analog_output_dead_band.value(),
+            _ => 0.0,
+        };
+        if self.banded(point_type, index) {
+            AnalogDeadband::new(band).map_or(0.0, f64::from)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// The dead-band of a point: a change of its value larger than this, or of its flags, creates an
+/// event
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum Band {
+    Count(u32),
+    Analog(f64),
 }
 
 /// The variation of `list` of the point numbered `point`: the static one, or the `event` one

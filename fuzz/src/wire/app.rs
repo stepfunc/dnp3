@@ -26,7 +26,7 @@ const RESPONSE: u8 = 129;
 const UNSOLICITED_RESPONSE: u8 = 130;
 
 /// The bytes of a response header: control, function and the two IIN octets
-const RESPONSE_HEADER_LENGTH: usize = 4;
+pub(crate) const RESPONSE_HEADER_LENGTH: usize = 4;
 
 /// The bytes a response with a single value takes besides the value: the response header, the
 /// object header (group, variation and qualifier) and four more, which are the 16-bit start and

@@ -11,10 +11,11 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::app::Record;
-use super::case::{ApplicationCase, STATIONS};
-use super::channel::classes_fixed;
+use super::case::STATIONS;
 use super::links::{Owed, ACK, LINK_STATUS};
-use crate::wire::{iin1, iin2, Control, Frame, Iin, Reassembly, Response};
+use crate::wire::{
+    iin1, iin2, walk_events, Control, Frame, Iin, Reassembly, Response, RESPONSE_HEADER_LENGTH,
+};
 
 /// The IIN1 bit of each class of events
 const CLASS_BITS: [(u8, u8); 3] = [
@@ -22,9 +23,6 @@ const CLASS_BITS: [(u8, u8); 3] = [
     (2, iin1::CLASS_2_EVENTS),
     (3, iin1::CLASS_3_EVENTS),
 ];
-
-/// The bytes of a response header, which a response with objects is longer than
-const RESPONSE_HEADER_LENGTH: usize = 4;
 
 /// Checks what the channel sends, and keeps what the harness needs of it
 pub(crate) struct Observer {
@@ -61,11 +59,6 @@ pub(crate) struct SentResponse {
 /// One outstation, as the harness sees it
 struct StationView {
     record: Rc<RefCell<Record>>,
-    /// the IIN bits its application sets
-    application_iin: Iin,
-    /// whether the class of every event is the class the harness gave its point, which holds
-    /// while its application refuses ASSIGN_CLASS
-    classes_fixed: bool,
     reassembly: Reassembly,
     /// every response the outstation sent in the session, to tell a response built now from
     /// one sent again: a session's end forgets the responses an outstation could send again
@@ -81,6 +74,12 @@ struct StationView {
     enable_possible: bool,
     /// its last unsolicited response with events, and how many times it was sent again since
     unsolicited: Option<(Vec<u8>, usize)>,
+    /// how many events its last solicited and its last unsolicited response carried, if the
+    /// harness walked them
+    events_in_last: [Option<usize>; 2],
+    /// how many events the responses a confirm may confirm carried when the run began, if the
+    /// harness knows
+    confirmable: Option<usize>,
 }
 
 impl Observer {
@@ -88,31 +87,9 @@ impl Observer {
         records: [Rc<RefCell<Record>>; 2],
         max_response: [usize; 2],
         max_retries: Option<usize>,
-        application: &ApplicationCase,
     ) -> Self {
-        let bit = |set: bool, bit: u8| if set { bit } else { 0 };
-        let iin = application.iin;
-        let application_iin = Iin {
-            iin1: bit(iin.need_time, iin1::NEED_TIME)
-                | bit(iin.local_control, iin1::LOCAL_CONTROL)
-                | bit(iin.device_trouble, iin1::DEVICE_TROUBLE),
-            iin2: bit(iin.config_corrupt, iin2::CONFIG_CORRUPT),
-        };
-        let mut station = 0;
-        let stations = records.map(|record| {
-            // an application left to the defaults sets no IIN bits
-            let defaults = application.defaults[station];
-            let iin = if defaults {
-                Iin { iin1: 0, iin2: 0 }
-            } else {
-                application_iin
-            };
-            let view = StationView::new(record, iin, classes_fixed(application, station));
-            station += 1;
-            view
-        });
         Self {
-            stations,
+            stations: records.map(StationView::new),
             max_response,
             max_retries,
             owed: None,
@@ -141,8 +118,9 @@ impl Observer {
         self.owed = owed;
         self.replies.clear();
         self.sent.clear();
-        for view in &self.stations {
+        for view in &mut self.stations {
             view.record.borrow_mut().begin_run();
+            view.confirmable = view.confirmable();
         }
     }
 
@@ -169,6 +147,12 @@ impl Observer {
     /// The control field of the last response of a kind that `station` sent
     pub(crate) fn last_response(&self, station: usize, unsolicited: bool) -> Option<Control> {
         self.stations[station].last[usize::from(unsolicited)]
+    }
+
+    /// How many events the responses of `station` that a confirm in the run may confirm carried,
+    /// if the harness knows: its last solicited and last unsolicited response that asked for one
+    pub(crate) fn confirmable(&self, station: usize) -> Option<usize> {
+        self.stations[station].confirmable
     }
 
     /// Whether `control` confirms the last response of its kind that `station` sent, which
@@ -263,16 +247,16 @@ impl Observer {
         }
         let has_objects = fragment.len() > RESPONSE_HEADER_LENGTH;
         let view = &mut self.stations[station];
-        let previous = view.last[usize::from(control.uns)];
-        view.last[usize::from(control.uns)] = Some(control);
+        let kind = usize::from(control.uns);
+        let previous = view.last[kind];
+        view.last[kind] = Some(control);
         if control.uns {
             view.check_retries(&fragment, has_objects, self.max_retries);
         }
-        if control.uns || self.only_events {
-            let objects = &fragment[RESPONSE_HEADER_LENGTH..];
-            view.record.borrow().variations.check_events(objects);
-        }
-        let fresh = view.responses.insert(fragment);
+        let fresh = !view.responses.contains(&fragment);
+        view.events_in_last[kind] = (control.uns || self.only_events)
+            .then(|| view.check_events(&fragment[RESPONSE_HEADER_LENGTH..], fresh));
+        view.responses.insert(fragment);
         check_series(control, previous, fresh);
         if control.uns && has_objects {
             assert!(
@@ -284,8 +268,7 @@ impl Observer {
             view.check_broadcast_reported(iin);
         }
         let record = Rc::clone(&view.record);
-        let (application_iin, classes_fixed) = (view.application_iin, view.classes_fixed);
-        self.check_iin(iin, &record.borrow(), fresh, application_iin, classes_fixed);
+        self.check_iin(iin, &record.borrow(), fresh);
         record.borrow_mut().events.responded();
         self.sent.push(SentResponse {
             station,
@@ -296,21 +279,16 @@ impl Observer {
         });
     }
 
-    /// ORACLE: the IIN bits the harness can state without a model of the outstation, whose
-    /// application sets `application_iin`
-    fn check_iin(
-        &self,
-        iin: Iin,
-        record: &Record,
-        fresh: bool,
-        application_iin: Iin,
-        classes_fixed: bool,
-    ) {
+    /// ORACLE: the IIN bits the harness can state without a model of the outstation
+    fn check_iin(&self, iin: Iin, record: &Record, fresh: bool) {
         let application = Iin {
             iin1: iin.iin1 & (iin1::NEED_TIME | iin1::LOCAL_CONTROL | iin1::DEVICE_TROUBLE),
             iin2: iin.iin2 & iin2::CONFIG_CORRUPT,
         };
-        assert_eq!(application, application_iin, "the application's IIN bits");
+        assert_eq!(
+            application, record.application_iin,
+            "the application's IIN bits"
+        );
         assert_eq!(iin.iin2 & iin2::RESERVED, 0, "a reserved IIN2 bit");
         if iin.iin1 & iin1::BROADCAST != 0 {
             assert!(self.may_have_broadcast, "IIN1.0 with no broadcast sent");
@@ -344,17 +322,10 @@ impl Observer {
             if iin.iin1 & bit == 0 {
                 continue;
             }
-            if classes_fixed {
-                assert!(
-                    record.events.any_outstanding_of(class),
-                    "the class {class} bit with no class {class} event in the buffer"
-                );
-            } else {
-                assert!(
-                    record.events.any_outstanding(),
-                    "a class bit with no event in the buffer"
-                );
-            }
+            assert!(
+                record.events.may_report(class),
+                "the class {class} bit with no event in the buffer it may report"
+            );
         }
     }
 }
@@ -393,11 +364,9 @@ fn check_series(control: Control, previous: Option<Control>, fresh: bool) {
 }
 
 impl StationView {
-    fn new(record: Rc<RefCell<Record>>, application_iin: Iin, classes_fixed: bool) -> Self {
+    fn new(record: Rc<RefCell<Record>>) -> Self {
         Self {
             record,
-            application_iin,
-            classes_fixed,
             reassembly: Reassembly::default(),
             responses: HashSet::new(),
             last: [None; 2],
@@ -405,7 +374,37 @@ impl StationView {
             broadcast_confirm_possible: false,
             enable_possible: false,
             unsolicited: None,
+            events_in_last: [None; 2],
+            confirmable: None,
         }
+    }
+
+    /// How many events the last responses that asked for a confirm carried, if the harness
+    /// walked them all
+    fn confirmable(&self) -> Option<usize> {
+        let mut events = 0;
+        for (last, count) in self.last.iter().zip(self.events_in_last) {
+            if last.is_some_and(|x| x.con) {
+                events += count?;
+            }
+        }
+        Some(events)
+    }
+
+    /// Walk the `objects` of a response of events, returning how many it carries. ORACLE: in a
+    /// response built now, each event is one outstanding, a different one for each, as its
+    /// variation, the time of its value and the point's configuration call for: a relative time
+    /// after a CTO of the time's quality, exactly
+    fn check_events(&self, objects: &[u8], fresh: bool) -> usize {
+        let record = self.record.borrow();
+        let mut used = HashSet::new();
+        walk_events(objects, |object| {
+            // an event of a response sent again may have been cleared or discarded since
+            assert!(
+                !fresh || record.events.take(object, &mut used),
+                "{object:?}, which is no outstanding event"
+            );
+        })
     }
 
     /// ORACLE: an unsolicited response with events is sent again, unchanged, no more often than

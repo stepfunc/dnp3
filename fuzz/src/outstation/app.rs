@@ -24,14 +24,14 @@ use dnp3_core::outstation::{
 use super::attrs::{self, Attrs};
 use super::case::{Answer, ApplicationCase};
 use super::events::Events;
-use super::objects::Variations;
+use crate::wire::{iin1, iin2, Iin};
 
 /// What the harness knows of one outstation: what it did to its database, and what the
 /// outstation reported through its callbacks
 pub(crate) struct Record {
     pub(crate) events: Events,
-    /// the variations its events may be sent in by default
-    pub(crate) variations: Variations,
+    /// the IIN bits its application sets
+    pub(crate) application_iin: Iin,
     /// the device attributes its database defines
     pub(crate) attrs: Attrs,
     /// whether the outstation reported that the master cleared its restart indication
@@ -40,17 +40,29 @@ pub(crate) struct Record {
     pub(crate) operated_after_select: bool,
     /// how many controls were selected or operated since the run began
     pub(crate) controls_in_run: usize,
+    /// how many writes of device attributes reached the application since the run began
+    pub(crate) attr_writes_in_run: usize,
 }
 
 impl Record {
-    pub(crate) fn new(events: Events) -> Self {
+    /// What the harness knows of an outstation whose application answers as `application` says
+    pub(crate) fn new(events: Events, application: &ApplicationCase) -> Self {
+        let bit = |set: bool, bit: u8| if set { bit } else { 0 };
+        let iin = application.iin;
+        let application_iin = Iin {
+            iin1: bit(iin.need_time, iin1::NEED_TIME)
+                | bit(iin.local_control, iin1::LOCAL_CONTROL)
+                | bit(iin.device_trouble, iin1::DEVICE_TROUBLE),
+            iin2: bit(iin.config_corrupt, iin2::CONFIG_CORRUPT),
+        };
         Self {
             events,
-            variations: Variations::default(),
+            application_iin,
             attrs: Attrs::default(),
             restart_cleared: false,
             operated_after_select: false,
             controls_in_run: 0,
+            attr_writes_in_run: 0,
         }
     }
 
@@ -59,34 +71,22 @@ impl Record {
         self.events.begin_run();
         self.operated_after_select = false;
         self.controls_in_run = 0;
+        self.attr_writes_in_run = 0;
     }
 }
 
-/// The application of one outstation, which may leave some of its answers to the trait's
-/// defaults
+/// The application of one outstation
 pub(crate) struct FuzzApp {
     case: ApplicationCase,
     record: Rc<RefCell<Record>>,
-    /// whether it answers as [`Defaults`] does, but for the callbacks the harness records
-    defaults: bool,
 }
 
-/// An application that leaves every answer to the trait's defaults
-struct Defaults;
-
-impl OutstationApplication for Defaults {}
-
 impl FuzzApp {
-    pub(crate) fn new(case: ApplicationCase, record: Rc<RefCell<Record>>, defaults: bool) -> Self {
-        Self {
-            case,
-            record,
-            defaults,
-        }
+    pub(crate) fn new(case: ApplicationCase, record: Rc<RefCell<Record>>) -> Self {
+        Self { case, record }
     }
 
-    /// A control was selected or operated: what the application answers, unless it leaves it to
-    /// the default
+    /// A control was selected or operated: what the application answers
     fn command_status(&self) -> CommandStatus {
         self.record.borrow_mut().controls_in_run += 1;
         if self.case.controls_succeed {
@@ -106,7 +106,8 @@ impl FuzzApp {
     /// ORACLE: only an attribute the database defines as writable reaches the application, with
     /// a value of the type it was defined with
     fn check_attr_write(&self, attr: &Attribute<'_>) {
-        let record = self.record.borrow();
+        let mut record = self.record.borrow_mut();
+        record.attr_writes_in_run += 1;
         let defined = record
             .attrs
             .find(attr.set, attr.variation)
@@ -136,9 +137,6 @@ impl FuzzApp {
 
 impl OutstationApplication for FuzzApp {
     fn application_iin(&self) -> ApplicationIin {
-        if self.defaults {
-            return Defaults.application_iin();
-        }
         let iin = self.case.iin;
         ApplicationIin {
             need_time: iin.need_time,
@@ -148,24 +146,15 @@ impl OutstationApplication for FuzzApp {
         }
     }
 
-    async fn write_absolute_time(&mut self, time: Timestamp) -> Result<(), RequestError> {
-        if self.defaults {
-            return Defaults.write_absolute_time(time).await;
-        }
+    async fn write_absolute_time(&mut self, _time: Timestamp) -> Result<(), RequestError> {
         self.result()
     }
 
     async fn cold_restart(&mut self) -> Option<RestartDelay> {
-        if self.defaults {
-            return Defaults.cold_restart().await;
-        }
         self.case.restarts.then_some(RestartDelay::Seconds(1))
     }
 
     async fn warm_restart(&mut self) -> Option<RestartDelay> {
-        if self.defaults {
-            return Defaults.warm_restart().await;
-        }
         self.case
             .restarts
             .then_some(RestartDelay::Milliseconds(500))
@@ -173,190 +162,118 @@ impl OutstationApplication for FuzzApp {
 
     async fn freeze_counter(
         &mut self,
-        indices: PointIndices,
-        freeze_type: FreezeType,
-        database: &mut impl DatabaseAccess,
+        _indices: PointIndices,
+        _freeze_type: FreezeType,
+        _database: &mut impl DatabaseAccess,
     ) -> Result<(), RequestError> {
-        if self.defaults {
-            return Defaults
-                .freeze_counter(indices, freeze_type, database)
-                .await;
-        }
         self.result()
     }
 
     fn support_write_analog_dead_bands(&mut self) -> bool {
-        if self.defaults {
-            return Defaults.support_write_analog_dead_bands();
-        }
         self.case.write_dead_bands
     }
 
     fn support_assign_class(&mut self) -> bool {
-        if self.defaults {
-            return Defaults.support_assign_class();
-        }
         self.case.assign_class
     }
 
     async fn select_crob(
         &mut self,
-        control: Group12Var1,
-        index: u16,
-        database: &mut impl DatabaseAccess,
+        _control: Group12Var1,
+        _index: u16,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        let status = self.command_status();
-        if self.defaults {
-            return Defaults.select_crob(control, index, database).await;
-        }
-        status
+        self.command_status()
     }
 
     async fn operate_crob(
         &mut self,
-        control: Group12Var1,
-        index: u16,
+        _control: Group12Var1,
+        _index: u16,
         op_type: OperateType,
-        database: &mut impl DatabaseAccess,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        let status = self.operated(op_type);
-        if self.defaults {
-            return Defaults
-                .operate_crob(control, index, op_type, database)
-                .await;
-        }
-        status
+        self.operated(op_type)
     }
 
     async fn select_analog_output_i32(
         &mut self,
-        control: Group41Var1,
-        index: u16,
-        database: &mut impl DatabaseAccess,
+        _control: Group41Var1,
+        _index: u16,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        let status = self.command_status();
-        if self.defaults {
-            return Defaults
-                .select_analog_output_i32(control, index, database)
-                .await;
-        }
-        status
+        self.command_status()
     }
 
     async fn operate_analog_output_i32(
         &mut self,
-        control: Group41Var1,
-        index: u16,
+        _control: Group41Var1,
+        _index: u16,
         op_type: OperateType,
-        database: &mut impl DatabaseAccess,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        let status = self.operated(op_type);
-        if self.defaults {
-            return Defaults
-                .operate_analog_output_i32(control, index, op_type, database)
-                .await;
-        }
-        status
+        self.operated(op_type)
     }
 
     async fn select_analog_output_i16(
         &mut self,
-        control: Group41Var2,
-        index: u16,
-        database: &mut impl DatabaseAccess,
+        _control: Group41Var2,
+        _index: u16,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        let status = self.command_status();
-        if self.defaults {
-            return Defaults
-                .select_analog_output_i16(control, index, database)
-                .await;
-        }
-        status
+        self.command_status()
     }
 
     async fn operate_analog_output_i16(
         &mut self,
-        control: Group41Var2,
-        index: u16,
+        _control: Group41Var2,
+        _index: u16,
         op_type: OperateType,
-        database: &mut impl DatabaseAccess,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        let status = self.operated(op_type);
-        if self.defaults {
-            return Defaults
-                .operate_analog_output_i16(control, index, op_type, database)
-                .await;
-        }
-        status
+        self.operated(op_type)
     }
 
     async fn select_analog_output_f32(
         &mut self,
-        control: Group41Var3,
-        index: u16,
-        database: &mut impl DatabaseAccess,
+        _control: Group41Var3,
+        _index: u16,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        let status = self.command_status();
-        if self.defaults {
-            return Defaults
-                .select_analog_output_f32(control, index, database)
-                .await;
-        }
-        status
+        self.command_status()
     }
 
     async fn operate_analog_output_f32(
         &mut self,
-        control: Group41Var3,
-        index: u16,
+        _control: Group41Var3,
+        _index: u16,
         op_type: OperateType,
-        database: &mut impl DatabaseAccess,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        let status = self.operated(op_type);
-        if self.defaults {
-            return Defaults
-                .operate_analog_output_f32(control, index, op_type, database)
-                .await;
-        }
-        status
+        self.operated(op_type)
     }
 
     async fn select_analog_output_f64(
         &mut self,
-        control: Group41Var4,
-        index: u16,
-        database: &mut impl DatabaseAccess,
+        _control: Group41Var4,
+        _index: u16,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        let status = self.command_status();
-        if self.defaults {
-            return Defaults
-                .select_analog_output_f64(control, index, database)
-                .await;
-        }
-        status
+        self.command_status()
     }
 
     async fn operate_analog_output_f64(
         &mut self,
-        control: Group41Var4,
-        index: u16,
+        _control: Group41Var4,
+        _index: u16,
         op_type: OperateType,
-        database: &mut impl DatabaseAccess,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        let status = self.operated(op_type);
-        if self.defaults {
-            return Defaults
-                .operate_analog_output_f64(control, index, op_type, database)
-                .await;
-        }
-        status
+        self.operated(op_type)
     }
 
     async fn write_device_attr(&mut self, attr: Attribute<'_>) -> bool {
         self.check_attr_write(&attr);
-        if self.defaults {
-            return Defaults.write_device_attr(attr).await;
-        }
         self.case.accept_attr_writes
     }
 

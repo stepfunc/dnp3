@@ -108,7 +108,8 @@ impl Requests {
     }
 
     /// ORACLE: in a run at `millis`, an outstation clears events only if the run confirms its
-    /// last response that asked for a confirm; it operates a control after its select only in
+    /// last response that asked for a confirm, and no more than the responses it may confirm
+    /// carried, if the harness walked them; it operates a control after its select only in
     /// the run of an OPERATE, within the select timeout of a SELECT sent in the session, and an
     /// OPERATE the harness knows whole has the objects of a SELECT it may match and the sequence
     /// after it; it passes the application no more controls than the limit for each request the
@@ -118,10 +119,17 @@ impl Requests {
     pub(crate) fn check_run(&self, observer: &Observer, millis: u64, request_run: bool) {
         for (station, asked) in self.stations.iter().enumerate() {
             let record = observer.record(station);
-            if record.events.cleared_any_in_run() {
+            let cleared = record.events.cleared_in_run();
+            if cleared > 0 {
                 assert!(
                     asked.confirmed,
                     "events cleared with no confirm of the last response"
+                );
+            }
+            if let Some(carried) = observer.confirmable(station) {
+                assert!(
+                    cleared <= carried,
+                    "a confirm cleared {cleared} events, of responses that carried {carried}"
                 );
             }
             if let Some(max) = self.max_controls {
