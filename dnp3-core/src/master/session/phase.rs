@@ -956,13 +956,11 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
     /// session ends before they're all written. A confirm echoes the response's sequence and takes
     /// none
     fn take_sequence(&self, associations: &mut AssociationMap<A, S>) {
-        let dest = match self {
-            Self::Request { task, .. } => task.meta.dest(),
-            Self::NoResponse { task, .. } => task.meta.dest(),
-            Self::Confirm { .. } => return,
-        };
+        if let Self::Confirm { .. } = self {
+            return;
+        }
         // a staged request is dropped with its association, so the association is there
-        if let Ok(association) = associations.get_mut(dest.link) {
+        if let Ok(association) = associations.get_mut(self.destination().link) {
             association.advance_seq();
         }
     }

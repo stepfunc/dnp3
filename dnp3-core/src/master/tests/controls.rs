@@ -181,31 +181,87 @@ fn response_to_operate_no_ack_while_idle_is_ignored() {
     operate_no_ack(&mut harness, 1);
 }
 
-// catches a DIRECT_OPERATE_NO_ACK too large for the transmit buffer that is reported as anything
-// but a write error, that writes part of itself, or that takes a sequence: after 15 such, the next
+// catches a command too large for the transmit buffer that is reported as anything but a write
+// error, that writes part of itself, or that takes a sequence or resets it: after 15 such, the next
 // command would repeat the sequence and objects of the last one sent, and be taken for a repeat
 #[test]
-fn operate_no_ack_fails_if_the_request_does_not_fit() {
+fn commands_that_do_not_fit_fail_and_take_no_sequence() {
     let mut master = quiet_association();
     let mut harness = master.begin();
+    operate_no_ack(&mut harness, 0);
+    harness.assoc_events.pop();
 
-    // more CROBs than fit in the minimum transmit buffer
+    let result = harness.operate_no_ack(too_large());
+    assert_eq!(result.take(), Some(Err(TaskErrorDetail::WriteError.into())));
+    let result = harness.operate(CommandMode::DirectOperate, too_large());
+    assert_eq!(result.take(), Some(Err(TaskErrorDetail::WriteError.into())));
+    harness.expect_nothing_sent();
+    let failure =
+        AssocInfoEvent::TaskFailure(TaskType::Command, TaskErrorDetail::WriteError.into());
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [
+            AssocInfoEvent::TaskStart(TaskType::Command, NO_ACK, Sequence::new(1)),
+            failure,
+            AssocInfoEvent::TaskStart(
+                TaskType::Command,
+                FunctionCode::DirectOperate,
+                Sequence::new(1)
+            ),
+            failure,
+        ]
+    );
+    operate_no_ack(&mut harness, 1);
+}
+
+/// More CROBs than fit in the minimum transmit buffer
+fn too_large() -> CommandHeaders {
     let mut builder = CommandBuilder::new();
     for index in 0..u16::try_from(<BufferSize>::MIN).unwrap() {
         builder.add_u16(Group12Var1::from_op_type(OpType::LatchOn), index);
     }
+    builder.build()
+}
 
-    let result = harness.operate_no_ack(builder.build());
-    assert_eq!(result.take(), Some(Err(TaskErrorDetail::WriteError.into())));
-    harness.expect_nothing_sent();
+// catches a command whose sequence is taken back when the session ends, or taken only once it's
+// written: a command offered unwritten may have reached the outstation, and the same command with
+// its sequence would be taken for a repeat
+#[test]
+fn a_command_offered_unwritten_at_session_end_keeps_its_sequence() {
+    let mut master = quiet_association();
+    let mut harness = master.begin();
+    let command = harness.operate_no_ack_unwritten(crob());
+    harness.end_session(EndReason::Disconnected);
     assert_eq!(
-        harness.assoc_events.pop(),
-        [
-            AssocInfoEvent::TaskStart(TaskType::Command, NO_ACK, Sequence::new(0)),
-            AssocInfoEvent::TaskFailure(TaskType::Command, TaskErrorDetail::WriteError.into()),
-        ]
+        command.take(),
+        Some(Err(TaskErrorDetail::NoConnection.into()))
     );
-    operate_no_ack(&mut harness, 0);
+    drop(harness);
+
+    let mut harness = master.begin();
+    operate_no_ack(&mut harness, 1);
+}
+
+// catches a sequence taken when a request is staged rather than when it's formatted: the OPERATE
+// staged by its SELECT's response and dropped at the session's end would leave the next request a
+// sequence past the one after the SELECT's
+#[test]
+fn an_operate_dropped_before_it_is_formatted_takes_no_sequence() {
+    let mut master = quiet_association();
+    let mut harness = master.begin();
+    let command = harness.operate(CommandMode::SelectBeforeOperate, crob());
+    harness.expect_write(&latch_on_3_request(FunctionCode::Select, 0));
+    // the SELECT's echo, which stages the OPERATE
+    harness.process_response_without_running(&command_response(0));
+    harness.end_session(EndReason::Disconnected);
+    assert_eq!(
+        command.take(),
+        Some(Err(TaskErrorDetail::NoConnection.into()))
+    );
+    drop(harness);
+
+    let mut harness = master.begin();
+    operate_no_ack(&mut harness, 1);
 }
 
 // catches a session end that leaves a queued DIRECT_OPERATE_NO_ACK unanswered, fails it with
