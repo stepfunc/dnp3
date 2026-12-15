@@ -90,8 +90,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// A master on a stream, such as TCP, TLS or a serial port, with the associations and polls
     /// of `setup`
     ///
-    /// `error_mode` says what the link layer does with a malformed frame. The master logs nothing
-    /// until [`Management::set_decode_level`].
+    /// `error_mode` says what the link layer does with a malformed frame.
     pub fn stream(
         config: &MasterConfig,
         setup: MasterSetup<A, S>,
@@ -102,8 +101,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
 
     /// A master on a UDP socket, with the associations and polls of `setup`
     ///
-    /// `read_mode` says whether a frame may span datagrams. Malformed frames are discarded. The
-    /// master logs nothing until [`Management::set_decode_level`].
+    /// `read_mode` says whether a frame may span datagrams. Malformed frames are discarded.
     pub fn udp(config: &MasterConfig, setup: MasterSetup<A, S>, read_mode: LinkReadMode) -> Self {
         Self::build(config, ReceiveConfig::udp(read_mode), setup)
     }
@@ -240,7 +238,7 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
         Ok(id)
     }
 
-    /// Make the poll with `id` due now, so it runs at its association's next turn
+    /// Make the poll with `id` due now, unless it's disabled
     pub fn demand_poll(&mut self, id: PollId) -> Result<(), PollError> {
         Ok(self.master.associations.demand_poll(id)?)
     }
@@ -632,8 +630,7 @@ impl<'a, A: MasterApplication, S: Completions> Input<'a, Master<A, S>> {
     /// the next [`Session::poll`]
     ///
     /// Run the future to completion without racing it: dropping it once it has started drops the
-    /// task in progress without reporting it. The master takes `now` when this is called, not
-    /// when the future is first polled.
+    /// task in progress without reporting it.
     pub fn handle(self, now: Now) -> impl Future<Output = ()> + 'a {
         let Master {
             phase,

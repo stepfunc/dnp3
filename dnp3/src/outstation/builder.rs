@@ -162,7 +162,8 @@ impl<A: OutstationApplication> OutstationTask<A> {
     ///
     /// It completes when the channel is shut down with [`OutstationChannel::shutdown`], or when
     /// the channel and every handle of its outstations have been dropped. A channel added to a
-    /// [`Server`](crate::tcp::Server) also completes when the server stops, and dropping its
+    /// [`Server`](crate::tcp::Server) also completes when the server stops or is dropped, and
+    /// dropping its
     /// handles doesn't end it before then.
     ///
     /// The applications' callbacks run one at a time, on this task: while one runs, the channel

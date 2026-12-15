@@ -88,8 +88,8 @@ impl ConnectionInfo {
     /// Set the local address to which the socket is bound (default: the adapter the OS routes
     /// through, with a port the OS assigns)
     ///
-    /// Use it to force connections out of one adapter on a host with several. Give port 0 to let
-    /// the OS assign the port.
+    /// Use it to choose the local address on a host with several. Give port 0 to let the OS assign
+    /// the port.
     #[must_use]
     pub fn local_endpoint(self, local: SocketAddr) -> Self {
         Self {
@@ -116,8 +116,7 @@ impl ConnectionInfo {
 
 /// Provides fine-grained control over how TCP and TLS clients connect to endpoints
 pub trait ClientConnectionHandler: Send {
-    /// The name of the endpoint in the client's `tracing` span, `{ endpoint = <name> }`, called
-    /// once when the client starts
+    /// The name of the endpoint in the client's `tracing` span, `{ endpoint = <name> }`
     ///
     /// Typically the address or hostname of the main endpoint, but it can be any name.
     fn endpoint_span_name(&self) -> String;

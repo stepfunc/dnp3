@@ -114,7 +114,7 @@ impl Database {
         self.inner.reset()
     }
 
-    /// Discard the buffered events of `classes` that no response awaiting a confirm carries,
+    /// Discard the buffered events of `classes` that no response in progress has selected,
     /// returning how many of each class it discarded
     ///
     /// Discarded events are lost: they aren't reported, and no confirm callback is called for

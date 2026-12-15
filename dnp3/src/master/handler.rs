@@ -151,8 +151,7 @@ impl MasterChannelConfig {
 
     /// How long the master waits for one write to the channel to complete (default: 30 seconds)
     ///
-    /// A write takes this long only when the peer has stopped reading or a serial line has
-    /// stalled. The write then fails and ends the session, as any I/O error does.
+    /// A write that takes longer fails and ends the session, as any I/O error does.
     #[must_use]
     pub fn write_timeout(self, value: Period) -> Self {
         Self {
@@ -282,7 +281,8 @@ impl<A: MasterApplication> MasterChannel<A> {
     /// Shut down the master task
     ///
     /// Requests still queued, and any made later, fail with [`Shutdown`]. Shutdown is final:
-    /// [`Self::enable`] and [`Self::disable`] do nothing afterwards.
+    /// [`Self::enable`] and [`Self::disable`] do nothing afterwards. The call doesn't wait for the
+    /// task.
     pub fn shutdown(&self) {
         self.inner.shutdown();
     }
@@ -292,18 +292,18 @@ impl<A: MasterApplication> MasterChannel<A> {
     /// A master starts disabled. Once enabled, it connects, or opens its serial port, and runs
     /// until it's disabled or shut down. The call doesn't wait for the task.
     ///
-    /// A request made while a TCP or TLS client is still connecting fails with
-    /// [`TaskErrorKind::NoConnection`](crate::master::TaskErrorKind::NoConnection), so wait for
-    /// [`ClientState::Connected`](crate::tcp::ClientState::Connected) before making one right
-    /// after this call.
+    /// A request made right after this call can fail with
+    /// [`TaskErrorKind::NoConnection`](crate::master::TaskErrorKind::NoConnection) while a TCP or
+    /// TLS client is still connecting: wait for
+    /// [`ClientState::Connected`](crate::tcp::ClientState::Connected) first.
     pub fn enable(&self) {
         self.inner.enable();
     }
 
     /// Disable communications
     ///
-    /// The master closes its connection, or stops connecting, fails the requests in progress, and
-    /// waits to be enabled again. The call doesn't wait for the task.
+    /// The master closes its connection, or stops connecting, fails the requests whose outcome is
+    /// still pending, and waits to be enabled again. The call doesn't wait for the task.
     ///
     /// Disabling the channel of a connection that a master server accepted ends it for good: its
     /// later calls fail with [`Shutdown`].
@@ -418,7 +418,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
         self.address
     }
 
-    /// Add a poll that sends `request` every `period`
+    /// Add a poll that sends `request`, waiting `period` before each run
     ///
     /// A poll whose request doesn't fit in the master's transmit buffer fails the first time it runs
     /// and is never run again.

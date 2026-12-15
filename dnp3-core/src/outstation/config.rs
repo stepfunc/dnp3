@@ -299,8 +299,9 @@ impl OutstationConfig {
     /// [`CommandStatus::TooManyOps`](crate::app::control::CommandStatus::TooManyOps). A SELECT
     /// with any of them selects nothing.
     ///
-    /// Whatever the limit, a control request whose echo doesn't fit a solicited response
-    /// ([`solicited_buffer_size`](Self::solicited_buffer_size)) is refused whole.
+    /// Whatever the limit, a control request, even one that gets no response, is refused whole if
+    /// its echo wouldn't fit a solicited response
+    /// ([`solicited_buffer_size`](Self::solicited_buffer_size)).
     #[must_use]
     pub fn max_controls_per_request(self, value: Option<u16>) -> Self {
         Self {
@@ -311,7 +312,7 @@ impl OutstationConfig {
 
     /// The most object headers a request other than a READ may carry (default: 128)
     ///
-    /// A request with more is rejected whole, with IIN2.2 (PARAMETER_ERROR).
+    /// A request with more is rejected whole; any response to it sets IIN2.2 (PARAMETER_ERROR).
     #[must_use]
     pub fn max_non_read_headers(self, value: u16) -> Self {
         Self {

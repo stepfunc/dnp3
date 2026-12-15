@@ -14,7 +14,7 @@ use crate::master::{FileAction, FileError, FileReader};
 /// Callbacks that receive the measurements an outstation sends
 ///
 /// For each response fragment, the master calls [`Self::begin_fragment`], a `handle_` method for
-/// each object header, then [`Self::end_fragment`]. The fragment methods can be written as
+/// each object header it extracts, then [`Self::end_fragment`]. The fragment methods can be written as
 /// `async fn`. The master does nothing else until they complete, so keep them short. The
 /// `handle_` methods must return promptly.
 ///
@@ -27,7 +27,8 @@ use crate::master::{FileAction, FileError, FileReader};
 pub trait ReadHandler {
     /// Called before the object headers of a fragment are handled
     ///
-    /// `read_type` says what the fragment answers, and `header` is its response header.
+    /// `read_type` says what the fragment is: the response to a poll or a read, or an unsolicited
+    /// response.
     fn begin_fragment(
         &mut self,
         read_type: ReadType,
@@ -42,7 +43,8 @@ pub trait ReadHandler {
     /// Called after the object headers of a fragment are handled
     ///
     /// Return [`ReadAction::Abort`] to end the read after this fragment, failing it with
-    /// [`TaskErrorKind::ReadAborted`](crate::master::TaskErrorKind::ReadAborted). The action is
+    /// [`TaskErrorKind::ReadAborted`](crate::master::TaskErrorKind::ReadAborted). The master still
+    /// confirms the fragment if asked, so the outstation may clear its events. The action is
     /// ignored for an unsolicited response.
     fn end_fragment(
         &mut self,

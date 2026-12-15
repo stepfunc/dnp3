@@ -105,8 +105,7 @@ pub enum TaskType {
     GenericEmptyResponse(FunctionCode),
     /// Read a file or directory from the outstation
     ///
-    /// The task's success doesn't mean the transfer succeeded: the [`FileReader`] is told how the
-    /// transfer ended.
+    /// Task success doesn't mean the transfer succeeded.
     FileRead,
     /// Send username/password and get back an auth key
     FileAuth,
@@ -173,8 +172,8 @@ pub trait MasterApplication: ReadHandler {
     /// Called when a new task is started, with the sequence number of its first request
     fn on_task_start(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {}
 
-    /// Called when a task successfully completes, with the sequence number of the response's last
-    /// fragment
+    /// Called when a task successfully completes, with the sequence number of its last response
+    /// fragment, or of its request if no response is expected
     ///
     /// For [`TaskType::FileRead`], this doesn't mean that the transfer succeeded.
     fn on_task_success(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {}

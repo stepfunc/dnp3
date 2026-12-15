@@ -18,7 +18,9 @@ pub struct ControlCode {
     /// Remove pending commands for the point and stop any operation in progress. Outstations
     /// need not support it.
     pub clear: bool,
-    /// Obsolete: leave it false
+    /// Obsolete: a master leaves it false, and an outstation application should answer
+    /// [`CommandStatus::NotSupported`](crate::app::control::CommandStatus::NotSupported) when it's
+    /// set
     pub queue: bool,
     /// Operation type, which with `tcc` specifies the operation
     pub op_type: OpType,

@@ -11,8 +11,7 @@ use super::EventClass;
 /// Whether an update produces an event
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum EventMode {
-    /// Produce an event when the point detects a change, such as one past its deadband (the
-    /// default)
+    /// Produce an event when the point detects a change, such as one past its deadband
     Detect,
     /// Produce an event whether the value has changed or not
     Force,
@@ -66,8 +65,8 @@ impl Default for UpdateOptions {
 
 /// Adding a point to the database
 ///
-/// A point whose class is `None` produces no events. It starts with a zero or false value and the
-/// RESTART flag.
+/// A point whose class is `None` produces no events. Every point starts with its type's default
+/// value and, if it has flags, RESTART.
 pub trait Add<T> {
     /// Add a point at `index` with `config`
     ///

@@ -223,7 +223,7 @@ impl TypeCount {
 /// outstation doesn't rely on them.
 pub trait OutstationApplication {
     /// The delay, in milliseconds, between receiving a DELAY_MEASURE request and sending the
-    /// response, which the master uses to synchronize the time over a serial link
+    /// response, for non-LAN time synchronization
     ///
     /// Keep the default of zero unless the device can measure it, such as on an RTOS or bare
     /// metal.
@@ -322,9 +322,8 @@ pub trait OutstationApplication {
     /// that points generate (default: false)
     ///
     /// The outstation applies an accepted request to its database itself; buffered events keep
-    /// their class. It then reports the request with one call to [`Self::begin_assign_class`], a
-    /// call to [`Self::assign_class`] for each point header, and one call to
-    /// [`Self::end_assign_class`].
+    /// their class. It then reports the request through [`Self::begin_assign_class`],
+    /// [`Self::assign_class`] and [`Self::end_assign_class`].
     fn support_assign_class(&mut self) -> bool {
         false
     }
@@ -537,7 +536,7 @@ pub trait OutstationApplication {
         ready(())
     }
 
-    /// Called when the master confirms a response, before the events it carried are cleared
+    /// Called before the events a confirm acknowledges are cleared
     fn begin_confirm(&mut self) {}
 
     /// Called for each event the master's confirm clears, with the id
@@ -552,7 +551,7 @@ pub trait OutstationApplication {
     )]
     fn event_cleared(&mut self, id: u64) {}
 
-    /// Called after the confirmed events are cleared, with the events that remain in the buffer
+    /// Called after the confirmed events are cleared, with counts of the events that remain
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
@@ -665,7 +664,7 @@ pub enum OperateType {
     SelectBeforeOperate,
     /// A DIRECT_OPERATE request
     DirectOperate,
-    /// A DIRECT_OPERATE_NO_RESPONSE request
+    /// A DIRECT_OPERATE_NR request
     DirectOperateNoAck,
 }
 

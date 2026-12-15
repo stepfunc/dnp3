@@ -66,8 +66,7 @@ impl OutstationChannelConfig {
 
     /// How long the channel waits for one write to complete (default: 30 seconds)
     ///
-    /// A write takes this long only when the master has stopped reading or a serial line has
-    /// stalled. The write then fails and ends the session, as any I/O error does.
+    /// A write that takes longer fails and ends the session, as any I/O error does.
     #[must_use]
     pub fn write_timeout(self, value: Period) -> Self {
         Self {
@@ -127,7 +126,8 @@ impl OutstationChannel {
     ///
     /// Later calls that send to the task fail with [`Shutdown`], and changes made with
     /// [`OutstationHandle::transaction`] are no longer sent. Shutdown is final:
-    /// [`OutstationChannel::enable`] and [`OutstationChannel::disable`] do nothing afterwards.
+    /// [`OutstationChannel::enable`] and [`OutstationChannel::disable`] do nothing afterwards. The
+    /// call doesn't wait for the task.
     ///
     /// A channel added to a TCP server stops while the server keeps running, and the server
     /// closes later connections for it.
@@ -168,8 +168,7 @@ impl OutstationHandle {
         }
     }
 
-    /// Apply a set of changes to the outstation's database as a transaction, and report any
-    /// events they create
+    /// Apply a set of changes to the outstation's database as a transaction
     ///
     /// `func` runs with the database locked, so it must not block on
     /// [`OutstationChannel::set_decode_level`], which can deadlock.

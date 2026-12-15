@@ -166,9 +166,8 @@ impl<'a, C: Core> Action<'a, C> {
 
 /// Borrow token for the next bytes to write
 ///
-/// Call [`Self::written`] once the write completes. Dropping the token changes nothing: the next
-/// `poll` offers the same bytes. The exception is removing the master association they are for,
-/// so finish a partly written frame, or end the connection, before removing its association.
+/// Call [`Self::written`] once the write completes. Dropping the token leaves the transmission
+/// pending.
 #[must_use]
 pub struct Transmit<'a, C> {
     core: &'a mut C,

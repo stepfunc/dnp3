@@ -19,7 +19,7 @@ pub struct ConnectStrategy {
 }
 
 impl ConnectStrategy {
-    /// A strategy whose delay between attempts starts at `min_connect_delay` and doubles up to
+    /// A strategy whose retry delay starts at `min_connect_delay` and doubles up to
     /// `max_connect_delay`, and which waits `reconnect_delay` before connecting after a disconnect
     ///
     /// If `min_connect_delay` is greater than `max_connect_delay`, the two are swapped.

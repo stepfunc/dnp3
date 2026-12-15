@@ -65,8 +65,8 @@ impl Time {
 
 /// The quality flags of a measurement
 ///
-/// Bits 5 to 7 mean different things for different measurement types, so several constants
-/// share a bit.
+/// Some bits mean different things for different measurement types, so some constants share a
+/// bit.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Flags {
     /// underlying bitmask
@@ -730,8 +730,9 @@ impl AnalogOutputStatus {
 
 /// Octet string point type corresponding to groups 110 and 111: up to 255 bytes
 ///
-/// The default value is `[0x00]`, an empty C string. Avoid empty octet strings: the standard
-/// prohibits them, and receivers reject them by default.
+/// The default value is `[0x00]`. [`OctetString::new`] accepts an empty string, but the standard
+/// prohibits them, and this library rejects a received one unless `parse_zero_length_strings` is
+/// set.
 #[expect(
     missing_copy_implementations,
     reason = "an octet string holds 255 bytes, too many to copy implicitly"

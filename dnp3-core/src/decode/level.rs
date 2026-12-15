@@ -6,7 +6,7 @@
 
 /// How much of what a master or outstation sends and receives is logged, at each layer
 ///
-/// The default logs nothing.
+/// Decoding for logging is off by default.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct DecodeLevel {
     /// Controls application layer decoding

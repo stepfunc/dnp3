@@ -170,8 +170,8 @@
 //! ## Close: end the session
 //!
 //! [`Action::Close`] carries the [`LinkFault`] that ends the session: end it, and close the
-//! connection. It happens only with [`LinkErrorMode::Close`]; with [`LinkErrorMode::Discard`] the
-//! core skips malformed bytes.
+//! connection. A malformed frame is such a fault only with [`LinkErrorMode::Close`]; with
+//! [`LinkErrorMode::Discard`] the core skips the malformed bytes.
 //!
 //! # Time
 //!
@@ -196,7 +196,7 @@
 //! channel answers in this session, if not its configured one.
 //!
 //! **Ending.** Call a master's [`Session::end`] with the [`EndReason`] the connection is gone
-//! for. It fails the task in progress and the queued requests, and hands the master back for the
+//! for. It fails the requests whose outcome is still pending, and hands the master back for the
 //! next session. End an outstation's session by dropping the [`outstation::Session`].
 //!
 //! Ending a session forgets what belongs to the connection, such as bytes read and a frame

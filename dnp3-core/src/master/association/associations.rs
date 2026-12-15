@@ -744,8 +744,9 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for MasterSetup<A, S
 }
 
 impl<A: MasterApplication, S: Completions> AssociationSetup<'_, A, S> {
-    /// Add a poll that reads `request` every `period`, first one period after `now`, returning its
-    /// id. A poll whose request can't be formatted is disabled the first time it runs.
+    /// Add a poll that reads `request`, waiting `period` before each run, the first counted from
+    /// `now`, and return its id. A poll whose request can't be formatted is disabled the first
+    /// time it runs.
     pub fn add_poll(&mut self, request: ReadRequest, period: Period, now: MonotonicTime) -> PollId {
         add_poll_at(
             self.association,

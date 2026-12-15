@@ -27,8 +27,8 @@ use crate::transport::writer::Transmission;
 use crate::transport::TransportData;
 use crate::util::clock::{MonotonicTime, Now};
 
-/// Sans-I/O DNP3 outstation channel: one or more outstations, each with its own link address,
-/// database and application, sharing one connection
+/// Sans-I/O DNP3 outstation channel, whose outstations share one connection and each have their
+/// own link address, database and application
 ///
 /// It has no clock: your I/O code passes the time into each call.
 ///
@@ -39,10 +39,6 @@ use crate::util::clock::{MonotonicTime, Now};
 /// [`Self::begin_session`] returns the [`Session`] that runs the channel while a connection is
 /// up. Between sessions, nothing is sent or read, and [`Self::manage`] still reaches the
 /// databases and the decode level.
-///
-/// If the future of [`Input::handle`] is dropped while it awaits a callback, the next poll resets
-/// the protocol state of the outstation whose callback was cut off. Input already received
-/// survives; to discard it, drop the session.
 pub struct Outstation<A: OutstationApplication, D: DatabaseAccess> {
     stack: Stack,
     stations: Vec<Station<A, D>>,
@@ -60,8 +56,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> core::fmt::Debug for Outstatio
 
 impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
     /// A channel with `channel`'s settings and the outstations of `setup`, reaching its master
-    /// over `transport`, whose timers start at `now`, logging nothing until
-    /// [`Management::set_decode_level`]
+    /// over `transport`, whose timers start at `now`
     ///
     /// It reads each database once, so build it outside any transaction that holds a shared
     /// database's access.
@@ -108,7 +103,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
     ///
     /// `master` is the link address the outstations accept requests from and send unsolicited
     /// responses to; `None` keeps each outstation's configured master address. Each outstation
-    /// logs in a span of its address, created here in the caller's span.
+    /// logs in a span of its address.
     pub fn begin_session(&mut self, master: Option<EndpointAddress>) -> Session<'_, A, D> {
         for station in self.stations.iter_mut() {
             station.begin_session(master);
@@ -293,7 +288,8 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>
     /// [`Session::poll`]
     ///
     /// Dropping the future before it's first polled leaves the input ready. Dropping it while it
-    /// awaits a callback is recovered by the next poll, as [`Outstation`] describes.
+    /// awaits a callback abandons the input and resets that outstation's protocol state at the
+    /// next poll.
     pub fn handle(self, now: Now) -> impl Future<Output = ()> + 'a {
         let core = self.into_core();
         core.enter(now);
