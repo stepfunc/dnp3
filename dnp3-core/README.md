@@ -3,25 +3,26 @@ Commercial library by [Step Function I/O](https://stepfunc.io/)
 # DNP3 core
 
 The sans-I/O DNP3 (IEEE 1815) master and outstation that the [`dnp3`](https://crates.io/crates/dnp3)
-crate runs on [Tokio](https://tokio.rs/). Each role is a full stack, its application layer state
-machine with the link and transport layers beneath it, that does no I/O, reads no clock and spawns
-nothing, so you can run it on any runtime: Tokio, an embedded executor, or a blocking loop on bare
-metal. It's `no_std` with `alloc`; its `std` feature adds the I/O causes of `std::io` and wall time
-from `SystemTime`. It logs through the [`tracing`](https://crates.io/crates/tracing) crate when its
-`tracing` feature is on, through the [`log`](https://crates.io/crates/log) crate when its `log`
-feature is on, and logs nothing with neither. The two features can't be enabled together. The
-`dnp3` crate enables `tracing`, so an application of `dnp3` can't also enable `log` here; to send
-its logs to `log`, use the `log` feature of the `tracing` crate.
+crate runs on [Tokio](https://tokio.rs/). Each role is a full protocol stack that does no I/O,
+reads no clock and spawns nothing, so you can run it on any runtime: Tokio, an embedded executor,
+or a blocking loop on bare metal.
+
+It's `no_std` with `alloc`. Its features:
+
+- `std`: I/O errors from `std::io`, and wall time from `SystemTime`.
+- `tracing`: log through the [`tracing`](https://crates.io/crates/tracing) crate.
+- `log`: log through the [`log`](https://crates.io/crates/log) crate instead. It can't be enabled
+  with `tracing`, which the `dnp3` crate enables: to send `dnp3`'s logs to `log`, use the `log`
+  feature of the `tracing` crate.
+
+With neither logging feature, nothing is logged.
 
 It builds for targets without atomic compare-and-swap, such as Cortex-M0 and M0+ (`thumbv6m`) and
-`riscv32imc`, with the `tracing` feature off, since `tracing` needs them. On those targets the
-master isn't `Send`: it shares a poll's request with `Rc` instead of `Arc`. They have no threads
-to send it to.
+`riscv32imc`, with the `tracing` feature off. On those targets the master isn't `Send`.
 
-When a connection is up, your I/O loop begins a session of the role and calls the session's `poll`
-with the time, and the role says the one thing to do next: write the bytes it offers, handle the
-input it has ready, read into the space it lends until a deadline, or end the session. The
-documentation of the [`driver`][driver] module is the guide to writing that loop.
+When a connection is up, your I/O loop begins a session and calls its `poll` with the time, and
+the session says the one thing to do next: write bytes, handle input, read until a deadline, or
+end the session. The [`driver`][driver] module is the guide to writing that loop.
 
 [`examples/blocking_outstation.rs`][blocking-outstation] and
 [`examples/blocking_master.rs`][blocking-master] are each the whole integration in one loop: an

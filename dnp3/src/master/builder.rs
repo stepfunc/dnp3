@@ -70,9 +70,8 @@ impl<A: MasterApplication> std::fmt::Debug for UdpMasterBuilder<A> {
 
 /// Adds polls to an association before the master runs
 ///
-/// Returned by [`MasterBuilder::add_association`] and [`UdpMasterBuilder::add_association`]. It
-/// borrows the builder; [`into_handle`](Self::into_handle) releases it. Dropping it keeps the
-/// association; the master still shuts down once its channel and every handle are dropped.
+/// Returned by [`MasterBuilder::add_association`] and [`UdpMasterBuilder::add_association`].
+/// Dropping it keeps the association; [`into_handle`](Self::into_handle) returns a handle to it.
 #[must_use = "the association is added either way; call .into_handle() to keep a handle to it"]
 pub struct AssociationBuilder<'a, A: MasterApplication> {
     handle: AssociationHandle<A>,
@@ -217,9 +216,6 @@ impl<A: MasterApplication> UdpMasterBuilder<A> {
     }
 
     /// A master on a UDP socket
-    ///
-    /// It matches a response to its request by the outstation's link address and sequence number,
-    /// not by the address the datagram came from, so an outstation may answer from another port.
     pub fn udp(self, endpoint: UdpEndpoint) -> MasterTask<A> {
         self.setup.into_task(PhysLayerKind::Udp(endpoint))
     }
@@ -239,12 +235,8 @@ impl<'a, A: MasterApplication> AssociationBuilder<'a, A> {
 }
 
 impl<A: MasterApplication> AssociationBuilder<'_, A> {
-    /// Add a periodic poll, whose timer starts when the master runs
-    ///
-    /// A poll whose request doesn't fit in the master's transmit buffer fails the first time it runs
-    /// and is never run again.
-    ///
-    /// Requests made through the returned handle wait for the master to run.
+    /// Add a periodic poll, as [`AssociationHandle::add_poll`] does, whose timer starts when the
+    /// master runs
     pub fn add_poll(&mut self, request: ReadRequest, period: Period) -> PollHandle<A> {
         let id = self.entry.add_poll(request, period, TokioClock::START);
         self.handle.poll(id)
@@ -259,10 +251,8 @@ impl<A: MasterApplication> AssociationBuilder<'_, A> {
 impl<A: MasterApplication> MasterTask<A> {
     /// The future that runs the master
     ///
-    /// When it is first polled, it starts the timers of the associations added to the builder,
-    /// such as those of their polls. It completes when the master is shut down with
-    /// [`MasterChannel::shutdown`], or when the channel and every handle made from it have been
-    /// dropped.
+    /// It completes when the master is shut down with [`MasterChannel::shutdown`], or when the
+    /// channel and every handle made from it have been dropped.
     ///
     /// The future is `Send` when the application, its readers and the futures their methods return
     /// are, so `tokio::spawn(task.run())` works for an ordinary application; one holding `!Send`

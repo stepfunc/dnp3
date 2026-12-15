@@ -40,8 +40,6 @@ impl Debug for FileCredentials {
 }
 
 /// Information about a file or directory returned from the outstation
-///
-/// This is a user-facing representation of Group 70 Variation 7
 #[derive(Clone, Debug)]
 pub struct FileInfo {
     /// Name of the file or directory
@@ -70,8 +68,8 @@ impl FileReadConfig {
     /// before it's parsed
     const DIRECTORY_LIMIT: usize = 2048;
 
-    /// Creates a new configuration with the maximum block size and each operation's own size
-    /// limit: none for a file, 2048 bytes for a directory's listing
+    /// A configuration with the largest block size, and no size limit for a file or 2048 bytes
+    /// for a directory listing
     pub fn new() -> Self {
         Self {
             max_block_size: u16::MAX,
@@ -101,14 +99,10 @@ impl FileReadConfig {
         }
     }
 
-    /// Maximum file size accepted by the master
+    /// Maximum number of bytes a file or directory read accepts
     ///
-    /// Without it, a file read has no limit and a directory listing is limited to 2048 bytes.
-    /// Setting it replaces both defaults with this one value, even when the value is `usize::MAX`.
-    ///
-    /// This limit applies to the total number of bytes actually returned in READ operations,
-    /// including a directory's information. The file size reported by the outstation in the OPEN
-    /// response is not checked against it.
+    /// It replaces both defaults: no limit for a file, and 2048 bytes for a directory listing. It
+    /// counts the bytes received, not the size the outstation reports when the file is opened.
     #[must_use]
     pub fn max_file_size(self, value: usize) -> Self {
         Self {
@@ -326,26 +320,21 @@ impl FileAction {
 ///
 /// The reader is told how the read ends exactly once: [`Self::completed`] or [`Self::aborted`].
 pub trait FileReader {
-    /// Called when the file is successfully opened
+    /// Called when the file is opened, with the size the outstation reports
     ///
-    /// May optionally abort the operation
+    /// Returning [`FileAction::Abort`] aborts the transfer.
     fn opened(&mut self, size: u32) -> FileAction;
 
-    /// Called when the next block is received
+    /// Called with each block received
     ///
-    /// Returning [`FileAction::Abort`] aborts the transfer, which lets the application stop on an
-    /// internal error or at a user's request.
-    ///
-    /// It can be written as an `async fn`. The master awaits it before it requests the next
-    /// block, and waits for nothing else meanwhile. Don't await a request on the same master
-    /// from it: the master reads its request queue only after the callback completes, so such a
-    /// request never completes.
+    /// Returning [`FileAction::Abort`] aborts the transfer. It can be written as an `async fn`,
+    /// and the master does nothing else until it completes. Don't await a request on the same
+    /// master from it: such a request never completes.
     fn block_received(&mut self, block_num: u32, data: &[u8]) -> impl Future<Output = FileAction>;
 
-    /// Called when the transfer is aborted before completion due to an error or user request
+    /// Called when the transfer ends early, because of an error or an abort
     ///
-    /// This can run while the master is shutting down, so it must not wait for another
-    /// unfinished request on the same channel.
+    /// It must not wait for another request on the same master.
     fn aborted(&mut self, err: FileError);
 
     /// Called when the transfer completes successfully
@@ -427,8 +416,8 @@ impl BlockNumber {
         self.0 |= Self::TOP_BIT;
     }
 
-    /// Try to increment the block number, which fails, leaving it unchanged, for the last block,
-    /// which no block follows, and for a block whose number is [`BlockNumber::MAX_VALUE`]
+    /// Increment the block number, or fail, leaving it unchanged, if it's the last block or its
+    /// number is [`BlockNumber::MAX_VALUE`]
     pub fn increment(&mut self) -> Result<(), FailedBlockIncrement> {
         if self.is_last() {
             return Err(FailedBlockIncrement);
@@ -460,16 +449,12 @@ impl BlockNumber {
 /// The result of opening a file on the outstation
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct OpenFile {
-    /// The handle assigned to the file by the outstation
-    ///
-    /// This must be used in subsequent requests to manipulate the file
+    /// The handle assigned to the file by the outstation, for the requests that follow
     pub file_handle: FileHandle,
     /// Size of the file returned by the outstation
     pub file_size: u32,
-    /// Maximum block size returned by the outstation
-    ///
-    /// The master must respect this parameter when writing data to a file or
-    /// the transfer may not succeed
+    /// Maximum block size returned by the outstation, which blocks written to the file must not
+    /// exceed
     pub max_block_size: u16,
 }
 

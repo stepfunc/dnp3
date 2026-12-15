@@ -28,31 +28,21 @@ use crate::transport::TransportData;
 use crate::util::clock::{MonotonicTime, Now};
 
 /// Sans-I/O DNP3 outstation channel: one or more outstations, each with its own link address,
-/// application-layer protocol state machine, database and application, sharing the transport and
-/// link layers of one connection.
+/// database and application, sharing one connection
 ///
 /// It has no clock: your I/O code passes the time into each call.
 ///
-/// The outstations are fixed when the channel is built: to change them, build a new channel. Each
-/// answers the requests sent to its address, a broadcast goes to every outstation in the order
-/// they were added, and the channel serves one master at a time, which sends one request at a time
-/// to one of them. The outstations take turns: a transmission one has started goes first, then
-/// the input read so far, then the timers of each outstation in the order they were added. The
-/// application callbacks of all of them run one at a time, so while one runs, nothing is sent or
-/// read for any.
+/// The outstations are fixed when the channel is built. Each answers the requests sent to its
+/// address, and a broadcast goes to every outstation in the order they were added. Their
+/// application callbacks run one at a time, and while one runs, nothing is sent or read for any.
 ///
-/// It communicates in sessions: [`Self::begin_session`], when a connection is up, returns the
-/// [`Session`] that runs the channel until it's dropped, when the connection is gone. Between
-/// sessions, and before the first, nothing is sent or read, while [`Self::manage`] still reaches
-/// the databases and the decode level.
+/// [`Self::begin_session`] returns the [`Session`] that runs the channel while a connection is
+/// up. Between sessions, nothing is sent or read, and [`Self::manage`] still reaches the
+/// databases and the decode level.
 ///
-/// Dropping the future of [`Input::handle`] while it awaits a callback leaves the core to recover
-/// at its next poll, which logs a warning, resets the session's protocol state of the outstation
-/// whose callback was cut off and re-arms its database, but doesn't reset the stack: input it
-/// already received survives, and a later poll hands it over. A broadcast whose future was dropped
-/// doesn't reach the outstations after the one whose callback was cut off. I/O code that wants
-/// that input gone drops the session.
-/// The master's core drops its task in progress instead.
+/// If the future of [`Input::handle`] is dropped while it awaits a callback, the next poll resets
+/// the protocol state of the outstation whose callback was cut off. Input already received
+/// survives; to discard it, drop the session.
 pub struct Outstation<A: OutstationApplication, D: DatabaseAccess> {
     stack: Stack,
     stations: Vec<Station<A, D>>,
@@ -73,10 +63,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
     /// over `transport`, whose timers start at `now`, logging nothing until
     /// [`Management::set_decode_level`]
     ///
-    /// A channel of no outstations answers nothing and sends nothing.
-    ///
-    /// It reads each database once, for the limit on the headers a READ selects, so build it
-    /// outside any transaction that holds a shared database's access.
+    /// It reads each database once, so build it outside any transaction that holds a shared
+    /// database's access.
     pub fn new(
         channel: &ChannelConfig,
         setup: OutstationSetup<A, D>,
@@ -115,16 +103,12 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
         Management { outstation: self }
     }
 
-    /// Start a communication session with `master`, or each outstation's configured master if
-    /// `None`, once a connection is up, returning the session that runs the channel until it's
-    /// dropped. The master is the link address each outstation accepts requests from (unless it
-    /// responds to any master) and sends unsolicited responses and link status requests to.
+    /// Start a communication session once a connection is up, returning the session that runs
+    /// the channel until it's dropped
     ///
-    /// The session starts with nothing staged or received and the transport sequence starting
-    /// over. Each outstation logs in a span of its address, created here in the caller's span.
-    /// The session doesn't touch the databases: the end of the last session re-armed them, and
-    /// taking their locks here would make a session start wait behind an application's
-    /// transaction.
+    /// `master` is the link address the outstations accept requests from and send unsolicited
+    /// responses to; `None` keeps each outstation's configured master address. Each outstation
+    /// logs in a span of its address, created here in the caller's span.
     pub fn begin_session(&mut self, master: Option<EndpointAddress>) -> Session<'_, A, D> {
         for station in self.stations.iter_mut() {
             station.begin_session(master);
@@ -160,8 +144,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> Management<'_, A, D> {
         self.outstation.stack.set_level(level);
     }
 
-    /// The database of the outstation at `address`, if the channel has one. A change made
-    /// through it tells no one: during a session, the outstation sees it at its next poll
+    /// The database of the outstation at `address`, if the channel has one
+    ///
+    /// During a session, the outstation sees a change made through it at its next poll.
     pub fn database(&mut self, address: EndpointAddress) -> Option<&mut D> {
         self.outstation
             .stations
@@ -175,16 +160,11 @@ impl<A: OutstationApplication, D: DatabaseAccess> Management<'_, A, D> {
 /// dropped
 ///
 /// It runs the channel: [`Self::poll`] returns the tokens for its reads and writes, and
-/// [`Self::manage`] reaches the databases and decode level meanwhile. Dropping it ends the
-/// session: each outstation forgets the last request, a pending select and a deferred read, and
-/// the transmission it staged, even one whose bytes weren't all written, and the channel forgets
-/// what was received and the reply to it, and the transport sequence. Every database is re-armed,
-/// so events sent but not confirmed can be sent again in the next session, to a read that asks for
-/// them or unsolicited if their class is enabled. Each outstation keeps its unsolicited reporting
-/// state (the enabled classes, whether its first unsolicited response was confirmed, its
-/// sequence) and its restart indication, and the channel keeps its keep-alive timer.
-/// The outstation has nothing to report when a session ends, so unlike the master's, its session
-/// takes no reason.
+/// [`Self::manage`] reaches the databases and decode level meanwhile.
+///
+/// Dropping it ends the session and forgets the requests and responses in progress. Events sent
+/// but not confirmed can be sent again in the next session. Each outstation keeps its unsolicited
+/// reporting state, such as the classes the master enabled, and its restart indication.
 #[must_use = "dropping a session ends it"]
 pub struct Session<'a, A: OutstationApplication, D: DatabaseAccess> {
     outstation: &'a mut Outstation<A, D>,
@@ -200,19 +180,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
     /// Run the channel's pending work at `now` and return the one thing to do next: write,
     /// handle input, read, or end the session. See the [module documentation](crate::driver) for
     /// what your I/O code does with each.
-    ///
-    /// A link-layer reply the channel owes goes on the wire before anything else: while one
-    /// waits, a poll offers it and runs nothing. A transmission that an outstation has started
-    /// offers its next bytes, or the same bytes again if they weren't written, next. Otherwise the
-    /// channel processes the frames read so far and hands over the input they complete before any
-    /// timer runs. It judges that input against the time of the call that processes it: the core
-    /// records no arrival time for what was read. Then it runs each outstation's timers, in the
-    /// order they were added, until one has something to send.
-    ///
-    /// What an outstation does logs in the span of its address, or within it the span of the
-    /// confirm it awaits, if any. The outstation keeps that span, and brings it in step with the
-    /// awaited confirm whenever the core works for it: a wait that a write begins or that input
-    /// ends changes it the next time, so a confirm wait has one span.
     pub fn poll(&mut self, now: Now) -> Action<'_, Outstation<A, D>> {
         token::poll(self.outstation, now)
     }
@@ -323,19 +290,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {}
 
 impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>> {
     /// Process the input that arrived at `now`, staging any response to be returned by the next
-    /// [`Session::poll`]. Input comes only out of a poll, which hands it over only during a
-    /// session, once nothing is staged.
+    /// [`Session::poll`]
     ///
-    /// A fragment goes to the outstation it was sent to, in that outstation's span, and a
-    /// broadcast to every outstation in turn, in the order they were added. A link-layer message
-    /// from the master only restarts the keep-alive timer.
-    ///
-    /// The input is taken when the future is first polled, so dropping the future before then
-    /// leaves it ready. Dropping it mid-await leaves the outstation whose callback was running in
-    /// flight, so the next `poll` recovers it, as [`Outstation`] describes.
-    ///
-    /// The core takes `now` when this is called, not when the future is first polled. It's not an
-    /// `async fn`, which would keep `now` in its future for as long as it runs.
+    /// Dropping the future before it's first polled leaves the input ready. Dropping it while it
+    /// awaits a callback is recovered by the next poll, as [`Outstation`] describes.
     pub fn handle(self, now: Now) -> impl Future<Output = ()> + 'a {
         let core = self.into_core();
         core.enter(now);

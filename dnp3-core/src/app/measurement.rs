@@ -36,18 +36,13 @@ pub enum DoubleBit {
 pub enum Time {
     /// The timestamp is UTC synchronized at the remote device
     ///
-    /// The master reports times read from variations with absolute time as synchronized,
-    /// because those variations have no way to express time quality. Only binary and
-    /// double-bit input events with absolute time (g2v2 and g4v2) must have been recorded while
-    /// synchronized. For the others (such as g11, g13, g21, g22, g23, g32,
-    /// g33, g42 and g43 with time), the outstation's clock may not have been synchronized.
-    /// Relative times take the quality of their common time of occurrence (g51v1 or g51v2).
-    /// Check [`HeaderInfo::variation`](crate::master::HeaderInfo::variation) to tell these apart.
+    /// A master reports every absolute time as synchronized, since most variations can't say
+    /// otherwise. Only binary and double-bit input events (g2v2 and g4v2) guarantee it: check
+    /// [`HeaderInfo::variation`](crate::master::HeaderInfo::variation) when it matters.
     Synchronized(Timestamp),
     /// The device indicates the timestamp may not be synchronized
     ///
-    /// The master reports this only for relative times measured from an unsynchronized common
-    /// time of occurrence (g51v2).
+    /// A master reports this only for relative times measured from an unsynchronized base (g51v2).
     Unsynchronized(Timestamp),
 }
 
@@ -68,11 +63,10 @@ impl Time {
     }
 }
 
-/// Flags as defined in the specification where each bit has a type-specific meaning
+/// The quality flags of a measurement
 ///
-/// Not every bit is used for every type (Binary, Analog, etc). Users
-/// should refer to the standard to determine what flag values
-/// correspond to each type.
+/// Bits 5 to 7 mean different things for different measurement types, so several constants
+/// share a bit.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Flags {
     /// underlying bitmask
@@ -301,20 +295,11 @@ impl FrozenAnalogInput {
     }
 }
 
-/// Event an outstation reports to the master when it receives a control.
-/// These events let one master see the commands another master issued to the outstation.
-///
-/// Maps to group 13 variations 1 and 2.
-///
-/// These objects are part of subset level 4 and are not commonly used.
+/// Event an outstation reports when it receives a binary output command (group 13)
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct BinaryOutputCommandEvent {
-    /// commanded state of the binary output
-    ///
-    /// From the spec:
-    ///
-    /// 0 = Latch Off / Trip / NULL, 1 = Latch On / Close. Where the
-    /// commanded state is unknown, the commanded state flag shall be 0.
+    /// commanded state of the binary output: true for Latch On / Close, false for Latch Off /
+    /// Trip / NULL or unknown
     pub commanded_state: bool,
     /// status from processing the command that triggered this event
     pub status: CommandStatus,
@@ -330,8 +315,7 @@ impl BinaryOutputCommandEvent {
     }
 }
 
-/// Corresponds to the different ways in which an analog output value
-/// may be encoded.
+/// An analog output value in one of its encodings
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub enum AnalogCommandValue {
     /// 16-bit integer
@@ -344,12 +328,7 @@ pub enum AnalogCommandValue {
     F64(f64),
 }
 
-/// Event an outstation reports to the master when it receives an analog output command.
-/// These events let one master see the commands another master issued to the outstation.
-///
-/// Maps to group 43 variations 1 to 8
-///
-/// These objects are part of subset level 4 and are not commonly used.
+/// Event an outstation reports when it receives an analog output command (group 43)
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct AnalogOutputCommandEvent {
     /// status from processing the command that triggered this event
@@ -749,14 +728,10 @@ impl AnalogOutputStatus {
     }
 }
 
-/// Octet string point type corresponding to groups 110 and 111
+/// Octet string point type corresponding to groups 110 and 111: up to 255 bytes
 ///
-/// An octet string holds up to 255 octets. The standard prohibits empty octet strings, but
-/// [`OctetString::new`] can construct one, and the library sends it as given. A received empty
-/// octet string is rejected unless the receiver's `parse_zero_length_strings` option is set.
-///
-/// The default value is `[0x00]`, corresponding to an empty
-/// C-style string.
+/// The default value is `[0x00]`, an empty C string. Avoid empty octet strings: the standard
+/// prohibits them, and receivers reject them by default.
 #[expect(
     missing_copy_implementations,
     reason = "an octet string holds 255 bytes, too many to copy implicitly"
@@ -780,11 +755,7 @@ impl Default for OctetString {
 impl OctetString {
     const MAX_SIZE: usize = 255;
 
-    /// Creates a new octet string.
-    ///
-    /// The `value` parameter must have a length <= 255 bytes. Zero-length (empty)
-    /// octet strings may be constructed and transmitted, although the standard
-    /// disallows them and the library doesn't parse them by default.
+    /// Creates an octet string from `value`, which can be at most 255 bytes long
     pub fn new(value: &[u8]) -> Result<Self, OctetStringLengthError> {
         let len =
             u8::try_from(value.len()).map_err(|_| OctetStringLengthError { len: value.len() })?;
@@ -809,8 +780,7 @@ impl OctetString {
         self.len
     }
 
-    /// True if the octet string is empty, which the standard prohibits but which may be
-    /// constructed
+    /// True if the octet string is empty
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }

@@ -8,8 +8,7 @@ use crate::outstation::database::EventClass;
 
 /// Controls which types are reported during a class 0 READ
 ///
-/// [`ClassZeroConfig::default`] reports every type except Octet Strings, for conformance to the
-/// standard; the setters change one type each.
+/// [`ClassZeroConfig::default`] reports every type except Octet Strings.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct ClassZeroConfig {
     pub(crate) binary: bool,
@@ -146,24 +145,12 @@ impl DatabaseConfig {
         }
     }
 
-    /// Limits the selections or headers processed in a READ request (default and minimum:
+    /// The most static selections a READ request may make (default and minimum:
     /// [`DatabaseConfig::DEFAULT_MAX_READ_SELECTION`]); a smaller value is raised to the minimum
     ///
-    /// Internally, this controls the size of pre-allocated buffers used to process requests.
-    ///
-    /// A READ processed right away counts only the static selections it makes: one per static
-    /// header that selects points, and one per class 0 type that has points. Event headers,
-    /// and headers that select nothing, don't count. A READ that arrives while the outstation
-    /// waits for an unsolicited confirm is held as pending, and holding it counts each header
-    /// that parses, event headers included.
-    ///
-    /// Past the limit, further selections or headers are ignored, the rest are answered, and
-    /// the response sets the PARAMETER_ERROR IIN bit. Device attributes (group 0) have a
-    /// separate, fixed limit of 32 selections per READ.
-    ///
-    /// Independent of this limit, a request that names more points, events or attribute sets than
-    /// a fixed multiple of the database, with each event header counted at the event buffer's
-    /// capacity, is rejected: a READ is answered with PARAMETER_ERROR and no objects.
+    /// Each static header that selects points counts once, and so does each class 0 type that has
+    /// points. Selections past the limit are ignored, and the response sets IIN2.2
+    /// (PARAMETER_ERROR).
     #[must_use]
     pub fn max_read_selection(self, value: u16) -> Self {
         Self {
@@ -175,13 +162,11 @@ impl DatabaseConfig {
 
 /// Maximum number of events buffered in each class
 ///
-/// Events of every type share their class's space. Zero means the class buffers no events, also
-/// for points a master assigns to it. A full class discards its oldest event to make room for a
-/// new one.
+/// Events of every type share their class's space. Zero means the class buffers no events. A full
+/// class discards its oldest event to make room for a new one.
 ///
-/// The buffer is allocated once, for the sum of the three maximums. Octet string events are the
-/// exception: the data of each one is allocated when it's buffered, so in the worst case a class
-/// holds a further 255 bytes for each of its events.
+/// The buffer is allocated once, except that each octet string event allocates its data, up to
+/// 255 bytes, when it's buffered.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct EventBufferConfig {
     pub(crate) max_class_1: u16,

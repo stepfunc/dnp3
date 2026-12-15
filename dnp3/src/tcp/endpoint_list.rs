@@ -12,15 +12,9 @@ use crate::tcp::{ClientConnectionHandler, Endpoint};
 
 /// List of IP endpoints, and how a TCP client connects to them
 ///
-/// You can write IP addresses or DNS names and the port to connect to. e.g. `"127.0.0.1:20000"` or `"dnp3.myorg.com:20000"`.
-///
-/// The main endpoint is always favoured. When a successful connection is established, it resets the next endpoint
-/// to try, meaning if the connection is lost, the main endpoint will be retried first, then the other endpoints
-/// in the order they were defined.
-///
-/// An attempt that is cut short because the channel was disabled still counts as one: once the channel is
-/// enabled again, the client goes on to the next endpoint, or waits the current retry delay first if it has
-/// tried them all.
+/// Each endpoint is an IP address or DNS name with a port, e.g. `"127.0.0.1:20000"` or
+/// `"dnp3.myorg.com:20000"`. After a connection is lost, the client tries the main endpoint first,
+/// then the others in the order they were added.
 #[derive(Clone, Debug)]
 pub struct EndpointList {
     pub(crate) endpoints: Vec<String>,

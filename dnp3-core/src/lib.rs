@@ -20,21 +20,18 @@
 //!
 //! # Where to start
 //!
-//! - [`driver`] is the guide to running a master or outstation on your own I/O. It also holds
-//!   what the I/O loop works with: the [`Action`](driver::Action) a poll returns and its tokens,
-//!   the time a loop passes in as a [`Now`](driver::Now), and the
-//!   [`EndReason`](driver::EndReason) of a session.
+//! - [`driver`] is the guide to running a master or outstation on your own I/O, and has the
+//!   types the I/O loop works with.
 //! - [`master`] has the [`Master`](master::Master) and its [`Session`](master::Session), the
 //!   callbacks of an association ([`MasterApplication`](master::MasterApplication) and
-//!   [`ReadHandler`](master::ReadHandler)), the requests a session takes, and how their results
-//!   reach whoever made them ([`Completions`](master::Completions)).
+//!   [`ReadHandler`](master::ReadHandler)), and its requests.
 //! - [`outstation`] has the [`Outstation`](outstation::Outstation) and its
 //!   [`Session`](outstation::Session), its callbacks
 //!   ([`OutstationApplication`](outstation::OutstationApplication)), and the
 //!   [`database`](outstation::database) of points and events it reports.
 //! - [`app`] has what both roles share at the application layer: measurements, controls,
 //!   variations, timeouts and retry strategies.
-//! - [`link`] has link-layer addresses, and how the link layer treats malformed frames.
+//! - [`link`] has link-layer addresses and settings.
 //! - [`decode`] sets how much of what is sent and received is logged.
 #![cfg_attr(not(test), no_std)]
 // docs.rs builds the documentation with `docsrs` set, so it shows which items need a feature
@@ -112,7 +109,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Application layer types shared by the master and outstation: measurements, controls,
 /// variations, timeouts and retry strategies
 pub mod app;
-/// Types used to control decoding in the log
+/// How much of what is sent and received is logged
 pub mod decode;
 pub mod driver;
 /// Types specific to the link-layer
@@ -122,9 +119,7 @@ pub mod link;
 /// Add associations and their polls to a [`MasterSetup`](crate::master::MasterSetup), build the
 /// [`Master`](crate::master::Master) from it with [`Master::stream`](crate::master::Master::stream)
 /// or [`Master::udp`](crate::master::Master::udp), and when a connection is up, begin a
-/// [`Session`](crate::master::Session) with
-/// [`Master::begin_session`](crate::master::Master::begin_session) and poll it. The
-/// [`driver`] module is the guide to that loop.
+/// [`Session`](crate::master::Session) and poll it as [`driver`] describes.
 pub mod master;
 /// The outstation: its setup, the core, its sessions, its callbacks and its database
 ///
@@ -132,9 +127,7 @@ pub mod master;
 /// [`OutstationSetup`](crate::outstation::OutstationSetup), build the channel's
 /// [`Outstation`](crate::outstation::Outstation) from it with
 /// [`Outstation::new`](crate::outstation::Outstation::new), and when a connection is up, begin a
-/// [`Session`](crate::outstation::Session) with
-/// [`Outstation::begin_session`](crate::outstation::Outstation::begin_session) and poll it. The
-/// [`driver`] module is the guide to that loop.
+/// [`Session`](crate::outstation::Session) and poll it as [`driver`] describes.
 pub mod outstation;
 
 pub(crate) mod transport;

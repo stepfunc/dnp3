@@ -31,9 +31,8 @@ use super::{
 
 /// The points, events and attributes of an outstation
 ///
-/// [`Self::new`] creates one from a [`DatabaseConfig`]. You add its points, then build an
-/// outstation over it, or over a [`DatabaseAccess`] that shares it, such as a handle other tasks
-/// change it through in transactions.
+/// Create one with [`Self::new`] and add its points, then build an outstation over it, or over a
+/// [`DatabaseAccess`] that shares it.
 pub struct Database {
     pub(crate) inner: details::database::Database,
     max_read_selection: u16,
@@ -46,8 +45,7 @@ impl core::fmt::Debug for Database {
 }
 
 impl Database {
-    /// An empty database, configured by `config`: fill it, then build an outstation over it, or
-    /// share it through another [`DatabaseAccess`]
+    /// An empty database configured by `config`
     pub fn new(config: DatabaseConfig) -> Self {
         Self::create(
             config.max_read_selection,
@@ -116,17 +114,12 @@ impl Database {
         self.inner.reset()
     }
 
-    /// Discard undelivered events of the given classes from the event buffer.
+    /// Discard the buffered events of `classes` that no response awaiting a confirm carries,
+    /// returning how many of each class it discarded
     ///
-    /// Only events that are NOT part of an in-flight response/confirm exchange are
-    /// removed. Returns the number of events discarded on a per-class basis; classes
-    /// not selected for discard always report zero.
-    ///
-    /// This is a lossy operation outside normal event-delivery semantics. Discarded
-    /// events are gone; they are not re-reported and no confirmation callback fires
-    /// for them. Discarding may also clear the event buffer overflow (IIN 2.3) flag
-    /// if it frees enough space. Intended only for specialized integrations that must
-    /// drop undelivered data on disconnect. Standard outstations should not use it.
+    /// Discarded events are lost: they aren't reported, and no confirm callback is called for
+    /// them. This is for integrations that must drop undelivered data on disconnect; standard
+    /// outstations don't use it.
     ///
     /// ```no_run
     /// use dnp3_core::app::EventClasses;
@@ -178,16 +171,12 @@ pub(crate) fn select_read<D: DatabaseAccess>(
 ///
 /// Callbacks that change the database, such as
 /// [`OutstationApplication::operate_crob`](crate::outstation::OutstationApplication::operate_crob),
-/// receive it as `&mut impl DatabaseAccess`, so a helper written against this trait works there,
-/// on a [`Database`] lent by a transaction, and on whatever else gives access to the database.
+/// receive it as `&mut impl DatabaseAccess`, so a helper written against this trait works there
+/// and on a [`Database`].
 ///
-/// An access an outstation is built with must reach one database for the outstation's life: the
-/// outstation keeps what it read from it when it was built, such as the limit on the headers a
-/// READ selects.
+/// An access an outstation is built with must reach the same database for the outstation's life.
 pub trait DatabaseAccess {
     /// Run `func` with exclusive access to the database
-    ///
-    /// The closure can't await, so no lock is held across an await.
     fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R;
 }
 

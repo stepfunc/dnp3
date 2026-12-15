@@ -4,19 +4,19 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-/// state of TCP client connection
+/// State of a TCP or TLS client connection
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ClientState {
-    /// client is disabled
+    /// Disabled
     Disabled,
-    /// client attempting to establish a connection
+    /// Attempting to connect
     Connecting,
-    /// client is connected
+    /// Connected
     Connected,
-    /// client is waiting to retry after a failed attempt to connect
+    /// Waiting to retry after a failed attempt to connect
     WaitAfterFailedConnect(std::time::Duration),
-    /// client is waiting to retry after a disconnection
+    /// Waiting to reconnect after a disconnection
     WaitAfterDisconnect(std::time::Duration),
-    /// client has been shut down
+    /// Shut down
     Shutdown,
 }

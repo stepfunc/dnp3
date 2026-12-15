@@ -4,29 +4,22 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-/// Controls how errors in parsed link-layer frames are handled. This behavior
-/// is configurable for physical layers with built-in error correction like TCP
-/// as the connection might be through a terminal server.
+/// How the link layer handles a malformed frame
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum LinkErrorMode {
-    /// Framing errors are discarded. The link-layer parser is reset on any error, and the
-    /// parser begins scanning for 0x0564. This is always the behavior for serial ports.
+    /// Skip the malformed bytes and keep reading. Use this on serial ports, and on TCP through
+    /// a terminal server.
     Discard,
-    /// Framing errors are bubbled up to calling code, closing the session. Suitable for physical
-    /// layers that provide error correction like TCP.
+    /// End the session. Suitable for TCP, which corrects errors itself.
     Close,
 }
 
-/// Controls how the link-layer parser treats frames that span multiple calls to read of
-/// the physical layer.
-///
-/// UDP is unique in that the specification requires that link layer frames be wholly contained
-/// within datagrams, but this can be relaxed by configuration.
+/// Whether a link frame can span more than one read of the physical layer
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LinkReadMode {
-    /// Reading from a stream (TCP, serial, etc.) where link-layer frames MAY span separate calls to read
+    /// A stream (TCP, serial): a frame can span reads
     Stream,
-    /// Reading datagrams (UDP) where link-layer frames MAY NOT span separate calls to read
+    /// Datagrams (UDP): each frame is within one datagram
     Datagram,
 }
 

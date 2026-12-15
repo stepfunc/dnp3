@@ -78,23 +78,21 @@ impl WildcardIPv4 {
     }
 }
 
-/// Address filter used to control which master address(es) may connect to an outstation.
+/// Which master addresses may connect to an outstation channel
 ///
 /// An IPv4 address and its IPv4-mapped IPv6 form (`::ffff:a.b.c.d`) are the same address, so IPv4
-/// filters match IPv4 masters on a server bound to an IPv6 address such as `[::]`.
-///
-/// Two filters conflict when at least one address matches both. An empty [`AddressFilter::AnyOf`]
-/// matches no address, so it conflicts with no filter, including [`AddressFilter::Any`].
+/// filters match IPv4 masters on a server bound to an IPv6 address such as `[::]`. Two filters
+/// conflict when an address matches both.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddressFilter {
-    /// allow any address
+    /// Allow any address
     Any,
-    /// allow a specific address
+    /// Allow a specific address
     Exact(std::net::IpAddr),
-    /// allow any of set of addresses (an empty set allows none)
+    /// Allow any of a set of addresses (an empty set allows none)
     AnyOf(std::collections::HashSet<std::net::IpAddr>),
-    /// matches against an IPv4 address with wildcards
+    /// Allow the IPv4 addresses that a wildcard matches
     WildcardIpv4(WildcardIPv4),
 }
 

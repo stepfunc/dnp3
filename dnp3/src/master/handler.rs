@@ -140,8 +140,7 @@ impl MasterChannelConfig {
 
     /// How many requests the channel's queue holds, at most what Tokio supports (default: 16)
     ///
-    /// A Rust caller waits for space in a full queue. The bindings can't wait, so they fail the
-    /// request with `TooManyRequests` instead.
+    /// A request waits for space when the queue is full.
     #[must_use]
     pub fn request_queue_size(self, value: NonZeroUsize) -> Self {
         Self {
@@ -152,10 +151,8 @@ impl MasterChannelConfig {
 
     /// How long the master waits for one write to the channel to complete (default: 30 seconds)
     ///
-    /// A write takes this long only when the peer has stopped reading, or a serial line has
-    /// stalled. It then fails, which ends the session as any I/O failure does: a channel that
-    /// reconnects retries as it does after one, and the channel of a connection that a master
-    /// server accepted ends for good.
+    /// A write takes this long only when the peer has stopped reading or a serial line has
+    /// stalled. The write then fails and ends the session, as any I/O error does.
     #[must_use]
     pub fn write_timeout(self, value: Period) -> Self {
         Self {
@@ -284,56 +281,32 @@ impl<A: MasterApplication> MasterChannel<A> {
 
     /// Shut down the master task
     ///
-    /// The task observes the request at its next wait: for a request queue, a timer, or the
-    /// physical layer. A callback in progress completes first, and a request that overlaps this call
-    /// can still complete. Requests still queued or waiting when the task observes it fail with
-    /// [`Shutdown`], as does any later request. Shutdown is final: [`Self::enable`] and
-    /// [`Self::disable`] do nothing afterwards. Calling it again, or after the task has ended,
-    /// does nothing.
-    ///
-    /// Dropping every clone of the handle has the same effect. A Rust caller that holds a pending
-    /// request future which has already been given a slot in the queue, and neither polls nor
-    /// drops it, delays the task's exit until it does.
-    ///
-    /// This covers protocol shutdown only. When the Tokio runtime itself shuts down, it drops the
-    /// task at its next yield, including inside a user callback that is awaiting.
+    /// Requests still queued, and any made later, fail with [`Shutdown`]. Shutdown is final:
+    /// [`Self::enable`] and [`Self::disable`] do nothing afterwards.
     pub fn shutdown(&self) {
         self.inner.shutdown();
     }
 
     /// Enable communications
     ///
-    /// A master starts disabled. Once enabled, its task connects, or opens its serial port, and
-    /// runs the master until it's disabled or shut down. The call returns without waiting for the
-    /// task, and does nothing if the master is enabled already or was shut down.
+    /// A master starts disabled. Once enabled, it connects, or opens its serial port, and runs
+    /// until it's disabled or shut down. The call doesn't wait for the task.
     ///
-    /// A request that the master takes while its TCP or TLS client is still connecting fails
-    /// with [`TaskErrorKind::NoConnection`](crate::master::TaskErrorKind::NoConnection) instead of
-    /// waiting for the connection, so one made right after this call can fail: to be sure a
-    /// request runs, wait for [`ClientState::Connected`](crate::tcp::ClientState::Connected). A
-    /// serial port opens at once, so there the same request runs, and the channel of a connection
-    /// that a master server accepted is connected already.
+    /// A request made while a TCP or TLS client is still connecting fails with
+    /// [`TaskErrorKind::NoConnection`](crate::master::TaskErrorKind::NoConnection), so wait for
+    /// [`ClientState::Connected`](crate::tcp::ClientState::Connected) before making one right
+    /// after this call.
     pub fn enable(&self) {
         self.inner.enable();
     }
 
     /// Disable communications
     ///
-    /// Ends whatever the master is doing when this is called: a session, a connection attempt, or
-    /// the wait before the next one. The task observes it at its next wait, after any application
-    /// callback that is running, closes the connection, and fails the requests in progress, except
-    /// one whose final response, or the fragment its read handler aborted a read on, was
-    /// processed and only awaits its confirm, which keeps that response's outcome. It then waits
-    /// to be enabled, so `disable()` followed by `enable()` always reconnects, while `enable()`
-    /// followed by `disable()` before the task has seen either starts nothing.
+    /// The master closes its connection, or stops connecting, fails the requests in progress, and
+    /// waits to be enabled again. The call doesn't wait for the task.
     ///
-    /// The channel of a connection that a master server accepted is the exception: it has that
-    /// one connection, so a disable that stops its session ends it for good, and its later calls
-    /// fail with [`Shutdown`].
-    ///
-    /// The call returns without waiting for the task, and does nothing if the master is disabled
-    /// already or was shut down. It isn't ordered with requests made through other calls: a
-    /// request made just before it can still fail.
+    /// Disabling the channel of a connection that a master server accepted ends it for good: its
+    /// later calls fail with [`Shutdown`].
     pub fn disable(&self) {
         self.inner.disable();
     }
@@ -440,14 +413,12 @@ impl<A: MasterApplication> AssociationHandle<A> {
         Self { address, channel }
     }
 
-    /// retrieve the outstation address of the association
+    /// The outstation address of the association
     pub fn address(&self) -> EndpointAddress {
         self.address
     }
 
-    /// Add a poll to the association
-    /// * `request` defines what data is being requested
-    /// * `period` defines how often the READ operation is performed
+    /// Add a poll that sends `request` every `period`
     ///
     /// A poll whose request doesn't fit in the master's transmit buffer fails the first time it runs
     /// and is never run again.
@@ -484,16 +455,11 @@ impl<A: MasterApplication> AssociationHandle<A> {
             .await
     }
 
-    /// Perform an asynchronous request with the specified function code and object headers
+    /// Send a request with the function code and object headers given, expecting an empty response
     ///
-    /// This is useful for constructing various types of WRITE and FREEZE operations where
-    /// an empty response is expected from the outstation, and the only indication of success
-    /// are bits in IIN.2
-    ///
-    /// The function code must be one whose response is empty, such as WRITE or a freeze: the
-    /// master fails a request with another, without sending it, with an error of the kind
-    /// `TaskErrorKind::BadEncoding`. Reads go through [`AssociationHandle::read`] with a
-    /// [`ReadRequest`], which can't carry values.
+    /// Use it for WRITE and freeze requests. A function code whose response isn't empty fails
+    /// with `TaskErrorKind::BadEncoding` without being sent; reads go through
+    /// [`AssociationHandle::read`].
     pub async fn send_and_expect_empty_response(
         &self,
         function: FunctionCode,
@@ -506,15 +472,13 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// Perform an asynchronous READ request whose measurements go to `reader` instead of the
     /// association's application, returning the reader when the read succeeds
     ///
-    /// When it returns `Ok`, every callback of the reader has run and the master no longer holds
-    /// it. If the read fails, the reader is dropped. The application still receives the task's
-    /// `on_` notifications.
+    /// If the read fails, the reader is dropped. The application still receives the task's `on_`
+    /// notifications.
     ///
-    /// The master passes the response to the reader one fragment at a time, each at most
-    /// [`MasterConfig::rx_buffer_size`] bytes, and doesn't limit the number of fragments: the
-    /// outstation decides when the response ends. So a reader that collects values needs a limit
-    /// of its own. When a response would go past it, end the read from [`ReadHandler::end_fragment`](crate::master::ReadHandler::end_fragment), which fails
-    /// it with [`TaskErrorKind::ReadAborted`] rather than returning part of the response:
+    /// The outstation decides how many fragments a response has, so a reader that collects values
+    /// needs a limit of its own. When a response goes past it, abort the read from
+    /// [`ReadHandler::end_fragment`](crate::master::ReadHandler::end_fragment), which fails it with
+    /// [`TaskErrorKind::ReadAborted`]:
     ///
     /// ```no_run
     /// use dnp3::app::measurement::AnalogInput;
@@ -576,7 +540,6 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// }
     /// ```
     ///
-    /// [`MasterConfig::rx_buffer_size`]: crate::master::MasterConfig::rx_buffer_size
     /// [`TaskErrorKind::ReadAborted`]: crate::master::TaskErrorKind::ReadAborted
     pub async fn read_with(
         &self,
@@ -603,10 +566,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
 
     /// Perform an asynchronous `DIRECT_OPERATE_NO_ACK` (function code 0x06) request
     ///
-    /// The outstation never responds to this function code, even on error. The returned future
-    /// completes successfully once the request has been written to the transport. Success does
-    /// NOT mean that the outstation received, accepted, or executed the command, and gives no
-    /// guarantee about the order or rate at which the outstation can process commands.
+    /// The outstation never responds to this function code, so success means only that the
+    /// request was written, not that the outstation received or executed the command.
     pub async fn operate_no_ack(&self, headers: CommandHeaders) -> Result<(), TaskError> {
         self.request(move |promise| RequestMsg::OperateNoAck(headers, promise))
             .await
@@ -643,11 +604,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
 
     /// Send a `REQUEST_LINK_STATUS` now, without waiting for the keep-alive period
     ///
-    /// This is meant for testing. The preferred way is to configure
-    /// [`AssociationConfig::keep_alive`], so that the master sends these requests on its own.
-    ///
-    /// If the link answers with something other than the expected `LINK_STATUS`, this returns a
-    /// [`TaskError`] even though the link may still be alive.
+    /// This is meant for testing. Configure [`AssociationConfig::keep_alive`] to have the master
+    /// send these requests on its own.
     pub async fn check_link_status(&self) -> Result<(), TaskError> {
         self.request(RequestMsg::CheckLinkStatus).await
     }
@@ -730,11 +688,6 @@ impl<A: MasterApplication> AssociationHandle<A> {
     }
 
     /// Read a file directory
-    ///
-    /// The returned result is the source of truth for the read. Entries that fail to parse after
-    /// the transfer completes return a [`FileError`], while
-    /// [`MasterApplication::on_task_success`] may still report the
-    /// [`TaskType::FileRead`](crate::master::TaskType::FileRead) task.
     ///
     /// It needs no [`FileReader`](crate::master::FileReader), so it works with
     /// [`NoReader`](crate::master::NoReader).

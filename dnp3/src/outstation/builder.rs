@@ -82,13 +82,11 @@ impl<A: OutstationApplication> OutstationBuilder<A> {
         (builder, channel)
     }
 
-    /// Add the outstation `config` describes, over `database`, whose application `application`
-    /// handles its requests, and return the handle to its database
+    /// Add an outstation, whose `application` handles its requests, and return the handle to its
+    /// database
     ///
     /// Fails if the channel already has an outstation with the same link address. The outstations
-    /// are fixed once the channel's task is built: to change them, build a new channel. The first
-    /// outstation added sends the channel's keep-alive, the first that enables the self address
-    /// answers it, and broadcasts and timers go to the outstations in the order added.
+    /// are fixed once the channel's task is built: to change them, build a new channel.
     pub fn add_outstation(
         &mut self,
         config: OutstationConfig,
@@ -164,8 +162,8 @@ impl<A: OutstationApplication> OutstationTask<A> {
     ///
     /// It completes when the channel is shut down with [`OutstationChannel::shutdown`], or when
     /// the channel and every handle of its outstations have been dropped. A channel added to a
-    /// [`Server`](crate::tcp::Server) also completes when the server stops or is dropped, and the
-    /// server holds a clone of its channel until then.
+    /// [`Server`](crate::tcp::Server) also completes when the server stops, and dropping its
+    /// handles doesn't end it before then.
     ///
     /// The applications' callbacks run one at a time, on this task: while one runs, the channel
     /// sends and reads nothing for any of its outstations.

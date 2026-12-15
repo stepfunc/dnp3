@@ -56,12 +56,9 @@ impl LinkIdConfig {
 
     /// Set the maximum number of connections whose link identity the server reads at once
     ///
-    /// The server keeps accepting connections when the limit is reached, and closes each one the
-    /// handler asks it to identify until a read finishes; the outstation retries. Connections the
-    /// handler accepts or rejects directly are served as usual. The limit applies to this server
-    /// alone. A peer that connects and sends nothing holds its place for the
-    /// [`timeout`](Self::timeout), so enough of them can refuse legitimate outstations; on an
-    /// untrusted network, reject unknown addresses in [`ConnectionHandler::accept`].
+    /// When the limit is reached, the server closes each new connection it's asked to identify
+    /// until a read finishes, and the outstation retries. A peer that sends nothing holds its place
+    /// for the [`timeout`](Self::timeout): see [`ConnectionHandler::accept`].
     #[must_use]
     pub fn max_tasks(self, max_tasks: NonZeroUsize) -> Self {
         Self { max_tasks, ..self }
@@ -216,12 +213,12 @@ impl AcceptConfig {
 /// Determines what action will be taken when a TCP connection is accepted from an outstation
 #[derive(Copy, Clone, Debug)]
 pub enum AcceptAction {
-    /// Request that server attempt to identify the outstation by reading a link-layer header from the physical
-    /// layer within a timeout.
+    /// Identify the outstation by the link header of the first frame it sends, within the
+    /// [`LinkIdConfig::timeout`]
     ///
-    /// This header is typically the beginning of an unsolicited fragment from the outstation. An
-    /// outstation built with this library sends one when it connects only if unsolicited responses
-    /// are turned on, which they aren't by default.
+    /// That frame is usually an unsolicited response. An outstation built with this library sends
+    /// one when it connects only if unsolicited responses are turned on, which they aren't by
+    /// default.
     GetLinkIdentity,
     /// Accept the connection, providing configuration information needed to create a [`MasterChannel`]
     Accept(AcceptConfig),
@@ -306,21 +303,17 @@ pub trait ConnectionHandler {
 
     /// Filter the connection solely based on the remote address
     ///
-    /// The server calls it for every connection before any other work, so rejecting here is the
-    /// cheapest way to refuse one. On an untrusted network, reject addresses you don't expect:
-    /// each connection that [`AcceptAction::GetLinkIdentity`] asks to identify holds one of
-    /// [`LinkIdConfig::max_tasks`] places until its first frame arrives or it times out.
+    /// Rejecting here is the cheapest way to refuse a connection. On an untrusted network, reject
+    /// addresses you don't expect: each connection that [`AcceptAction::GetLinkIdentity`] asks to
+    /// identify holds one of [`LinkIdConfig::max_tasks`] places until its first frame arrives or
+    /// it times out.
     fn accept(&mut self, addr: SocketAddr) -> impl Future<Output = Result<AcceptAction, Reject>>;
 
     /// Start a session accepted using only the socket address
     ///
-    /// The session's master is disabled. Spawn [`AcceptedSession::run`], then add associations
-    /// through the channel and enable it. Dropping the session without running it closes the
-    /// connection. Once it runs, it ends when the channel and every handle made from it have been
-    /// dropped.
-    ///
-    /// It runs on the server's accept loop, which accepts no other connection until it returns, so
-    /// return promptly and spawn anything that waits.
+    /// Spawn [`AcceptedSession::run`], then add associations through the channel and enable it,
+    /// as the [trait's example](ConnectionHandler) shows. This runs on the server's accept loop,
+    /// so return promptly and spawn anything that waits.
     fn start(
         &mut self,
         channel: MasterChannel<Self::Application>,
@@ -368,9 +361,9 @@ impl<A: MasterApplication> std::fmt::Debug for AcceptedSession<A> {
 impl<A: MasterApplication> AcceptedSession<A> {
     /// The future that runs the session's master
     ///
-    /// It waits for the master to be enabled, then runs it until it's shut down, disabled, or the
-    /// connection fails. It ends once the channel and every handle made from it have been
-    /// dropped, or the connection closes, independently of the server's own shutdown.
+    /// It runs the master once it's enabled, and ends when the connection closes, the master is
+    /// disabled or shut down, or the channel and every handle made from it are dropped. Stopping
+    /// the server doesn't end it.
     ///
     /// The future is `Send` when the application, its readers and the futures of their methods
     /// are.

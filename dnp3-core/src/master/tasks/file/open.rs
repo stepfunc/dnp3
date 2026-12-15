@@ -27,9 +27,10 @@ pub struct OpenFileRequest {
 }
 
 impl OpenFileRequest {
-    /// Open the file `file_name` in `file_mode`, without an authentication key, creating it, if
-    /// the mode creates one, with no permissions and a size of 0, and accepting the largest block
-    /// size the outstation offers
+    /// Open the file `file_name` in `file_mode`
+    ///
+    /// By default it has no authentication key, a file it creates has no permissions and a size
+    /// of 0, and it accepts the largest block size the outstation offers.
     pub fn new(file_name: String, file_mode: OpenMode) -> Self {
         Self {
             file_name,

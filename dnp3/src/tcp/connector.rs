@@ -85,23 +85,11 @@ impl ConnectionInfo {
         }
     }
 
-    /// Set the local address to which the socket is bound.
+    /// Set the local address to which the socket is bound (default: the adapter the OS routes
+    /// through, with a port the OS assigns)
     ///
-    /// If not specified, the OS will select the network adapter based on the routing table
-    /// for the destination address, and assign an ephemeral port.
-    ///
-    /// # Use Cases
-    ///
-    /// This is primarily useful for enforcing network segmentation in multi-homed systems,
-    /// such as OT gateways that bridge device and enterprise networks. By explicitly binding
-    /// to a specific adapter, you ensure traffic goes out the correct interface regardless
-    /// of routing table configuration, providing defense against misconfiguration.
-    ///
-    /// # Port Selection
-    ///
-    /// Typically you should specify port 0 to let the OS assign an ephemeral port while
-    /// forcing a specific network adapter. Using a specific non-zero port is rarely needed
-    /// for client connections and may cause bind failures if the port is already in use.
+    /// Use it to force connections out of one adapter on a host with several. Give port 0 to let
+    /// the OS assign the port.
     #[must_use]
     pub fn local_endpoint(self, local: SocketAddr) -> Self {
         Self {
@@ -110,16 +98,11 @@ impl ConnectionInfo {
         }
     }
 
-    /// Change the master address for this and all subsequent connections.
+    /// Change the master address of every outstation on the channel, for this and later
+    /// connections (default: the address in each outstation's configuration)
     ///
-    /// The address applies to every outstation of the channel, replacing the master address of
-    /// each one's configuration. The change is persistent and remains active across
-    /// reconnections until explicitly changed again. This is useful when an outstation needs to
-    /// communicate with different masters at different endpoints, such as during failover
-    /// scenarios or when connecting to a backup master.
-    ///
-    /// By default, each outstation uses the master address specified in its configuration. A
-    /// master channel ignores this setting.
+    /// Use it when a backup master at another endpoint has its own address. A master channel
+    /// ignores this setting.
     #[must_use]
     pub fn master_address(self, address: EndpointAddress) -> Self {
         Self {
@@ -133,34 +116,29 @@ impl ConnectionInfo {
 
 /// Provides fine-grained control over how TCP and TLS clients connect to endpoints
 pub trait ClientConnectionHandler: Send {
-    /// When a client communication session is first created, this function is called once
-    /// to generate a string used in a `tracing::span`, e.g.:
+    /// The name of the endpoint in the client's `tracing` span, `{ endpoint = <name> }`, called
+    /// once when the client starts
     ///
-    /// { endpoint = <endpoint_span_name> }
-    ///
-    /// This string is typically the SocketAddr or hostname of the main endpoint, but
-    /// can be overridden by the user to be anything e.g., a unique name / UUID / etc.
+    /// Typically the address or hostname of the main endpoint, but it can be any name.
     fn endpoint_span_name(&self) -> String;
 
-    /// Notification that a previously successful connection failed. The task will sleep for the specified
-    /// duration before attempting another connection
+    /// Notification that a connection was lost, returning how long to wait before the next attempt
     fn disconnected(&mut self, addr: SocketAddr, hostname: Option<&str>) -> Duration;
 
-    /// Return the next endpoint to which a connection will be attempted or indicate that
-    /// the connecting task should sleep for a period of time.
+    /// The next endpoint to connect to, or how long to wait before asking again
     fn next(&mut self) -> Result<ConnectionInfo, Duration>;
 
     /// Notification that a connection attempt is being made
     ///
-    /// Neither [`Self::connected`] nor [`Self::connect_failed`] follows for an attempt that is
-    /// cut short because the channel was disabled or shut down.
+    /// Neither [`Self::connected`] nor [`Self::connect_failed`] follows an attempt cut short by
+    /// disabling or shutting down the channel.
     #[expect(
         unused_variables,
         reason = "the default implementation ignores the notification"
     )]
     fn connecting(&mut self, addr: SocketAddr, hostname: Option<&str>) {}
 
-    /// Notification that connection operation failed
+    /// Notification that a connection attempt failed
     #[expect(
         unused_variables,
         reason = "the default implementation ignores the notification"
@@ -174,8 +152,7 @@ pub trait ClientConnectionHandler: Send {
     )]
     fn connected(&mut self, addr: SocketAddr, hostname: Option<&str>) {}
 
-    /// Notification that DNS resolution failed. The task will sleep for the specified
-    /// duration before attempting another connection.
+    /// Notification that DNS resolution failed
     #[expect(
         unused_variables,
         reason = "the default implementation ignores the notification"
