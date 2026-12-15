@@ -22,7 +22,7 @@ use dnp3::tcp::ClientState;
 
 #[cfg(feature = "serial")]
 use dnp3::serial::*;
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 use dnp3::tcp::tls::*;
 
 use crate::ffi::ParamError;
@@ -276,7 +276,7 @@ pub(crate) unsafe fn master_channel_start_udp(
     ))
 }
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 impl TryFrom<ffi::TlsClientConfig> for TlsClientConfig {
     type Error = ffi::ParamError;
 
@@ -1219,7 +1219,7 @@ impl FileReader for ffi::FileReader {
     }
 }
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 impl From<TlsError> for ffi::ParamError {
     fn from(error: TlsError) -> Self {
         match dnp3::ffi::TlsErrorClass::from(error) {
@@ -1229,7 +1229,7 @@ impl From<TlsError> for ffi::ParamError {
     }
 }
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 impl From<ffi::MinTlsVersion> for MinTlsVersion {
     fn from(from: ffi::MinTlsVersion) -> Self {
         match from {

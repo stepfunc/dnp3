@@ -27,11 +27,8 @@ proven panic-free at link time. See the [security page](https://docs.stepfunc.io
 # Cargo Features
 
 Default features can be disabled at compile time:
-* `tls` - Build the library with support for mutually authenticated TLS using [ring](https://crates.io/crates/ring) for cryptography.
+* `tls` - Build the library with support for mutually authenticated TLS using [aws-lc-rs](https://crates.io/crates/aws-lc-rs) for cryptography.
 * `serial` - Build the library with support for serial ports
-
-Optional features that may be enabled at compile time:
-* `tls-aws-lc` - Same as the `tls` feature but uses [aws-lc-rs](https://crates.io/crates/aws-lc-rs) for cryptography.
 
 The minimum supported Rust version is 1.100.
 

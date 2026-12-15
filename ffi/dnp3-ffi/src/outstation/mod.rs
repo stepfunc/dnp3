@@ -17,7 +17,7 @@ use dnp3::outstation::{
     OutstationChannelConfig, OutstationConfig, OutstationError, OutstationHandle, OutstationTask,
     UnsolicitedHold,
 };
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 use dnp3::tcp::tls::TlsServerConfig;
 use dnp3::tcp::{FilterError, ServerHandle};
 use dnp3::udp::{OutstationUdpConfig, UdpSocketMode};
@@ -151,7 +151,7 @@ pub unsafe fn outstation_server_shutdown(server: *mut OutstationServer) {
     }
 }
 
-#[cfg(not(feature = "enable-tls"))]
+#[cfg(not(feature = "tls"))]
 pub unsafe fn outstation_server_set_tls(
     _server: *mut OutstationServer,
     _config: ffi::TlsServerConfig,
@@ -159,7 +159,7 @@ pub unsafe fn outstation_server_set_tls(
     Err(ffi::ParamError::NoSupport)
 }
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 pub unsafe fn outstation_server_set_tls(
     server: *mut OutstationServer,
     config: ffi::TlsServerConfig,
@@ -174,7 +174,7 @@ pub unsafe fn outstation_server_set_tls(
     Ok(())
 }
 
-#[cfg(not(feature = "enable-tls"))]
+#[cfg(not(feature = "tls"))]
 pub unsafe fn outstation_server_set_max_handshakes(
     _server: *mut OutstationServer,
     _value: u16,
@@ -182,7 +182,7 @@ pub unsafe fn outstation_server_set_max_handshakes(
     Err(ffi::ParamError::NoSupport)
 }
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 pub unsafe fn outstation_server_set_max_handshakes(
     server: *mut OutstationServer,
     value: u16,
@@ -193,7 +193,7 @@ pub unsafe fn outstation_server_set_max_handshakes(
     Ok(())
 }
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 fn tls_server_config(config: ffi::TlsServerConfig) -> Result<TlsServerConfig, ffi::ParamError> {
     use std::path::Path;
 

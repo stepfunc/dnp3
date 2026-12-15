@@ -23,7 +23,6 @@ dnp3-ffi-impl = { package = "dnp3-ffi", path = "../dnp3-ffi", default-features =
 [features]
 default = ["tls", "serial"]
 tls = ["dnp3-ffi-impl/tls"]
-tls-aws-lc = ["dnp3-ffi-impl/tls-aws-lc"]
 serial = ["dnp3-ffi-impl/serial"]
 
 [lints]

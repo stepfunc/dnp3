@@ -616,7 +616,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     #[tokio::test]
     async fn failed_tls_handshake_notifies_connect_failed() {
         let config =

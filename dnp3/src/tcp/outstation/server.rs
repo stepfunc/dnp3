@@ -122,7 +122,7 @@ impl std::fmt::Debug for ServerTask {
 
 enum ServerConnectionHandler {
     Tcp,
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     Tls(crate::tcp::tls::TlsServerConfig),
 }
 
@@ -150,7 +150,7 @@ impl Server {
     /// its own, so a peer that stalls its handshake doesn't hold up the others. It closes a
     /// handshake that takes longer than 5 seconds, and runs at most
     /// [`max_handshakes`](Self::max_handshakes) at once.
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     pub fn tls(&mut self, config: crate::tcp::tls::TlsServerConfig) {
         self.router.connection_handler = ServerConnectionHandler::Tls(config);
     }
@@ -163,7 +163,7 @@ impl Server {
     /// alone, across its channels, so peers that stall their handshakes can still refuse
     /// legitimate masters while they hold every place: on an untrusted network, give each
     /// channel a restrictive [`AddressFilter`].
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     pub fn max_handshakes(&mut self, max: NonZeroUsize) {
         self.router.handshakes = TaskPool::new(max, MAX_HANDSHAKES_SETTING);
     }
@@ -316,7 +316,7 @@ impl Router {
             ServerConnectionHandler::Tcp => {
                 route.hand_off(NewSession::new(id, addr, stream.into_phys()))
             }
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             ServerConnectionHandler::Tls(config) => {
                 let handshake = handshake(config, route, stream, id, addr);
                 // a handshake that finished since the loop last looked made room
@@ -356,7 +356,7 @@ fn route(outstations: &mut Vec<OutstationInfo>, addr: SocketAddr) -> Option<&mut
 /// The TLS handshake of connection `id` from `addr`, which `route` matched, as a future that
 /// owns what it needs. It gives up as soon as the route goes away, which frees its place in the
 /// pool: once the outstation is shut down, or its adapter is gone, it would only be closed.
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 fn handshake<S: Socket>(
     config: &crate::tcp::tls::TlsServerConfig,
     route: &OutstationInfo,
@@ -485,7 +485,7 @@ mod tests {
         Ok(rx)
     }
 
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     mod tls {
         use super::*;
         use crate::tcp::tls::MinTlsVersion;

@@ -14,6 +14,6 @@ mod display;
 mod layer;
 mod socket;
 #[cfg(test)]
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 mod tls_tests;
 pub(crate) mod udp;

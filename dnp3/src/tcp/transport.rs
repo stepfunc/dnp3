@@ -83,7 +83,7 @@ impl TcpClient {
     }
 
     /// Secure the connection with TLS (default: plain TCP)
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     #[must_use]
     pub fn tls(self, value: crate::tcp::tls::TlsClientConfig) -> Self {
         Self {

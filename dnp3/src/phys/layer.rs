@@ -7,7 +7,7 @@
 use std::future::Future;
 use std::io::ErrorKind;
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 use tokio::io::AsyncWrite;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -34,7 +34,7 @@ pub(crate) enum PhysLayer {
     Tcp(tokio::net::TcpStream),
     Udp(UdpLayer),
     /// TLS type is boxed because its size is huge
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     Tls(Box<tokio_rustls::TlsStream<tokio::net::TcpStream>>),
     #[cfg(feature = "serial")]
     Serial(tokio_serial::SerialStream),
@@ -44,7 +44,7 @@ pub(crate) enum PhysLayer {
     #[cfg(test)]
     Duplex(tokio::io::DuplexStream),
     /// TLS over a [`Self::Duplex`] stream, flushed like [`Self::Tls`]
-    #[cfg(all(test, feature = "enable-tls"))]
+    #[cfg(all(test, feature = "tls"))]
     TlsDuplex(Box<tokio_rustls::TlsStream<tokio::io::DuplexStream>>),
 }
 
@@ -53,7 +53,7 @@ impl std::fmt::Debug for PhysLayer {
         match self {
             Self::Tcp(_) => f.write_str("Tcp"),
             Self::Udp(_) => f.write_str("Udp"),
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             Self::Tls(_) => f.write_str("Tls"),
             #[cfg(feature = "serial")]
             Self::Serial(_) => f.write_str("Serial"),
@@ -61,7 +61,7 @@ impl std::fmt::Debug for PhysLayer {
             Self::Mock(_) => f.write_str("Mock"),
             #[cfg(test)]
             Self::Duplex(_) => f.write_str("Duplex"),
-            #[cfg(all(test, feature = "enable-tls"))]
+            #[cfg(all(test, feature = "tls"))]
             Self::TlsDuplex(_) => f.write_str("TlsDuplex"),
         }
     }
@@ -76,7 +76,7 @@ impl PhysLayer {
         Self::Udp(layer)
     }
 
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     pub(crate) fn tls(stream: tokio_rustls::TlsStream<tokio::net::TcpStream>) -> Self {
         Self::Tls(Box::new(stream))
     }
@@ -107,7 +107,7 @@ impl PhysLayer {
                 (count, PhysAddr::NONE)
             }
             Self::Udp(x) => x.read(buffer).await?,
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             Self::Tls(x) => {
                 let count = x.read(buffer).await?;
                 (count, PhysAddr::NONE)
@@ -127,7 +127,7 @@ impl PhysLayer {
                 let count = x.read(buffer).await?;
                 (count, PhysAddr::NONE)
             }
-            #[cfg(all(test, feature = "enable-tls"))]
+            #[cfg(all(test, feature = "tls"))]
             Self::TlsDuplex(x) => {
                 let count = x.read(buffer).await?;
                 (count, PhysAddr::NONE)
@@ -188,7 +188,7 @@ impl PhysLayer {
         match self {
             Self::Tcp(x) => x.write_all(frame).await,
             Self::Udp(x) => x.write_all(frame, addr).await,
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             Self::Tls(x) => write_flushed(x.as_mut(), frame).await,
             #[cfg(feature = "serial")]
             Self::Serial(x) => x.write_all(frame).await,
@@ -196,14 +196,14 @@ impl PhysLayer {
             Self::Mock(x) => x.write_all(frame).await,
             #[cfg(test)]
             Self::Duplex(x) => x.write_all(frame).await,
-            #[cfg(all(test, feature = "enable-tls"))]
+            #[cfg(all(test, feature = "tls"))]
             Self::TlsDuplex(x) => write_flushed(x.as_mut(), frame).await,
         }
     }
 }
 
 /// Write all of `frame` to a TLS stream, then flush it, so the ciphertext reaches the socket
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 async fn write_flushed<S: AsyncWrite + Unpin>(
     stream: &mut S,
     frame: &[u8],

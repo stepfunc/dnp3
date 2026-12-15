@@ -21,9 +21,7 @@ dnp3-ffi = { path = "../dnp3-ffi", default-features = false }
 
 [features]
 default = ["tls", "serial"]
-enable-tls = []
-tls = ["enable-tls", "dnp3-ffi/tls"]
-tls-aws-lc = ["enable-tls", "dnp3-ffi/tls-aws-lc"]
+tls = ["dnp3-ffi/tls"]
 serial = ["dnp3-ffi/serial"]
 
 [build-dependencies]
