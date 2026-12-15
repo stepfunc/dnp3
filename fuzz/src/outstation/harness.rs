@@ -15,35 +15,36 @@ use std::slice;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use dnp3_core::app::measurement::{
-    AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, Counter, DoubleBit,
-    DoubleBitBinaryInput, Flags, FrozenCounter, OctetString, Time,
-};
 use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr, Read, Transmit};
-use dnp3_core::outstation::database::{Database, EventMode, Update, UpdateInfo, UpdateOptions};
 
 use super::app::Record;
 use super::assembly::{Assembly, Delivered, Head};
 use super::case::{
     Case, ChannelCase, Corruption, Header, KnownFunction, Op, Request, SegmentCase, SegmentData,
-    SegmentSeq, Station, Value, BROADCAST, MASTER, OTHER_MASTER, SELF_ADDRESS, STATIONS,
+    SegmentSeq, BROADCAST, MASTER, OTHER_MASTER, SELF_ADDRESS, STATIONS,
 };
 use super::channel::{
-    channel, endpoint, event_class, max_events, select_timeout, self_station, Channel,
-    ChannelSession, PointType, POINTS,
+    channel, endpoint, max_events, select_timeout, self_station, Channel, ChannelSession, POINTS,
+    POINT_NUMBERS,
 };
 use super::events::Events;
 use super::links::{Links, Owed};
 use super::observer::Observer;
 use super::requests::{Incoming, Requests};
+use super::updates::Points;
 use crate::wire::{
     could_begin_frame, is_valid_frame, Control, OutFrame, Segmenter, CONFIRM, ENABLE_UNSOLICITED,
-    MASTER_USER_DATA, MAX_SEGMENT_DATA, NO_RESPONSE, ONE_VALUE_OVERHEAD, READ, SELECT, START,
+    MASTER_USER_DATA, MAX_SEGMENT_DATA, NO_RESPONSE, READ, SELECT, START,
 };
 
-/// How often the channel may be polled at one instant, besides once for each byte it reads,
-/// before it counts as never waiting
+/// How often the channel may be polled at one instant, besides [`POLLS_PER_BYTE`] for each byte
+/// it reads, before it counts as never waiting
 const POLLS_PER_INSTANT: usize = 64;
+
+/// How often the channel may be polled for each byte it reads: once to read it, as it may read a
+/// byte at a time, and twice more for what the frames the bytes complete call for, as a frame
+/// of ten bytes may take a poll to handle and one to send a reply
+const POLLS_PER_BYTE: usize = 3;
 
 /// The largest fragment the harness sends: the default receive buffer of a channel
 const MAX_REQUEST: usize = 2048;
@@ -59,11 +60,14 @@ const FIRST_RESERVED: u16 = 0xFFF0;
 
 /// Run `case` and check every oracle
 pub fn run(case: &Case) {
-    let record = || {
-        let events = Events::new(max_events(&case.channel), !case.application.assign_class);
-        Rc::new(RefCell::new(Record::new(events)))
+    let record = |station: usize| {
+        let application = &case.application[station];
+        // the class of each event is the class the harness gave its point while the
+        // application refuses ASSIGN_CLASS
+        let events = Events::new(max_events(&case.channel), !application.assign_class);
+        Rc::new(RefCell::new(Record::new(events, application)))
     };
-    let records = [record(), record()];
+    let records = [record(0), record(1)];
     let mut channel = channel(case, &records);
     let mut harness = Harness::new(case, records);
     let mut ops = case.ops.iter();
@@ -77,9 +81,9 @@ pub fn run(case: &Case) {
 
 /// The state of a case's run that outlives its sessions
 pub(super) struct Harness {
-    config: ChannelCase,
+    pub(super) config: ChannelCase,
     /// the monotonic time, in milliseconds
-    millis: u64,
+    pub(super) millis: u64,
     /// the deadline the channel reported when it last waited
     deadline: Option<MonotonicTime>,
     segmenter: Segmenter,
@@ -87,7 +91,7 @@ pub(super) struct Harness {
     seq: u8,
     /// what the harness last sent, but for confirms
     last: Option<Sent>,
-    observer: Observer,
+    pub(super) observer: Observer,
     /// what each outstation was sent in the session
     requests: Requests,
     /// the fragments the segments sent may complete
@@ -95,12 +99,14 @@ pub(super) struct Harness {
     /// who last reset each outstation's link
     links: Links,
     /// the solicited and the unsolicited response buffers
-    max_response: [usize; 2],
+    pub(super) max_response: [usize; 2],
     /// the master the session began with, or `None` for the configured one
     master: Option<u16>,
     /// whether the session has read only whole frames, so the next frame the harness sends is
     /// read as one: no raw bytes since it began that could have left part of a frame unread
-    whole_frames: bool,
+    pub(super) whole_frames: bool,
+    /// the points of each outstation's database
+    pub(super) points: [Points; 2],
 }
 
 /// What comes after an operation, or after a session
@@ -161,22 +167,6 @@ impl Delivery {
     }
 }
 
-impl Value {
-    /// The type of the points it's a value of
-    fn point_type(&self) -> PointType {
-        match self {
-            Self::Binary { .. } => PointType::Binary,
-            Self::DoubleBit { .. } => PointType::DoubleBit,
-            Self::BinaryOutput { .. } => PointType::BinaryOutput,
-            Self::Counter(_) => PointType::Counter,
-            Self::FrozenCounter(_) => PointType::FrozenCounter,
-            Self::Analog(_) => PointType::Analog,
-            Self::AnalogOutput(_) => PointType::AnalogOutput,
-            Self::OctetString(_) => PointType::OctetString,
-        }
-    }
-}
-
 impl SentRequest {
     /// The object headers
     fn objects(&self) -> &[u8] {
@@ -203,14 +193,15 @@ impl Harness {
                 records,
                 max_response,
                 config.max_unsolicited_retries.map(usize::from),
-                case.application.iin,
-                !case.application.assign_class,
             ),
             requests: Requests::new(select_timeout(&config), config.max_controls),
             links: Links::new(self_station(&config)),
             assembly: Assembly::new(config.rx_buffer.size().value()),
             master: None,
             whole_frames: true,
+            points: case
+                .application
+                .map(|x| Points::new(config.points.initial(), !x.write_dead_bands)),
         }
     }
 
@@ -243,12 +234,8 @@ impl Harness {
         self.requests.begin_session();
     }
 
-    pub(super) fn observer(&self) -> &Observer {
-        &self.observer
-    }
-
     /// The master of the session
-    fn master_address(&self) -> u16 {
+    pub(super) fn master_address(&self) -> u16 {
         self.master.unwrap_or(MASTER)
     }
 
@@ -345,8 +332,10 @@ impl Harness {
             }
             Op::Update(updates) => {
                 for update in updates {
-                    let index = u16::from(update.index);
-                    self.update(session, update.station, index, &update.value);
+                    let point_type = update.value.point_type();
+                    let index = self.config.points.pick(point_type, update.point);
+                    let station = update.station.index();
+                    self.update(session, station, index, &update.value, update.how);
                 }
                 self.run_idle(session, RunOf::Other)
             }
@@ -355,14 +344,31 @@ impl Harness {
                 first,
                 count,
                 value,
+                how,
             } => {
-                let spacing = value.point_type().spacing(self.config.contiguous);
                 for point in 0..u16::from(*count).min(POINTS) {
-                    let index = u16::from(*first) + point * spacing;
-                    self.update(session, *station, index, value);
+                    let point = (u16::from(*first) + point) % u16::from(POINT_NUMBERS);
+                    let index = self.config.points.index(value.point_type(), point);
+                    self.update(session, station.index(), index, value, *how);
                 }
                 self.run_idle(session, RunOf::Other)
             }
+            Op::Point {
+                station,
+                point_type,
+                point,
+                add,
+            } => {
+                let index = self.config.points.pick(*point_type, *point);
+                self.add_or_remove(session, station.index(), *point_type, index, *add);
+                self.run_idle(session, RunOf::Other)
+            }
+            Op::DefineAttr {
+                station,
+                which,
+                writable,
+                value,
+            } => self.define_attr(session, station.index(), *which, *writable, value),
             Op::NewSession { other_master } => Next::Session(other_master.then_some(OTHER_MASTER)),
         }
     }
@@ -610,6 +616,7 @@ impl Harness {
         self.assembly.lost();
         self.links.lost();
         self.observer.may_have_broadcast(true);
+        self.observer.may_have_sent_anything();
         for station in 0..STATIONS.len() {
             self.observer.may_have_enabled(station);
         }
@@ -637,6 +644,8 @@ impl Harness {
                 objects: delivery.objects.as_deref(),
                 confirms_last,
             };
+            self.observer
+                .may_deliver(station, request.function, request.seq, request.objects);
             self.requests.sent(station, &request, self.millis);
         }
     }
@@ -704,101 +713,6 @@ impl Harness {
         self.send_frames(session, &frames, None)
     }
 
-    /// Update a point of a station's database
-    fn update(
-        &mut self,
-        session: &mut ChannelSession<'_>,
-        station: Station,
-        index: u16,
-        value: &Value,
-    ) {
-        let time = self.time();
-        let flags = |x: u8| Flags::new(x);
-        let station = station.index();
-        let spacing = value.point_type().spacing(self.config.contiguous);
-        let mut options = UpdateOptions::detect_event();
-        let mut unsendable = false;
-        let info = match value {
-            Value::Binary { value, flags: x } => {
-                let value = BinaryInput::new(*value, flags(*x), time);
-                self.write_point(session, station, index, &value, options)
-            }
-            Value::DoubleBit { state, flags: x } => {
-                let state = match state & 0x03 {
-                    0 => DoubleBit::Intermediate,
-                    1 => DoubleBit::DeterminedOff,
-                    2 => DoubleBit::DeterminedOn,
-                    _ => DoubleBit::Indeterminate,
-                };
-                let value = DoubleBitBinaryInput::new(state, flags(*x), time);
-                self.write_point(session, station, index, &value, options)
-            }
-            Value::BinaryOutput { value, flags: x } => {
-                let value = BinaryOutputStatus::new(*value, flags(*x), time);
-                self.write_point(session, station, index, &value, options)
-            }
-            Value::Counter(value) => {
-                let value = Counter::new(*value, Flags::ONLINE, time);
-                self.write_point(session, station, index, &value, options)
-            }
-            Value::FrozenCounter(value) => {
-                let value = FrozenCounter::new(*value, Flags::ONLINE, time);
-                self.write_point(session, station, index, &value, options)
-            }
-            Value::Analog(value) => {
-                let value = AnalogInput::new(*value, Flags::ONLINE, time);
-                self.write_point(session, station, index, &value, options)
-            }
-            Value::AnalogOutput(value) => {
-                let value = AnalogOutputStatus::new(*value, Flags::ONLINE, time);
-                self.write_point(session, station, index, &value, options)
-            }
-            Value::OctetString(bytes) => {
-                let bytes = &bytes[..bytes.len().min(usize::from(u8::MAX))];
-                // a static value too large for an empty solicited fragment could never be read,
-                // which is the application's to avoid, so it creates only the event, which the
-                // outstation drops if no response it meets can carry it
-                let fits = |buffer: usize| bytes.len() + ONE_VALUE_OVERHEAD <= buffer;
-                if !fits(self.max_response[0]) {
-                    options = UpdateOptions::new(false, EventMode::Detect);
-                }
-                // a response of either kind that meets the event drops it, if it can't carry it
-                let smallest = if self.config.unsolicited {
-                    self.max_response[0].min(self.max_response[1])
-                } else {
-                    self.max_response[0]
-                };
-                unsendable = !fits(smallest);
-                let value = OctetString::new(bytes).expect("an octet string of 255 bytes at most");
-                self.write_point(session, station, index, &value, options)
-            }
-        };
-        let class = event_class(index, spacing);
-        self.observer
-            .record(station)
-            .events
-            .updated(info, class, unsendable);
-    }
-
-    /// Update the point at `index` of `station` with `options`
-    fn write_point<T>(
-        &mut self,
-        session: &mut ChannelSession<'_>,
-        station: usize,
-        index: u16,
-        value: &T,
-        options: UpdateOptions,
-    ) -> UpdateInfo
-    where
-        Database: Update<T>,
-    {
-        session
-            .manage()
-            .database(endpoint(STATIONS[station]))
-            .expect("the outstation's database")
-            .update(index, value, options)
-    }
-
     /// Let `millis` pass, running the channel at each deadline it reports on the way, as a
     /// driver that sleeps until the deadline does
     fn advance(&mut self, session: &mut ChannelSession<'_>, millis: u64) -> Next {
@@ -824,10 +738,6 @@ impl Harness {
         self.deadline
             .map(|x| u64::try_from(x.to_elapsed().as_millis()).expect("milliseconds"))
             .filter(|x| *x <= end)
-    }
-
-    fn time(&self) -> Time {
-        Time::synchronized(self.millis)
     }
 
     fn now(&self) -> Now {
@@ -862,6 +772,7 @@ impl Harness {
                 .check_run(&self.observer, self.millis, of == RunOf::Request);
         }
         self.requests.end_run();
+        self.observer.end_run();
         next
     }
 
@@ -874,7 +785,7 @@ impl Harness {
         mut input: &[u8],
         of: RunOf,
     ) -> Next {
-        let budget = POLLS_PER_INSTANT + input.len();
+        let budget = POLLS_PER_INSTANT + POLLS_PER_BYTE * input.len();
         for _ in 0..budget {
             let now = self.now();
             match session.poll(now) {

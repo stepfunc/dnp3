@@ -21,29 +21,48 @@ use dnp3_core::outstation::{
     RequestError, RestartDelay,
 };
 
-use super::attrs;
+use super::attrs::{self, Attrs};
 use super::case::{Answer, ApplicationCase};
 use super::events::Events;
+use crate::wire::{iin1, iin2, Iin};
 
 /// What the harness knows of one outstation: what it did to its database, and what the
 /// outstation reported through its callbacks
 pub(crate) struct Record {
     pub(crate) events: Events,
+    /// the IIN bits its application sets
+    pub(crate) application_iin: Iin,
+    /// the device attributes its database defines
+    pub(crate) attrs: Attrs,
     /// whether the outstation reported that the master cleared its restart indication
     pub(crate) restart_cleared: bool,
     /// whether a control was operated after its select since the run began
     pub(crate) operated_after_select: bool,
     /// how many controls were selected or operated since the run began
     pub(crate) controls_in_run: usize,
+    /// how many writes of device attributes reached the application since the run began
+    pub(crate) attr_writes_in_run: usize,
 }
 
 impl Record {
-    pub(crate) fn new(events: Events) -> Self {
+    /// What the harness knows of an outstation whose application answers as `application` says
+    pub(crate) fn new(events: Events, application: &ApplicationCase) -> Self {
+        let bit = |set: bool, bit: u8| if set { bit } else { 0 };
+        let iin = application.iin;
+        let application_iin = Iin {
+            iin1: bit(iin.need_time, iin1::NEED_TIME)
+                | bit(iin.local_control, iin1::LOCAL_CONTROL)
+                | bit(iin.device_trouble, iin1::DEVICE_TROUBLE),
+            iin2: bit(iin.config_corrupt, iin2::CONFIG_CORRUPT),
+        };
         Self {
             events,
+            application_iin,
+            attrs: Attrs::default(),
             restart_cleared: false,
             operated_after_select: false,
             controls_in_run: 0,
+            attr_writes_in_run: 0,
         }
     }
 
@@ -52,6 +71,7 @@ impl Record {
         self.events.begin_run();
         self.operated_after_select = false;
         self.controls_in_run = 0;
+        self.attr_writes_in_run = 0;
     }
 }
 
@@ -83,6 +103,29 @@ impl FuzzApp {
         self.command_status()
     }
 
+    /// ORACLE: only an attribute the database defines as writable reaches the application, with
+    /// a value of the type it was defined with
+    fn check_attr_write(&self, attr: &Attribute<'_>) {
+        let mut record = self.record.borrow_mut();
+        record.attr_writes_in_run += 1;
+        let defined = record
+            .attrs
+            .find(attr.set, attr.variation)
+            .expect("a write of an attribute the database doesn't define");
+        assert!(
+            defined.writable,
+            "a write of the read-only attribute {:?} {}",
+            attr.set, attr.variation
+        );
+        assert_eq!(
+            attrs::kind(&attr.value),
+            Some(defined.kind),
+            "the type of a write of attribute {:?} {}",
+            attr.set,
+            attr.variation
+        );
+    }
+
     fn result(&self) -> Result<(), RequestError> {
         match self.case.result {
             Answer::Success => Ok(()),
@@ -108,7 +151,13 @@ impl OutstationApplication for FuzzApp {
     }
 
     async fn cold_restart(&mut self) -> Option<RestartDelay> {
-        self.case.cold_restart.then_some(RestartDelay::Seconds(1))
+        self.case.restarts.then_some(RestartDelay::Seconds(1))
+    }
+
+    async fn warm_restart(&mut self) -> Option<RestartDelay> {
+        self.case
+            .restarts
+            .then_some(RestartDelay::Milliseconds(500))
     }
 
     async fn freeze_counter(
@@ -223,23 +272,8 @@ impl OutstationApplication for FuzzApp {
         self.operated(op_type)
     }
 
-    /// ORACLE: only an attribute the database defines as writable reaches the application, with
-    /// a value of the type it was defined with
     async fn write_device_attr(&mut self, attr: Attribute<'_>) -> bool {
-        let defined = attrs::find(attr.set, attr.variation)
-            .expect("a write of an attribute the database doesn't define");
-        assert!(
-            defined.writable,
-            "a write of the read-only attribute {:?} {}",
-            attr.set, attr.variation
-        );
-        assert_eq!(
-            attrs::kind(&attr.value),
-            Some(defined.kind),
-            "the type of a write of attribute {:?} {}",
-            attr.set,
-            attr.variation
-        );
+        self.check_attr_write(&attr);
         self.case.accept_attr_writes
     }
 

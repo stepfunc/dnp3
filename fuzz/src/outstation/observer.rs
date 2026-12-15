@@ -7,13 +7,15 @@
 //! What the outstations send, checked frame by frame and response by response
 
 use std::cell::{RefCell, RefMut};
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::app::Record;
-use super::case::{ApplicationIinCase, STATIONS};
+use super::case::{KnownFunction, STATIONS};
 use super::links::{Owed, ACK, LINK_STATUS};
-use crate::wire::{iin1, iin2, Control, Frame, Iin, Reassembly, Response};
+use crate::wire::{
+    iin1, iin2, reads_only_events, walk_events, Control, Frame, Iin, Reassembly, Response, CONFIRM,
+    NO_RESPONSE, READ, RESPONSE_HEADER_LENGTH,
+};
 
 /// The IIN1 bit of each class of events
 const CLASS_BITS: [(u8, u8); 3] = [
@@ -21,9 +23,6 @@ const CLASS_BITS: [(u8, u8); 3] = [
     (2, iin1::CLASS_2_EVENTS),
     (3, iin1::CLASS_3_EVENTS),
 ];
-
-/// The bytes of a response header, which a response with objects is longer than
-const RESPONSE_HEADER_LENGTH: usize = 4;
 
 /// Checks what the channel sends, and keeps what the harness needs of it
 pub(crate) struct Observer {
@@ -36,11 +35,6 @@ pub(crate) struct Observer {
     owed: Option<Vec<Owed>>,
     /// the link replies sent in the current run: from which outstation, to whom, and the function
     replies: Vec<(usize, u16, u8)>,
-    /// the IIN bits the application sets
-    application_iin: Iin,
-    /// whether the class of every event is the class the harness gave its point, which holds
-    /// while the outstations refuse ASSIGN_CLASS
-    classes_fixed: bool,
     /// whether anything sent to the channel may have been a broadcast
     may_have_broadcast: bool,
     /// the responses sent in the current run
@@ -64,11 +58,26 @@ pub(crate) struct SentResponse {
 struct StationView {
     record: Rc<RefCell<Record>>,
     reassembly: Reassembly,
-    /// every response the outstation sent in the session, to tell a response built now from
-    /// one sent again: a session's end forgets the responses an outstation could send again
-    responses: HashSet<Vec<u8>>,
+    /// the solicited and the unsolicited responses it may send again, to tell a response built
+    /// now from one sent again: the last of its kind it keeps, and those after it that may answer
+    /// a request of a function it doesn't implement, which it answers without keeping the
+    /// answer. A session's end forgets the responses an outstation could send again
+    resendable: [Vec<Vec<u8>>; 2],
     /// the control field of its last solicited and its last unsolicited response
     last: [Option<Control>; 2],
+    /// the sequences, a bit for each, of the READs it was sent in the session that may ask for
+    /// more than events, which it may answer later, as it does a deferred READ
+    static_reads: u16,
+    /// the sequences, a bit for each, of the requests other than READs the current run may
+    /// deliver it, which may be answered with objects, as a SELECT is
+    other_requests: u16,
+    /// the sequences, a bit for each, of the requests of functions it doesn't implement the
+    /// current run may deliver it
+    unknown_requests: u16,
+    /// whether it may have been sent requests the harness doesn't know in the session
+    anything_sent: bool,
+    /// whether the series of solicited fragments it sends last answers a READ of events only
+    events_only: bool,
     /// whether a broadcast may have reached it since it last reported one
     broadcast_unreported: bool,
     /// whether a broadcast that asks for a confirm may have reached it, so IIN1.0 may stay set
@@ -78,6 +87,12 @@ struct StationView {
     enable_possible: bool,
     /// its last unsolicited response with events, and how many times it was sent again since
     unsolicited: Option<(Vec<u8>, usize)>,
+    /// how many events its last solicited and its last unsolicited response carried, if the
+    /// harness walked them
+    events_in_last: [Option<usize>; 2],
+    /// how many events the responses a confirm may confirm carried when the run began, if the
+    /// harness knows
+    confirmable: Option<usize>,
 }
 
 impl Observer {
@@ -85,23 +100,13 @@ impl Observer {
         records: [Rc<RefCell<Record>>; 2],
         max_response: [usize; 2],
         max_retries: Option<usize>,
-        application_iin: ApplicationIinCase,
-        classes_fixed: bool,
     ) -> Self {
-        let bit = |set: bool, bit: u8| if set { bit } else { 0 };
         Self {
             stations: records.map(StationView::new),
             max_response,
             max_retries,
             owed: None,
             replies: Vec::new(),
-            application_iin: Iin {
-                iin1: bit(application_iin.need_time, iin1::NEED_TIME)
-                    | bit(application_iin.local_control, iin1::LOCAL_CONTROL)
-                    | bit(application_iin.device_trouble, iin1::DEVICE_TROUBLE),
-                iin2: bit(application_iin.config_corrupt, iin2::CONFIG_CORRUPT),
-            },
-            classes_fixed,
             may_have_broadcast: false,
             sent: Vec::new(),
         }
@@ -110,7 +115,10 @@ impl Observer {
     /// A session begins
     pub(crate) fn begin_session(&mut self) {
         for view in &mut self.stations {
-            view.responses.clear();
+            view.resendable = [Vec::new(), Vec::new()];
+            view.static_reads = 0;
+            view.anything_sent = false;
+            view.events_only = false;
         }
     }
 
@@ -120,8 +128,9 @@ impl Observer {
         self.owed = owed;
         self.replies.clear();
         self.sent.clear();
-        for view in &self.stations {
+        for view in &mut self.stations {
             view.record.borrow_mut().begin_run();
+            view.confirmable = view.confirmable();
         }
     }
 
@@ -140,6 +149,51 @@ impl Observer {
         self.stations[station].enable_possible = true;
     }
 
+    /// The current run may deliver `station` a request of `function`, with `seq` and `objects`,
+    /// each if the harness knows it
+    pub(crate) fn may_deliver(
+        &mut self,
+        station: usize,
+        function: Option<u8>,
+        seq: Option<u8>,
+        objects: Option<&[u8]>,
+    ) {
+        let view = &mut self.stations[station];
+        let seqs = seq.map_or(u16::MAX, |seq| 1 << seq);
+        match function {
+            Some(READ) if objects.is_some_and(reads_only_events) => {}
+            Some(READ) => view.static_reads |= seqs,
+            Some(function) if function == CONFIRM || NO_RESPONSE.contains(&function) => {}
+            Some(function) if KnownFunction::is_known(function) => view.other_requests |= seqs,
+            Some(_) => {
+                view.other_requests |= seqs;
+                view.unknown_requests |= seqs;
+            }
+            None => {
+                view.static_reads |= seqs;
+                view.other_requests |= seqs;
+                view.unknown_requests |= seqs;
+            }
+        }
+    }
+
+    /// The harness may have sent requests it doesn't know in the session, READs of anything
+    /// among them
+    pub(crate) fn may_have_sent_anything(&mut self) {
+        for view in &mut self.stations {
+            view.static_reads = u16::MAX;
+            view.anything_sent = true;
+        }
+    }
+
+    /// A run of the channel ends: the requests it delivered were answered
+    pub(crate) fn end_run(&mut self) {
+        for view in &mut self.stations {
+            view.other_requests = 0;
+            view.unknown_requests = 0;
+        }
+    }
+
     /// The responses sent in the current run, or the last one
     pub(crate) fn sent(&self) -> &[SentResponse] {
         &self.sent
@@ -148,6 +202,12 @@ impl Observer {
     /// The control field of the last response of a kind that `station` sent
     pub(crate) fn last_response(&self, station: usize, unsolicited: bool) -> Option<Control> {
         self.stations[station].last[usize::from(unsolicited)]
+    }
+
+    /// How many events the responses of `station` that a confirm in the run may confirm carried,
+    /// if the harness knows: its last solicited and last unsolicited response that asked for one
+    pub(crate) fn confirmable(&self, station: usize) -> Option<usize> {
+        self.stations[station].confirmable
     }
 
     /// Whether `control` confirms the last response of its kind that `station` sent, which
@@ -229,9 +289,10 @@ impl Observer {
         }
     }
 
-    /// Check a response sent to `destination` in a session with `master`. ORACLE: an
-    /// unsolicited response goes to the session's master, and has objects only once
-    /// ENABLE_UNSOLICITED may have been sent
+    /// Check a response sent to `destination` in a session with `master`, walking its events
+    /// if it carries nothing else: an unsolicited one, or a solicited one that answers a READ
+    /// of events only. ORACLE: an unsolicited response goes to the session's master, and has
+    /// objects only once ENABLE_UNSOLICITED may have been sent
     fn response(&mut self, station: usize, destination: u16, fragment: Vec<u8>, master: u16) {
         let Response { control, iin } = Response::from_outstation(&fragment, self.max_response);
         if control.uns {
@@ -242,12 +303,23 @@ impl Observer {
         }
         let has_objects = fragment.len() > RESPONSE_HEADER_LENGTH;
         let view = &mut self.stations[station];
-        let previous = view.last[usize::from(control.uns)];
-        view.last[usize::from(control.uns)] = Some(control);
+        let kind = usize::from(control.uns);
+        let previous = view.last[kind];
+        view.last[kind] = Some(control);
         if control.uns {
             view.check_retries(&fragment, has_objects, self.max_retries);
         }
-        let fresh = view.responses.insert(fragment);
+        let fresh = !view.resendable[kind].contains(&fragment);
+        let events_only = control.uns || view.answers_events_only(control, fresh);
+        view.events_in_last[kind] =
+            events_only.then(|| view.check_events(&fragment[RESPONSE_HEADER_LENGTH..], fresh));
+        let kept = control.uns || has_objects || !view.may_answer_unknown(control.seq);
+        let resendable = &mut view.resendable[kind];
+        if kept {
+            *resendable = vec![fragment];
+        } else if fresh {
+            resendable.push(fragment);
+        }
         check_series(control, previous, fresh);
         if control.uns && has_objects {
             assert!(
@@ -277,7 +349,7 @@ impl Observer {
             iin2: iin.iin2 & iin2::CONFIG_CORRUPT,
         };
         assert_eq!(
-            application, self.application_iin,
+            application, record.application_iin,
             "the application's IIN bits"
         );
         assert_eq!(iin.iin2 & iin2::RESERVED, 0, "a reserved IIN2 bit");
@@ -313,17 +385,10 @@ impl Observer {
             if iin.iin1 & bit == 0 {
                 continue;
             }
-            if self.classes_fixed {
-                assert!(
-                    record.events.any_outstanding_of(class),
-                    "the class {class} bit with no class {class} event in the buffer"
-                );
-            } else {
-                assert!(
-                    record.events.any_outstanding(),
-                    "a class bit with no event in the buffer"
-                );
-            }
+            assert!(
+                record.events.may_report(class),
+                "the class {class} bit with no event in the buffer it may report"
+            );
         }
     }
 }
@@ -366,13 +431,67 @@ impl StationView {
         Self {
             record,
             reassembly: Reassembly::default(),
-            responses: HashSet::new(),
+            resendable: [Vec::new(), Vec::new()],
             last: [None; 2],
+            static_reads: 0,
+            other_requests: 0,
+            unknown_requests: 0,
+            anything_sent: false,
+            events_only: false,
             broadcast_unreported: false,
             broadcast_confirm_possible: false,
             enable_possible: false,
             unsolicited: None,
+            events_in_last: [None; 2],
+            confirmable: None,
         }
+    }
+
+    /// How many events the last responses that asked for a confirm carried, if the harness
+    /// walked them all
+    fn confirmable(&self) -> Option<usize> {
+        let mut events = 0;
+        for (last, count) in self.last.iter().zip(self.events_in_last) {
+            if last.is_some_and(|x| x.con) {
+                events += count?;
+            }
+        }
+        Some(events)
+    }
+
+    /// Whether a solicited response with `seq` and no objects may answer a request of a function
+    /// the outstation doesn't implement
+    fn may_answer_unknown(&self, seq: u8) -> bool {
+        self.anything_sent || self.unknown_requests >> seq & 1 != 0
+    }
+
+    /// Whether a solicited response, built now if `fresh`, answers a READ of events only: the
+    /// first fragment of a response built now has the sequence of the request it answers,
+    /// which is a READ of events only if neither a READ that may ask for more nor another
+    /// request that may be answered has that sequence; a fragment that continues a series, or
+    /// is sent again, carries what the series does
+    fn answers_events_only(&mut self, control: Control, fresh: bool) -> bool {
+        if fresh && control.fir {
+            let others = self.static_reads | self.other_requests;
+            self.events_only = others >> control.seq & 1 == 0;
+        }
+        self.events_only
+    }
+
+    /// Walk the `objects` of a response of events, returning how many it carries. ORACLE: in a
+    /// response built now, each event is one outstanding, a different one for each, in the
+    /// order of their occurrence, as its variation, the time and value of its update and the
+    /// point's configuration call for: a relative time after a CTO of the time's quality, and
+    /// the value as the variation converts it
+    fn check_events(&self, objects: &[u8], fresh: bool) -> usize {
+        let record = self.record.borrow();
+        let mut matching = record.events.matching();
+        walk_events(objects, |object| {
+            // an event of a response sent again may have been cleared or discarded since
+            if fresh {
+                matching.take(&object);
+            }
+        })
     }
 
     /// ORACLE: an unsolicited response with events is sent again, unchanged, no more often than
