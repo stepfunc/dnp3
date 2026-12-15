@@ -244,10 +244,10 @@ impl Observer {
     }
 
     /// ORACLE: a fragment from the master fits its transmit buffer, and is a request in one
-    /// fragment that doesn't ask for a confirm, or a confirm. A confirm has no objects and goes to a response the outstation sent
-    /// since the master last waited that asked for one, with its sequence and UNS bit; one of an
-    /// unsolicited response, or of a fragment of a read that runs, only to a fragment it owes a
-    /// confirm, once
+    /// fragment that doesn't ask for a confirm, or a confirm. A confirm has no objects and goes to
+    /// a response the outstation sent since the master last waited that asked for one, with its
+    /// sequence and UNS bit; one of an unsolicited response, or of a fragment of a read that runs,
+    /// only to a fragment it owes a confirm, once
     fn fragment(&mut self, station: usize, fragment: &[u8], reading: bool) {
         assert!(
             fragment.len() >= 2,

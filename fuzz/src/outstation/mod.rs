@@ -36,7 +36,9 @@
 //! The harness doesn't model reassembly: it knows the fragment a series of segments completes
 //! only while each reached the transport layer in sequence, and otherwise only how each fragment
 //! that may be open begins, which says who may answer it and how. A series that grows longer
-//! than the receive buffer delivers nothing.
+//! than the receive buffer delivers nothing, and a broadcast the outstations don't process
+//! reaches none of them: it enables nothing, operates nothing and counts as no READ or SELECT,
+//! though they still report it.
 //!
 //! After every operation it checks, without a model of the outstation:
 //!
@@ -54,15 +56,16 @@
 //!   to REQUEST_LINK_STATUS; unless the session closed, each reply due is sent once, and none
 //!   more often than frames call for it;
 //! - every fragment is a response that fits the configured solicited or unsolicited buffer, whose
-//!   function, UNS, FIR, FIN and CON agree; an unsolicited response comes only from an
-//!   outstation that supports them, goes to the session's master, and carries events only once ENABLE_UNSOLICITED may have been sent, and one with events is
-//!   sent again, unchanged, no more often than the retry limit;
+//!   function, UNS, FIR, FIN and CON agree; an unsolicited response comes only from an outstation
+//!   that supports them, goes to the session's master, and carries events only once
+//!   ENABLE_UNSOLICITED may have been sent, and one with events is sent again, unchanged, no more
+//!   often than the retry limit;
 //! - a solicited fragment that isn't the last asks for a confirm; one built now without FIR
 //!   continues the last solicited fragment with the next sequence; an unsolicited response built
 //!   now has the sequence after the last unsolicited one;
 //! - solicited responses in the run of requests that may be delivered come only from the
-//!   outstations one is addressed to and that accept its master, a broadcast only if they process
-//!   broadcasts, never to a function that's never answered, so nothing answers a broadcast; they go to the request's master, and one built now
+//!   outstations one is addressed to and that accept its master, never to a function that's never
+//!   answered, so nothing answers a broadcast; they go to the request's master, and one built now
 //!   echoes its sequence with FIR; a valid request from the session's master to an outstation,
 //!   which fits the receive buffer, is answered exactly once, unless it's a READ or a SELECT;
 //! - outside the run of a request, the first fragment of a response built now has the sequence
@@ -77,11 +80,12 @@
 //!   a class bit (IIN1.1 to 1.3) only while an event of that class created is neither cleared
 //!   nor discarded, or of any class if ASSIGN_CLASS may have moved points;
 //! - an event is cleared only once, only if it was created and not discarded, and only in a run
-//!   that confirms the outstation's last response that asked for a confirm, no more of them
-//!   than the responses it may confirm carried, where the harness walked those responses (the
-//!   responses of events below); and once the harness has read and confirmed what is left, every event created was cleared or discarded, but for an octet string too large for
-//!   an empty fragment of a response buffer it may be met by, which the outstation may drop
-//!   without a callback, and it then reports no events;
+//!   that confirms the outstation's last response that asked for a confirm, no more of them than
+//!   the responses it may confirm carried, where the harness walked those responses (the responses
+//!   of events below); and once the harness has read and confirmed what is left, every event
+//!   created was cleared or discarded, but for an octet string too large for an empty fragment of a
+//!   response buffer it may be met by, which the outstation may drop without a callback, and it
+//!   then reports no events;
 //! - an update finds a point if and only if the database has it, adding a point succeeds only if
 //!   it's new, leaving one that exists as it was, and removing one only if it exists; an update
 //!   leaves the point's current value, compared bit for bit, the new one (for a flags-only

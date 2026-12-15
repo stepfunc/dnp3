@@ -91,8 +91,8 @@ struct Harness {
     deadline: Option<MonotonicTime>,
     /// the most bytes, less 1, the master reads at once, if limited
     read_size: Option<u8>,
-    /// the polls, less 1, once it has read its input, after which the next run stops, if it's
-    /// interrupted
+    /// the polls once it has read its input, or less 1 if it has none, after which the next run
+    /// stops, if it's interrupted
     interrupt: Option<u8>,
     /// the frames the next run writes before it drops the token of one, if it stops one
     stop: Option<u8>,
@@ -508,7 +508,11 @@ impl Harness {
         let budget = POLLS_PER_INSTANT
             + POLLS_PER_FRAME * (input.len() / MIN_FRAME + 1)
             + 4 * (pending + self.polls.len());
-        let interrupt = self.interrupt.take().map(|x| usize::from(x) + 1);
+        // a run with input may stop right after its last read; a run of no polls is no run
+        let interrupt = self
+            .interrupt
+            .take()
+            .map(|x| usize::from(x) + usize::from(input.is_empty()));
         let mut stop = self.stop.take();
         // the polls once the input is read, and those that read nothing
         let (mut after_input, mut counted) = (0, 0);

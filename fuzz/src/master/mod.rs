@@ -77,17 +77,17 @@
 //! - a read handler, the application's or a request's own, is told of fragments in pairs of begin
 //!   and end with the same header; of a solicited one only while a read of its type runs at that
 //!   outstation, and of an unsolicited one exactly when its function is; and only of fragments that
-//!   outstation sent that fit the receive buffer, in order, each once, with an unsolicited response equal to the last one
-//!   delivered taken for a duplicate, which isn't delivered. A fragment's values are delivered in
-//!   order, every value of a header the harness encoded with its variation's usual qualifier among
-//!   them; the values of a header with a fuzzed qualifier, and device attributes, which the master
-//!   may reject, may be left out, and from objects the harness didn't encode itself on, anything
-//!   may follow. Each value comes with the variation, index, value, flags and absolute time it was
-//!   sent with, a measurement with the qualifier, event and flags of its header, and an attribute
-//!   with its set and the value its type encodes. A file reader gets only the blocks it was sent,
-//!   in order, each once, with their number less the bit that marks the last block, or, while a
-//!   fragment sent since the master last waited has objects the harness didn't encode itself that
-//!   may hold one, any block.
+//!   outstation sent that fit the receive buffer, in order, each once, with an unsolicited response
+//!   equal to the last one delivered taken for a duplicate, which isn't delivered. A fragment's
+//!   values are delivered in order, every value of a header the harness encoded with its
+//!   variation's usual qualifier among them; the values of a header with a fuzzed qualifier, and
+//!   device attributes, which the master may reject, may be left out, and from objects the harness
+//!   didn't encode itself on, anything may follow. Each value comes with the variation, index,
+//!   value, flags and absolute time it was sent with, a measurement with the qualifier, event and
+//!   flags of its header, and an attribute with its set and the value its type encodes. A file
+//!   reader gets only the blocks it was sent, in order, each once, with their number less the bit
+//!   that marks the last block, or, while a fragment sent since the master last waited has objects
+//!   the harness didn't encode itself that may hold one, any block.
 //!
 //! Left out, since they need a model of the master: whether a response is accepted or discarded,
 //! whether a request is sent at all, or a confirm of a fragment no handler was told of, which error

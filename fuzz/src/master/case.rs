@@ -145,8 +145,8 @@ pub(crate) enum Op {
     Manage(Manage),
     /// The session ends, and after `gap` milliseconds without one a new one begins
     EndSession { reason: Reason, gap: u16 },
-    /// The next run of the master stops after this many polls, plus 1, once it has read its
-    /// input, as a driver may handle a request between two polls
+    /// The next run of the master stops after this many polls once it has read its input, or
+    /// this many plus 1 if it has none, as a driver may handle a request between two polls
     Interrupt(u8),
     /// The next run of the master stops writing a transmission after this many frames, once it
     /// has read its input: it drops the token of the next frame, as a driver whose write is
