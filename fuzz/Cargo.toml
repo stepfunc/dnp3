@@ -16,10 +16,19 @@ libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 # the configuration the dnp3 crate ships
 dnp3-core = { path = "../dnp3-core", features = ["std", "tracing"] }
+# the version dnp3-core uses, for a subscriber that formats what it logs
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [[bin]]
 name = "outstation_ops"
 path = "fuzz_targets/outstation_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "master_ops"
+path = "fuzz_targets/master_ops.rs"
 test = false
 doc = false
 bench = false

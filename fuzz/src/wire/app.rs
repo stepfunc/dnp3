@@ -7,23 +7,27 @@
 //! The application layer's headers: the control field of the fragments the harness sends, and
 //! the header of the responses a core sends
 
-/// The function code CONFIRM
+/// The function codes
 pub(crate) const CONFIRM: u8 = 0;
-/// The function code READ
 pub(crate) const READ: u8 = 1;
-/// The function code SELECT
+pub(crate) const WRITE: u8 = 2;
 pub(crate) const SELECT: u8 = 3;
-/// The function code OPERATE
 pub(crate) const OPERATE: u8 = 4;
-/// The function code ENABLE_UNSOLICITED
+pub(crate) const DIRECT_OPERATE: u8 = 5;
+pub(crate) const DIRECT_OPERATE_NR: u8 = 6;
+pub(crate) const COLD_RESTART: u8 = 13;
+pub(crate) const WARM_RESTART: u8 = 14;
 pub(crate) const ENABLE_UNSOLICITED: u8 = 20;
+pub(crate) const DELAY_MEASURE: u8 = 23;
+pub(crate) const OPEN_FILE: u8 = 25;
+pub(crate) const CLOSE_FILE: u8 = 26;
+pub(crate) const GET_FILE_INFO: u8 = 28;
+pub(crate) const AUTHENTICATE_FILE: u8 = 29;
+pub(crate) const RESPONSE: u8 = 129;
+pub(crate) const UNSOLICITED_RESPONSE: u8 = 130;
 /// The function codes of requests that are never answered: DIRECT_OPERATE_NR,
 /// IMMED_FREEZE_NR, FREEZE_CLEAR_NR and FREEZE_AT_TIME_NR
-pub(crate) const NO_RESPONSE: [u8; 4] = [6, 8, 10, 12];
-/// The function code RESPONSE
-const RESPONSE: u8 = 129;
-/// The function code UNSOLICITED_RESPONSE
-const UNSOLICITED_RESPONSE: u8 = 130;
+pub(crate) const NO_RESPONSE: [u8; 4] = [DIRECT_OPERATE_NR, 8, 10, 12];
 
 /// The bytes of a response header: control, function and the two IIN octets
 pub(crate) const RESPONSE_HEADER_LENGTH: usize = 4;

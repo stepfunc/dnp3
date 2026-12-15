@@ -8,14 +8,11 @@
 //! every event left
 
 use std::cell::RefCell;
-use std::future::Future;
-use std::pin::pin;
 use std::rc::Rc;
 use std::slice;
-use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr, Read, Transmit};
+use dnp3_core::driver::{Action, MonotonicTime, Now, Transmit};
 
 use super::app::Record;
 use super::assembly::{Assembly, Delivered, Head};
@@ -33,8 +30,8 @@ use super::observer::Observer;
 use super::requests::{Incoming, Requests};
 use super::updates::Points;
 use crate::wire::{
-    could_begin_frame, is_valid_frame, Control, OutFrame, Segmenter, CONFIRM, ENABLE_UNSOLICITED,
-    MASTER_USER_DATA, MAX_SEGMENT_DATA, NO_RESPONSE, READ, SELECT, START,
+    block_on, could_begin_frame, is_valid_frame, read_from, Control, OutFrame, Segmenter, CONFIRM,
+    ENABLE_UNSOLICITED, MASTER_USER_DATA, MAX_SEGMENT_DATA, NO_RESPONSE, READ, SELECT, START,
 };
 
 /// How often the channel may be polled at one instant, besides [`POLLS_PER_BYTE`] for each byte
@@ -801,7 +798,11 @@ impl Harness {
                 Action::Input { input, .. } => block_on(input.handle(now)),
                 Action::Wait { read, deadline, .. } => {
                     if !input.is_empty() {
-                        input = &input[read_from(read, input, self.config.read_chunk)..];
+                        let limit = match self.config.read_chunk {
+                            0 => usize::MAX,
+                            chunk => usize::from(chunk),
+                        };
+                        input = &input[read_from(read, input, limit)..];
                     } else if deadline.is_none_or(|deadline| deadline > self.monotonic()) {
                         self.deadline = deadline;
                         return Next::Op;
@@ -828,28 +829,5 @@ impl Harness {
             self.observer.frame(tx.chunk().bytes(), master);
             next = tx.written(now);
         }
-    }
-}
-
-/// Give `read` as much of `input`, which isn't empty, as it has space for, but no more than
-/// `chunk` bytes unless it's 0. Returns how much
-fn read_from(mut read: Read<'_, Channel>, input: &[u8], chunk: u8) -> usize {
-    let space = read.space();
-    let mut count = space.len().min(input.len());
-    if chunk > 0 {
-        count = count.min(usize::from(chunk));
-    }
-    assert!(count > 0, "no space to read into");
-    space[..count].copy_from_slice(&input[..count]);
-    read.received(count, PhysAddr::NONE);
-    count
-}
-
-/// Run `future`, whose callbacks never wait, to completion
-fn block_on<F: Future>(future: F) -> F::Output {
-    let mut context = Context::from_waker(Waker::noop());
-    match pin!(future).poll(&mut context) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!("a callback waited, which none of the application's does"),
     }
 }

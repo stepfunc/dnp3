@@ -28,10 +28,23 @@ pub(crate) const FCB: u8 = 0x20;
 pub(crate) const FCV: u8 = 0x10;
 /// The function bits of the control field
 const FUNCTION: u8 = 0x0F;
-/// The primary function UNCONFIRMED_USER_DATA
-const UNCONFIRMED_USER_DATA: u8 = 0x04;
+
+/// The primary functions
+pub(crate) const RESET_LINK_STATES: u8 = 0x00;
+pub(crate) const TEST_LINK_STATES: u8 = 0x02;
+pub(crate) const CONFIRMED_USER_DATA: u8 = 0x03;
+pub(crate) const UNCONFIRMED_USER_DATA: u8 = 0x04;
+pub(crate) const REQUEST_LINK_STATUS: u8 = 0x09;
+/// The secondary functions
+pub(crate) const ACK: u8 = 0x00;
+pub(crate) const NACK: u8 = 0x01;
+pub(crate) const LINK_STATUS: u8 = 0x0B;
+pub(crate) const NOT_SUPPORTED: u8 = 0x0F;
+
 /// The control field of UNCONFIRMED_USER_DATA from a master
 pub(crate) const MASTER_USER_DATA: u8 = DIR | PRM | UNCONFIRMED_USER_DATA;
+/// The control field of UNCONFIRMED_USER_DATA from an outstation
+pub(crate) const OUTSTATION_USER_DATA: u8 = PRM | UNCONFIRMED_USER_DATA;
 
 /// Append a frame from `source` to `destination` with `control` and the user data `data`, at
 /// most 250 bytes
@@ -65,33 +78,51 @@ pub(crate) fn could_begin_frame(bytes: &[u8]) -> bool {
 
 /// Whether `bytes` is exactly one frame whose CRCs are correct
 pub(crate) fn is_valid_frame(bytes: &[u8]) -> bool {
-    let Some((header, rest)) = bytes.split_at_checked(HEADER_LENGTH) else {
-        return false;
-    };
-    let Some((header_crc, mut blocks)) = rest.split_at_checked(CRC_LENGTH) else {
-        return false;
-    };
-    if header[..2] != START || crc(header) != u16::from_le_bytes([header_crc[0], header_crc[1]]) {
-        return false;
+    walk(bytes, |_| {}).is_ok()
+}
+
+/// Walk `bytes` as exactly one frame, checking its length and CRCs and passing the user data
+/// of each block to `block`. Returns its header, or what's wrong with it
+fn walk<F: FnMut(&[u8])>(bytes: &[u8], mut block: F) -> Result<&[u8], &'static str> {
+    let (header, rest) = bytes
+        .split_at_checked(HEADER_LENGTH)
+        .ok_or("frame shorter than a header")?;
+    let (header_crc, mut blocks) = rest
+        .split_at_checked(CRC_LENGTH)
+        .ok_or("frame shorter than a header")?;
+    if header[..2] != START {
+        return Err("frame doesn't begin with the start bytes");
     }
-    let Some(mut remaining) = usize::from(header[2]).checked_sub(LENGTH_OVERHEAD) else {
-        return false;
-    };
+    if !crc_matches(header, header_crc) {
+        return Err("header CRC");
+    }
+    let mut remaining = usize::from(header[2])
+        .checked_sub(LENGTH_OVERHEAD)
+        .ok_or("length shorter than the header it counts")?;
     while remaining > 0 {
         let size = BLOCK_LENGTH.min(remaining);
-        let Some((block, rest)) = blocks.split_at_checked(size) else {
-            return false;
-        };
-        let Some((block_crc, rest)) = rest.split_at_checked(CRC_LENGTH) else {
-            return false;
-        };
-        if crc(block) != u16::from_le_bytes([block_crc[0], block_crc[1]]) {
-            return false;
+        let (data, rest) = blocks
+            .split_at_checked(size)
+            .ok_or("frame shorter than its length says")?;
+        let (data_crc, rest) = rest
+            .split_at_checked(CRC_LENGTH)
+            .ok_or("frame shorter than its length says")?;
+        if !crc_matches(data, data_crc) {
+            return Err("block CRC");
         }
+        block(data);
         remaining -= size;
         blocks = rest;
     }
-    blocks.is_empty()
+    if !blocks.is_empty() {
+        return Err("bytes after the frame its length describes");
+    }
+    Ok(header)
+}
+
+/// Whether the two bytes `expected` hold the CRC of `data`
+fn crc_matches(data: &[u8], expected: &[u8]) -> bool {
+    crc(data).to_le_bytes() == expected
 }
 
 /// A frame a core sent, whose CRCs were correct
@@ -112,14 +143,32 @@ impl Frame {
             0,
             "DIR set in a frame from an outstation"
         );
-        if !frame.is_user_data() {
+        frame.check_user_data();
+        frame
+    }
+
+    /// The frame `bytes` holds, which a master sent. ORACLE: `bytes` is exactly one frame, its
+    /// CRCs are correct, DIR is set, and only UNCONFIRMED_USER_DATA carries user data
+    pub(crate) fn from_master(bytes: &[u8]) -> Self {
+        let frame = Self::parse(bytes);
+        assert_ne!(frame.control & DIR, 0, "DIR clear in a frame from a master");
+        frame.check_user_data();
+        frame
+    }
+
+    fn check_user_data(&self) {
+        if !self.is_user_data() {
             assert!(
-                frame.data.is_empty(),
+                self.data.is_empty(),
                 "user data in a frame of control {:#04X}",
-                frame.control
+                self.control
             );
         }
-        frame
+    }
+
+    /// The control field
+    pub(crate) fn control(&self) -> u8 {
+        self.control
     }
 
     /// The function bits of the control field
@@ -138,50 +187,11 @@ impl Frame {
     }
 
     fn parse(bytes: &[u8]) -> Self {
-        assert!(
-            bytes.len() >= HEADER_LENGTH + CRC_LENGTH,
-            "frame shorter than a header"
-        );
-        let (header, rest) = bytes.split_at(HEADER_LENGTH);
-        assert_eq!(
-            header[..2],
-            START,
-            "frame doesn't begin with the start bytes"
-        );
-        let (header_crc, mut blocks) = rest.split_at(CRC_LENGTH);
-        assert_eq!(
-            crc(header),
-            u16::from_le_bytes([header_crc[0], header_crc[1]]),
-            "header CRC"
-        );
-        let length = usize::from(header[2]);
-        assert!(
-            length >= LENGTH_OVERHEAD,
-            "length {length} shorter than the header it counts"
-        );
-
-        let mut data = Vec::with_capacity(length - LENGTH_OVERHEAD);
-        while data.len() < length - LENGTH_OVERHEAD {
-            let size = BLOCK_LENGTH.min(length - LENGTH_OVERHEAD - data.len());
-            assert!(
-                blocks.len() >= size + CRC_LENGTH,
-                "frame shorter than its length says"
-            );
-            let (block, rest) = blocks.split_at(size);
-            let (block_crc, rest) = rest.split_at(CRC_LENGTH);
-            assert_eq!(
-                crc(block),
-                u16::from_le_bytes([block_crc[0], block_crc[1]]),
-                "block CRC"
-            );
-            data.extend_from_slice(block);
-            blocks = rest;
-        }
-        assert!(
-            blocks.is_empty(),
-            "bytes after the frame its length describes"
-        );
-
+        let mut data = Vec::new();
+        let header = match walk(bytes, |x| data.extend_from_slice(x)) {
+            Ok(header) => header,
+            Err(error) => panic!("{error}"),
+        };
         Self {
             control: header[3],
             destination: u16::from_le_bytes([header[4], header[5]]),

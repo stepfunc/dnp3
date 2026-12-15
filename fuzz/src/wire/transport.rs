@@ -7,7 +7,7 @@
 //! Transport segments: splitting the fragments the harness sends into frames, and reassembling
 //! the fragments a core sends
 
-use super::frame::{encode_frame, MASTER_USER_DATA};
+use super::frame::{encode_frame, Frame, MASTER_USER_DATA};
 
 /// The application bytes of a segment, which leave room in a frame for the transport header
 pub(crate) const MAX_SEGMENT_DATA: usize = 249;
@@ -78,13 +78,26 @@ impl OutFrame {
     }
 }
 
-/// The transport sequence of the segments the harness sends
-#[derive(Default)]
+/// The transport sequence of the segments the harness sends from one side of a channel
 pub(crate) struct Segmenter {
     seq: u8,
+    /// the control field of the frames it sends: UNCONFIRMED_USER_DATA from that side
+    control: u8,
+}
+
+impl Default for Segmenter {
+    /// The segmenter of a master
+    fn default() -> Self {
+        Self::new(MASTER_USER_DATA)
+    }
 }
 
 impl Segmenter {
+    /// The segmenter of the side whose UNCONFIRMED_USER_DATA has `control`
+    pub(crate) fn new(control: u8) -> Self {
+        Self { seq: 0, control }
+    }
+
     /// `fragment`, which isn't empty, as frames of UNCONFIRMED_USER_DATA from `source` to
     /// `destination`
     pub(crate) fn encode(
@@ -98,7 +111,7 @@ impl Segmenter {
         for (index, data) in fragment.chunks(MAX_SEGMENT_DATA).enumerate() {
             let segment = self.segment(index == 0, index + 1 == count, None, data.to_vec());
             frames.push(OutFrame::new(
-                MASTER_USER_DATA,
+                self.control,
                 destination,
                 source,
                 Some(segment),
@@ -132,40 +145,79 @@ impl Segmenter {
     }
 }
 
-/// The fragment a core is sending, reassembled from its segments
+/// The fragments a core sends, reassembled from its segments. A core sends one fragment at a
+/// time, from whichever of its stations, numbering its segments in one sequence for the session
 #[derive(Default)]
 pub(crate) struct Reassembly {
     fragment: Vec<u8>,
-    /// the sequence of the next segment, while a fragment is open
-    next: Option<u8>,
+    /// the source and destination of the fragment open, if one is: its first segment was sent,
+    /// and its last wasn't
+    open: Option<(u16, u16)>,
+    /// the sequence of the last segment the core numbered in the session, if any, and whether
+    /// it may number the next segment with it again, having abandoned that segment unsent
+    last: Option<(u8, bool)>,
 }
 
 impl Reassembly {
-    /// Add `segment`, returning the fragment it completes, if it does. ORACLE: a fragment's
-    /// first segment has FIR, the rest follow it in sequence, and a new fragment doesn't begin
-    /// before the last one ends
-    pub(crate) fn push(&mut self, segment: &[u8]) -> Option<Vec<u8>> {
-        let (&header, data) = segment
+    /// Add the segment `frame` carries, returning the fragment it completes, if it does.
+    /// ORACLE: a fragment's first segment has FIR, a new fragment doesn't begin before the last
+    /// one ends, every segment of a fragment has its first segment's source and destination, and
+    /// each segment has the sequence after the last one the core numbered in the session, or the
+    /// same one if the core abandoned that segment unsent. Numbering across fragments is the
+    /// core's rule, not the standard's: IEEE 1815-2012 lets a fragment's first segment have any
+    /// sequence
+    pub(crate) fn push(&mut self, frame: &Frame) -> Option<Vec<u8>> {
+        let data = self.check(frame);
+        self.fragment.extend_from_slice(data);
+        if self.open.is_some() {
+            return None;
+        }
+        Some(std::mem::take(&mut self.fragment))
+    }
+
+    /// The core abandoned the transmission of `frame`, whose segment it numbered but didn't
+    /// send, checked as [`Self::push`] checks one it sends. Returns the part of the fragment
+    /// the core had begun to send, with that segment's data, and closes it
+    pub(crate) fn abandon(&mut self, frame: &Frame) -> Vec<u8> {
+        let data = self.check(frame);
+        self.last = self.last.map(|(seq, _)| (seq, true));
+        self.open = None;
+        let mut begun = std::mem::take(&mut self.fragment);
+        begun.extend_from_slice(data);
+        begun
+    }
+
+    /// Check the segment `frame` carries and take its sequence and FIN, returning its data
+    fn check<'a>(&mut self, frame: &'a Frame) -> &'a [u8] {
+        let (&header, data) = frame
+            .data
             .split_first()
             .expect("a segment without a transport header");
         let seq = header & SEQUENCE;
-        match self.next {
-            None => assert_ne!(header & FIR, 0, "a fragment begins without FIR"),
-            Some(next) => {
+        if let Some((last, again)) = self.last {
+            let next = (last + 1) & SEQUENCE;
+            assert!(
+                seq == next || again && seq == last,
+                "a segment out of sequence: {seq} after {last}"
+            );
+        }
+        self.last = Some((seq, false));
+        let addresses = (frame.source, frame.destination);
+        match self.open {
+            Some(open) => {
                 assert_eq!(
                     header & FIR,
                     0,
                     "a fragment begins before the last one ends"
                 );
-                assert_eq!(seq, next, "a segment out of sequence");
+                assert_eq!(
+                    addresses, open,
+                    "a segment with other addresses than its fragment's first"
+                );
             }
+            None => assert_ne!(header & FIR, 0, "a fragment begins without FIR"),
         }
-        self.fragment.extend_from_slice(data);
-        if header & FIN == 0 {
-            self.next = Some((seq + 1) & SEQUENCE);
-            return None;
-        }
-        self.next = None;
-        Some(std::mem::take(&mut self.fragment))
+        self.open = (header & FIN == 0).then_some(addresses);
+        data
     }
 }

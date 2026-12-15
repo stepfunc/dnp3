@@ -10,5 +10,6 @@
 //! fuzzer's input. The harness speaks to a core in bytes: [`wire`] encodes the frames it sends
 //! and checks the frames it gets back, independently of the core's own link and transport layers.
 
+pub mod master;
 pub mod outstation;
 mod wire;
