@@ -11,7 +11,7 @@ use tracing::Instrument;
 
 use crate::app::{Listener, Shutdown};
 use crate::link::LinkErrorMode;
-use crate::outstation::session::task::OutstationTask;
+use crate::outstation::session::task::OutstationRunner;
 use crate::outstation::{ConnectionState, OutstationApplication};
 use crate::phys::PhysLayer;
 use crate::tcp::session_slot::{session_slot, SessionInbox, SessionOffer};
@@ -70,7 +70,7 @@ impl ServerRoute {
 
     pub(crate) fn into_adapter<A: OutstationApplication>(
         self,
-        task: OutstationTask<A>,
+        task: OutstationRunner<A>,
     ) -> SessionAdapter<A> {
         SessionAdapter {
             inbox: self.inbox,
@@ -83,7 +83,7 @@ impl ServerRoute {
 /// Wraps an outstation task allowing it to receive new physical layers from a server component
 pub(crate) struct SessionAdapter<A: OutstationApplication> {
     inbox: SessionInbox,
-    task: OutstationTask<A>,
+    task: OutstationRunner<A>,
     listener: Box<dyn Listener<ConnectionState>>,
 }
 
@@ -211,7 +211,7 @@ mod tests {
                 .add_outstation(outstation_config(1024, 1), database, |_| NullApplication)
                 .unwrap();
             let transport = OutstationTransport::stream(LinkErrorMode::Close);
-            let task = setup.into_task(transport);
+            let task = setup.into_runner(transport);
             let (route, offer) =
                 ServerRoute::create(NullListener::create(), LinkErrorMode::Close, None);
             let mut adapter = route.into_adapter(task);

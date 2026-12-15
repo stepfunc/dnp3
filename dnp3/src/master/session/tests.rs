@@ -21,7 +21,7 @@ use dnp3_core::driver::{IoFault, LinkIdentity, PhysAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::task::JoinHandle;
 
-use super::task::MasterTask;
+use super::task::MasterRunner;
 use crate::app::{FunctionCode, Period, ResponseHeader};
 use crate::decode::DecodeLevel;
 use crate::link::LinkErrorMode;
@@ -451,17 +451,17 @@ async fn expect_read(peer: &mut DuplexStream) {
 }
 
 /// An enabled master that logs nothing, and the handle that controls it
-fn master<A: MasterApplication>() -> (MasterChannel<A>, MasterTask<A>) {
+fn master<A: MasterApplication>() -> (MasterChannel<A>, MasterRunner<A>) {
     master_with(config())
 }
 
 /// An enabled master with `config`, and the handle that controls it
 fn master_with<A: MasterApplication>(
     config: MasterChannelConfig,
-) -> (MasterChannel<A>, MasterTask<A>) {
+) -> (MasterChannel<A>, MasterRunner<A>) {
     let (channel, messages) = MasterChannel::create(config.request_queue_size);
     channel.enable();
-    let task = MasterTask::new(LinkErrorMode::Close, config, messages);
+    let task = MasterRunner::new(LinkErrorMode::Close, config, messages);
     (channel, task)
 }
 
@@ -469,10 +469,13 @@ fn master_with<A: MasterApplication>(
 /// messages
 fn master_with_queue(
     size: usize,
-) -> (RequestSender<Message<NullHandler>>, MasterTask<NullHandler>) {
+) -> (
+    RequestSender<Message<NullHandler>>,
+    MasterRunner<NullHandler>,
+) {
     let (sender, messages) = request_queue(NonZeroUsize::new(size).unwrap());
     sender.control().enable();
-    let task = MasterTask::new(LinkErrorMode::Close, config(), messages);
+    let task = MasterRunner::new(LinkErrorMode::Close, config(), messages);
     (sender, task)
 }
 
@@ -495,7 +498,7 @@ fn connection(capacity: usize) -> (PhysLayer, DuplexStream) {
 /// the budget spent and stay pending on something already done, and with a random order it would
 /// see that only after a random number of the run's polls: a count it took then would be random
 async fn run_beside<F: Future>(
-    task: &mut MasterTask<NullHandler>,
+    task: &mut MasterRunner<NullHandler>,
     io: &mut PhysLayer,
     identity: Option<LinkIdentity>,
     other: F,

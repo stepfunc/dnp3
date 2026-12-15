@@ -9,9 +9,9 @@ use std::future::Future;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::master::messages::Message;
-use crate::master::session::task::MasterTask;
+use crate::master::session::task::MasterRunner;
 use crate::master::MasterApplication;
-use crate::outstation::session::task::OutstationTask;
+use crate::outstation::session::task::OutstationRunner;
 use crate::outstation::OutstationApplication;
 use crate::phys::PhysLayer;
 use crate::util::channel::RequestReceiver;
@@ -49,7 +49,7 @@ pub(crate) trait RoleSession {
     fn finish(self) -> impl Future<Output = ()>;
 }
 
-impl<A: MasterApplication> RoleSession for MasterTask<A> {
+impl<A: MasterApplication> RoleSession for MasterRunner<A> {
     type Message = Message<A>;
 
     fn messages(&mut self) -> &mut RequestReceiver<Message<A>> {
@@ -76,7 +76,7 @@ impl<A: MasterApplication> RoleSession for MasterTask<A> {
     }
 }
 
-impl<A: OutstationApplication> RoleSession for OutstationTask<A> {
+impl<A: OutstationApplication> RoleSession for OutstationRunner<A> {
     type Message = DecodeLevel;
 
     fn messages(&mut self) -> &mut RequestReceiver<DecodeLevel> {

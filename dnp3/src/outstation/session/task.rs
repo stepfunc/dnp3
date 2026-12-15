@@ -31,7 +31,7 @@ pub(super) type Core<A> = Outstation<A, SilentDatabase>;
 pub(super) type Session<'a, A> = dnp3_core::outstation::Session<'a, A, SilentDatabase>;
 
 /// Thin Tokio driver wiring [`Outstation`] to a [`PhysLayer`] and the databases of its outstations
-pub(crate) struct OutstationTask<A: OutstationApplication> {
+pub(crate) struct OutstationRunner<A: OutstationApplication> {
     core: Core<A>,
     driver: Driver,
 }
@@ -84,7 +84,7 @@ impl<A: OutstationApplication> ChannelSetup<A> {
     }
 
     /// The task that runs the channel, reaching its master over `transport`
-    pub(crate) fn into_task(self, transport: OutstationTransport) -> OutstationTask<A> {
+    pub(crate) fn into_runner(self, transport: OutstationTransport) -> OutstationRunner<A> {
         let clock = TokioClock::new();
         let mut core = Outstation::new(
             &self.config.channel,
@@ -99,11 +99,11 @@ impl<A: OutstationApplication> ChannelSetup<A> {
             write_timeout: self.config.write_timeout,
         };
         let driver = Driver::new(clock, self.database_changes, self.messages, phys);
-        OutstationTask { core, driver }
+        OutstationRunner { core, driver }
     }
 }
 
-impl<A: OutstationApplication> OutstationTask<A> {
+impl<A: OutstationApplication> OutstationRunner<A> {
     /// The channel's run state and the decode levels the handles set, for the waits between
     /// sessions
     pub(crate) fn messages(&mut self) -> &mut RequestReceiver<DecodeLevel> {
@@ -147,7 +147,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
         master: Option<EndpointAddress>,
         cancel: F,
     ) -> Result<R, RunError> {
-        let OutstationTask { core, driver } = self;
+        let OutstationRunner { core, driver } = self;
         // the session ends however the run does, when it drops: an error, the cancellation, or the
         // run dropped
         let session = core.begin_session(master);

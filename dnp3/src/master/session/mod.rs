@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! The Tokio driver of the master: [`task::MasterTask`] takes what the handles ask for, passes
+//! The Tokio driver of the master: [`task::MasterRunner`] takes what the handles ask for, passes
 //! the sans-I/O master the time, and does the one thing each of its polls returns: writes the
 //! bytes it offers, runs the handling of the input it hands over, or reads into the space it
 //! lends until a handle message or the deadline comes first. A disable or a shutdown, which the
