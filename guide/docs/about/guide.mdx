@@ -28,10 +28,10 @@ The API reference for each language:
 
 ## Embedded and custom runtimes
 
-The protocol engine at the heart of this library is also published on its own, as
-<a href={`https://docs.stepfunc.io/dnp3/${sitedata.version}/rust/dnp3_core/`}><code>dnp3-core</code></a>: a Rust crate
-that needs no operating system, built for embedded devices down to small microcontrollers and for applications that do
-their own I/O. Most applications use this library, which runs it for you.
+This library is a high-level API that provides the I/O: TCP, TLS, UDP and serial. Beneath it is
+<a href={`https://docs.stepfunc.io/dnp3/${sitedata.version}/rust/dnp3_core/`}><code>dnp3-core</code></a>, the protocol
+engine, published as a lower-level Rust crate. It needs no operating system, so it can be embedded in firmware, and it
+works with any I/O layer you provide.
 
 ## IEEE-1815
 
