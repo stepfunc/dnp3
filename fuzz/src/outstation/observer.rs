@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use super::app::Record;
 use super::case::{ApplicationIinCase, STATIONS};
+use super::links::{Owed, ACK, LINK_STATUS};
 use crate::wire::{iin1, iin2, Control, Frame, Iin, Reassembly, Response};
 
 /// The IIN1 bit of each class of events
@@ -27,8 +28,14 @@ const RESPONSE_HEADER_LENGTH: usize = 4;
 /// Checks what the channel sends, and keeps what the harness needs of it
 pub(crate) struct Observer {
     stations: [StationView; 2],
-    /// the largest response the outstations are configured to send
-    max_response: usize,
+    /// the largest solicited and unsolicited responses the outstations are configured to send
+    max_response: [usize; 2],
+    /// the most times the outstations send an unsolicited response again, if there's a limit
+    max_retries: Option<usize>,
+    /// the link replies the frames the current run read call for, if the harness knows them all
+    owed: Option<Vec<Owed>>,
+    /// the link replies sent in the current run: from which outstation, to whom, and the function
+    replies: Vec<(usize, u16, u8)>,
     /// the IIN bits the application sets
     application_iin: Iin,
     /// whether the class of every event is the class the harness gave its point, which holds
@@ -48,6 +55,7 @@ pub(crate) struct SentResponse {
     /// the link address it went to
     pub(crate) destination: u16,
     pub(crate) control: Control,
+    pub(crate) iin: Iin,
     /// whether it was built now, rather than sent again
     pub(crate) fresh: bool,
 }
@@ -68,12 +76,15 @@ struct StationView {
     broadcast_confirm_possible: bool,
     /// whether ENABLE_UNSOLICITED may have reached it
     enable_possible: bool,
+    /// its last unsolicited response with events, and how many times it was sent again since
+    unsolicited: Option<(Vec<u8>, usize)>,
 }
 
 impl Observer {
     pub(crate) fn new(
         records: [Rc<RefCell<Record>>; 2],
-        max_response: usize,
+        max_response: [usize; 2],
+        max_retries: Option<usize>,
         application_iin: ApplicationIinCase,
         classes_fixed: bool,
     ) -> Self {
@@ -81,6 +92,9 @@ impl Observer {
         Self {
             stations: records.map(StationView::new),
             max_response,
+            max_retries,
+            owed: None,
+            replies: Vec::new(),
             application_iin: Iin {
                 iin1: bit(application_iin.need_time, iin1::NEED_TIME)
                     | bit(application_iin.local_control, iin1::LOCAL_CONTROL)
@@ -100,8 +114,11 @@ impl Observer {
         }
     }
 
-    /// A run of the channel begins
-    pub(crate) fn begin_run(&mut self) {
+    /// A run of the channel begins, which reads frames that call for the link replies `owed`, if
+    /// the harness knows them all
+    pub(crate) fn begin_run(&mut self, owed: Option<Vec<Owed>>) {
+        self.owed = owed;
+        self.replies.clear();
         self.sent.clear();
         for view in &self.stations {
             view.record.borrow_mut().begin_run();
@@ -152,11 +169,63 @@ impl Observer {
             .iter()
             .position(|address| *address == frame.source)
             .expect("a frame from an address the channel doesn't have");
+        if !frame.is_primary() {
+            self.check_reply(&frame, station);
+        }
         if !frame.is_user_data() {
             return;
         }
         if let Some(fragment) = self.stations[station].reassembly.push(&frame.data) {
             self.response(station, frame.destination, fragment, master);
+        }
+    }
+
+    /// ORACLE: a link layer reply from `station` is an ACK or a LINK_STATUS that a frame the run
+    /// read calls for, to its source from the outstation it reaches
+    fn check_reply(&mut self, reply: &Frame, station: usize) {
+        let function = reply.function();
+        assert!(
+            matches!(function, ACK | LINK_STATUS),
+            "a link reply with function {function}"
+        );
+        self.replies.push((station, reply.destination, function));
+        let Some(owed) = &self.owed else {
+            return;
+        };
+        assert!(
+            owed.iter()
+                .any(|x| (x.station, x.to, x.function) == (station, reply.destination, function)),
+            "a link reply of function {function} from {} to {}, which no frame the run read calls \
+             for",
+            reply.source,
+            reply.destination
+        );
+    }
+
+    /// ORACLE: once a run ends, unless the session closed, each reply due for certain was sent,
+    /// once, and none was sent more often than frames called for it
+    pub(crate) fn check_replies(&self, closed: bool) {
+        let Some(owed) = &self.owed else {
+            return;
+        };
+        for due in owed {
+            let key =
+                |x: &Owed| (x.station, x.to, x.function) == (due.station, due.to, due.function);
+            let certain = owed.iter().filter(|x| key(x) && x.certain).count();
+            let allowed = owed.iter().filter(|x| key(x)).count();
+            let sent = self
+                .replies
+                .iter()
+                .filter(|x| **x == (due.station, due.to, due.function))
+                .count();
+            assert!(
+                sent <= allowed && (closed || certain <= sent),
+                "{sent} link replies of function {} from {} to {}, for {certain} due and {allowed} \
+                 allowed",
+                due.function,
+                STATIONS[due.station],
+                due.to
+            );
         }
     }
 
@@ -175,6 +244,9 @@ impl Observer {
         let view = &mut self.stations[station];
         let previous = view.last[usize::from(control.uns)];
         view.last[usize::from(control.uns)] = Some(control);
+        if control.uns {
+            view.check_retries(&fragment, has_objects, self.max_retries);
+        }
         let fresh = view.responses.insert(fragment);
         check_series(control, previous, fresh);
         if control.uns && has_objects {
@@ -188,10 +260,12 @@ impl Observer {
         }
         let record = Rc::clone(&view.record);
         self.check_iin(iin, &record.borrow(), fresh);
+        record.borrow_mut().events.responded();
         self.sent.push(SentResponse {
             station,
             destination,
             control,
+            iin,
             fresh,
         });
     }
@@ -228,7 +302,7 @@ impl Observer {
             "IIN1.7, with the restart indication cleared: {}",
             record.restart_cleared
         );
-        if record.events.discarded_since_clear() {
+        if record.events.overflow_due() {
             assert_ne!(
                 iin.iin2 & iin2::EVENT_BUFFER_OVERFLOW,
                 0,
@@ -297,6 +371,24 @@ impl StationView {
             broadcast_unreported: false,
             broadcast_confirm_possible: false,
             enable_possible: false,
+            unsolicited: None,
+        }
+    }
+
+    /// ORACLE: an unsolicited response with events is sent again, unchanged, no more often than
+    /// the retry limit. The null unsolicited response is repeated until it's confirmed
+    fn check_retries(&mut self, fragment: &[u8], has_objects: bool, max_retries: Option<usize>) {
+        match &mut self.unsolicited {
+            Some((last, retries)) if has_objects && last == fragment => {
+                *retries += 1;
+                if let Some(max) = max_retries {
+                    assert!(
+                        *retries <= max,
+                        "an unsolicited response sent {retries} times again, with {max} retries"
+                    );
+                }
+            }
+            unsolicited => *unsolicited = has_objects.then(|| (fragment.to_vec(), 0)),
         }
     }
 

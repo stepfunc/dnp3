@@ -7,7 +7,7 @@
 //! Link frames: those the harness sends, and the checks on those a core sends
 
 /// The two bytes every frame starts with
-const START: [u8; 2] = [0x05, 0x64];
+pub(crate) const START: [u8; 2] = [0x05, 0x64];
 /// The bytes of a frame's header that its header CRC covers: start, length, control,
 /// destination and source
 const HEADER_LENGTH: usize = 8;
@@ -19,9 +19,13 @@ const LENGTH_OVERHEAD: usize = 5;
 const CRC_LENGTH: usize = 2;
 
 /// DIR in the control field: set in frames from a master
-const DIR: u8 = 0x80;
+pub(crate) const DIR: u8 = 0x80;
 /// PRM in the control field: set in frames that begin a link transaction
-const PRM: u8 = 0x40;
+pub(crate) const PRM: u8 = 0x40;
+/// FCB in the control field of a primary frame
+pub(crate) const FCB: u8 = 0x20;
+/// FCV in the control field of a primary frame
+pub(crate) const FCV: u8 = 0x10;
 /// The function bits of the control field
 const FUNCTION: u8 = 0x0F;
 /// The primary function UNCONFIRMED_USER_DATA
@@ -59,6 +63,37 @@ pub(crate) fn could_begin_frame(bytes: &[u8]) -> bool {
     bytes.contains(&START[0])
 }
 
+/// Whether `bytes` is exactly one frame whose CRCs are correct
+pub(crate) fn is_valid_frame(bytes: &[u8]) -> bool {
+    let Some((header, rest)) = bytes.split_at_checked(HEADER_LENGTH) else {
+        return false;
+    };
+    let Some((header_crc, mut blocks)) = rest.split_at_checked(CRC_LENGTH) else {
+        return false;
+    };
+    if header[..2] != START || crc(header) != u16::from_le_bytes([header_crc[0], header_crc[1]]) {
+        return false;
+    }
+    let Some(mut remaining) = usize::from(header[2]).checked_sub(LENGTH_OVERHEAD) else {
+        return false;
+    };
+    while remaining > 0 {
+        let size = BLOCK_LENGTH.min(remaining);
+        let Some((block, rest)) = blocks.split_at_checked(size) else {
+            return false;
+        };
+        let Some((block_crc, rest)) = rest.split_at_checked(CRC_LENGTH) else {
+            return false;
+        };
+        if crc(block) != u16::from_le_bytes([block_crc[0], block_crc[1]]) {
+            return false;
+        }
+        remaining -= size;
+        blocks = rest;
+    }
+    blocks.is_empty()
+}
+
 /// A frame a core sent, whose CRCs were correct
 pub(crate) struct Frame {
     control: u8,
@@ -85,6 +120,16 @@ impl Frame {
             );
         }
         frame
+    }
+
+    /// The function bits of the control field
+    pub(crate) fn function(&self) -> u8 {
+        self.control & FUNCTION
+    }
+
+    /// Whether the frame begins a link transaction, rather than replying to one
+    pub(crate) fn is_primary(&self) -> bool {
+        self.control & PRM != 0
     }
 
     /// Whether the frame is UNCONFIRMED_USER_DATA, which carries transport segments

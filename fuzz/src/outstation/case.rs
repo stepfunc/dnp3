@@ -8,6 +8,10 @@
 //! decoded from the fuzzer's bytes
 
 use arbitrary::Arbitrary;
+use dnp3_core::app::BufferSize;
+
+use super::attrs::ATTRS;
+use crate::wire::{DIR, FCB, FCV, MASTER_USER_DATA, ONE_VALUE_OVERHEAD, PRM};
 
 /// The configured master
 pub(crate) const MASTER: u16 = 1;
@@ -19,6 +23,11 @@ pub(crate) const STATIONS: [u16; 2] = [1024, 1025];
 pub(crate) const SELF_ADDRESS: u16 = 0xFFFC;
 /// The lowest of the three broadcast addresses
 pub(crate) const BROADCAST: u16 = 0xFFFD;
+
+/// The longest value of a device attribute the harness writes: one that a READ can return in an
+/// empty fragment of the smallest response buffer, since an attribute that never fits one could
+/// never be read, which is the application's to avoid
+const MAX_ATTR_VALUE: usize = BufferSize::<249>::MIN - ONE_VALUE_OVERHEAD;
 
 /// A channel of two outstations, and what happens to it
 #[derive(Arbitrary, Debug)]
@@ -37,12 +46,48 @@ pub(crate) struct ChannelCase {
     pub(crate) broadcast: bool,
     pub(crate) any_master: bool,
     pub(crate) self_address: bool,
-    /// the smallest response buffers there are, rather than the default
-    pub(crate) small_buffers: bool,
-    /// the events each class buffers
-    pub(crate) max_events: u8,
+    pub(crate) solicited_buffer: BufferCase,
+    pub(crate) unsolicited_buffer: BufferCase,
+    /// the channel's buffer for the requests it receives
+    pub(crate) rx_buffer: BufferCase,
+    /// whether the points of each type have consecutive indices, rather than spread apart
+    pub(crate) contiguous: bool,
+    /// whether the binary, double-bit and output status points start online, so their values
+    /// are reported packed, rather than with the flags of a restart
+    pub(crate) online: bool,
+    /// whether binary output status is reported packed (g10v1) by default, rather than with
+    /// flags
+    pub(crate) packed_outputs: bool,
+    /// the events classes 1, 2 and 3 buffer
+    pub(crate) max_events: [u8; 3],
+    /// the point types whose reporting in class 0 is the opposite of the default, a bit for each
+    pub(crate) class_zero_toggled: u8,
+    /// how many object headers a READ may select beyond the minimum
+    pub(crate) extra_read_selection: u8,
+    pub(crate) max_controls: Option<u8>,
+    /// the most object headers of a request other than a READ, or the default
+    pub(crate) max_non_read_headers: Option<u8>,
+    pub(crate) max_unsolicited_retries: Option<u8>,
+    /// how long to wait after a failed unsolicited series, in tenths of a second after the first
+    pub(crate) unsolicited_retry_delay: u8,
+    /// how long to wait for a confirm, in tenths of a second after the first
+    pub(crate) confirm_timeout: u8,
+    /// how long a selection lasts, in milliseconds
+    pub(crate) select_timeout: u16,
+    /// the most bytes the channel reads at once, or as many as it has space for if 0
+    pub(crate) read_chunk: u8,
     /// whether a malformed frame ends the session, rather than being skipped
     pub(crate) close_on_error: bool,
+}
+
+/// The size of a buffer
+#[derive(Arbitrary, Debug, Copy, Clone)]
+pub(crate) enum BufferCase {
+    /// the smallest there is
+    Min,
+    Default,
+    /// this many bytes beyond the smallest
+    Larger(u16),
 }
 
 /// How the outstations' application answers
@@ -54,6 +99,8 @@ pub(crate) struct ApplicationCase {
     pub(crate) cold_restart: bool,
     pub(crate) write_dead_bands: bool,
     pub(crate) assign_class: bool,
+    /// whether it accepts the writes of device attributes the database lets through
+    pub(crate) accept_attr_writes: bool,
     pub(crate) iin: ApplicationIinCase,
 }
 
@@ -85,7 +132,7 @@ pub(crate) enum Op {
         function: KnownFunction,
         headers: Vec<Header>,
     },
-    /// The last request again, byte for byte
+    /// The frames last sent again, byte for byte
     Repeat,
     /// The objects of the last request again, with another function and the next sequence, as
     /// an OPERATE follows its SELECT
@@ -98,32 +145,63 @@ pub(crate) enum Op {
     },
     /// Bytes straight into the channel's read
     Bytes(Vec<u8>),
-    /// A frame with any control field and no user data
-    LinkHeader {
-        control: u8,
-        destination: u16,
-        source: u16,
+    /// A frame with any control field, which may carry a request in a single segment
+    LinkFrame {
+        control: LinkControl,
+        to: To,
+        from: Source,
+        request: Option<(KnownFunction, Vec<Header>)>,
     },
+    /// One frame of user data, with a fuzzed transport header
+    Segment(SegmentCase),
+    /// The frames last sent again, with one of them corrupted
+    Corrupt { frame: u8, at: u8, how: Corruption },
     /// Time passes, the channel running at each deadline it reports on the way
     Advance { seconds: u8, millis: u16 },
-    Binary {
+    /// Points of the databases change, all before the channel runs, so its responses can carry
+    /// the events of several
+    Update(Vec<PointUpdate>),
+    /// Points of one type of a station change to one value, from the one at `first` on, all
+    /// before the channel runs, as a scan of the field would change them
+    Scan {
         station: Station,
-        index: u8,
-        value: bool,
-        flags: u8,
-    },
-    Analog {
-        station: Station,
-        index: u8,
-        value: f64,
-    },
-    Counter {
-        station: Station,
-        index: u8,
-        value: u32,
+        first: u8,
+        count: u8,
+        value: Value,
     },
     /// The session ends and a new one begins, with the configured master or another one
     NewSession { other_master: bool },
+}
+
+/// A new value of the point of a station at an index
+#[derive(Arbitrary, Debug)]
+pub(crate) struct PointUpdate {
+    pub(crate) station: Station,
+    pub(crate) index: u8,
+    pub(crate) value: Value,
+}
+
+/// A new value of a point
+#[derive(Arbitrary, Debug)]
+pub(crate) enum Value {
+    Binary {
+        value: bool,
+        flags: u8,
+    },
+    /// the two bits of the state
+    DoubleBit {
+        state: u8,
+        flags: u8,
+    },
+    BinaryOutput {
+        value: bool,
+        flags: u8,
+    },
+    Counter(u32),
+    FrozenCounter(u32),
+    Analog(f64),
+    AnalogOutput(f64),
+    OctetString(Vec<u8>),
 }
 
 /// A request whose control field and function are fuzzed: it's framed correctly, but may not be
@@ -140,6 +218,73 @@ pub(crate) struct Request {
     pub(crate) set_uns: bool,
     pub(crate) function: u8,
     pub(crate) headers: Vec<Header>,
+}
+
+/// The control field of a frame from a master
+#[derive(Arbitrary, Debug, Copy, Clone)]
+pub(crate) enum LinkControl {
+    ResetLinkStates,
+    TestLinkStates {
+        fcb: bool,
+    },
+    ConfirmedUserData {
+        fcb: bool,
+    },
+    UnconfirmedUserData,
+    RequestLinkStatus,
+    /// any control field at all
+    Raw(u8),
+}
+
+/// The source of a frame
+#[derive(Arbitrary, Debug, Copy, Clone)]
+pub(crate) enum Source {
+    /// the session's master
+    Master,
+    /// a master the outstations aren't configured for
+    OtherMaster,
+    Address(u16),
+}
+
+/// One segment of user data from a master
+#[derive(Arbitrary, Debug)]
+pub(crate) struct SegmentCase {
+    pub(crate) to: To,
+    pub(crate) from: Source,
+    pub(crate) fir: bool,
+    pub(crate) fin: bool,
+    pub(crate) seq: SegmentSeq,
+    pub(crate) data: SegmentData,
+}
+
+/// The transport sequence of a segment
+#[derive(Arbitrary, Debug, Copy, Clone)]
+pub(crate) enum SegmentSeq {
+    /// the one after the last segment sent
+    Next,
+    /// the last segment's again
+    Same,
+    Other(u8),
+}
+
+/// What a segment carries
+#[derive(Arbitrary, Debug)]
+pub(crate) enum SegmentData {
+    /// the start of a request with the next sequence
+    Request {
+        function: KnownFunction,
+        headers: Vec<Header>,
+    },
+    Raw(Vec<u8>),
+}
+
+/// How a frame is corrupted
+#[derive(Arbitrary, Debug, Copy, Clone)]
+pub(crate) enum Corruption {
+    /// a byte's bits flipped, with this mask unless it's 0
+    Flip(u8),
+    /// a byte taken out, with a zero added at the end to keep the frame's length
+    Shift,
 }
 
 #[derive(Arbitrary, Debug, Copy, Clone)]
@@ -205,19 +350,56 @@ pub(crate) enum Header {
         status: u8,
         wide: bool,
     },
-    /// a 16-bit analog output (g41v2)
-    Analog16 {
+    /// an analog output (g41v1 to v4)
+    AnalogOutput {
         index: u8,
-        value: i16,
+        value: AnalogOutputValue,
         status: u8,
     },
     /// an absolute time (g50v1)
     Time(u64),
+    /// a time and an interval (g50v2), which a FREEZE_AT_TIME begins with
+    TimeAndInterval(u64, u32),
     /// the restart IIN bit (g80v1, index 7)
     ClearRestart(bool),
     /// a 16-bit analog input dead-band (g34v1)
     DeadBand(u8, u16),
+    /// a device attribute (group 0) to read
+    AttrRead(Attr),
+    /// a device attribute (group 0) to write
+    AttrWrite(Attr, AttrValueCase),
     Raw(Vec<u8>),
+}
+
+/// The value of an analog output, whose type gives the variation
+#[derive(Arbitrary, Debug, Copy, Clone)]
+pub(crate) enum AnalogOutputValue {
+    I32(i32),
+    I16(i16),
+    F32(f32),
+    F64(f64),
+}
+
+/// A device attribute: one the outstations define, or any set and variation
+#[derive(Arbitrary, Debug, Copy, Clone)]
+pub(crate) enum Attr {
+    Defined(u8),
+    Any { set: u8, variation: u8 },
+}
+
+/// The value of a device attribute, whose type is the first byte of its encoding
+#[derive(Arbitrary, Debug)]
+pub(crate) enum AttrValueCase {
+    VisibleString(String),
+    UnsignedInt(u32),
+    SignedInt(i32),
+    Float32(f32),
+    Float64(f64),
+    OctetString(Vec<u8>),
+    BitString(Vec<u8>),
+    Time(u64),
+    /// any type code, length and bytes
+    Other(u8, Vec<u8>),
 }
 
 impl Station {
@@ -241,6 +423,11 @@ impl To {
 }
 
 impl KnownFunction {
+    /// Whether `code` is the code of one of these functions
+    pub(crate) fn is_known(code: u8) -> bool {
+        matches!(code, 1..=14 | 20..=24)
+    }
+
     pub(crate) fn code(self) -> u8 {
         match self {
             Self::Read => 1,
@@ -301,18 +488,29 @@ impl Header {
                 out.extend_from_slice(&off.to_le_bytes());
                 out.push(*status);
             }
-            Self::Analog16 {
+            Self::AnalogOutput {
                 index,
                 value,
                 status,
             } => {
-                out.extend_from_slice(&[41, 2, 0x17, 1, *index]);
-                out.extend_from_slice(&value.to_le_bytes());
+                let (variation, bytes) = match value {
+                    AnalogOutputValue::I32(x) => (1, x.to_le_bytes().to_vec()),
+                    AnalogOutputValue::I16(x) => (2, x.to_le_bytes().to_vec()),
+                    AnalogOutputValue::F32(x) => (3, x.to_le_bytes().to_vec()),
+                    AnalogOutputValue::F64(x) => (4, x.to_le_bytes().to_vec()),
+                };
+                out.extend_from_slice(&[41, variation, 0x17, 1, *index]);
+                out.extend_from_slice(&bytes);
                 out.push(*status);
             }
             Self::Time(millis) => {
                 out.extend_from_slice(&[50, 1, 0x07, 1]);
                 out.extend_from_slice(&millis.to_le_bytes()[..6]);
+            }
+            Self::TimeAndInterval(millis, interval) => {
+                out.extend_from_slice(&[50, 2, 0x07, 1]);
+                out.extend_from_slice(&millis.to_le_bytes()[..6]);
+                out.extend_from_slice(&interval.to_le_bytes());
             }
             Self::ClearRestart(value) => {
                 out.extend_from_slice(&[80, 1, 0x00, 7, 7, u8::from(*value)]);
@@ -321,7 +519,86 @@ impl Header {
                 out.extend_from_slice(&[34, 1, 0x17, 1, *index]);
                 out.extend_from_slice(&value.to_le_bytes());
             }
+            Self::AttrRead(attr) => {
+                let (set, variation) = attr.address();
+                out.extend_from_slice(&[0, variation, 0x00, set, set]);
+            }
+            Self::AttrWrite(attr, value) => {
+                let (set, variation) = attr.address();
+                out.extend_from_slice(&[0, variation, 0x00, set, set]);
+                value.encode(out);
+            }
             Self::Raw(bytes) => out.extend_from_slice(bytes),
+        }
+    }
+}
+
+impl Attr {
+    /// The set and variation
+    pub(crate) fn address(self) -> (u8, u8) {
+        match self {
+            Self::Defined(which) => {
+                let attr = &ATTRS[usize::from(which) % ATTRS.len()];
+                (attr.set, attr.variation)
+            }
+            Self::Any { set, variation } => (set, variation),
+        }
+    }
+}
+
+impl AttrValueCase {
+    fn encode(&self, out: &mut Vec<u8>) {
+        let (code, bytes): (u8, &[u8]) = match self {
+            Self::VisibleString(x) => (1, x.as_bytes()),
+            Self::UnsignedInt(x) => (2, &x.to_le_bytes()),
+            Self::SignedInt(x) => (3, &x.to_le_bytes()),
+            Self::Float32(x) => (4, &x.to_le_bytes()),
+            Self::Float64(x) => (4, &x.to_le_bytes()),
+            Self::OctetString(x) => (5, x),
+            Self::BitString(x) => (6, x),
+            Self::Time(x) => (7, &x.to_le_bytes()[..6]),
+            Self::Other(code, x) => (*code, x),
+        };
+        let bytes = &bytes[..bytes.len().min(MAX_ATTR_VALUE)];
+        out.push(code);
+        out.push(u8::try_from(bytes.len()).expect("a length that fits a byte"));
+        out.extend_from_slice(bytes);
+    }
+}
+
+impl BufferCase {
+    pub(crate) fn size(self) -> BufferSize {
+        match self {
+            Self::Min => BufferSize::min(),
+            Self::Default => BufferSize::default(),
+            Self::Larger(extra) => {
+                BufferSize::saturating(BufferSize::<249>::MIN + usize::from(extra))
+            }
+        }
+    }
+}
+
+impl Source {
+    /// The address, in a session with `master`
+    pub(crate) fn address(self, master: u16) -> u16 {
+        match self {
+            Self::Master => master,
+            Self::OtherMaster => OTHER_MASTER,
+            Self::Address(address) => address,
+        }
+    }
+}
+
+impl LinkControl {
+    pub(crate) fn to_byte(self) -> u8 {
+        let fcb = |set: bool| if set { FCB } else { 0 };
+        match self {
+            Self::ResetLinkStates => DIR | PRM,
+            Self::TestLinkStates { fcb: bit } => DIR | PRM | FCV | fcb(bit) | 0x02,
+            Self::ConfirmedUserData { fcb: bit } => DIR | PRM | FCV | fcb(bit) | 0x03,
+            Self::UnconfirmedUserData => MASTER_USER_DATA,
+            Self::RequestLinkStatus => DIR | PRM | 0x09,
+            Self::Raw(control) => control,
         }
     }
 }
