@@ -178,7 +178,7 @@ impl PhysLayerKind {
     // an `async fn` would add 152 bytes to the future of an outstation channel
     fn run<A: OutstationApplication>(self, setup: ChannelSetup<A>) -> impl Future<Output = ()> {
         async move {
-            let session = setup.into_task(self.transport());
+            let session = setup.into_runner(self.transport());
             match self {
                 Self::TcpClient(client) => {
                     let span = client_span(&client);
@@ -295,7 +295,7 @@ mod tests {
             let task = builder.udp(udp());
             channel.enable();
             let transport = OutstationTransport::stream(LinkErrorMode::Close);
-            let mut session = task.setup.into_task(transport);
+            let mut session = task.setup.into_runner(transport);
             let (stream, _peer) = tokio::io::duplex(1024);
             let driver = tokio::spawn(async move {
                 let mut phys = PhysLayer::duplex(stream);
@@ -331,7 +331,7 @@ mod tests {
             let task = builder.udp(udp());
             channel.enable();
             let transport = OutstationTransport::stream(LinkErrorMode::Close);
-            let mut session = task.setup.into_task(transport);
+            let mut session = task.setup.into_runner(transport);
             let (stream, _peer) = tokio::io::duplex(4);
             let mut phys = PhysLayer::duplex(stream);
 

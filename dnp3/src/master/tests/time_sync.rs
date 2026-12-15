@@ -15,7 +15,7 @@ use sfio_tokio_mock_io::Event;
 use crate::app::{Period, RetryStrategy, Timestamp};
 use crate::decode::DecodeLevel;
 use crate::link::LinkErrorMode;
-use crate::master::session::task::MasterTask;
+use crate::master::session::task::MasterRunner;
 use crate::master::tests::harness::link::{
     endpoint, fragment, LinkHarness, MASTER, OTHER, OUTSTATION,
 };
@@ -64,7 +64,7 @@ async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() 
         let receive = LinkErrorMode::Discard;
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         master.enable();
-        let mut task = MasterTask::new(receive, channel_config, rx);
+        let mut task = MasterRunner::new(receive, channel_config, rx);
         let (io, mut io_handle) = sfio_tokio_mock_io::mock();
         let mut io = PhysLayer::mock(io);
         let run = tokio::spawn(async move { task.run(&mut io, None).await });

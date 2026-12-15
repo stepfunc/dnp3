@@ -13,7 +13,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkErrorMode};
-use crate::master::session::task::MasterTask;
+use crate::master::session::task::MasterRunner;
 use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
@@ -23,7 +23,7 @@ use crate::util::lifecycle::StopReason;
 use crate::util::test_support::{watchdog, NullHandler};
 
 /// An enabled master with no associations, and the channel that controls it
-fn master() -> (MasterChannel<NullHandler>, MasterTask<NullHandler>) {
+fn master() -> (MasterChannel<NullHandler>, MasterRunner<NullHandler>) {
     let (channel, session) = disabled_master();
     channel.enable();
     (channel, session)
@@ -31,10 +31,10 @@ fn master() -> (MasterChannel<NullHandler>, MasterTask<NullHandler>) {
 
 /// A master with no associations, disabled as every channel starts, and the channel that
 /// controls it
-fn disabled_master() -> (MasterChannel<NullHandler>, MasterTask<NullHandler>) {
+fn disabled_master() -> (MasterChannel<NullHandler>, MasterRunner<NullHandler>) {
     let (channel, rx) = MasterChannel::<NullHandler>::create(DEFAULT_QUEUE_SIZE);
     let config = MasterChannelConfig::new(MasterConfig::new(EndpointAddress::try_new(1).unwrap()));
-    (channel, MasterTask::new(LinkErrorMode::Close, config, rx))
+    (channel, MasterRunner::new(LinkErrorMode::Close, config, rx))
 }
 
 #[tokio::test]
@@ -77,14 +77,14 @@ async fn a_call_made_during_a_retry_wait_is_answered_before_it_ends() {
 /// session and finds itself allowed to run: after it was admitted, and before it has attempted
 /// anything. It reports what would reach a listener
 struct DisabledOnceAdmitted {
-    session: MasterTask<NullHandler>,
+    session: MasterRunner<NullHandler>,
     /// taken to disable the channel, once
     channel: Option<MasterChannel<NullHandler>>,
     events: UnboundedSender<&'static str>,
 }
 
 impl Connection for DisabledOnceAdmitted {
-    type Role = MasterTask<NullHandler>;
+    type Role = MasterRunner<NullHandler>;
     type Peer = ();
 
     fn session(&mut self) -> &mut Self::Role {

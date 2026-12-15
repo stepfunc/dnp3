@@ -16,7 +16,7 @@ use super::handler::{AssociationHandle, Channel, MasterChannel, MasterChannelCon
 use super::messages::Message;
 use super::poll::PollHandle;
 use super::promise::PromiseFamily;
-use super::session::task::MasterTask as InnerMasterTask;
+use super::session::task::MasterRunner;
 use super::{AssociationConfig, AssociationError, MasterApplication, ReadRequest};
 use crate::app::Period;
 use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
@@ -285,16 +285,16 @@ impl<A: MasterApplication> Setup<A> {
 
     /// The task of a master on a stream, whose link layer treats a malformed frame as
     /// `error_mode` says
-    fn into_stream(self, error_mode: LinkErrorMode) -> InnerMasterTask<A> {
+    fn into_stream(self, error_mode: LinkErrorMode) -> MasterRunner<A> {
         let core = Master::stream(&self.config.master, self.associations, error_mode);
-        InnerMasterTask::with_core(core, self.config, self.rx)
+        MasterRunner::with_core(core, self.config, self.rx)
     }
 
     /// The task of a master on a UDP socket, which reads frames that span datagrams as
     /// `read_mode` says
-    fn into_udp(self, read_mode: LinkReadMode) -> InnerMasterTask<A> {
+    fn into_udp(self, read_mode: LinkReadMode) -> MasterRunner<A> {
         let core = Master::udp(&self.config.master, self.associations, read_mode);
-        InnerMasterTask::with_core(core, self.config, self.rx)
+        MasterRunner::with_core(core, self.config, self.rx)
     }
 }
 

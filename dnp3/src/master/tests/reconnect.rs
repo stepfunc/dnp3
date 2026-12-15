@@ -20,7 +20,7 @@ use tokio::io::AsyncReadExt;
 use crate::app::Shutdown;
 use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
-use crate::master::session::task::MasterTask;
+use crate::master::session::task::MasterRunner;
 use crate::master::tests::harness::link::{endpoint, fragment, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::{
     class_0, disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
@@ -196,7 +196,7 @@ async fn a_dropped_run_fails_its_requests_and_leaves_nothing_for_the_next_connec
     watchdog(async {
         let (mut master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         master.enable();
-        let mut task = MasterTask::new(
+        let mut task = MasterRunner::new(
             LinkErrorMode::Close,
             MasterChannelConfig::new(MasterConfig::new(endpoint(1))),
             rx,

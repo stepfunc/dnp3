@@ -20,7 +20,7 @@ use super::application::{Event, EventReceiver, RecordingApplication};
 use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
-use crate::outstation::session::task::{ChannelSetup, OutstationTask};
+use crate::outstation::session::task::{ChannelSetup, OutstationRunner};
 use crate::outstation::{OutstationChannelConfig, OutstationConfig, OutstationHandle};
 use crate::phys::PhysLayer;
 use crate::util::lifecycle::RunError;
@@ -56,7 +56,7 @@ pub(crate) fn from_master(app: &[u8]) -> Vec<u8> {
 }
 
 /// The outstation task, which keeps its database and application from one connection to the next
-pub(crate) type LinkTask = OutstationTask<RecordingApplication>;
+pub(crate) type LinkTask = OutstationRunner<RecordingApplication>;
 
 /// A running session, which ends with the task and why the session ended
 type Session = JoinHandle<(LinkTask, RunError)>;
@@ -104,7 +104,7 @@ impl LinkHarness {
             .unwrap();
         channel.enable();
         let handle = OutstationHandle::new(database, channel);
-        let task = setup.into_task(OutstationTransport::stream(LinkErrorMode::Close));
+        let task = setup.into_runner(OutstationTransport::stream(LinkErrorMode::Close));
         let (io, session) = spawn_session(task);
         Self {
             io,

@@ -20,7 +20,7 @@ use crate::app::{FunctionCode, Period, PermissionSet, Permissions, Shutdown, Var
 use crate::link::LinkErrorMode;
 use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
-use crate::master::session::task::MasterTask;
+use crate::master::session::task::MasterRunner;
 use crate::master::tests::harness::link::{
     endpoint, fragment, master_config, LinkHarness, OTHER, OUTSTATION,
 };
@@ -712,7 +712,7 @@ async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error()
     watchdog(async {
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         master.enable();
-        let mut task = MasterTask::new(
+        let mut task = MasterRunner::new(
             LinkErrorMode::Close,
             MasterChannelConfig::new(MasterConfig::new(endpoint(1))),
             rx,

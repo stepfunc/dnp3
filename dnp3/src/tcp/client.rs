@@ -352,7 +352,7 @@ mod tests {
     use crate::app::NullListener;
     use crate::link::EndpointAddress;
     use crate::link::LinkErrorMode;
-    use crate::master::session::task::MasterTask;
+    use crate::master::session::task::MasterRunner;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
     use crate::tcp::Endpoint;
     use crate::util::test_support::NullHandler;
@@ -453,7 +453,7 @@ mod tests {
         addr: SocketAddr,
         post_connection: PostConnectionHandler,
     ) -> (
-        ClientTask<MasterTask<NullHandler>>,
+        ClientTask<MasterRunner<NullHandler>>,
         UnboundedReceiver<Event>,
         MasterChannel<NullHandler>,
     ) {
@@ -468,7 +468,7 @@ mod tests {
         attempts: Vec<ConnectionInfo>,
         post_connection: PostConnectionHandler,
     ) -> (
-        ClientTask<MasterTask<NullHandler>>,
+        ClientTask<MasterRunner<NullHandler>>,
         UnboundedReceiver<Event>,
         MasterChannel<NullHandler>,
     ) {
@@ -482,7 +482,7 @@ mod tests {
         post_connection: PostConnectionHandler,
         listener: Box<dyn Listener<ClientState>>,
     ) -> (
-        ClientTask<MasterTask<NullHandler>>,
+        ClientTask<MasterRunner<NullHandler>>,
         UnboundedReceiver<Event>,
         MasterChannel<NullHandler>,
     ) {
@@ -501,12 +501,12 @@ mod tests {
 
     /// an enabled master session, with the channel that controls it and keeps it from shutting
     /// down
-    fn master_session() -> (MasterTask<NullHandler>, MasterChannel<NullHandler>) {
+    fn master_session() -> (MasterRunner<NullHandler>, MasterChannel<NullHandler>) {
         let config =
             MasterChannelConfig::new(MasterConfig::new(EndpointAddress::try_new(1).unwrap()));
         let (channel, messages) = MasterChannel::create(config.request_queue_size);
         channel.enable();
-        let task = MasterTask::new(LinkErrorMode::Close, config, messages);
+        let task = MasterRunner::new(LinkErrorMode::Close, config, messages);
         (task, channel)
     }
 

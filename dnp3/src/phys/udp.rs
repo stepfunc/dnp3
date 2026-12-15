@@ -379,7 +379,7 @@ mod tests {
     use crate::decode::PhysDecodeLevel;
     use crate::link::EndpointAddress;
     use crate::link::LinkReadMode;
-    use crate::master::session::task::MasterTask;
+    use crate::master::session::task::MasterRunner;
     use crate::master::MasterChannelConfig;
     use crate::phys::PhysLayer;
     use crate::util::test_support::{MASTER_REPLY, OUTSTATION_REQUEST};
@@ -805,7 +805,7 @@ mod tests {
         ));
         let setup = MasterSetup::new();
         let core = Master::udp(&config.master, setup, LinkReadMode::Datagram);
-        let mut session = MasterTask::with_core(core, config, rx);
+        let mut session = MasterRunner::with_core(core, config, rx);
 
         let port_0 = PEER_PORT_0.parse().unwrap();
         remote

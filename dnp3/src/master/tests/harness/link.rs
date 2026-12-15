@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use crate::app::{BufferSize, Period};
 use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkErrorMode};
-use crate::master::session::task::MasterTask;
+use crate::master::session::task::MasterRunner;
 use crate::master::tests::harness::{AssocInfoEventQueue, TestApp};
 use crate::master::{
     AssociationConfig, AssociationHandle, MasterChannel, MasterChannelConfig, MasterConfig,
@@ -105,7 +105,7 @@ pub(crate) fn association_config() -> AssociationConfig {
 }
 
 /// The master task, which keeps its associations from one connection to the next
-type LinkTask = MasterTask<TestApp>;
+type LinkTask = MasterRunner<TestApp>;
 
 /// A running session, which ends with why it ended and, unless the master shut down, the task to
 /// run over another connection
@@ -179,7 +179,7 @@ impl LinkHarness {
     ) -> Self {
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         master.enable();
-        let task = MasterTask::new(
+        let task = MasterRunner::new(
             error_mode,
             MasterChannelConfig::new(config).decode_level(DecodeLevel::nothing()),
             rx,

@@ -19,12 +19,12 @@ use crate::util::clock::TokioClock;
 use crate::util::lifecycle::RunError;
 
 /// Thin Tokio driver wiring [`Master`] to a [`PhysLayer`] and the handles' messages.
-pub(crate) struct MasterTask<A: MasterApplication> {
+pub(crate) struct MasterRunner<A: MasterApplication> {
     core: Core<A>,
     driver: Driver<A>,
 }
 
-impl<A: MasterApplication> MasterTask<A> {
+impl<A: MasterApplication> MasterRunner<A> {
     /// A master on a stream with no associations yet, whose link layer treats a malformed frame
     /// as `error_mode` says
     pub(crate) fn new(

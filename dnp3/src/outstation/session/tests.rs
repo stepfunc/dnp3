@@ -22,7 +22,7 @@ use dnp3_core::outstation::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
-use super::task::{ChannelSetup, OutstationTask};
+use super::task::{ChannelSetup, OutstationRunner};
 use crate::app::attr::{AttrProp, AttrSet, Attribute, OwnedAttrValue, OwnedAttribute, StringAttr};
 use crate::app::control::{CommandStatus, Group12Var1};
 use crate::app::measurement::{BinaryInput, Flags, Time};
@@ -522,7 +522,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
 /// An enabled task with unsolicited responses over a duplex smaller than the 17-byte null
 /// unsolicited response frame, so its first write stalls, with its handles and the peer
 fn new_stalled_write_task() -> (
-    OutstationTask<NullApplication>,
+    OutstationRunner<NullApplication>,
     Handles,
     PhysLayer,
     tokio::io::DuplexStream,
@@ -724,7 +724,7 @@ struct Handles {
 fn new_task<A: OutstationApplication>(
     unsolicited: bool,
     application: A,
-) -> (OutstationTask<A>, Handles) {
+) -> (OutstationRunner<A>, Handles) {
     let config = OutstationConfig::new(address(OUTSTATION))
         .master_address(address(MASTER))
         .support_unsolicited(unsolicited);
@@ -735,7 +735,7 @@ fn new_task<A: OutstationApplication>(
         .add_outstation(config, database, |_| application)
         .unwrap();
     channel.enable();
-    let task = setup.into_task(OutstationTransport::stream(LinkErrorMode::Close));
+    let task = setup.into_runner(OutstationTransport::stream(LinkErrorMode::Close));
     let outstation = OutstationHandle::new(database, channel.clone());
     (
         task,
@@ -873,7 +873,7 @@ async fn a_change_to_any_outstations_database_wakes_the_channel() {
             db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
         });
         channel.enable();
-        let mut task = setup.into_task(OutstationTransport::stream(LinkErrorMode::Close));
+        let mut task = setup.into_runner(OutstationTransport::stream(LinkErrorMode::Close));
         let (stream, mut peer) = tokio::io::duplex(1024);
         let _driver = tokio::spawn(async move {
             let mut phys = PhysLayer::duplex(stream);

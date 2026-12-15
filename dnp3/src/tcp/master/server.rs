@@ -16,7 +16,7 @@ use tracing::Instrument;
 use crate::app::{Period, Shutdown};
 use crate::decode::PhysDecodeLevel;
 use crate::link::LinkErrorMode;
-use crate::master::session::task::MasterTask;
+use crate::master::session::task::MasterRunner;
 use crate::master::{MasterApplication, MasterChannel, MasterChannelConfig};
 use crate::phys::{PhysLayer, Socket};
 use crate::session::wait_for_enabled;
@@ -539,7 +539,7 @@ impl<A: MasterApplication> AcceptedSession<A> {
 /// The master of one accepted connection
 struct SessionTask<A: MasterApplication> {
     phys: PhysLayer,
-    session: MasterTask<A>,
+    session: MasterRunner<A>,
     /// the link identity of the connection, whose header the session processes first
     identity: Option<LinkIdentity>,
 }
@@ -551,7 +551,7 @@ impl<A: MasterApplication> SessionTask<A> {
         identity: Option<LinkIdentity>,
     ) -> (Self, MasterChannel<A>) {
         let (channel, rx) = MasterChannel::create(accept.config.request_queue_size);
-        let task = MasterTask::new(accept.link_error_mode, accept.config, rx);
+        let task = MasterRunner::new(accept.link_error_mode, accept.config, rx);
         let task = Self {
             phys,
             session: task,
