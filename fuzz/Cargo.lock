@@ -57,6 +57,7 @@ dependencies = [
  "arbitrary",
  "dnp3-core",
  "libfuzzer-sys",
+ "tracing",
 ]
 
 [[package]]

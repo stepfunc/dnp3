@@ -11,10 +11,10 @@ use std::rc::Rc;
 
 use super::app::Record;
 use super::case::{KnownFunction, STATIONS};
-use super::links::{Owed, ACK, LINK_STATUS};
+use super::links::Owed;
 use crate::wire::{
-    iin1, iin2, reads_only_events, walk_events, Control, Frame, Iin, Reassembly, Response, CONFIRM,
-    NO_RESPONSE, READ, RESPONSE_HEADER_LENGTH,
+    iin1, iin2, reads_only_events, walk_events, Control, Frame, Iin, Reassembly, Response, ACK,
+    CONFIRM, LINK_STATUS, NO_RESPONSE, READ, RESPONSE_HEADER_LENGTH,
 };
 
 /// The IIN1 bit of each class of events
@@ -27,6 +27,8 @@ const CLASS_BITS: [(u8, u8); 3] = [
 /// Checks what the channel sends, and keeps what the harness needs of it
 pub(crate) struct Observer {
     stations: [StationView; 2],
+    /// the fragments the channel sends, from either outstation
+    reassembly: Reassembly,
     /// the largest solicited and unsolicited responses the outstations are configured to send
     max_response: [usize; 2],
     /// the most times the outstations send an unsolicited response again, if there's a limit
@@ -57,7 +59,6 @@ pub(crate) struct SentResponse {
 /// One outstation, as the harness sees it
 struct StationView {
     record: Rc<RefCell<Record>>,
-    reassembly: Reassembly,
     /// the solicited and the unsolicited responses it may send again, to tell a response built
     /// now from one sent again: the last of its kind it keeps, and those after it that may answer
     /// a request of a function it doesn't implement, which it answers without keeping the
@@ -103,6 +104,7 @@ impl Observer {
     ) -> Self {
         Self {
             stations: records.map(StationView::new),
+            reassembly: Reassembly::default(),
             max_response,
             max_retries,
             owed: None,
@@ -114,6 +116,7 @@ impl Observer {
 
     /// A session begins
     pub(crate) fn begin_session(&mut self) {
+        self.reassembly = Reassembly::default();
         for view in &mut self.stations {
             view.resendable = [Vec::new(), Vec::new()];
             view.static_reads = 0;
@@ -235,7 +238,7 @@ impl Observer {
         if !frame.is_user_data() {
             return;
         }
-        if let Some(fragment) = self.stations[station].reassembly.push(&frame.data) {
+        if let Some(fragment) = self.reassembly.push(&frame) {
             self.response(station, frame.destination, fragment, master);
         }
     }
@@ -430,7 +433,6 @@ impl StationView {
     fn new(record: Rc<RefCell<Record>>) -> Self {
         Self {
             record,
-            reassembly: Reassembly::default(),
             resendable: [Vec::new(), Vec::new()],
             last: [None; 2],
             static_reads: 0,
