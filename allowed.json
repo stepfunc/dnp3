@@ -1065,22 +1065,6 @@
         }
       ]
     },
-    "ring": {
-      "id": "ring",
-      "source": "crates.io",
-      "licenses": [
-        "Apache2",
-        {
-          "ISC": {
-            "copyright": {
-              "Lines": [
-                "Copyright 2015-2025 Brian Smith."
-              ]
-            }
-          }
-        }
-      ]
-    },
     "rustls": {
       "id": "rustls",
       "source": "crates.io",
