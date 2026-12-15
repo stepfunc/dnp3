@@ -4,9 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! A DNP3 master on a blocking TCP socket, with nothing but `std`: the whole integration of
-//! `dnp3-core` with your own I/O, in one loop that polls a session and does the one thing each
-//! poll returns. It's the master counterpart of `blocking_outstation`.
+//! A DNP3 master on a blocking TCP socket, with only the standard library: the whole
+//! integration of dnp3-core with your own I/O, in one loop that polls a session and does the
+//! one thing each poll returns. It's the master counterpart of `blocking_outstation`.
 //!
 //! It connects to 127.0.0.1:20000 as master 1 of outstation 1024. On each connection the master
 //! runs its startup sequence, which reads every class. A poll reads every class again: each run
@@ -15,7 +15,7 @@
 //! octet strings, go to the handlers it leaves empty. When the connection is lost, it connects
 //! again five seconds later.
 //!
-//! Start an outstation for it to talk to, either the `dnp3` crate's example or this crate's
+//! Start an outstation for it to talk to, either the dnp3 crate's example or this crate's
 //! `blocking_outstation`, then the master:
 //!
 //! ```text

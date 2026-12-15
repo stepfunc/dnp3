@@ -317,7 +317,7 @@ pub trait OutstationApplication {
     /// The outstation has already updated the database; this lets the application save the value.
     ///
     /// This runs with the database locked, so it must not lock the database again, for example
-    /// with `OutstationHandle::transaction` in `dnp3`, or through your own
+    /// with `OutstationHandle::transaction` in the dnp3 crate, or through your own
     /// [`DatabaseAccess`](crate::outstation::database::DatabaseAccess).
     #[expect(
         unused_variables,
@@ -558,7 +558,7 @@ pub trait OutstationApplication {
     /// [`UpdateInfo`](crate::outstation::database::UpdateInfo) gave it
     ///
     /// This runs with the database locked, so it must not lock the database again, for example
-    /// with `OutstationHandle::transaction` in `dnp3`, or through your own
+    /// with `OutstationHandle::transaction` in the dnp3 crate, or through your own
     /// [`DatabaseAccess`](crate::outstation::database::DatabaseAccess).
     #[expect(
         unused_variables,

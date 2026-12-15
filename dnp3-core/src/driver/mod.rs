@@ -13,7 +13,7 @@
 //! blocking thread, an async executor or bare metal.
 //!
 //! Two complete programs come with the crate. Each runs on a blocking TCP socket and uses
-//! nothing but `std`: [`blocking_outstation.rs`] and [`blocking_master.rs`].
+//! only the standard library: [`blocking_outstation.rs`] and [`blocking_master.rs`].
 //!
 //! # The loop
 //!
@@ -305,7 +305,7 @@
 //!   database or asks to stop. A core notifies no one.
 //! - **Sharing the executor**: a step whose callbacks are ready doesn't wait, so on a cooperative
 //!   executor yield now and then.
-//! - **Logging**: with the `tracing` or `log` feature, a core logs under targets that begin with
+//! - **Logging**: with the tracing or log feature, a core logs under targets that begin with
 //!   `dnp3_core`. A [`DecodeLevel`] covers the link layer and up, not the raw bytes your loop
 //!   moves.
 //!

@@ -163,8 +163,8 @@ impl OutstationConfig {
     ///
     /// The outstation discards a request from any other master, unless
     /// [`respond_to_any_master`](Self::respond_to_any_master) is on. A session can use another
-    /// master address: in `dnp3`, a TCP client's `ConnectionInfo::master_address`, and in
-    /// `dnp3-core`, `Outstation::begin_session`.
+    /// master address: in the dnp3 crate, a TCP client's `ConnectionInfo::master_address`, and in
+    /// this crate, [`Outstation::begin_session`](crate::outstation::Outstation::begin_session).
     #[must_use]
     pub fn master_address(self, value: EndpointAddress) -> Self {
         Self {

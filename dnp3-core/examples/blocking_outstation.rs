@@ -4,9 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! A DNP3 outstation on a blocking TCP socket, with nothing but `std`: the whole integration of
-//! `dnp3-core` with your own I/O, in one loop that polls a session and does the one thing each
-//! poll returns.
+//! A DNP3 outstation on a blocking TCP socket, with only the standard library: the whole
+//! integration of dnp3-core with your own I/O, in one loop that polls a session and does the
+//! one thing each poll returns.
 //!
 //! It listens on 127.0.0.1:20000 as outstation 1024 for master 1, serves one master at a time, and
 //! changes analog input 0 every second, which creates a class 1 event that goes out in an

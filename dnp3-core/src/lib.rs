@@ -4,11 +4,16 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-// The README's links suit the repository. In rustdoc these definitions come first, so they take
-// the place of the README's: the guide in these docs, and the examples as the published crate has
-// them, in the release the docs are built from
+// The README's links suit the repository and crates.io. In rustdoc these definitions come first, so
+// they take the place of the README's: the modules in these docs, and the examples as the
+// published crate has them, in the release the docs are built from
 #![doc = concat!(
     "[driver]: crate::driver\n",
+    "[master]: crate::master\n",
+    "[outstation]: crate::outstation\n",
+    "[app]: crate::app\n",
+    "[link]: crate::link\n",
+    "[decode]: crate::decode\n",
     "[blocking-outstation]: https://docs.rs/crate/dnp3-core/",
     env!("CARGO_PKG_VERSION"),
     "/source/examples/blocking_outstation.rs\n",
@@ -17,22 +22,6 @@
     "/source/examples/blocking_master.rs\n\n",
 )]
 #![doc = include_str!("../README.md")]
-//!
-//! # Where to start
-//!
-//! - [`driver`] is the guide to running a master or outstation on your own I/O, and has the
-//!   types the I/O loop works with.
-//! - [`master`] has the [`Master`](master::Master) and its [`Session`](master::Session), the
-//!   callbacks of an association ([`MasterApplication`](master::MasterApplication) and
-//!   [`ReadHandler`](master::ReadHandler)), and its requests.
-//! - [`outstation`] has the [`Outstation`](outstation::Outstation) and its
-//!   [`Session`](outstation::Session), its callbacks
-//!   ([`OutstationApplication`](outstation::OutstationApplication)), and the
-//!   [`database`](outstation::database) of points and events it reports.
-//! - [`app`] has what both roles share at the application layer: measurements, controls,
-//!   variations, timeouts and retry strategies.
-//! - [`link`] has link-layer addresses and settings.
-//! - [`decode`] sets how much of what is sent and received is logged.
 #![cfg_attr(not(test), no_std)]
 // docs.rs builds the documentation with `docsrs` set, so it shows which items need a feature
 #![cfg_attr(docsrs, feature(doc_cfg))]
