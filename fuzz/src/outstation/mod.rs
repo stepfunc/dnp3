@@ -63,8 +63,8 @@
 //! - outside the run of a request, the first fragment of a response built now has the sequence
 //!   of a READ the outstation was sent in the session;
 //! - the application's IIN bits (IIN1.4, 1.5, 1.6 and 2.5) are what it reports, none if it leaves
-//!   them to the default, and the reserved ones (IIN2.6 and 2.7) are clear; IIN1.0 only once something may have been broadcast, and
-//!   IIN2.3 only once an update discarded an event;
+//!   them to the default, and the reserved ones (IIN2.6 and 2.7) are clear; IIN1.0 only once
+//!   something may have been broadcast, and IIN2.3 only once an update discarded an event;
 //! - in a response built now, not sent again: IIN1.0 only if a broadcast may have arrived since
 //!   the outstation last reported one; IIN1.7 until the outstation reports the master cleared
 //!   it; IIN2.3 from an update that discarded an event until the outstation next clears one or,
@@ -78,8 +78,8 @@
 //!   by, which the outstation may drop without a callback, and it then reports no events;
 //! - an update finds a point if and only if the database has it, adding a point succeeds only if
 //!   it's new and removing one only if it exists; a suppressed update creates no event;
-//! - while ASSIGN_CLASS is refused, an update creates an event only in a class with room, or
-//!   discards one to make room only from a full class, its oldest that may still be buffered; a
+//! - while an outstation refuses ASSIGN_CLASS, an update creates an event only in a class with
+//!   room, and discards one only from a full class, its oldest that may still be buffered; a
 //!   forced update of a point creates one if and only if its class buffers events; and a confirm
 //!   leaves in each class no fewer events than can be sent and no more than are outstanding;
 //! - a response of events, unsolicited or the drain's, holds only common times of occurrence
