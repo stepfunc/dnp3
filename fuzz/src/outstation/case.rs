@@ -10,7 +10,7 @@
 use arbitrary::Arbitrary;
 use dnp3_core::app::BufferSize;
 
-use super::attrs::ATTRS;
+use super::attrs::address;
 use crate::wire::{DIR, FCB, FCV, MASTER_USER_DATA, ONE_VALUE_OVERHEAD, PRM};
 
 /// The configured master
@@ -24,10 +24,10 @@ pub(crate) const SELF_ADDRESS: u16 = 0xFFFC;
 /// The lowest of the three broadcast addresses
 pub(crate) const BROADCAST: u16 = 0xFFFD;
 
-/// The longest value of a device attribute the harness writes: one that a READ can return in an
-/// empty fragment of the smallest response buffer, since an attribute that never fits one could
-/// never be read, which is the application's to avoid
-const MAX_ATTR_VALUE: usize = BufferSize::<249>::MIN - ONE_VALUE_OVERHEAD;
+/// The longest value of a device attribute the harness writes or defines: one that a READ can
+/// return in an empty fragment of the smallest response buffer, since an attribute that never
+/// fits one could never be read, which is the application's to avoid
+pub(crate) const MAX_ATTR_VALUE: usize = BufferSize::<249>::MIN - ONE_VALUE_OVERHEAD;
 
 /// A channel of two outstations, and what happens to it
 #[derive(Arbitrary, Debug)]
@@ -55,9 +55,8 @@ pub(crate) struct ChannelCase {
     /// whether the binary, double-bit and output status points start online, so their values
     /// are reported packed, rather than with the flags of a restart
     pub(crate) online: bool,
-    /// whether binary output status is reported packed (g10v1) by default, rather than with
-    /// flags
-    pub(crate) packed_outputs: bool,
+    /// the variations and dead-bands of the points
+    pub(crate) points: PointsCase,
     /// the events classes 1, 2 and 3 buffer
     pub(crate) max_events: [u8; 3],
     /// the point types whose reporting in class 0 is the opposite of the default, a bit for each
@@ -96,12 +95,46 @@ pub(crate) struct ApplicationCase {
     pub(crate) controls_succeed: bool,
     /// what time writes and freezes return
     pub(crate) result: Answer,
-    pub(crate) cold_restart: bool,
+    /// whether it restarts when asked to
+    pub(crate) restarts: bool,
     pub(crate) write_dead_bands: bool,
     pub(crate) assign_class: bool,
     /// whether it accepts the writes of device attributes the database lets through
     pub(crate) accept_attr_writes: bool,
     pub(crate) iin: ApplicationIinCase,
+    /// whether each outstation's application leaves the IIN bits, time writes, restarts,
+    /// freezes, controls, dead-band and class assignments and attribute writes to the trait's
+    /// defaults, which refuse them all
+    pub(crate) defaults: [bool; 2],
+}
+
+/// How the points of each type are configured: the static and event variations they're reported
+/// with by default, from a first one with a stride from each point to the next, and a dead-band,
+/// which every other point has
+#[derive(Arbitrary, Debug, Copy, Clone)]
+pub(crate) struct PointsCase {
+    pub(crate) binary: VariationsCase,
+    pub(crate) double_bit: VariationsCase,
+    pub(crate) binary_output: VariationsCase,
+    pub(crate) counter: VariationsCase,
+    pub(crate) frozen_counter: VariationsCase,
+    pub(crate) analog: VariationsCase,
+    pub(crate) analog_output: VariationsCase,
+    pub(crate) counter_dead_band: u32,
+    pub(crate) frozen_counter_dead_band: u32,
+    /// replaced by 0 if it's negative or NaN, which isn't a dead-band
+    pub(crate) analog_dead_band: f64,
+    /// replaced by 0 if it's negative or NaN, which isn't a dead-band
+    pub(crate) analog_output_dead_band: f64,
+}
+
+/// The default variations of the points of a type: the first point's, and how many variations
+/// on each point's is from the last one's
+#[derive(Arbitrary, Debug, Copy, Clone)]
+pub(crate) struct VariationsCase {
+    pub(crate) first_static: u8,
+    pub(crate) first_event: u8,
+    pub(crate) stride: u8,
 }
 
 /// What the application answers a time write or a freeze with
@@ -168,6 +201,23 @@ pub(crate) enum Op {
         first: u8,
         count: u8,
         value: Value,
+        how: How,
+    },
+    /// A point of a station's database is added, with the class and configuration of the points
+    /// at its index, or removed
+    Point {
+        station: Station,
+        point_type: PointType,
+        index: u8,
+        add: bool,
+    },
+    /// A device attribute of a station's database is defined: one the outstations define, or
+    /// one of a few more, with a value of any type
+    DefineAttr {
+        station: Station,
+        which: u8,
+        writable: bool,
+        value: AttrDefinition,
     },
     /// The session ends and a new one begins, with the configured master or another one
     NewSession { other_master: bool },
@@ -179,6 +229,7 @@ pub(crate) struct PointUpdate {
     pub(crate) station: Station,
     pub(crate) index: u8,
     pub(crate) value: Value,
+    pub(crate) how: How,
 }
 
 /// A new value of a point
@@ -197,11 +248,85 @@ pub(crate) enum Value {
         value: bool,
         flags: u8,
     },
-    Counter(u32),
-    FrozenCounter(u32),
-    Analog(f64),
-    AnalogOutput(f64),
+    Counter {
+        value: u32,
+        flags: u8,
+    },
+    FrozenCounter {
+        value: u32,
+        flags: u8,
+    },
+    Analog {
+        value: f64,
+        flags: u8,
+    },
+    AnalogOutput {
+        value: f64,
+        flags: u8,
+    },
     OctetString(Vec<u8>),
+    /// new flags, the value kept, of a point of any type but an octet string, which has none
+    Flags {
+        point_type: PointType,
+        flags: u8,
+    },
+}
+
+/// How a point is updated: the time of its new value, and what the update does with it
+#[derive(Arbitrary, Debug, Copy, Clone)]
+pub(crate) struct How {
+    pub(crate) time: TimeCase,
+    pub(crate) event: EventModeCase,
+    /// whether the current value is left as it is, so only an event can change
+    pub(crate) keep_static: bool,
+}
+
+/// The time of a new value
+#[derive(Arbitrary, Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) enum TimeCase {
+    Synchronized,
+    Unsynchronized,
+    None,
+}
+
+/// Whether an update creates an event
+#[derive(Arbitrary, Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) enum EventModeCase {
+    /// if the value changed, as the point's type and dead-band say
+    Detect,
+    /// always, if the point has a class
+    Force,
+    /// never
+    Suppress,
+}
+
+/// The types of points, and how far apart the indices of each type's points are unless a case
+/// puts them next to each other, so they differ in which indices exist and which classes they
+/// have
+#[derive(Arbitrary, Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum PointType {
+    Binary = 3,
+    DoubleBit = 5,
+    BinaryOutput = 4,
+    Counter = 2,
+    FrozenCounter = 6,
+    Analog = 1,
+    AnalogOutput = 7,
+    OctetString = 8,
+}
+
+/// The value a device attribute is defined with, whose type may not be the one the standard
+/// gives it
+#[derive(Arbitrary, Debug)]
+pub(crate) enum AttrDefinition {
+    VisibleString(String),
+    UnsignedInt(u32),
+    SignedInt(i32),
+    Float32(f32),
+    Float64(f64),
+    OctetString(Vec<u8>),
+    BitString(Vec<u8>),
+    Time(u64),
 }
 
 /// A request whose control field and function are fuzzed: it's framed correctly, but may not be
@@ -380,7 +505,7 @@ pub(crate) enum AnalogOutputValue {
     F64(f64),
 }
 
-/// A device attribute: one the outstations define, or any set and variation
+/// A device attribute: one the outstations define or may define, or any set and variation
 #[derive(Arbitrary, Debug, Copy, Clone)]
 pub(crate) enum Attr {
     Defined(u8),
@@ -537,10 +662,7 @@ impl Attr {
     /// The set and variation
     pub(crate) fn address(self) -> (u8, u8) {
         match self {
-            Self::Defined(which) => {
-                let attr = &ATTRS[usize::from(which) % ATTRS.len()];
-                (attr.set, attr.variation)
-            }
+            Self::Defined(which) => address(which),
             Self::Any { set, variation } => (set, variation),
         }
     }
@@ -563,6 +685,18 @@ impl AttrValueCase {
         out.push(code);
         out.push(u8::try_from(bytes.len()).expect("a length that fits a byte"));
         out.extend_from_slice(bytes);
+    }
+}
+
+impl PointType {
+    /// How far apart the indices of this type's points are: 1 if they're `contiguous`, so packed
+    /// headers hold several values
+    pub(crate) fn spacing(self, contiguous: bool) -> u16 {
+        if contiguous {
+            1
+        } else {
+            self as u16
+        }
     }
 }
 

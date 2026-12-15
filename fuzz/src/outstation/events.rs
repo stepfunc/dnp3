@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dnp3_core::outstation::database::UpdateInfo;
+use dnp3_core::outstation::database::{EventMode, UpdateInfo};
 use dnp3_core::outstation::ClassCount;
 
 pub(crate) struct Events {
@@ -58,14 +58,33 @@ impl Events {
         }
     }
 
-    /// Record what an update of a point of `class` did, which, if it created an event that may
-    /// not fit an empty fragment of a response buffer, is `unsendable`. ORACLE: a new event's id
-    /// is new, and an event an update discards was outstanding; while classes are fixed, an
-    /// update makes room only in a full class, by discarding the class's oldest event that may
-    /// still be buffered, and creates one only in a class that buffers events. A class holds at
-    /// least its outstanding events that can be sent, and at most all its outstanding events
-    pub(crate) fn updated(&mut self, info: UpdateInfo, class: u8, unsendable: bool) {
+    /// Record what an update of a point of `class` in `mode` did, which, if it created an event
+    /// that may not fit an empty fragment of a response buffer, is `unsendable`. ORACLE: a new
+    /// event's id is new, and an event an update discards was outstanding; a suppressed update
+    /// creates no event; while classes are fixed, an update makes room only in a full class, by
+    /// discarding the class's oldest event that may still be buffered, and creates one only in a
+    /// class that buffers events, which a forced update of a point always does. A class holds
+    /// at least its outstanding events that can be sent, and at most all its outstanding events
+    pub(crate) fn updated(
+        &mut self,
+        info: UpdateInfo,
+        class: u8,
+        unsendable: bool,
+        mode: EventMode,
+    ) {
         let event = Outstanding { class, unsendable };
+        let created = matches!(info, UpdateInfo::Created(_) | UpdateInfo::Overflow { .. });
+        if mode == EventMode::Suppress {
+            assert!(!created, "a suppressed update created an event: {info:?}");
+        }
+        if mode == EventMode::Force && self.classes_fixed && info != UpdateInfo::NoPoint {
+            assert_eq!(
+                created,
+                self.max_of(class) > 0,
+                "a forced update of a point of class {class} buffering {}: {info:?}",
+                self.max_of(class)
+            );
+        }
         match info {
             UpdateInfo::NoPoint | UpdateInfo::NoEvent => {}
             UpdateInfo::Created(id) => {

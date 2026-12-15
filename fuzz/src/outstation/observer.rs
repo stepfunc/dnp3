@@ -11,7 +11,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::app::Record;
-use super::case::{ApplicationIinCase, STATIONS};
+use super::case::{ApplicationCase, STATIONS};
+use super::channel::classes_fixed;
 use super::links::{Owed, ACK, LINK_STATUS};
 use crate::wire::{iin1, iin2, Control, Frame, Iin, Reassembly, Response};
 
@@ -36,11 +37,8 @@ pub(crate) struct Observer {
     owed: Option<Vec<Owed>>,
     /// the link replies sent in the current run: from which outstation, to whom, and the function
     replies: Vec<(usize, u16, u8)>,
-    /// the IIN bits the application sets
-    application_iin: Iin,
-    /// whether the class of every event is the class the harness gave its point, which holds
-    /// while the outstations refuse ASSIGN_CLASS
-    classes_fixed: bool,
+    /// whether every response carries only events, as those of the drain do
+    only_events: bool,
     /// whether anything sent to the channel may have been a broadcast
     may_have_broadcast: bool,
     /// the responses sent in the current run
@@ -63,6 +61,11 @@ pub(crate) struct SentResponse {
 /// One outstation, as the harness sees it
 struct StationView {
     record: Rc<RefCell<Record>>,
+    /// the IIN bits its application sets
+    application_iin: Iin,
+    /// whether the class of every event is the class the harness gave its point, which holds
+    /// while its application refuses ASSIGN_CLASS
+    classes_fixed: bool,
     reassembly: Reassembly,
     /// every response the outstation sent in the session, to tell a response built now from
     /// one sent again: a session's end forgets the responses an outstation could send again
@@ -85,26 +88,44 @@ impl Observer {
         records: [Rc<RefCell<Record>>; 2],
         max_response: [usize; 2],
         max_retries: Option<usize>,
-        application_iin: ApplicationIinCase,
-        classes_fixed: bool,
+        application: &ApplicationCase,
     ) -> Self {
         let bit = |set: bool, bit: u8| if set { bit } else { 0 };
+        let iin = application.iin;
+        let application_iin = Iin {
+            iin1: bit(iin.need_time, iin1::NEED_TIME)
+                | bit(iin.local_control, iin1::LOCAL_CONTROL)
+                | bit(iin.device_trouble, iin1::DEVICE_TROUBLE),
+            iin2: bit(iin.config_corrupt, iin2::CONFIG_CORRUPT),
+        };
+        let mut station = 0;
+        let stations = records.map(|record| {
+            // an application left to the defaults sets no IIN bits
+            let defaults = application.defaults[station];
+            let iin = if defaults {
+                Iin { iin1: 0, iin2: 0 }
+            } else {
+                application_iin
+            };
+            let view = StationView::new(record, iin, classes_fixed(application, station));
+            station += 1;
+            view
+        });
         Self {
-            stations: records.map(StationView::new),
+            stations,
             max_response,
             max_retries,
             owed: None,
             replies: Vec::new(),
-            application_iin: Iin {
-                iin1: bit(application_iin.need_time, iin1::NEED_TIME)
-                    | bit(application_iin.local_control, iin1::LOCAL_CONTROL)
-                    | bit(application_iin.device_trouble, iin1::DEVICE_TROUBLE),
-                iin2: bit(application_iin.config_corrupt, iin2::CONFIG_CORRUPT),
-            },
-            classes_fixed,
+            only_events: false,
             may_have_broadcast: false,
             sent: Vec::new(),
         }
+    }
+
+    /// From now on, every response carries only events, as the drain reads nothing else
+    pub(crate) fn expect_only_events(&mut self) {
+        self.only_events = true;
     }
 
     /// A session begins
@@ -247,6 +268,10 @@ impl Observer {
         if control.uns {
             view.check_retries(&fragment, has_objects, self.max_retries);
         }
+        if control.uns || self.only_events {
+            let objects = &fragment[RESPONSE_HEADER_LENGTH..];
+            view.record.borrow().variations.check_events(objects);
+        }
         let fresh = view.responses.insert(fragment);
         check_series(control, previous, fresh);
         if control.uns && has_objects {
@@ -259,7 +284,8 @@ impl Observer {
             view.check_broadcast_reported(iin);
         }
         let record = Rc::clone(&view.record);
-        self.check_iin(iin, &record.borrow(), fresh);
+        let (application_iin, classes_fixed) = (view.application_iin, view.classes_fixed);
+        self.check_iin(iin, &record.borrow(), fresh, application_iin, classes_fixed);
         record.borrow_mut().events.responded();
         self.sent.push(SentResponse {
             station,
@@ -270,16 +296,21 @@ impl Observer {
         });
     }
 
-    /// ORACLE: the IIN bits the harness can state without a model of the outstation
-    fn check_iin(&self, iin: Iin, record: &Record, fresh: bool) {
+    /// ORACLE: the IIN bits the harness can state without a model of the outstation, whose
+    /// application sets `application_iin`
+    fn check_iin(
+        &self,
+        iin: Iin,
+        record: &Record,
+        fresh: bool,
+        application_iin: Iin,
+        classes_fixed: bool,
+    ) {
         let application = Iin {
             iin1: iin.iin1 & (iin1::NEED_TIME | iin1::LOCAL_CONTROL | iin1::DEVICE_TROUBLE),
             iin2: iin.iin2 & iin2::CONFIG_CORRUPT,
         };
-        assert_eq!(
-            application, self.application_iin,
-            "the application's IIN bits"
-        );
+        assert_eq!(application, application_iin, "the application's IIN bits");
         assert_eq!(iin.iin2 & iin2::RESERVED, 0, "a reserved IIN2 bit");
         if iin.iin1 & iin1::BROADCAST != 0 {
             assert!(self.may_have_broadcast, "IIN1.0 with no broadcast sent");
@@ -313,7 +344,7 @@ impl Observer {
             if iin.iin1 & bit == 0 {
                 continue;
             }
-            if self.classes_fixed {
+            if classes_fixed {
                 assert!(
                     record.events.any_outstanding_of(class),
                     "the class {class} bit with no class {class} event in the buffer"
@@ -362,9 +393,11 @@ fn check_series(control: Control, previous: Option<Control>, fresh: bool) {
 }
 
 impl StationView {
-    fn new(record: Rc<RefCell<Record>>) -> Self {
+    fn new(record: Rc<RefCell<Record>>, application_iin: Iin, classes_fixed: bool) -> Self {
         Self {
             record,
+            application_iin,
+            classes_fixed,
             reassembly: Reassembly::default(),
             responses: HashSet::new(),
             last: [None; 2],

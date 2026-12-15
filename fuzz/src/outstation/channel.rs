@@ -18,10 +18,7 @@ use dnp3_core::app::Period;
 use dnp3_core::driver::MonotonicTime;
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::outstation::database::{
-    Add, AnalogInputConfig, AnalogOutputStatusConfig, BinaryInputConfig, BinaryOutputStatusConfig,
-    ClassZeroConfig, CounterConfig, Database, DatabaseConfig, DoubleBitBinaryInputConfig,
-    EventBufferConfig, EventClass, FrozenCounterConfig, OctetStringConfig,
-    StaticBinaryOutputStatusVariation, Update, UpdateOptions,
+    ClassZeroConfig, Database, DatabaseConfig, EventBufferConfig, EventClass, Update, UpdateOptions,
 };
 use dnp3_core::outstation::{
     ChannelConfig, Outstation, OutstationConfig, OutstationSetup, OutstationTransport, Session,
@@ -30,7 +27,7 @@ use dnp3_core::outstation::{
 
 use super::app::{FuzzApp, Record};
 use super::attrs;
-use super::case::{Case, ChannelCase, MASTER, STATIONS};
+use super::case::{ApplicationCase, Case, ChannelCase, PointType, MASTER, STATIONS};
 
 pub(super) type Channel = Outstation<FuzzApp, Database>;
 pub(super) type ChannelSession<'a> = Session<'a, FuzzApp, Database>;
@@ -38,37 +35,24 @@ pub(super) type ChannelSession<'a> = Session<'a, FuzzApp, Database>;
 /// The points of each type each outstation has, whose classes go none, 1, 2, 3, none, ...
 pub(super) const POINTS: u16 = 40;
 
-/// The point types, and how far apart the indices of each type's points are unless a case puts
-/// them next to each other, so they differ in which indices exist and which classes they have
-#[derive(Copy, Clone, Debug)]
-pub(super) enum PointType {
-    Binary = 3,
-    DoubleBit = 5,
-    BinaryOutput = 4,
-    Counter = 2,
-    FrozenCounter = 6,
-    Analog = 1,
-    AnalogOutput = 7,
-    OctetString = 8,
-}
-
-impl PointType {
-    /// How far apart the indices of this type's points are: 1 if they're `contiguous`, so packed
-    /// headers hold several values
-    pub(super) fn spacing(self, contiguous: bool) -> u16 {
-        if contiguous {
-            1
-        } else {
-            self as u16
-        }
-    }
-}
+/// The types of points
+pub(super) const POINT_TYPES: [PointType; 8] = [
+    PointType::Binary,
+    PointType::DoubleBit,
+    PointType::BinaryOutput,
+    PointType::Counter,
+    PointType::FrozenCounter,
+    PointType::Analog,
+    PointType::AnalogOutput,
+    PointType::OctetString,
+];
 
 /// Build the channel of two outstations that `case` describes
 pub(super) fn channel(case: &Case, records: &[Rc<RefCell<Record>>; 2]) -> Channel {
     let mut setup = OutstationSetup::new();
-    for (address, record) in STATIONS.into_iter().zip(records) {
-        let application = FuzzApp::new(case.application, Rc::clone(record));
+    for (station, (address, record)) in STATIONS.into_iter().zip(records).enumerate() {
+        let defaults = case.application.defaults[station];
+        let application = FuzzApp::new(case.application, Rc::clone(record), defaults);
         setup
             .add_outstation(
                 station_config(address, &case.channel),
@@ -131,6 +115,12 @@ pub(super) fn self_station(case: &ChannelCase) -> Option<usize> {
     case.self_address.then_some(0)
 }
 
+/// Whether the class of each event of `station` is the class the harness gave its point: whether
+/// its application refuses ASSIGN_CLASS
+pub(super) fn classes_fixed(application: &ApplicationCase, station: usize) -> bool {
+    !application.assign_class || application.defaults[station]
+}
+
 /// How long a selection lasts, in milliseconds: a period is at least 1
 pub(super) fn select_timeout(case: &ChannelCase) -> u64 {
     u64::from(case.select_timeout).max(1)
@@ -163,52 +153,14 @@ fn database(case: &ChannelCase) -> Database {
             DatabaseConfig::DEFAULT_MAX_READ_SELECTION + u16::from(case.extra_read_selection),
         );
     let mut database = Database::new(config);
-    let classes = [
-        None,
-        Some(EventClass::Class1),
-        Some(EventClass::Class2),
-        Some(EventClass::Class3),
-    ];
-    for (point, class) in (0..POINTS).zip(classes.into_iter().cycle()) {
-        let index = |point_type: PointType| point * point_type.spacing(case.contiguous);
-        database.add(
-            index(PointType::Binary),
-            class,
-            BinaryInputConfig::default(),
-        );
-        database.add(
-            index(PointType::DoubleBit),
-            class,
-            DoubleBitBinaryInputConfig::default(),
-        );
-        let output = if case.packed_outputs {
-            BinaryOutputStatusConfig::default()
-                .s_var(StaticBinaryOutputStatusVariation::Group10Var1)
-        } else {
-            BinaryOutputStatusConfig::default()
-        };
-        database.add(index(PointType::BinaryOutput), class, output);
-        database.add(index(PointType::Counter), class, CounterConfig::default());
-        database.add(
-            index(PointType::FrozenCounter),
-            class,
-            FrozenCounterConfig::default(),
-        );
-        database.add(
-            index(PointType::Analog),
-            class,
-            AnalogInputConfig::default(),
-        );
-        database.add(
-            index(PointType::AnalogOutput),
-            class,
-            AnalogOutputStatusConfig::default(),
-        );
-        database.add(
-            index(PointType::OctetString),
-            class,
-            OctetStringConfig::default(),
-        );
+    for point_type in POINT_TYPES {
+        let spacing = point_type.spacing(case.contiguous);
+        for point in 0..POINTS {
+            let index = point * spacing;
+            let class = event_class(index, spacing);
+            case.points
+                .add(&mut database, point_type, index, spacing, class_of(class));
+        }
     }
     if case.online {
         set_online(&mut database, case.contiguous);
@@ -243,6 +195,16 @@ fn set_online(database: &mut Database, contiguous: bool) {
 /// apart, or 0 if it has none
 pub(super) fn event_class(index: u16, spacing: u16) -> u8 {
     u8::try_from(index / spacing % 4).expect("a class")
+}
+
+/// The event class numbered `class`, or none for 0
+pub(super) fn class_of(class: u8) -> Option<EventClass> {
+    match class {
+        1 => Some(EventClass::Class1),
+        2 => Some(EventClass::Class2),
+        3 => Some(EventClass::Class3),
+        _ => None,
+    }
 }
 
 pub(super) fn endpoint(address: u16) -> EndpointAddress {
