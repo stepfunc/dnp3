@@ -26,9 +26,24 @@ The API reference for each language:
   <a className="button button--outline button--primary" style={{textDecoration: 'none'}} href={`https://docs.stepfunc.io/dnp3/${sitedata.version}/dotnet/namespacednp3.html`}>.NET</a>
 </div>
 
-The Rust `dnp3` crate is built on <a href={`https://docs.stepfunc.io/dnp3/${sitedata.version}/rust/dnp3_core/`}><code>dnp3-core</code></a>,
-a `no_std` sans-I/O core published as its own crate for Rust programs that bring their own I/O, such as firmware without
-Tokio. It's Rust only, and its API reference documents it.
+## Embedded and custom runtimes
+
+Beneath the Tokio layer that the bindings and most Rust programs use, the protocol runs in
+<a href={`https://docs.stepfunc.io/dnp3/${sitedata.version}/rust/dnp3_core/`}><code>dnp3-core</code></a>, a crate of its
+own. Each role, master and outstation, is a complete DNP3 stack: the link, transport and application layers. It does no
+I/O, reads no clock and spawns nothing. Your code passes it the bytes it receives and the time, and it says what to send
+and when it next needs to run. That makes it at home on a microcontroller:
+
+* `no_std` with `alloc`, so it needs no operating system. CI builds it for Cortex-M0 and M0+ (`thumbv6m-none-eabi`) and
+  Cortex-M4 and M7 (`thumbv7em-none-eabihf`).
+* It runs under any scheduler: an embedded async executor, an RTOS task, or a blocking loop on bare metal.
+* Its buffers are sized by your configuration and allocated when a channel is created.
+* Logging is optional, through `tracing` or `log`, or not at all.
+* It's the same protocol engine the `dnp3` crate runs, so the [proof of panic freedom](security.mdx#proven-panic-freedom)
+  and the [fuzzing](security.mdx#fuzzing) apply to it.
+
+It's for Rust only. Its API reference includes a guide to writing the I/O loop, and the crate comes with a complete
+master and outstation, each a single loop on a blocking TCP socket.
 
 ## IEEE-1815
 
