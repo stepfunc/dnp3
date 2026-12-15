@@ -65,8 +65,8 @@
 //! - outside the run of a request, the first fragment of a response built now has the sequence
 //!   of a READ the outstation was sent in the session;
 //! - the application's IIN bits (IIN1.4, 1.5, 1.6 and 2.5) are what it reports, and the reserved
-//!   ones (IIN2.6 and 2.7) are clear; IIN1.0 only once
-//!   something may have been broadcast, and IIN2.3 only once an update discarded an event;
+//!   ones (IIN2.6 and 2.7) are clear; IIN1.0 only once something may have been broadcast, and
+//!   IIN2.3 only once an update discarded an event;
 //! - in a response built now, not sent again: IIN1.0 only if a broadcast may have arrived since
 //!   the outstation last reported one; IIN1.7 until the outstation reports the master cleared
 //!   it; IIN2.3 from an update that discarded an event until the outstation next clears one or,
@@ -76,10 +76,10 @@
 //! - an event is cleared only once, only if it was created and not discarded, and only in a run
 //!   that confirms the outstation's last response that asked for a confirm, no more of them
 //!   than the responses it may confirm carried, where the harness walked those responses (the
-//!   unsolicited ones and the drain's); and once the
-//!   harness has read and confirmed what is left, every event created was cleared or discarded,
-//!   but for an octet string too large for an empty fragment of a response buffer it may be met
-//!   by, which the outstation may drop without a callback, and it then reports no events;
+//!   unsolicited ones and the drain's); and once the harness has read and confirmed what is
+//!   left, every event created was cleared or discarded, but for an octet string too large for
+//!   an empty fragment of a response buffer it may be met by, which the outstation may drop
+//!   without a callback, and it then reports no events;
 //! - an update finds a point if and only if the database has it, adding a point succeeds only if
 //!   it's new, leaving one that exists as it was, and removing one only if it exists; an update
 //!   leaves the point's current value, compared bit for bit, the new one (for a flags-only
