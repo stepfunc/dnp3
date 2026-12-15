@@ -964,25 +964,24 @@ impl Harness {
     ) -> UpdateInfo
     where
         Database: Update<T> + Get<T>,
-        T: Debug,
+        T: Clone + Debug + PartialEq,
     {
         let mut manage = session.manage();
         let database = manage
             .database(endpoint(STATIONS[station]))
             .expect("the outstation's database");
-        // compared as text, so a NaN equals itself
-        let current = |database: &Database| format!("{:?}", database.get(index));
-        let before = current(database);
+        let before = database.get(index);
         let info = database.update(index, value, UpdateOptions::new(!keep_static, mode));
         let expected = if keep_static || info == UpdateInfo::NoPoint {
             before
         } else {
-            format!("{:?}", Some(value))
+            Some(value.clone())
         };
-        assert_eq!(
-            current(database),
-            expected,
-            "the current value of point {index}"
+        let current = database.get(index);
+        // as text too, so a NaN equals itself
+        assert!(
+            current == expected || format!("{current:?}") == format!("{expected:?}"),
+            "the current value of point {index}: {current:?}, not {expected:?}"
         );
         info
     }
