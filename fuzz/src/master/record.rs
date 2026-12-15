@@ -10,11 +10,11 @@
 
 use dnp3_core::master::{ReadType, TaskType};
 
+use super::case::MasterCase;
 use super::ledger::{Header, Ledger, Observed};
 use super::observer::Observer;
 
 /// The record of a case's run
-#[derive(Default)]
 pub(crate) struct Record {
     pub(crate) ledger: Ledger,
     pub(crate) observer: Observer,
@@ -47,6 +47,18 @@ pub(crate) fn is_read(task_type: TaskType) -> bool {
 }
 
 impl Record {
+    /// The record of a run of a master configured by `config`
+    pub(crate) fn new(config: &MasterCase) -> Self {
+        Self {
+            ledger: Ledger::default(),
+            observer: Observer::new(config),
+            requests: Requests::default(),
+            readers: Readers::default(),
+            running: None,
+            abort: false,
+        }
+    }
+
     /// ORACLE: a task starts only when no other is in progress
     pub(crate) fn task_started(
         &mut self,

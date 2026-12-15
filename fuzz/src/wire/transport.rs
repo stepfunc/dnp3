@@ -153,17 +153,16 @@ pub(crate) struct Reassembly {
     /// the source and destination of the fragment open, if one is: its first segment was sent,
     /// and its last wasn't
     open: Option<(u16, u16)>,
-    /// the sequence of the last segment the core numbered in the session, if any, and whether
-    /// it may number the next segment with it again, having abandoned that segment unsent
-    last: Option<(u8, bool)>,
+    /// the sequence of the last segment the core numbered in the session, if any
+    last: Option<u8>,
 }
 
 impl Reassembly {
     /// Add the segment `frame` carries, returning the fragment it completes, if it does.
     /// ORACLE: a fragment's first segment has FIR, a new fragment doesn't begin before the last
     /// one ends, every segment of a fragment has its first segment's source and destination, and
-    /// each segment has the sequence after the last one the core numbered in the session, or the
-    /// same one if the core abandoned that segment unsent. Numbering across fragments is the
+    /// each segment has the sequence after the last one the core numbered in the session, sent
+    /// or abandoned. Numbering across fragments is the
     /// core's rule, not the standard's: IEEE 1815-2012 lets a fragment's first segment have any
     /// sequence
     pub(crate) fn push(&mut self, frame: &Frame) -> Option<Vec<u8>> {
@@ -180,7 +179,6 @@ impl Reassembly {
     /// the core had begun to send, with that segment's data, and closes it
     pub(crate) fn abandon(&mut self, frame: &Frame) -> Vec<u8> {
         let data = self.check(frame);
-        self.last = self.last.map(|(seq, _)| (seq, true));
         self.open = None;
         let mut begun = std::mem::take(&mut self.fragment);
         begun.extend_from_slice(data);
@@ -194,14 +192,11 @@ impl Reassembly {
             .split_first()
             .expect("a segment without a transport header");
         let seq = header & SEQUENCE;
-        if let Some((last, again)) = self.last {
+        if let Some(last) = self.last {
             let next = (last + 1) & SEQUENCE;
-            assert!(
-                seq == next || again && seq == last,
-                "a segment out of sequence: {seq} after {last}"
-            );
+            assert_eq!(seq, next, "a segment out of sequence: {seq} after {last}");
         }
-        self.last = Some((seq, false));
+        self.last = Some(seq);
         let addresses = (frame.source, frame.destination);
         match self.open {
             Some(open) => {

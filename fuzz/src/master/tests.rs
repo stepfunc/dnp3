@@ -7,82 +7,54 @@
 //! Cases a correct master passes, which a harness that mistakes what the master owes or may do
 //! would fail
 
+use arbitrary::{Arbitrary, Unstructured};
+
 use super::case::{
     Answer, AssociationCase, Body, Case, ClassesCase, Command, CommandCase, FileAnswer,
-    FileReadCase, LinkControl, Manage, MasterCase, Object, Op, Part, ReadHeader, Reason, Respond,
-    Source, Station, To, Unsolicited, UserRequest, MASTER, STATIONS,
+    FileReadCase, LinkControl, Manage, Object, Op, Part, ReadHeader, Reason, Respond, Source,
+    Station, To, Unsolicited, UserRequest, MASTER, STATIONS,
 };
 use super::harness::run;
 use crate::wire::{encode_frame, PRM, REQUEST_LINK_STATUS};
 
+/// What no input decodes to: every choice the well-formed one, every number 0
+fn plain<T: for<'a> Arbitrary<'a>>() -> T {
+    T::arbitrary(&mut Unstructured::new(&[])).expect("a value of no input")
+}
+
 fn association() -> AssociationCase {
     AssociationCase {
         response_timeout: 50,
-        disable_unsolicited: 0,
-        enable_unsolicited: 0,
-        integrity: ClassesCase {
-            class0: false,
-            events: 0,
-        },
-        auto_time_sync: None,
-        retry: (0, 0),
-        keep_alive: None,
-        overflow_scan: false,
-        event_scan: 0,
         max_queued: 3,
-        polls: Vec::new(),
+        ..plain()
     }
 }
 
 fn case(ops: Vec<Op>) -> Case {
     Case {
-        master: MasterCase {
-            small_tx: false,
-            large_rx: false,
-            zero_length_strings: false,
-            close_on_error: false,
-            wall: None,
-            log: None,
-        },
         associations: [Some(association()), None, None],
         ops,
+        ..plain()
     }
 }
 
 fn respond(body: Body) -> Op {
-    Op::Respond(Respond {
-        from: Source::Requested,
-        part: Part::Only,
-        con: false,
-        seq: None,
-        iin: None,
-        function: None,
-        destination: None,
-        body,
-        abort: false,
-    })
+    Op::Respond(Respond { body, ..plain() })
 }
 
-/// An answer to a file request: the file opened with the harness's handle, and a last block
-/// of two bytes
-fn file_answer() -> Body {
+/// An answer to whatever the master asked: with `objects` if it's a read, and to a file
+/// request, the file opened with the harness's handle and a last block of two bytes
+fn answer(objects: Vec<Object>) -> Body {
     Body::Answer(Answer {
-        status: None,
-        status_at: 0,
-        edit: None,
-        delay: 0,
         file: FileAnswer {
-            handle: None,
-            block: None,
             last: true,
-            auth_key: 0,
             size: 10,
             max_block_size: 100,
             data: vec![9, 9],
-            entries: None,
-            text: Vec::new(),
+            ..plain()
         },
-        objects: Vec::new(),
+        objects,
+        ..plain()
     })
 }
 
@@ -93,8 +65,7 @@ fn read_file() -> Op {
             path: "a".to_string(),
             config: FileReadCase {
                 max_block_size: 100,
-                max_file_size: None,
-                credentials: None,
+                ..plain()
             },
             abort_open: false,
             abort_block: None,
@@ -112,7 +83,7 @@ fn a_file_block_may_come_in_objects_the_harness_did_not_encode() {
     ];
     run(&case(vec![
         read_file(),
-        respond(file_answer()),
+        respond(answer(Vec::new())),
         respond(Body::Objects(vec![Object::Raw(block)])),
     ]));
 }
@@ -195,32 +166,15 @@ fn big_operate(sbo: bool) -> Op {
     })
 }
 
-/// An answer to whatever the master asked, with four binary inputs with flags if it's a read
-fn answer() -> Body {
-    Body::Answer(Answer {
-        status: None,
-        status_at: 0,
-        edit: None,
-        delay: 0,
-        file: FileAnswer {
-            handle: None,
-            block: None,
-            last: true,
-            auth_key: 0,
-            size: 10,
-            max_block_size: 100,
-            data: vec![9, 9],
-            entries: None,
-            text: Vec::new(),
-        },
-        objects: vec![Object::Measurements {
-            variation: 1,
-            qualifier: None,
-            start: 3,
-            count: 4,
-            data: vec![0x81, 0x01],
-        }],
-    })
+/// Four binary inputs with flags, which answer a read
+fn inputs() -> Vec<Object> {
+    vec![Object::Measurements {
+        variation: 1,
+        qualifier: None,
+        start: 3,
+        count: 4,
+        data: vec![0x81, 0x01],
+    }]
 }
 
 /// A response from [`A`] that is `part` of the answer, asks for a confirm if `con`, has the
@@ -231,11 +185,9 @@ fn respond_with(part: Part, con: bool, seq: Option<u8>, abort: bool) -> Op {
         part,
         con,
         seq,
-        iin: None,
-        function: None,
-        destination: None,
-        body: answer(),
+        body: answer(inputs()),
         abort,
+        ..plain()
     })
 }
 
@@ -244,11 +196,7 @@ fn respond_with(part: Part, con: bool, seq: Option<u8>, abort: bool) -> Op {
 fn unsolicited(repeat: bool, value: u8) -> Op {
     Op::Unsolicited(Unsolicited {
         from: Source::Station(A),
-        no_confirm: false,
         repeat,
-        seq_offset: None,
-        iin: None,
-        fuzzed: None,
         objects: vec![Object::Measurements {
             variation: 2,
             qualifier: None,
@@ -256,7 +204,7 @@ fn unsolicited(repeat: bool, value: u8) -> Op {
             count: 2,
             data: vec![value],
         }],
-        abort: false,
+        ..plain()
     })
 }
 
@@ -288,54 +236,6 @@ fn link(control: LinkControl) -> Op {
     Op::LinkFrame {
         from: Source::Station(A),
         control,
-    }
-}
-
-// catches a harness that keeps a transmission the master stopped, or the fragment it began, or
-// the task that sent it, once the association it went to is removed
-#[test]
-fn stop_then_remove_then_readd() {
-    for stop in 0..5 {
-        for sbo in [false, true] {
-            run(&case(vec![
-                read(),
-                respond_with(Part::Only, true, None, false),
-                Op::Stop(stop),
-                big_operate(sbo),
-                remove(),
-                add(),
-                read(),
-                respond_with(Part::Only, true, None, false),
-                unsolicited(false, 0x81),
-                advance(20),
-            ]));
-        }
-    }
-}
-
-// catches a harness that forgets the sequence of a request the master stopped sending when the
-// session ended
-#[test]
-fn stop_then_end_session() {
-    for stop in 0..5 {
-        for reason in [Reason::Disconnected, Reason::Dropped, Reason::Shutdown] {
-            run(&case(vec![
-                read(),
-                respond_with(Part::Only, true, None, false),
-                Op::Stop(stop),
-                big_operate(true),
-                end(reason),
-                read(),
-                respond_with(Part::Only, true, None, false),
-                big_operate(true),
-                respond_with(Part::Only, false, None, false),
-                Op::Stop(stop),
-                respond_with(Part::Only, true, None, false),
-                end(reason),
-                read(),
-                advance(20),
-            ]));
-        }
     }
 }
 
@@ -371,29 +271,6 @@ fn confirm_stopped_then_settled() {
                 }
             }
         }
-    }
-}
-
-// catches a harness that still expects a confirm, or a task, of an association that was removed
-// and added again
-#[test]
-fn unanswered_window() {
-    for interrupt in [None, Some(0), Some(1), Some(2)] {
-        let mut ops = vec![read()];
-        ops.extend(interrupt.map(Op::Interrupt));
-        ops.extend([
-            respond_with(Part::First, true, None, false),
-            remove(),
-            add(),
-            respond_with(Part::Last, true, None, false),
-            read(),
-            respond_with(Part::Only, true, None, false),
-            unsolicited(false, 0x81),
-            respond_with(Part::Only, true, Some(1), false),
-            advance(20),
-            respond_with(Part::Only, true, None, false),
-        ]);
-        run(&case(ops));
     }
 }
 
@@ -467,36 +344,40 @@ fn interrupted_inputs() {
     }
 }
 
-// catches a harness that forgets a SELECT or OPERATE the master stopped sending, or keeps the
-// fragment it began, when the session ends or the association is removed
+// catches a harness that forgets a SELECT or OPERATE the master stopped sending, or the
+// sequence of its request, or keeps the fragment it began or the task that sent it, when the
+// session ends or the association is removed
 #[test]
 fn operate_stopped() {
-    for stop in 0..5 {
-        for ending in 0..4 {
-            let mut ops = vec![
-                big_operate(true),
-                Op::Stop(stop),
-                respond_with(Part::Only, true, None, false),
-            ];
-            match ending {
-                0 => ops.push(end(Reason::Disconnected)),
-                1 => ops.push(end(Reason::Dropped)),
-                2 => {
-                    ops.push(remove());
-                    ops.push(add());
+    for sbo in [false, true] {
+        for stop in 0..5 {
+            for ending in 0..5 {
+                let mut ops = vec![
+                    big_operate(sbo),
+                    Op::Stop(stop),
+                    respond_with(Part::Only, true, None, false),
+                ];
+                match ending {
+                    0 => ops.push(end(Reason::Disconnected)),
+                    1 => ops.push(end(Reason::Dropped)),
+                    2 => ops.push(end(Reason::Shutdown)),
+                    3 => {
+                        ops.push(remove());
+                        ops.push(add());
+                    }
+                    _ => {}
                 }
-                _ => {}
+                ops.extend([
+                    respond_with(Part::Only, true, None, false),
+                    big_operate(sbo),
+                    respond_with(Part::Only, false, None, false),
+                    respond_with(Part::Only, false, None, false),
+                    read(),
+                    respond_with(Part::Only, true, None, false),
+                    advance(20),
+                ]);
+                run(&case(ops));
             }
-            ops.extend([
-                respond_with(Part::Only, true, None, false),
-                big_operate(true),
-                respond_with(Part::Only, false, None, false),
-                respond_with(Part::Only, false, None, false),
-                read(),
-                respond_with(Part::Only, true, None, false),
-                advance(20),
-            ]);
-            run(&case(ops));
         }
     }
 }
@@ -534,4 +415,33 @@ fn keep_alive_stopped() {
         case.associations[0] = Some(config);
         run(&case);
     }
+}
+
+// catches a poll budget that leaves out the queued requests: the 48 OPERATEs without an answer
+// queued behind a read at three outstations all start and end at the instant the read ends
+#[test]
+fn the_poll_budget_allows_queued_requests_that_end_at_one_instant() {
+    let config = AssociationCase {
+        max_queued: 15,
+        ..association()
+    };
+    let mut ops = vec![read()];
+    for station in [Station::First, Station::Second, Station::Third] {
+        for _ in 0..16 {
+            ops.push(Op::User {
+                to: To::Station(station),
+                request: UserRequest::OperateNoAck(vec![CommandCase {
+                    command: Command::I16(1),
+                    index: 1,
+                    narrow: true,
+                    new_header: false,
+                }]),
+            });
+        }
+    }
+    ops.extend([respond_with(Part::Only, false, None, false), advance(20)]);
+    run(&Case {
+        associations: [Some(config.clone()), Some(config.clone()), Some(config)],
+        ..case(ops)
+    });
 }

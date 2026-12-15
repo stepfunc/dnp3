@@ -7,12 +7,11 @@
 //! The checks of what the master sends, against what the harness's outstations sent it
 
 use super::answer::Request;
-use super::case::{MASTER, SOURCES, STATIONS};
+use super::case::{MasterCase, MASTER, SOURCES, STATIONS};
 use super::parse::check_objects;
 use crate::wire::{
-    Control, Frame, Reassembly, Secondary, Segmenter, ACK, CONFIRM, DIR, DIRECT_OPERATE_NR, FCB,
-    FCV, LINK_STATUS, OPERATE, OUTSTATION_USER_DATA, PRM, REQUEST_LINK_STATUS, RESPONSE, SELECT,
-    UNCONFIRMED_USER_DATA, UNSOLICITED_RESPONSE,
+    Control, Frame, Reassembly, Secondary, Segmenter, CONFIRM, DIR, DIRECT_OPERATE_NR, OPERATE,
+    OUTSTATION_USER_DATA, PRM, RESPONSE, SELECT, UNSOLICITED_RESPONSE,
 };
 
 /// What passed between the master and one of the harness's outstations
@@ -76,10 +75,14 @@ pub(crate) struct Observer {
     /// the solicited responses the harness sent that the master hasn't read all of: the
     /// station, sequence and FIN bit
     unread: Vec<(usize, u8, bool)>,
+    /// the master's transmit buffer: the largest request it may send
+    max_request: usize,
+    /// the master's receive buffer: the largest response it may accept
+    pub(crate) max_response: usize,
 }
 
-impl Default for Observer {
-    fn default() -> Self {
+impl Observer {
+    pub(crate) fn new(config: &MasterCase) -> Self {
         Self {
             reassembly: Reassembly::default(),
             stations: Default::default(),
@@ -90,11 +93,11 @@ impl Default for Observer {
             whole_frames: true,
             garbage: false,
             unread: Vec::new(),
+            max_request: config.tx_buffer().value(),
+            max_response: config.rx_buffer(),
         }
     }
-}
 
-impl Observer {
     pub(crate) fn begin_session(&mut self) {
         self.reassembly = Reassembly::default();
         self.unread.clear();
@@ -136,10 +139,7 @@ impl Observer {
     /// A new association begins with `station`, whose requests may begin with any sequence
     pub(crate) fn new_association(&mut self, station: usize) {
         self.associations[station] = true;
-        let state = &mut self.stations[station];
-        state.last_request = None;
-        state.first = None;
-        state.owed.clear();
+        self.stations[station].last_request = None;
     }
 
     /// The association with `station` was removed: the master owes it nothing
@@ -194,26 +194,18 @@ impl Observer {
     /// ORACLE: it's from the master's address; a primary frame is user data or a link status
     /// request, without FCB or FCV; a secondary one is an ACK or LINK_STATUS
     pub(crate) fn frame(&mut self, bytes: &[u8], reading: Option<usize>) {
-        let frame = Frame::from_master(bytes);
+        let frame = Frame::from_core(bytes, true);
         assert_eq!(frame.source, MASTER, "a frame from another address");
         if !frame.is_primary() {
             self.reply(&frame);
             return;
         }
-        assert_eq!(
-            frame.control() & (FCB | FCV),
-            0,
-            "FCV or FCB set by the master"
-        );
         let station = self.station_of(frame.destination);
-        match frame.function() {
-            UNCONFIRMED_USER_DATA => {
-                if let Some(fragment) = self.reassembly.push(&frame) {
-                    self.fragment(station, &fragment, reading == Some(station));
-                }
-            }
-            REQUEST_LINK_STATUS => {}
-            function => panic!("the master sent primary function {function:#04X}"),
+        if !frame.is_user_data() {
+            return;
+        }
+        if let Some(fragment) = self.reassembly.push(&frame) {
+            self.fragment(station, &fragment, reading == Some(station));
         }
     }
 
@@ -221,10 +213,6 @@ impl Observer {
     /// it last waited calls for, to its source, and each is sent once
     fn reply(&mut self, frame: &Frame) {
         let function = frame.function();
-        assert!(
-            matches!(function, ACK | LINK_STATUS),
-            "the master sent secondary function {function:#04X}"
-        );
         if !self.whole_frames {
             return;
         }
@@ -255,15 +243,21 @@ impl Observer {
         }
     }
 
-    /// ORACLE: a fragment from the master is a request in one fragment that doesn't ask for a
-    /// confirm, or a confirm. A confirm has no objects and goes to a response the outstation sent
-    /// since the master last waited that asked for one, with its sequence and UNS bit; one of an
-    /// unsolicited response, or of a fragment of a read that runs, only to a fragment it owes a
-    /// confirm, once
+    /// ORACLE: a fragment from the master fits its transmit buffer, and is a request in one
+    /// fragment that doesn't ask for a confirm, or a confirm. A confirm has no objects and goes to
+    /// a response the outstation sent since the master last waited that asked for one, with its
+    /// sequence and UNS bit; one of an unsolicited response, or of a fragment of a read that runs,
+    /// only to a fragment it owes a confirm, once
     fn fragment(&mut self, station: usize, fragment: &[u8], reading: bool) {
         assert!(
             fragment.len() >= 2,
             "a fragment shorter than a request header"
+        );
+        assert!(
+            fragment.len() <= self.max_request,
+            "a request of {} bytes, with a transmit buffer of {}",
+            fragment.len(),
+            self.max_request
         );
         let control = Control::from_byte(fragment[0]);
         assert!(control.fir && control.fin, "a request in several fragments");
@@ -344,7 +338,7 @@ impl Observer {
     /// The master abandoned the transmission whose next frame is `bytes`, which it didn't send:
     /// a request whose first frame it offered keeps its sequence
     pub(crate) fn abandoned(&mut self, bytes: &[u8]) {
-        let frame = Frame::from_master(bytes);
+        let frame = Frame::from_core(bytes, true);
         if !frame.is_user_data() {
             return;
         }

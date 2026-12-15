@@ -35,7 +35,10 @@
 //!
 //! The harness doesn't model reassembly: it knows the fragment a series of segments completes
 //! only while each reached the transport layer in sequence, and otherwise only how each fragment
-//! that may be open begins, which says who may answer it and how.
+//! that may be open begins, which says who may answer it and how. A series that grows longer
+//! than the receive buffer delivers nothing, and a broadcast the outstations don't process
+//! reaches none of them: it enables nothing, operates nothing and counts as no READ or SELECT,
+//! though they still report it.
 //!
 //! After every operation it checks, without a model of the outstation:
 //!
@@ -43,17 +46,20 @@
 //! - with malformed frames skipped, the session never closes;
 //! - polled before the deadline it reported, with nothing read and nothing updated, the channel
 //!   sends nothing;
-//! - every frame sent is one frame with correct CRCs, from an outstation of the channel, and only
-//!   user data carries data; segments reassemble in sequence;
+//! - every frame sent is one frame with correct CRCs, from an outstation of the channel; a
+//!   primary one is unconfirmed user data or a link status request, without FCB or FCV, and only
+//!   user data carries data; a link status request is the channel's keep-alive, from its first
+//!   outstation to the session's master; segments reassemble in sequence;
 //! - a link reply is an ACK or a LINK_STATUS, to the source of a frame the run read that calls
 //!   for it, from the outstation that frame reaches: an ACK to RESET_LINK_STATES, and to
 //!   TEST_LINK_STATES or confirmed user data from the master that reset the link, a LINK_STATUS
 //!   to REQUEST_LINK_STATUS; unless the session closed, each reply due is sent once, and none
 //!   more often than frames call for it;
 //! - every fragment is a response that fits the configured solicited or unsolicited buffer, whose
-//!   function, UNS, FIR, FIN and CON agree; an unsolicited response goes to the session's master,
-//!   and carries events only once ENABLE_UNSOLICITED may have been sent, and one with events is
-//!   sent again, unchanged, no more often than the retry limit;
+//!   function, UNS, FIR, FIN and CON agree; an unsolicited response comes only from an outstation
+//!   that supports them, goes to the session's master, and carries events only once
+//!   ENABLE_UNSOLICITED may have been sent, and one with events is sent again, unchanged, no more
+//!   often than the retry limit;
 //! - a solicited fragment that isn't the last asks for a confirm; one built now without FIR
 //!   continues the last solicited fragment with the next sequence; an unsolicited response built
 //!   now has the sequence after the last unsolicited one;
@@ -74,11 +80,12 @@
 //!   a class bit (IIN1.1 to 1.3) only while an event of that class created is neither cleared
 //!   nor discarded, or of any class if ASSIGN_CLASS may have moved points;
 //! - an event is cleared only once, only if it was created and not discarded, and only in a run
-//!   that confirms the outstation's last response that asked for a confirm, no more of them
-//!   than the responses it may confirm carried, where the harness walked those responses (the
-//!   responses of events below); and once the harness has read and confirmed what is left, every event created was cleared or discarded, but for an octet string too large for
-//!   an empty fragment of a response buffer it may be met by, which the outstation may drop
-//!   without a callback, and it then reports no events;
+//!   that confirms the outstation's last response that asked for a confirm, no more of them than
+//!   the responses it may confirm carried, where the harness walked those responses (the responses
+//!   of events below); and once the harness has read and confirmed what is left, every event
+//!   created was cleared or discarded, but for an octet string too large for an empty fragment of a
+//!   response buffer it may be met by, which the outstation may drop without a callback, and it
+//!   then reports no events;
 //! - an update finds a point if and only if the database has it, adding a point succeeds only if
 //!   it's new, leaving one that exists as it was, and removing one only if it exists; an update
 //!   leaves the point's current value, compared bit for bit, the new one (for a flags-only

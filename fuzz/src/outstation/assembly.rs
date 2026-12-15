@@ -13,13 +13,13 @@
 //! still be open begins, which is all the checks need: the requester, the destination, and the
 //! request's control field and function.
 
-use crate::wire::Segment;
+use crate::wire::{Control, Segment};
 
 /// The most series that may be open at once before the harness stops tracking them
 const MAX_OPEN: usize = 8;
 
-/// The bytes of a fragment that tell its request: the control field and the function
-const HEAD_LENGTH: usize = 2;
+/// The bytes of a request header: the control field and the function
+const REQUEST_HEADER_LENGTH: usize = 2;
 
 /// What the transport layer may hold of the segments the harness sent
 pub(crate) struct Assembly {
@@ -34,7 +34,7 @@ enum State {
     /// every segment of the open fragment reached the transport layer, in sequence
     Clean(Series),
     /// any of these fragments may be open, or none
-    Uncertain(Vec<Head>),
+    Uncertain(Vec<Delivery>),
     /// raw bytes may have opened anything
     Unknown,
 }
@@ -47,39 +47,32 @@ struct Series {
     fragment: Vec<u8>,
 }
 
-/// How a fragment that may be delivered begins
+/// A request a run may deliver to the outstations: who sent it where, its control field and
+/// function, if the fragment is long enough to have them, and its objects, if the harness knows
+/// the whole fragment
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Head {
+pub(crate) struct Delivery {
     pub(crate) source: u16,
     pub(crate) destination: u16,
-    /// its first bytes: the control field and the function, unless it's shorter
-    pub(crate) bytes: Vec<u8>,
-}
-
-/// A fragment a segment may complete
-#[derive(Debug)]
-pub(crate) enum Delivered {
-    /// exactly this one, if a segment completes it
-    Exact(Head, Vec<u8>),
-    /// one that begins with this head
-    Possible(Head),
-    /// anything
-    Unknown,
-}
-
-impl Head {
-    fn new(source: u16, destination: u16, fragment: &[u8]) -> Self {
-        Self {
-            source,
-            destination,
-            bytes: fragment.iter().take(HEAD_LENGTH).copied().collect(),
-        }
-    }
+    pub(crate) control: Option<Control>,
+    pub(crate) function: Option<u8>,
+    pub(crate) objects: Option<Vec<u8>>,
 }
 
 impl Series {
-    fn head(&self) -> Head {
-        Head::new(self.source, self.destination, &self.fragment)
+    /// The request that begins as the series does, with its objects if it's `whole`
+    fn delivery(&self, whole: bool) -> Delivery {
+        let objects = self
+            .fragment
+            .get(REQUEST_HEADER_LENGTH..)
+            .unwrap_or_default();
+        Delivery {
+            source: self.source,
+            destination: self.destination,
+            control: self.fragment.first().copied().map(Control::from_byte),
+            function: self.fragment.get(1).copied(),
+            objects: whole.then(|| objects.to_vec()),
+        }
     }
 }
 
@@ -102,20 +95,22 @@ impl Assembly {
     }
 
     /// `segment`, from `source` to `destination`, reached the transport layer if `certain`, or may
-    /// have. Adds the fragments it may complete to `delivered`
+    /// have. Adds the requests it may complete to `delivered`, and returns false if it may
+    /// complete anything
     pub(crate) fn segment(
         &mut self,
         source: u16,
         destination: u16,
         segment: &Segment,
         certain: bool,
-        delivered: &mut Vec<Delivered>,
-    ) {
+        delivered: &mut Vec<Delivery>,
+    ) -> bool {
         if segment.fir {
             self.first(source, destination, segment, certain, delivered);
         } else {
             self.next(source, destination, segment, certain, delivered);
         }
+        !(segment.fin && !segment.fir && matches!(self.state, State::Unknown))
     }
 
     /// A segment with FIR, which begins a fragment, dropping the one that's open
@@ -125,7 +120,7 @@ impl Assembly {
         destination: u16,
         segment: &Segment,
         certain: bool,
-        delivered: &mut Vec<Delivered>,
+        delivered: &mut Vec<Delivery>,
     ) {
         let series = Series {
             source,
@@ -135,22 +130,21 @@ impl Assembly {
         };
         if !certain {
             // it began a fragment, or nothing changed
-            let head = series.head();
+            let head = series.delivery(false);
             if segment.fin {
-                delivered.push(Delivered::Possible(head));
+                delivered.push(head);
                 self.demote();
             } else {
                 self.add_open(head);
             }
             return;
         }
-        if series.fragment.len() > self.max_fragment {
-            self.state = State::Uncertain(vec![series.head()]);
-            if segment.fin {
-                delivered.push(Delivered::Possible(series.head()));
-            }
-        } else if segment.fin {
-            delivered.push(Delivered::Exact(series.head(), series.fragment));
+        assert!(
+            series.fragment.len() <= self.max_fragment,
+            "a first segment longer than the receive buffer"
+        );
+        if segment.fin {
+            delivered.push(series.delivery(true));
             self.state = State::Idle;
         } else {
             self.state = State::Clean(series);
@@ -164,7 +158,7 @@ impl Assembly {
         destination: u16,
         segment: &Segment,
         certain: bool,
-        delivered: &mut Vec<Delivered>,
+        delivered: &mut Vec<Delivery>,
     ) {
         match &mut self.state {
             State::Idle => {}
@@ -172,12 +166,16 @@ impl Assembly {
                 let follows = certain
                     && series.source == source
                     && series.destination == destination
-                    && series.next == segment.seq
-                    && series.fragment.len() + segment.data.len() <= self.max_fragment;
+                    && series.next == segment.seq;
+                if follows && series.fragment.len() + segment.data.len() > self.max_fragment {
+                    // too long to reassemble, so it's dropped
+                    self.state = State::Idle;
+                    return;
+                }
                 if !follows {
-                    let head = series.head();
+                    let head = series.delivery(false);
                     if segment.fin {
-                        delivered.push(Delivered::Possible(head.clone()));
+                        delivered.push(head.clone());
                     }
                     self.state = State::Uncertain(vec![head]);
                     return;
@@ -185,37 +183,31 @@ impl Assembly {
                 series.fragment.extend_from_slice(&segment.data);
                 series.next = segment.next_seq();
                 if segment.fin {
-                    let head = series.head();
-                    let fragment = std::mem::take(&mut series.fragment);
-                    delivered.push(Delivered::Exact(head, fragment));
+                    delivered.push(series.delivery(true));
                     self.state = State::Idle;
                 }
             }
             State::Uncertain(heads) => {
                 if segment.fin {
-                    delivered.extend(heads.iter().cloned().map(Delivered::Possible));
+                    delivered.extend(heads.iter().cloned());
                 }
             }
-            State::Unknown => {
-                if segment.fin {
-                    delivered.push(Delivered::Unknown);
-                }
-            }
+            State::Unknown => {}
         }
     }
 
     /// What was open may be open, or nothing
     fn demote(&mut self) {
         if let State::Clean(series) = &self.state {
-            self.state = State::Uncertain(vec![series.head()]);
+            self.state = State::Uncertain(vec![series.delivery(false)]);
         }
     }
 
     /// A fragment that begins with `head` may be open, besides what was
-    fn add_open(&mut self, head: Head) {
+    fn add_open(&mut self, head: Delivery) {
         let mut heads = match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => Vec::new(),
-            State::Clean(series) => vec![series.head()],
+            State::Clean(series) => vec![series.delivery(false)],
             State::Uncertain(heads) => heads,
             State::Unknown => {
                 self.state = State::Unknown;

@@ -54,7 +54,7 @@ const MAX_FRAGMENT: usize = 4200;
 
 /// Run `case` and check every oracle
 pub fn run(case: &Case) {
-    let record = Rc::new(RefCell::new(Record::default()));
+    let record = Rc::new(RefCell::new(Record::new(&case.master)));
     let mut harness = Harness::new(case.master, &record);
     let mut master = harness.master(case);
     let mut ops = case.ops.iter();
@@ -91,7 +91,8 @@ struct Harness {
     deadline: Option<MonotonicTime>,
     /// the most bytes, less 1, the master reads at once, if limited
     read_size: Option<u8>,
-    /// the polls, less 1, after which the next run stops, if it's interrupted
+    /// the polls once it has read its input, or less 1 if it has none, after which the next run
+    /// stops, if it's interrupted
     interrupt: Option<u8>,
     /// the frames the next run writes before it drops the token of one, if it stops one
     stop: Option<u8>,
@@ -145,15 +146,9 @@ impl Harness {
 
     /// The master `case` configures, with its first associations and their polls
     fn master(&mut self, case: &Case) -> FuzzMaster {
-        let rx = if self.config.large_rx { 4096 } else { 2048 };
-        let tx = if self.config.small_tx {
-            BufferSize::min()
-        } else {
-            BufferSize::default()
-        };
         let config = MasterConfig::new(endpoint(MASTER))
-            .tx_buffer_size(tx)
-            .rx_buffer_size(BufferSize::saturating(rx))
+            .tx_buffer_size(self.config.tx_buffer())
+            .rx_buffer_size(BufferSize::saturating(self.config.rx_buffer()))
             .parse_zero_length_strings(self.config.zero_length_strings);
         let mut setup = MasterSetup::new();
         let now = self.monotonic();
@@ -326,7 +321,7 @@ impl Harness {
                     let mut record = self.record.borrow_mut();
                     // a transmission to the association goes with it
                     let to_it = |bytes: &Vec<u8>| {
-                        let frame = Frame::from_master(bytes);
+                        let frame = Frame::from_core(bytes, true);
                         frame.is_primary() && frame.destination == STATIONS[station]
                     };
                     if let Some(bytes) = self.dropped.take_if(|x| to_it(x)) {
@@ -490,8 +485,6 @@ impl Harness {
     /// Poll the master until it waits with nothing due, reading `input` as it asks for bytes,
     /// then check what the run did
     fn run(&mut self, session: &mut FuzzSession<'_>, input: &[u8], of: RunOf) -> Next {
-        // what an interrupted run left may be sent at any time
-        let of = if self.partial { RunOf::Other } else { of };
         self.partial = false;
         let next = self.poll_until_waiting(session, input, of);
         if !self.partial {
@@ -515,20 +508,26 @@ impl Harness {
         let budget = POLLS_PER_INSTANT
             + POLLS_PER_FRAME * (input.len() / MIN_FRAME + 1)
             + 4 * (pending + self.polls.len());
-        let interrupt = self.interrupt.take().map(|x| usize::from(x) + 1);
+        // a run with input may stop right after its last read; a run of no polls is no run
+        let interrupt = self
+            .interrupt
+            .take()
+            .map(|x| usize::from(x) + usize::from(input.is_empty()));
         let mut stop = self.stop.take();
-        // every poll, and those that read nothing
-        let (mut polls, mut counted) = (0, 0);
+        // the polls once the input is read, and those that read nothing
+        let (mut after_input, mut counted) = (0, 0);
         loop {
-            if input.is_empty() && Some(polls) == interrupt {
-                return self.stopped();
+            if input.is_empty() {
+                if Some(after_input) == interrupt {
+                    return self.stopped();
+                }
+                after_input += 1;
             }
             assert!(
                 counted < budget,
                 "polled {budget} times at {} ms without waiting",
                 self.millis
             );
-            polls += 1;
             let now = self.now();
             match session.poll(now) {
                 Action::Transmit { tx, .. } => {
@@ -635,7 +634,9 @@ fn send(
     if destination == MASTER {
         let control = Control::from_byte(fragment[0]);
         record.observer.sent_response(station, function, control);
-        if matches!(function, RESPONSE | UNSOLICITED_RESPONSE) {
+        // the master discards a fragment longer than its receive buffer
+        let fits = fragment.len() <= record.observer.max_response;
+        if fits && matches!(function, RESPONSE | UNSOLICITED_RESPONSE) {
             let header = Header {
                 control: fragment[0],
                 function,

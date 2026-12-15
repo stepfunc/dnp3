@@ -315,11 +315,12 @@ pub(crate) fn encode(object: &Object, out: &mut Vec<u8>, fragment: &mut Fragment
             } else {
                 Qualifier::Range16
             };
+            let qualifier = qualifier.unwrap_or(usual);
             let header = Header {
                 spec,
-                qualifier: qualifier.unwrap_or(usual),
+                qualifier,
                 // the master may reject a variation with another qualifier
-                required: qualifier.is_none(),
+                required: qualifier == usual,
             };
             header.encode(*start, *count, data, out, fragment);
         }
