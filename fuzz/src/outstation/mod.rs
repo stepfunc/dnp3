@@ -113,6 +113,8 @@ mod objects;
 mod observer;
 mod points;
 mod requests;
+#[cfg(test)]
+mod tests;
 
 pub use case::Case;
 pub use harness::run;

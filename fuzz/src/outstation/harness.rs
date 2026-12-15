@@ -47,9 +47,14 @@ use crate::wire::{
     MASTER_USER_DATA, MAX_SEGMENT_DATA, NO_RESPONSE, ONE_VALUE_OVERHEAD, READ, SELECT, START,
 };
 
-/// How often the channel may be polled at one instant, besides once for each byte it reads,
-/// before it counts as never waiting
+/// How often the channel may be polled at one instant, besides [`POLLS_PER_BYTE`] for each byte
+/// it reads, before it counts as never waiting
 const POLLS_PER_INSTANT: usize = 64;
+
+/// How often the channel may be polled for each byte it reads: once to read it, as it may read a
+/// byte at a time, and twice more for what the frames the bytes complete call for, as a frame
+/// of ten bytes may take a poll to handle and one to send a reply
+const POLLS_PER_BYTE: usize = 3;
 
 /// The largest fragment the harness sends: the default receive buffer of a channel
 const MAX_REQUEST: usize = 2048;
@@ -1062,7 +1067,7 @@ impl Harness {
         mut input: &[u8],
         of: RunOf,
     ) -> Next {
-        let budget = POLLS_PER_INSTANT + input.len();
+        let budget = POLLS_PER_INSTANT + POLLS_PER_BYTE * input.len();
         for _ in 0..budget {
             let now = self.now();
             match session.poll(now) {
