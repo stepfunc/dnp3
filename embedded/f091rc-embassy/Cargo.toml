@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 dnp3-core = { path = "../../dnp3-core" }
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
-cortex-m-rt = "0.7"
+cortex-m-rt = { version = "0.7.7", features = ["paint-stack"] }
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
 embassy-futures = "0.1"
 embassy-stm32 = { version = "0.6", features = ["stm32f091rc", "time-driver-tim3", "exti", "memory-x", "unstable-pac"] }

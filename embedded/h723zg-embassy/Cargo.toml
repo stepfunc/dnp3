@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 dnp3-core = { path = "../../dnp3-core" }
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
-cortex-m-rt = "0.7"
+cortex-m-rt = { version = "0.7.7", features = ["paint-stack"] }
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
 embassy-futures = "0.1"
 embassy-net = { version = "0.9", features = ["tcp", "proto-ipv4", "medium-ethernet", "auto-icmp-echo-reply"] }
@@ -19,10 +19,9 @@ heapless = { version = "0.9", default-features = false }
 
 [features]
 default = ["board"]
-# What only the board provides: DHCP as nucleo-h723zg, a MAC from the chip's unique ID, a seed from
-# the hardware RNG, and the temperature from ADC3. Without it, the build the Renode simulation runs,
-# which has no DHCP server and doesn't model the RNG or ADC3's clock: a fixed address, MAC and seed,
-# and a fixed temperature
+# What only the board provides: DHCP as nucleo-h723zg, a MAC from the chip's unique ID and a seed
+# from the hardware RNG. Without it, the build the Renode simulation runs, which has no DHCP server
+# and doesn't model the RNG: a fixed address, MAC and seed
 board = ["embassy-net/dhcpv4-hostname"]
 
 [profile.release]

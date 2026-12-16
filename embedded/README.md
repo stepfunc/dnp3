@@ -11,29 +11,38 @@ built for its board's target.
 
 Both use `dnp3-core` unchanged, with no logging, and have the same shape. The main task builds the
 outstation and runs its session: it polls the session and does the one thing each poll returns,
-writing a frame, handling an input, or waiting, which races a read against the core's deadline, the
-next measurement and the button. Only the transport and the board's peripherals differ.
+writing a frame, handling an input, or waiting, which races a read against the core's deadline and
+the board's inputs. Only the transport and the board's peripherals differ.
 
 Both run outstation 1024 for master 1. Every point is in an event class, and changes go out in
-unsolicited responses once the master enables them. The points both boards have are at the same
-indices:
+unsolicited responses once the master enables them. Binary input 0 is the user button B1 on both,
+and binary output 0 a user LED, latched on and off by CROB; each board's README lists its points.
+Timestamps are milliseconds since boot, marked unsynchronized.
 
-| Point | Source | Class |
+## Memory
+
+| | F091RC | H723ZG |
 |---|---|---|
-| Binary input 0 | user button B1, 1 while pressed | 1 |
-| Binary output 0 | a user LED, latched on and off by CROB | 1 |
-| Analog input 0 | die temperature, tenths of a degree C, 0.5 degree deadband | 2 |
-| Analog input 1 | peak heap use, bytes | 3 |
-| Analog input 2 | peak stack use, bytes | 3 |
+| Flash (code and read-only data) | 138,780 bytes | 184,892 bytes |
+| Statics | 2,836 bytes | 20,812 bytes |
+| Heap, high-water mark | 8,876 of 14,336 bytes | not yet measured on the board |
+| Stack, deepest | 5,156 bytes | not yet measured on the board |
 
-Each board's README lists its own points after these. Timestamps are milliseconds since boot,
-marked unsynchronized. The peak stack is measured by filling the free RAM below the stack with a
-pattern at boot and finding the deepest word that lost it, so it's a lower bound covering the paths
-that ran.
+Each firmware puts its heap where the statics end, and builds `cortex-m-rt` with its `paint-stack`
+feature, which fills the RAM from there to the top of the stack with a pattern before `main`. The
+firmware itself measures nothing: `tools/memory_usage.py` reads that RAM through probe-rs while it
+runs. The heap allocates upward and writes a free-block header past its highest block, so the highest
+word in the heap that lost the pattern is its high-water mark, fragmentation included; the lowest
+word above the heap that lost it is the deepest the stack reached. Both cover only the paths that
+ran. The F091RC figures are after a master's startup sequence, a CROB and 1,000 Aegis application
+layer cases.
 
 ## Tools
 
 - `tools/link_status.py <serial device | host:port>` sends REQUEST_LINK_STATUS from master 1 and
   checks the LINK_STATUS reply, over serial at 115200 8N1 or TCP.
+- `tools/memory_usage.py <probe-rs chip> <ELF> <heap size>` reports a running board's heap
+  high-water mark and deepest stack, for example
+  `python3 tools/memory_usage.py STM32F091RC f091rc-embassy/target/thumbv6m-none-eabi/release/f091rc-embassy 14336`.
 - Each board's `sim/run.sh` runs its firmware in [Renode](https://renode.io), runs a command you
   give it, then stops Renode. The portable Renode release needs no root.

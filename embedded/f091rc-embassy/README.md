@@ -14,16 +14,15 @@ there is no interrupt per byte.
 | Binary input 0 | user button B1 (PC13), 1 while pressed | 1 |
 | Binary output 0 | user LED LD2 (PA5), latched on and off by CROB | 1 |
 | Analog input 0 | die temperature, tenths of a degree C, 0.5 degree deadband | 2 |
-| Analog input 1 | peak heap use, bytes | 3 |
-| Analog input 2 | peak stack use, bytes | 3 |
-| Analog input 3 | supply voltage (VDDA), mV, 20 mV deadband | 2 |
+| Analog input 1 | supply voltage (VDDA), mV, 20 mV deadband | 2 |
 
 The temperature and supply voltage come from the ADC's internal channels and the factory
 calibration values in system memory. The temperature is the die's, a few degrees above ambient.
 
 The outstation uses the smallest buffers the standard allows (249 bytes) and 10 events per class,
-so it fits the chip's 32 KB of SRAM: a 14 KB heap, of which it uses about 9 KB, and about 5 KB of
-stack. `RX_ERRORS` counts receive errors for a debugger.
+so it fits the chip's 32 KB of SRAM: about 3 KB of statics, a 14 KB heap of which it uses about
+9 KB, and about 5 KB of stack (see [Memory](../README.md#memory)). `RX_ERRORS` counts receive errors
+for a debugger.
 
 ## Building and flashing
 

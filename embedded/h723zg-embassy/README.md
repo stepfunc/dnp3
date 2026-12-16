@@ -14,15 +14,13 @@ port, at 115200 8N1.
 |---|---|---|
 | Binary input 0 | user button B1 (PC13), 1 while pressed | 1 |
 | Binary outputs 0 to 2 | user LEDs LD1 (green), LD2 (yellow) and LD3 (red), latched on and off by CROB | 1 |
-| Analog input 0 | die temperature, tenths of a degree C, from ADC3, 0.5 degree deadband | 2 |
-| Analog input 1 | peak heap use, bytes | 3 |
-| Analog input 2 | peak stack use, bytes | 3 |
 
-The outstation uses the default 2048-byte buffers and 100 events per class, in a 192 KB heap.
+The outstation uses the default 2048-byte buffers and 100 events per class, in a 192 KB heap above
+the statics in the 320 KB AXI SRAM, with the stack above it (see [Memory](../README.md#memory)).
 
-embassy-stm32 0.6 reads the H72x/H73x temperature sensor on the wrong ADC3 channel, so the firmware
-starts the conversion on channel 17 itself. Embassy's main branch has the fix, and the workaround
-goes once a release includes it.
+It has no temperature point yet: embassy-stm32 0.6 reads the H72x/H73x die temperature sensor on
+the wrong ADC3 channel (18, which is VREFINT on these chips). Embassy's main branch has the fix; once
+a release includes it, the temperature goes in as analog input 0, as on the F091RC.
 
 ## Building and flashing
 
@@ -38,9 +36,8 @@ or check the link with `python3 ../tools/link_status.py <address>:20000`.
 ## In Renode
 
 Build for the simulation with `cargo build --release --no-default-features`, which turns off the
-`board` feature: the firmware then uses 192.168.100.2, a fixed MAC, a fixed seed and a fixed
-temperature of 25 degrees, since there's no DHCP server, Renode's RNG model lacks the conditioning
-reset the H723's RNG has, and Renode ignores ADC3's clock select. Then
+`board` feature: the firmware then uses 192.168.100.2, a fixed MAC and a fixed seed, since there's
+no DHCP server and Renode's RNG model lacks the conditioning reset the H723's RNG has. Then
 
 ```
 RENODE=/path/to/renode unshare -rn sim/run.sh python3 ../tools/link_status.py 192.168.100.2:20000

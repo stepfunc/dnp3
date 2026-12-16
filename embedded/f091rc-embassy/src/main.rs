@@ -13,9 +13,7 @@
 //! | Binary input 0 | user button B1 (PC13), 1 while pressed | 1 |
 //! | Binary output 0 | user LED LD2 (PA5), latched on and off by CROB | 1 |
 //! | Analog input 0 | die temperature, tenths of a degree C, 0.5 degree deadband | 2 |
-//! | Analog input 1 | peak heap use, bytes | 3 |
-//! | Analog input 2 | peak stack use, bytes | 3 |
-//! | Analog input 3 | supply voltage (VDDA), mV, 20 mV deadband | 2 |
+//! | Analog input 1 | supply voltage (VDDA), mV, 20 mV deadband | 2 |
 //!
 //! Timestamps are milliseconds since boot, marked unsynchronized.
 //!
@@ -26,8 +24,7 @@
 #![no_std]
 #![no_main]
 
-use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use embassy_executor::Spawner;
 use embassy_futures::select::{select3, Either3};
@@ -49,9 +46,8 @@ use dnp3_core::app::BufferSize;
 use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr, Read, Transmit};
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::outstation::database::{
-    Add, AnalogDeadband, AnalogInputConfig, BinaryInputConfig, BinaryOutputStatusConfig,
-    Database, DatabaseAccess, DatabaseConfig, EventBufferConfig, EventClass, Update,
-    UpdateOptions,
+    Add, AnalogDeadband, AnalogInputConfig, BinaryInputConfig, BinaryOutputStatusConfig, Database,
+    DatabaseAccess, DatabaseConfig, EventBufferConfig, EventClass, Update, UpdateOptions,
 };
 use dnp3_core::outstation::{
     ChannelConfig, OperateType, Outstation, OutstationApplication, OutstationConfig,
@@ -65,15 +61,11 @@ bind_interrupts!(struct Irqs {
     EXTI4_15 => exti::InterruptHandler<EXTI4_15>;
 });
 
-/// The F091RC has 32 KB of SRAM: the heap takes this much, the stack most of the rest
+/// The F091RC has 32 KB of SRAM: the heap takes this much above the statics, the stack the rest
 const HEAP_SIZE: usize = 14 * 1024;
 
 #[global_allocator]
 static HEAP: Heap = Heap::empty();
-
-/// The most bytes the heap ever held, for the debugger to read
-#[no_mangle]
-static HEAP_PEAK: AtomicUsize = AtomicUsize::new(0);
 
 /// Receive errors (overrun, framing, noise), for the debugger to read
 #[no_mangle]
@@ -87,20 +79,16 @@ const ANALOG_PERIOD: Duration = Duration::from_secs(1);
 /// How long the button must settle after an edge before it's read
 const DEBOUNCE: Duration = Duration::from_millis(20);
 
-/// The points both boards have, at the same indices
+/// Binary input, binary output and analog inputs
 const BUTTON: u16 = 0;
-const TEMPERATURE: u16 = 0;
-const HEAP_USE: u16 = 1;
-const STACK_USE: u16 = 2;
-/// This board's own: its one user LED, and the supply voltage
 const LED: u16 = 0;
-const SUPPLY: u16 = 3;
+const TEMPERATURE: u16 = 0;
+const SUPPLY: u16 = 1;
 
 type Core = Outstation<Application, Database>;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) -> ! {
-    paint_stack();
     init_heap();
     // the 8 MHz HSI the chip starts on, without what Embassy enables by default for peripherals
     // this firmware doesn't use: the 48 MHz oscillator for USB, whose ready bit Renode never sets,
@@ -112,7 +100,16 @@ async fn main(_spawner: Spawner) -> ! {
 
     let mut uart_config = usart::Config::default();
     uart_config.baudrate = BAUD;
-    let uart = Uart::new(p.USART2, p.PA3, p.PA2, p.DMA1_CH4, p.DMA1_CH5, Irqs, uart_config).unwrap();
+    let uart = Uart::new(
+        p.USART2,
+        p.PA3,
+        p.PA2,
+        p.DMA1_CH4,
+        p.DMA1_CH5,
+        Irqs,
+        uart_config,
+    )
+    .unwrap();
     let (mut tx, rx) = uart.split();
     // the DMA writes received bytes here, round and round, with no interrupt per byte
     let mut rx_ring = [0u8; 256];
@@ -142,7 +139,6 @@ async fn main(_spawner: Spawner) -> ! {
         OutstationTransport::stream(LinkErrorMode::Discard),
         monotonic(),
     );
-    track_heap();
 
     // serial has no connections: one session runs for good
     let mut session = outstation.begin_session(None);
@@ -158,7 +154,6 @@ async fn main(_spawner: Spawner) -> ! {
             // a stream that discards malformed frames never closes
             Action::Close { .. } => {}
         }
-        track_heap();
     }
 }
 
@@ -226,7 +221,8 @@ impl OutstationApplication for Application {
         let (LED, Some(on)) = (index, latch(control)) else {
             return CommandStatus::NotSupported;
         };
-        self.led.set_level(if on { Level::High } else { Level::Low });
+        self.led
+            .set_level(if on { Level::High } else { Level::Low });
         database.with_database(|db| update(db, LED, led_status(on)));
         CommandStatus::Success
     }
@@ -247,8 +243,16 @@ fn led_status(on: bool) -> BinaryOutputStatus {
 
 fn add_points(db: &mut Database) {
     let deadband = |value| AnalogDeadband::new(value).unwrap();
-    db.add(BUTTON, Some(EventClass::Class1), BinaryInputConfig::default());
-    db.add(LED, Some(EventClass::Class1), BinaryOutputStatusConfig::default());
+    db.add(
+        BUTTON,
+        Some(EventClass::Class1),
+        BinaryInputConfig::default(),
+    );
+    db.add(
+        LED,
+        Some(EventClass::Class1),
+        BinaryOutputStatusConfig::default(),
+    );
     // the LED starts off
     db.update(LED, &led_status(false), UpdateOptions::no_event());
     db.add(
@@ -256,8 +260,6 @@ fn add_points(db: &mut Database) {
         Some(EventClass::Class2),
         AnalogInputConfig::default().deadband(deadband(5.0)),
     );
-    db.add(HEAP_USE, Some(EventClass::Class3), AnalogInputConfig::default());
-    db.add(STACK_USE, Some(EventClass::Class3), AnalogInputConfig::default());
     db.add(
         SUPPLY,
         Some(EventClass::Class2),
@@ -301,14 +303,13 @@ impl Inputs {
         let now = Instant::now();
         if self.read_button.is_some_and(|at| at <= now) {
             self.read_button = None;
-            let pressed = BinaryInput::new(button_pressed(&self.button), Flags::ONLINE, timestamp());
+            let pressed =
+                BinaryInput::new(button_pressed(&self.button), Flags::ONLINE, timestamp());
             update(db, BUTTON, pressed);
         }
         if self.next_analog <= now {
             self.next_analog += ANALOG_PERIOD;
             self.sensors.update(db).await;
-            update(db, HEAP_USE, analog(HEAP_PEAK.load(Ordering::Relaxed) as f64));
-            update(db, STACK_USE, analog(stack_peak() as f64));
         }
     }
 
@@ -393,11 +394,16 @@ impl Sensors {
 
 /// Add one to a counter only one context writes, without compare-and-swap
 fn increment(counter: &AtomicU32) {
-    counter.store(counter.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+    counter.store(
+        counter.load(Ordering::Relaxed).wrapping_add(1),
+        Ordering::Relaxed,
+    );
 }
 
 fn monotonic() -> MonotonicTime {
-    MonotonicTime::from_elapsed(core::time::Duration::from_micros(Instant::now().as_micros()))
+    MonotonicTime::from_elapsed(core::time::Duration::from_micros(
+        Instant::now().as_micros(),
+    ))
 }
 
 /// The time to pass the outstation, which never reads the wall time
@@ -416,48 +422,8 @@ fn timestamp() -> Time {
     Time::unsynchronized(Instant::now().as_millis())
 }
 
+/// The heap starts where the statics end. With `cortex-m-rt`'s `paint-stack` feature, that and the
+/// stack above it are painted before `main`, so a debugger can find how much of each was used
 fn init_heap() {
-    static mut HEAP_MEM: [MaybeUninit<u8>; HEAP_SIZE] = [MaybeUninit::uninit(); HEAP_SIZE];
-    #[allow(static_mut_refs)]
-    unsafe {
-        HEAP.init(HEAP_MEM.as_ptr() as usize, HEAP_SIZE)
-    }
-}
-
-fn track_heap() {
-    HEAP_PEAK.store(
-        HEAP_PEAK.load(Ordering::Relaxed).max(HEAP.used()),
-        Ordering::Relaxed,
-    );
-}
-
-/// The pattern below the stack, so the deepest stack use can be found
-const PAINT: u32 = 0xA5A5_A5A5;
-
-extern "C" {
-    /// The end of the statics, from cortex-m-rt's linker script
-    static __sheap: u32;
-    /// The initial stack pointer, the top of RAM
-    static _stack_start: u32;
-}
-
-/// Fill the RAM between the statics and the stack with a pattern
-fn paint_stack() {
-    let sp = cortex_m::register::msp::read() as usize - 256;
-    let mut addr = core::ptr::addr_of!(__sheap) as usize;
-    while addr < sp {
-        unsafe { core::ptr::write_volatile(addr as *mut u32, PAINT) };
-        addr += 4;
-    }
-}
-
-/// The most bytes the stack ever held: from the top of RAM down to the lowest word that lost the
-/// pattern. A lower bound, since a frame can leave a word holding the pattern.
-fn stack_peak() -> usize {
-    let mut addr = core::ptr::addr_of!(__sheap) as usize;
-    let top = core::ptr::addr_of!(_stack_start) as usize;
-    while addr < top && unsafe { core::ptr::read_volatile(addr as *const u32) } == PAINT {
-        addr += 4;
-    }
-    top - addr
+    unsafe { HEAP.init(cortex_m_rt::heap_start() as usize, HEAP_SIZE) }
 }
