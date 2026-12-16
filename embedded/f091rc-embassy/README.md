@@ -21,8 +21,7 @@ calibration values in system memory. The temperature is the die's, a few degrees
 
 The outstation uses the smallest buffers the standard allows (249 bytes) and 10 events per class,
 so it fits the chip's 32 KB of SRAM: about 3 KB of statics, a 14 KB heap of which it uses about
-9 KB, and about 5 KB of stack (see [Memory](../README.md#memory)). `RX_ERRORS` counts receive errors
-for a debugger.
+9 KB, and about 5 KB of stack (see [Memory](../README.md#memory)).
 
 ## Building and flashing
 

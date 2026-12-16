@@ -10,19 +10,13 @@ cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = { version = "0.7.7", features = ["paint-stack"] }
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
 embassy-futures = "0.1"
-embassy-net = { version = "0.9", features = ["tcp", "proto-ipv4", "medium-ethernet", "auto-icmp-echo-reply"] }
+embassy-net = { version = "0.9", features = ["tcp", "proto-ipv4", "medium-ethernet", "auto-icmp-echo-reply", "dhcpv4-hostname"] }
 embassy-stm32 = { version = "0.6", features = ["stm32h723zg", "time-driver-any", "exti", "memory-x", "unstable-pac"] }
 embassy-time = "0.5"
 embedded-alloc = "0.7"
 embedded-io-async = "0.7"
 heapless = { version = "0.9", default-features = false }
-
-[features]
-default = ["board"]
-# What only the board provides: DHCP as nucleo-h723zg, a MAC from the chip's unique ID and a seed
-# from the hardware RNG. Without it, the build the Renode simulation runs, which has no DHCP server
-# and doesn't model the RNG: a fixed address, MAC and seed
-board = ["embassy-net/dhcpv4-hostname"]
+panic-halt = "1"
 
 [profile.release]
 opt-level = "s"

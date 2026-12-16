@@ -24,8 +24,6 @@
 #![no_std]
 #![no_main]
 
-use core::sync::atomic::{AtomicU32, Ordering};
-
 use embassy_executor::Spawner;
 use embassy_futures::select::{select3, Either3};
 use embassy_stm32::adc::{self, Adc, SampleTime, Temperature, VrefInt};
@@ -66,10 +64,6 @@ const HEAP_SIZE: usize = 14 * 1024;
 
 #[global_allocator]
 static HEAP: Heap = Heap::empty();
-
-/// Receive errors (overrun, framing, noise), for the debugger to read
-#[no_mangle]
-static RX_ERRORS: AtomicU32 = AtomicU32::new(0);
 
 const OUTSTATION_ADDRESS: u16 = 1024;
 const BAUD: u32 = 115_200;
@@ -187,9 +181,9 @@ async fn wait(
     .await;
     match woke {
         Either3::First(Ok(count)) => read.received(count, PhysAddr::NONE),
-        // the next read restarts reception
-        Either3::First(Err(_)) => increment(&RX_ERRORS),
-        Either3::Second(()) | Either3::Third(()) => {}
+        // a receive error (overrun, framing, noise) loses bytes, whose frame the link layer's CRCs
+        // then reject; the next read restarts reception
+        Either3::First(Err(_)) | Either3::Second(()) | Either3::Third(()) => {}
     }
 }
 
@@ -390,14 +384,6 @@ impl Sensors {
         update(db, TEMPERATURE, analog(tenths.into()));
         update(db, SUPPLY, analog((3300 * vref_cal / vref).into()));
     }
-}
-
-/// Add one to a counter only one context writes, without compare-and-swap
-fn increment(counter: &AtomicU32) {
-    counter.store(
-        counter.load(Ordering::Relaxed).wrapping_add(1),
-        Ordering::Relaxed,
-    );
 }
 
 fn monotonic() -> MonotonicTime {

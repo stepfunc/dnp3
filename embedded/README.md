@@ -23,8 +23,8 @@ Timestamps are milliseconds since boot, marked unsynchronized.
 
 | | F091RC | H723ZG |
 |---|---|---|
-| Flash (code and read-only data) | 138,780 bytes | 184,892 bytes |
-| Statics | 2,836 bytes | 20,812 bytes |
+| Flash (code and read-only data) | 138,752 bytes | 160,560 bytes |
+| Statics | 2,828 bytes | 20,796 bytes |
 | Heap, high-water mark | 8,876 of 14,336 bytes | not yet measured on the board |
 | Stack, deepest | 5,156 bytes | not yet measured on the board |
 
@@ -44,5 +44,5 @@ layer cases.
 - `tools/memory_usage.py <probe-rs chip> <ELF> <heap size>` reports a running board's heap
   high-water mark and deepest stack, for example
   `python3 tools/memory_usage.py STM32F091RC f091rc-embassy/target/thumbv6m-none-eabi/release/f091rc-embassy 14336`.
-- Each board's `sim/run.sh` runs its firmware in [Renode](https://renode.io), runs a command you
-  give it, then stops Renode. The portable Renode release needs no root.
+- `f091rc-embassy/sim/run.sh` runs the F091RC firmware in [Renode](https://renode.io), runs a
+  command you give it, then stops Renode. The portable Renode release needs no root.

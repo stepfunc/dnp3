@@ -6,10 +6,9 @@
 
 //! A DNP3 outstation on a NUCLEO-H723ZG (Cortex-M7) with Embassy: TCP on port 20000 over the
 //! on-board Ethernet, outstation 1024 for master 1, one master at a time. It takes its address by
-//! DHCP as `nucleo-h723zg`; built without the default `board` feature, it uses 192.168.100.2 for the
-//! Renode simulation instead. Status lines, including the address, go to USART3, the ST-LINK's
-//! virtual COM port, at 115200 8N1. Every point is in an event class, and changes go out in
-//! unsolicited responses once the master enables them:
+//! DHCP as `nucleo-h723zg`, and prints it on USART3, the ST-LINK's virtual COM port, at 115200 8N1.
+//! Every point is in an event class, and changes go out in unsolicited responses once the master
+//! enables them:
 //!
 //! | Point | Source | Class |
 //! |---|---|---|
@@ -37,10 +36,11 @@ use embassy_stm32::interrupt::typelevel::EXTI15_10;
 use embassy_stm32::mode::{Async, Blocking};
 use embassy_stm32::peripherals::{ETH, ETH_SMA, RNG};
 use embassy_stm32::usart::{self, UartTx};
-use embassy_stm32::{bind_interrupts, rng, Peri};
+use embassy_stm32::{bind_interrupts, rng};
 use embassy_time::{Duration, Instant, Timer};
 use embedded_alloc::LlffHeap as Heap;
 use embedded_io_async::Write as _;
+use panic_halt as _;
 
 use dnp3_core::app::control::{CommandStatus, Group12Var1, OpType};
 use dnp3_core::app::measurement::{BinaryInput, BinaryOutputStatus, Flags, Time};
@@ -69,6 +69,8 @@ static HEAP: Heap = Heap::empty();
 
 const OUTSTATION_ADDRESS: u16 = 1024;
 const PORT: u16 = 20000;
+/// Sent to the DHCP server, so the board is easy to pick out in a router's client list
+const HOSTNAME: &str = "nucleo-h723zg";
 
 /// How long the button must settle after an edge before it's read
 const DEBOUNCE: Duration = Duration::from_millis(20);
@@ -96,15 +98,12 @@ async fn main(spawner: Spawner) -> ! {
     init_heap();
     let p = embassy_stm32::init(embassy_stm32::Config::default());
 
-    let mut log = Log(UartTx::new_blocking(p.USART3, p.PD8, usart::Config::default()).unwrap());
-    let _ = writeln!(log, "h723zg-embassy: starting");
+    let mut console = UartTx::new_blocking(p.USART3, p.PD8, usart::Config::default()).unwrap();
 
     // a plain static, built at compile time: the 12 KB queue never passes through the stack
     static mut PACKETS: PacketQueue<4, 4> = PacketQueue::new();
     #[allow(static_mut_refs)]
     let packets = unsafe { &mut PACKETS };
-    let identity = NetIdentity::new(p.RNG);
-    let _ = writeln!(log, "{identity}");
     let device = Ethernet::new(
         packets,
         p.ETH,
@@ -116,19 +115,23 @@ async fn main(spawner: Spawner) -> ! {
         p.PG13, // TXD0
         p.PB13, // TXD1
         p.PG11, // TX_EN
-        identity.mac,
+        mac_address(),
         p.ETH_SMA,
         p.PA2, // MDIO
         p.PC1, // MDC
     );
+    let mut dhcp = embassy_net::DhcpConfig::default();
+    dhcp.hostname = heapless::String::try_from(HOSTNAME).ok();
+    // the network stack's random seed, from the hardware RNG
+    let seed = rng::Rng::new(p.RNG, Irqs).next_u64();
     // one TCP socket at a time, and DHCP's
     static mut RESOURCES: StackResources<3> = StackResources::new();
     #[allow(static_mut_refs)]
     let (stack, runner) = embassy_net::new(
         device,
-        identity.config,
+        embassy_net::Config::dhcpv4(dhcp),
         unsafe { &mut RESOURCES },
-        identity.seed,
+        seed,
     );
     spawner.spawn(net_task(runner).unwrap());
 
@@ -163,41 +166,27 @@ async fn main(spawner: Spawner) -> ! {
     let mut tx = [0u8; 2048];
     loop {
         let mut socket = TcpSocket::new(stack, &mut rx, &mut tx);
-        log_listening(&mut log, stack);
+        print_address(&mut console, stack);
         if socket.accept(PORT).await.is_err() {
             continue;
         }
-        let _ = writeln!(log, "master connected");
-        let ended = run_session(&mut outstation, address, &mut socket, &mut inputs).await;
-        let _ = writeln!(log, "session ended: {ended}");
+        run_session(&mut outstation, address, &mut socket, &mut inputs).await;
         socket.abort();
         let _ = socket.flush().await;
     }
 }
 
-fn log_listening(log: &mut Log, stack: Stack<'_>) {
-    let _ = match stack.config_v4() {
-        Some(v4) => writeln!(log, "listening on {}:{PORT}", v4.address.address()),
-        None => writeln!(log, "listening on port {PORT}, no address"),
-    };
-}
-
-/// Why a session ended
-enum Ended {
-    Closed,
-    Io,
-    Fault,
-}
-
-impl core::fmt::Display for Ended {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Ended::Closed => "master closed the connection",
-            Ended::Io => "socket error",
-            Ended::Fault => "link fault",
-        })
+/// Print the outstation's address on USART3, the ST-LINK's virtual COM port
+fn print_address(console: &mut UartTx<'static, Blocking>, stack: Stack<'_>) {
+    if let Some(v4) = stack.config_v4() {
+        let mut line = heapless::String::<48>::new();
+        let _ = write!(line, "listening on {}:{PORT}\r\n", v4.address.address());
+        let _ = console.blocking_write(line.as_bytes());
     }
 }
+
+/// The master closed the connection, it failed, or a malformed frame ended it
+struct Closed;
 
 /// Run a session on a master's connection until it ends
 async fn run_session(
@@ -205,7 +194,7 @@ async fn run_session(
     address: EndpointAddress,
     socket: &mut TcpSocket<'_>,
     inputs: &mut Inputs,
-) -> Ended {
+) {
     let mut session = outstation.begin_session(None);
     loop {
         if let Some(db) = session.manage().database(address) {
@@ -219,21 +208,21 @@ async fn run_session(
                 Ok(())
             }
             Action::Wait { read, deadline, .. } => wait(socket, inputs, read, deadline).await,
-            Action::Close { .. } => Err(Ended::Fault),
+            Action::Close { .. } => Err(Closed),
         };
-        if let Err(ended) = result {
-            return ended;
+        if result.is_err() {
+            return;
         }
     }
 }
 
 /// Write the bytes `chunk` offers, and each frame that follows them
-async fn transmit(socket: &mut TcpSocket<'_>, mut chunk: Transmit<'_, Core>) -> Result<(), Ended> {
+async fn transmit(socket: &mut TcpSocket<'_>, mut chunk: Transmit<'_, Core>) -> Result<(), Closed> {
     loop {
         socket
             .write_all(chunk.chunk().bytes())
             .await
-            .map_err(|_| Ended::Io)?;
+            .map_err(|_| Closed)?;
         match chunk.written(now()) {
             Some(next) => chunk = next,
             None => return Ok(()),
@@ -249,7 +238,7 @@ async fn wait(
     inputs: &mut Inputs,
     mut read: Read<'_, Core>,
     deadline: Option<MonotonicTime>,
-) -> Result<(), Ended> {
+) -> Result<(), Closed> {
     let until = inputs.wake_at(deadline);
     let woke = select3(
         socket.read(read.space()),
@@ -258,9 +247,8 @@ async fn wait(
     )
     .await;
     match woke {
-        Either3::First(Ok(0)) => return Err(Ended::Closed),
+        Either3::First(Ok(0)) | Either3::First(Err(_)) => return Err(Closed),
         Either3::First(Ok(count)) => read.received(count, PhysAddr::NONE),
-        Either3::First(Err(_)) => return Err(Ended::Io),
         Either3::Second(()) | Either3::Third(()) => {}
     }
     Ok(())
@@ -389,105 +377,13 @@ fn button_pressed(button: &ExtiInput<'static, Async>) -> bool {
     button.is_high()
 }
 
-/// The board's MAC address, the network stack's random seed, and how it gets its address
-struct NetIdentity {
-    mac: [u8; 6],
-    seed: u64,
-    config: embassy_net::Config,
-}
-
-/// Sent to the DHCP server, so the board is easy to pick out in a router's client list
-#[cfg(feature = "board")]
-const HOSTNAME: &str = "nucleo-h723zg";
-
-impl NetIdentity {
-    /// A locally administered MAC from the chip's unique ID, a seed from the hardware RNG, and DHCP
-    #[cfg(feature = "board")]
-    fn new(rng: Peri<'static, RNG>) -> Self {
-        let mut mac = [0x02, 0, 0, 0, 0, 0];
-        for (i, byte) in embassy_stm32::uid::uid().iter().enumerate() {
-            mac[1 + i % 5] ^= byte;
-        }
-        let seed = rng::Rng::new(rng, Irqs).next_u64();
-        let mut dhcp = embassy_net::DhcpConfig::default();
-        dhcp.hostname = heapless::String::try_from(HOSTNAME).ok();
-        Self {
-            mac,
-            seed,
-            config: embassy_net::Config::dhcpv4(dhcp),
-        }
+/// A locally administered MAC address from the chip's unique ID
+fn mac_address() -> [u8; 6] {
+    let mut mac = [0x02, 0, 0, 0, 0, 0];
+    for (i, byte) in embassy_stm32::uid::uid().iter().enumerate() {
+        mac[1 + i % 5] ^= byte;
     }
-
-    /// What the simulation expects: a fixed MAC, seed and address, and no RNG
-    #[cfg(not(feature = "board"))]
-    fn new(_rng: Peri<'static, RNG>) -> Self {
-        use embassy_net::{Ipv4Address, Ipv4Cidr, StaticConfigV4};
-        Self {
-            mac: [0x02, 0x00, 0x00, 0x00, 0x00, 0x01],
-            seed: 0x1234_5678,
-            config: embassy_net::Config::ipv4_static(StaticConfigV4 {
-                address: Ipv4Cidr::new(Ipv4Address::new(192, 168, 100, 2), 24),
-                gateway: None,
-                dns_servers: Default::default(),
-            }),
-        }
-    }
-}
-
-impl core::fmt::Display for NetIdentity {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let [a, b, c, d, e, g] = self.mac;
-        write!(f, "mac {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{g:02x}")?;
-        #[cfg(feature = "board")]
-        write!(f, ", dhcp as {HOSTNAME}")?;
-        Ok(())
-    }
-}
-
-/// Status lines on USART3
-struct Log(UartTx<'static, Blocking>);
-
-impl core::fmt::Write for Log {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        for chunk in s.split_inclusive('\n') {
-            let (line, newline) = match chunk.strip_suffix('\n') {
-                Some(line) => (line, true),
-                None => (chunk, false),
-            };
-            self.0
-                .blocking_write(line.as_bytes())
-                .map_err(|_| core::fmt::Error)?;
-            if newline {
-                self.0
-                    .blocking_write(b"\r\n")
-                    .map_err(|_| core::fmt::Error)?;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Print the panic to USART3 with raw register writes, then halt
-#[panic_handler]
-fn panic(info: &core::panic::PanicInfo) -> ! {
-    struct Raw;
-    impl core::fmt::Write for Raw {
-        fn write_str(&mut self, s: &str) -> core::fmt::Result {
-            const ISR: *const u32 = 0x4000_481C as *const u32;
-            const TDR: *mut u32 = 0x4000_4828 as *mut u32;
-            for b in s.bytes() {
-                unsafe {
-                    while core::ptr::read_volatile(ISR) & (1 << 7) == 0 {}
-                    core::ptr::write_volatile(TDR, b.into());
-                }
-            }
-            Ok(())
-        }
-    }
-    let _ = writeln!(Raw, "\r\nPANIC: {info}\r");
-    loop {
-        cortex_m::asm::bkpt();
-    }
+    mac
 }
 
 fn monotonic() -> MonotonicTime {
