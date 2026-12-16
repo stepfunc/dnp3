@@ -1,0 +1,30 @@
+[package]
+name = "f091rc-embassy"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+dnp3-core = { path = "../../dnp3-core" }
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7"
+embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
+embassy-futures = "0.1"
+embassy-stm32 = { version = "0.6", features = ["stm32f091rc", "time-driver-tim3", "exti", "memory-x", "unstable-pac"] }
+embassy-time = "0.5"
+embedded-alloc = "0.7"
+panic-halt = "1"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+debug = true
+panic = "abort"
+
+[profile.dev]
+panic = "abort"
+opt-level = 1
+
+# a firmware build of its own, outside the dnp3 workspace
+[workspace]

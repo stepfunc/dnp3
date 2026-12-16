@@ -1,0 +1,19 @@
+using "platforms/cpus/stm32f0.repl"
+
+flash: Memory.MappedMemory @ sysbus 0x08000000
+    size: 0x40000
+
+sram: Memory.MappedMemory @ sysbus 0x20000000
+    size: 0x8000
+
+nvic:
+    systickFrequency: 8000000
+
+// Embassy's time driver runs on TIM3, clocked like the CPU at the 8 MHz reset clock
+timer3:
+    frequency: 8000000
+
+// Renode's F0 platform has no PWR model, and Embassy waits at startup for the backup domain unlock
+// bit (PWR_CR.DBP) to read back set: plain memory holds what's written
+pwr: Memory.MappedMemory @ sysbus 0x40007000
+    size: 0x400
