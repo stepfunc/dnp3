@@ -24,8 +24,13 @@ def header(control, destination, source):
 
 
 fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)
+# raw 115200 8N1: no echo, line editing or character translation
 attrs = termios.tcgetattr(fd)
-attrs[3] = 0  # raw: no echo or line editing
+attrs[0] = 0
+attrs[1] = 0
+attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+attrs[3] = 0
+attrs[4] = attrs[5] = termios.B115200
 attrs[6][termios.VMIN], attrs[6][termios.VTIME] = 0, 1
 termios.tcsetattr(fd, termios.TCSANOW, attrs)
 termios.tcflush(fd, termios.TCIOFLUSH)

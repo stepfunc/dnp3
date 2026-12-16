@@ -25,7 +25,9 @@ probe-rs download --chip STM32F091RC target/thumbv6m-none-eabi/release/f091rc-ou
 probe-rs reset --chip STM32F091RC
 ```
 
-The virtual COM port shows up as `/dev/ttyACM*`. Point a master at it at 115200 baud.
+The virtual COM port shows up as `/dev/ttyACM*`. Point a master at it at 115200 baud, or check
+the link with `python3 sim/link_status.py /dev/ttyACM0`. On Linux, probe-rs needs a udev rule
+that gives you access to the ST-LINK V2-1 (USB ID `0483:374b`).
 
 ## In Renode
 
