@@ -4,47 +4,42 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! A DNP3 outstation on a NUCLEO-F091RC (Cortex-M0) with Embassy, on USART2, which is the
-//! ST-LINK's virtual COM port: 115200 8N1, outstation 1024, master 1. Every point is in an event
-//! class, and changes go out in unsolicited responses once the master enables them:
+//! A DNP3 outstation on a NUCLEO-F091RC (Cortex-M0) with Embassy: serial on USART2, which is the
+//! ST-LINK's virtual COM port, at 115200 8N1, outstation 1024 for master 1. Every point is in an
+//! event class, and changes go out in unsolicited responses once the master enables them:
 //!
 //! | Point | Source | Class |
 //! |---|---|---|
 //! | Binary input 0 | user button B1 (PC13), 1 while pressed | 1 |
-//! | Binary output 3 | user LED LD2 (PA5): CROB latch on and off | 1 |
-//! | Analog input 0 | die temperature, tenths of a degree C, 0.5 degree deadband | 1 |
-//! | Analog input 1 | supply voltage (VDDA), mV, 20 mV deadband | 2 |
-//! | Analog input 2 | peak heap use, bytes | 3 |
-//! | Analog input 3 | peak stack use, bytes | 3 |
-//! | Analog input 4 | CPU use over the last second, tenths of a percent, 1% deadband | 3 |
+//! | Binary output 0 | user LED LD2 (PA5), latched on and off by CROB | 1 |
+//! | Analog input 0 | die temperature, tenths of a degree C, 0.5 degree deadband | 2 |
+//! | Analog input 1 | peak heap use, bytes | 3 |
+//! | Analog input 2 | peak stack use, bytes | 3 |
+//! | Analog input 3 | supply voltage (VDDA), mV, 20 mV deadband | 2 |
 //!
 //! Timestamps are milliseconds since boot, marked unsynchronized.
 //!
-//! One task runs the outstation: it polls the session and does what each poll returns, racing a
-//! read against the core's deadline, the next measurement and the button. The UART sends and
+//! The main task runs the outstation: it polls the session and does what each poll returns, racing
+//! a read against the core's deadline, the next measurement and the button. The UART sends and
 //! receives by DMA, so the CPU sleeps while bytes move.
 
 #![no_std]
 #![no_main]
 
-extern crate alloc;
-
-use alloc::boxed::Box;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use core::time::Duration;
 
-use cortex_m_rt::entry;
-use embassy_executor::raw;
+use embassy_executor::Spawner;
 use embassy_futures::select::{select3, Either3};
 use embassy_stm32::adc::{self, Adc, SampleTime, Temperature, VrefInt};
 use embassy_stm32::exti::{self, ExtiInput};
 use embassy_stm32::gpio::{Level, Output, Pull, Speed};
+use embassy_stm32::interrupt::typelevel::EXTI4_15;
 use embassy_stm32::mode::Async;
-use embassy_stm32::peripherals::{ADC1, USART2};
+use embassy_stm32::peripherals::{ADC1, DMA1_CH4, DMA1_CH5, USART2};
 use embassy_stm32::usart::{self, RingBufferedUartRx, Uart, UartTx};
-use embassy_stm32::{bind_interrupts, dma, interrupt, peripherals, Peripherals};
-use embassy_time::{Instant, Timer};
+use embassy_stm32::{bind_interrupts, dma};
+use embassy_time::{Duration, Instant, Timer};
 use embedded_alloc::LlffHeap as Heap;
 use panic_halt as _;
 
@@ -65,11 +60,9 @@ use dnp3_core::outstation::{
 
 bind_interrupts!(struct Irqs {
     USART2 => usart::InterruptHandler<USART2>;
-    DMA1_CH4_7_DMA2_CH3_5 =>
-        dma::InterruptHandler<peripherals::DMA1_CH4>,
-        dma::InterruptHandler<peripherals::DMA1_CH5>;
+    DMA1_CH4_7_DMA2_CH3_5 => dma::InterruptHandler<DMA1_CH4>, dma::InterruptHandler<DMA1_CH5>;
     ADC1_COMP => adc::InterruptHandler<ADC1>;
-    EXTI4_15 => exti::InterruptHandler<interrupt::typelevel::EXTI4_15>;
+    EXTI4_15 => exti::InterruptHandler<EXTI4_15>;
 });
 
 /// The F091RC has 32 KB of SRAM: the heap takes this much, the stack most of the rest
@@ -86,24 +79,27 @@ static HEAP_PEAK: AtomicUsize = AtomicUsize::new(0);
 #[no_mangle]
 static RX_ERRORS: AtomicU32 = AtomicU32::new(0);
 
+const OUTSTATION_ADDRESS: u16 = 1024;
 const BAUD: u32 = 115_200;
 
 /// How often the analog inputs are measured
-const ANALOG_PERIOD: embassy_time::Duration = embassy_time::Duration::from_secs(1);
+const ANALOG_PERIOD: Duration = Duration::from_secs(1);
 /// How long the button must settle after an edge before it's read
-const DEBOUNCE: embassy_time::Duration = embassy_time::Duration::from_millis(20);
+const DEBOUNCE: Duration = Duration::from_millis(20);
 
-/// Binary inputs, binary outputs and analog inputs
+/// The points both boards have, at the same indices
 const BUTTON: u16 = 0;
-const LED: u16 = 3;
 const TEMPERATURE: u16 = 0;
-const SUPPLY: u16 = 1;
-const HEAP_USE: u16 = 2;
-const STACK_USE: u16 = 3;
-const CPU_USE: u16 = 4;
+const HEAP_USE: u16 = 1;
+const STACK_USE: u16 = 2;
+/// This board's own: its one user LED, and the supply voltage
+const LED: u16 = 0;
+const SUPPLY: u16 = 3;
 
-#[entry]
-fn main() -> ! {
+type Core = Outstation<Application, Database>;
+
+#[embassy_executor::main]
+async fn main(_spawner: Spawner) -> ! {
     paint_stack();
     init_heap();
     // the 8 MHz HSI the chip starts on, without what Embassy enables by default for peripherals
@@ -113,102 +109,24 @@ fn main() -> ! {
     config.rcc.hsi48 = None;
     config.rcc.ls = embassy_stm32::rcc::LsConfig::off();
     let p = embassy_stm32::init(config);
-    let mut cp = cortex_m::Peripherals::take().unwrap();
-    // an interrupt that becomes pending wakes `wfe` even while interrupts are masked
-    cp.SCB.set_sevonpend();
 
-    // the context the executor's pender gets: with `executor-thread`, it wakes `wfe` with `sev`.
-    // It lives as long as the program, on the heap: the M0 has no compare-and-swap for a cell
-    let executor: &'static raw::Executor =
-        Box::leak(Box::new(raw::Executor::new(usize::MAX as *mut ())));
-    executor.spawner().spawn(run(p).unwrap());
-    loop {
-        unsafe { executor.poll() };
-        sleep();
-    }
-}
-
-/// Sleep until a task is woken or an interrupt is pending, counting the time asleep as idle.
-/// Interrupts stay masked through the sleep, so their handlers run once the idle time is counted,
-/// and count as busy. A task woken after the poll sets the event register, so `wfe` returns at once.
-fn sleep() {
-    cortex_m::interrupt::disable();
-    let start = Instant::now();
-    cortex_m::asm::wfe();
-    let slept = Instant::now().as_ticks().wrapping_sub(start.as_ticks()) as u32;
-    IDLE_TICKS.store(
-        IDLE_TICKS.load(Ordering::Relaxed).wrapping_add(slept),
-        Ordering::Relaxed,
-    );
-    unsafe { cortex_m::interrupt::enable() };
-}
-
-/// Time-driver ticks (microseconds) spent asleep, written only by the main loop
-static IDLE_TICKS: AtomicU32 = AtomicU32::new(0);
-
-/// The outstation's application: operates the LED for CROBs on binary output 3
-struct Application {
-    led: Output<'static>,
-}
-
-impl OutstationApplication for Application {
-    async fn select_crob(
-        &mut self,
-        control: Group12Var1,
-        index: u16,
-        _database: &mut impl DatabaseAccess,
-    ) -> CommandStatus {
-        led_command(control, index).map_or(CommandStatus::NotSupported, |_| CommandStatus::Success)
-    }
-
-    async fn operate_crob(
-        &mut self,
-        control: Group12Var1,
-        index: u16,
-        _op_type: OperateType,
-        database: &mut impl DatabaseAccess,
-    ) -> CommandStatus {
-        let Some(on) = led_command(control, index) else {
-            return CommandStatus::NotSupported;
-        };
-        self.led.set_level(if on { Level::High } else { Level::Low });
-        database.with_database(|db| {
-            db.update(
-                LED,
-                &BinaryOutputStatus::new(on, Flags::ONLINE, timestamp()),
-                UpdateOptions::default(),
-            );
-        });
-        CommandStatus::Success
-    }
-}
-
-/// The LED state a CROB asks for: only latch on and latch off, on binary output 3
-fn led_command(control: Group12Var1, index: u16) -> Option<bool> {
-    match (index, control.code.op_type) {
-        (LED, OpType::LatchOn) => Some(true),
-        (LED, OpType::LatchOff) => Some(false),
-        _ => None,
-    }
-}
-
-type Core = Outstation<Application, Database>;
-
-#[embassy_executor::task]
-async fn run(p: Peripherals) -> ! {
-    let mut config = usart::Config::default();
-    config.baudrate = BAUD;
-    let uart = Uart::new(p.USART2, p.PA3, p.PA2, p.DMA1_CH4, p.DMA1_CH5, Irqs, config).unwrap();
+    let mut uart_config = usart::Config::default();
+    uart_config.baudrate = BAUD;
+    let uart = Uart::new(p.USART2, p.PA3, p.PA2, p.DMA1_CH4, p.DMA1_CH5, Irqs, uart_config).unwrap();
     let (mut tx, rx) = uart.split();
     // the DMA writes received bytes here, round and round, with no interrupt per byte
     let mut rx_ring = [0u8; 256];
     let mut rx = rx.into_ring_buffered(&mut rx_ring);
-    // B1 pulls PC13 low while pressed, against the board's pull-up
-    let mut button = ExtiInput::new(p.PC13, p.EXTI13, Pull::None, Irqs);
-    let led = Output::new(p.PA5, Level::Low, Speed::Low);
-    let mut sensors = Sensors::new(Adc::new(p.ADC1, Irqs));
 
-    let address = EndpointAddress::try_new(1024).unwrap();
+    let application = Application {
+        led: Output::new(p.PA5, Level::Low, Speed::Low),
+    };
+    let mut inputs = Inputs::new(
+        ExtiInput::new(p.PC13, p.EXTI13, Pull::None, Irqs),
+        Sensors::new(Adc::new(p.ADC1, Irqs)),
+    );
+
+    let address = EndpointAddress::try_new(OUTSTATION_ADDRESS).unwrap();
     // the smallest buffers the standard allows, which RAM this size needs
     let channel = ChannelConfig::default().rx_buffer_size(BufferSize::min());
     let config = OutstationConfig::new(address)
@@ -219,50 +137,24 @@ async fn run(p: Peripherals) -> ! {
     add_points(&mut database);
     let mut outstation = Core::new(
         &channel,
-        OutstationSetup::single(config, database, Application { led }),
+        OutstationSetup::single(config, database, application),
         // serial has no connection to close, so a malformed frame is discarded
         OutstationTransport::stream(LinkErrorMode::Discard),
         monotonic(),
     );
     track_heap();
 
+    // serial has no connections: one session runs for good
     let mut session = outstation.begin_session(None);
-    let mut cpu = CpuUse::new();
-    let mut next_analog = Instant::now();
-    let mut read_button = Some(Instant::now());
     loop {
-        // apply what's due to the database, which the next poll sees
-        if read_button.is_some_and(|at| at <= Instant::now()) {
-            read_button = None;
-            if let Some(db) = session.manage().database(address) {
-                update(db, BUTTON, BinaryInput::new(button.is_low(), Flags::ONLINE, timestamp()));
-            }
-        }
-        if next_analog <= Instant::now() {
-            next_analog += ANALOG_PERIOD;
-            let cpu_use = cpu.tenths_since_last();
-            let reading = sensors.measure().await;
-            if let Some(db) = session.manage().database(address) {
-                update_analogs(db, cpu_use, reading);
-            }
+        if let Some(db) = session.manage().database(address) {
+            inputs.update(db).await;
         }
         match session.poll(now()) {
             Action::Transmit { tx: chunk, .. } => transmit(&mut tx, chunk).await,
             // the application's callbacks run to completion here; they can await
             Action::Input { input, .. } => input.handle(now()).await,
-            Action::Wait { read, deadline, .. } => {
-                // wake for the core's deadline, the next measurement or the button's settling
-                let mut until = next_analog;
-                if let Some(deadline) = deadline.and_then(instant_of) {
-                    until = until.min(deadline);
-                }
-                if let Some(at) = read_button {
-                    until = until.min(at);
-                }
-                if wait(&mut rx, &mut button, read, until).await {
-                    read_button = Some(Instant::now() + DEBOUNCE);
-                }
-            }
+            Action::Wait { read, deadline, .. } => wait(&mut rx, &mut inputs, read, deadline).await,
             // a stream that discards malformed frames never closes
             Action::Close { .. } => {}
         }
@@ -282,57 +174,94 @@ async fn transmit(tx: &mut UartTx<'static, Async>, mut chunk: Transmit<'_, Core>
     }
 }
 
-/// Read into the space `read` lends until bytes arrive, `until` comes or the button changes, and
-/// tell the core what was read. Returns whether the button changed. Dropping the read loses
+/// Read into the space `read` lends until bytes arrive, the core's deadline or the next input
+/// comes, or the button changes, and tell the core what was read. Dropping the read loses
 /// nothing: bytes stay in the DMA ring for the next one.
 async fn wait(
     rx: &mut RingBufferedUartRx<'_>,
-    button: &mut ExtiInput<'_, Async>,
+    inputs: &mut Inputs,
     mut read: Read<'_, Core>,
-    until: Instant,
-) -> bool {
+    deadline: Option<MonotonicTime>,
+) {
+    let until = inputs.wake_at(deadline);
     let woke = select3(
         rx.read(read.space()),
         Timer::at(until),
-        button.wait_for_any_edge(),
+        inputs.button_changed(),
     )
     .await;
     match woke {
         Either3::First(Ok(count)) => read.received(count, PhysAddr::NONE),
         // the next read restarts reception
         Either3::First(Err(_)) => increment(&RX_ERRORS),
-        Either3::Second(()) => {}
-        Either3::Third(()) => return true,
+        Either3::Second(()) | Either3::Third(()) => {}
     }
-    false
+}
+
+/// The outstation's application: operates the LED for CROBs on its binary output
+struct Application {
+    led: Output<'static>,
+}
+
+impl OutstationApplication for Application {
+    async fn select_crob(
+        &mut self,
+        control: Group12Var1,
+        index: u16,
+        _database: &mut impl DatabaseAccess,
+    ) -> CommandStatus {
+        match (index, latch(control)) {
+            (LED, Some(_)) => CommandStatus::Success,
+            _ => CommandStatus::NotSupported,
+        }
+    }
+
+    async fn operate_crob(
+        &mut self,
+        control: Group12Var1,
+        index: u16,
+        _op_type: OperateType,
+        database: &mut impl DatabaseAccess,
+    ) -> CommandStatus {
+        let (LED, Some(on)) = (index, latch(control)) else {
+            return CommandStatus::NotSupported;
+        };
+        self.led.set_level(if on { Level::High } else { Level::Low });
+        database.with_database(|db| update(db, LED, led_status(on)));
+        CommandStatus::Success
+    }
+}
+
+/// Whether a CROB latches its output on or off; other operations aren't supported
+fn latch(control: Group12Var1) -> Option<bool> {
+    match control.code.op_type {
+        OpType::LatchOn => Some(true),
+        OpType::LatchOff => Some(false),
+        _ => None,
+    }
+}
+
+fn led_status(on: bool) -> BinaryOutputStatus {
+    BinaryOutputStatus::new(on, Flags::ONLINE, timestamp())
 }
 
 fn add_points(db: &mut Database) {
     let deadband = |value| AnalogDeadband::new(value).unwrap();
     db.add(BUTTON, Some(EventClass::Class1), BinaryInputConfig::default());
     db.add(LED, Some(EventClass::Class1), BinaryOutputStatusConfig::default());
+    // the LED starts off
+    db.update(LED, &led_status(false), UpdateOptions::no_event());
     db.add(
         TEMPERATURE,
-        Some(EventClass::Class1),
-        AnalogInputConfig::default().deadband(deadband(5.0)),
-    );
-    db.add(
-        SUPPLY,
         Some(EventClass::Class2),
-        AnalogInputConfig::default().deadband(deadband(20.0)),
+        AnalogInputConfig::default().deadband(deadband(5.0)),
     );
     db.add(HEAP_USE, Some(EventClass::Class3), AnalogInputConfig::default());
     db.add(STACK_USE, Some(EventClass::Class3), AnalogInputConfig::default());
     db.add(
-        CPU_USE,
-        Some(EventClass::Class3),
-        AnalogInputConfig::default().deadband(deadband(10.0)),
-    );
-    // the LED starts off
-    db.update(
-        LED,
-        &BinaryOutputStatus::new(false, Flags::ONLINE, timestamp()),
-        UpdateOptions::no_event(),
+        SUPPLY,
+        Some(EventClass::Class2),
+        AnalogInputConfig::default().deadband(deadband(20.0)),
     );
 }
 
@@ -343,18 +272,64 @@ where
     db.update(index, &value, UpdateOptions::default());
 }
 
-fn update_analogs(db: &mut Database, cpu_use: Option<u32>, reading: Option<Reading>) {
-    let analog = |value: f64| AnalogInput::new(value, Flags::ONLINE, timestamp());
-    if let Some(tenths) = cpu_use {
-        update(db, CPU_USE, analog(tenths.into()));
+fn analog(value: f64) -> AnalogInput {
+    AnalogInput::new(value, Flags::ONLINE, timestamp())
+}
+
+/// The inputs the outstation reports, and when each is read next
+struct Inputs {
+    button: ExtiInput<'static, Async>,
+    sensors: Sensors,
+    /// when the analog inputs are measured next
+    next_analog: Instant,
+    /// when to read the button, once it has settled after an edge
+    read_button: Option<Instant>,
+}
+
+impl Inputs {
+    fn new(button: ExtiInput<'static, Async>, sensors: Sensors) -> Self {
+        Self {
+            button,
+            sensors,
+            next_analog: Instant::now(),
+            read_button: Some(Instant::now()),
+        }
     }
-    // Renode has no calibration values, so there is nothing to report there
-    if let Some(reading) = reading {
-        update(db, TEMPERATURE, analog(reading.temperature_tenths.into()));
-        update(db, SUPPLY, analog(reading.supply_mv.into()));
+
+    /// Apply what's due to the database, which the next poll sees
+    async fn update(&mut self, db: &mut Database) {
+        let now = Instant::now();
+        if self.read_button.is_some_and(|at| at <= now) {
+            self.read_button = None;
+            let pressed = BinaryInput::new(button_pressed(&self.button), Flags::ONLINE, timestamp());
+            update(db, BUTTON, pressed);
+        }
+        if self.next_analog <= now {
+            self.next_analog += ANALOG_PERIOD;
+            self.sensors.update(db).await;
+            update(db, HEAP_USE, analog(HEAP_PEAK.load(Ordering::Relaxed) as f64));
+            update(db, STACK_USE, analog(stack_peak() as f64));
+        }
     }
-    update(db, HEAP_USE, analog(HEAP_PEAK.load(Ordering::Relaxed) as f64));
-    update(db, STACK_USE, analog(stack_peak() as f64));
+
+    /// When to stop waiting: the core's deadline, or when `update` has something to do
+    fn wake_at(&self, deadline: Option<MonotonicTime>) -> Instant {
+        [deadline.and_then(instant_of), self.read_button]
+            .into_iter()
+            .flatten()
+            .fold(self.next_analog, Instant::min)
+    }
+
+    /// Wait for the button to change, and read it once it settles
+    async fn button_changed(&mut self) {
+        self.button.wait_for_any_edge().await;
+        self.read_button = Some(Instant::now() + DEBOUNCE);
+    }
+}
+
+/// B1 pulls PC13 low while pressed, against the board's pull-up
+fn button_pressed(button: &ExtiInput<'static, Async>) -> bool {
+    button.is_low()
 }
 
 /// The internal temperature sensor and reference voltage
@@ -372,11 +347,6 @@ const TS_CAL2: *const u16 = 0x1FFF_F7C2 as *const u16; // at 110 degrees C
 /// Conversions averaged for each reading
 const SAMPLES: u32 = 8;
 
-struct Reading {
-    temperature_tenths: i32,
-    supply_mv: u32,
-}
-
 impl Sensors {
     fn new(adc: Adc<'static, ADC1>) -> Self {
         let vref = adc.enable_vref();
@@ -388,8 +358,9 @@ impl Sensors {
         }
     }
 
-    /// The temperature and supply voltage, or `None` without calibration values
-    async fn measure(&mut self) -> Option<Reading> {
+    /// Measure the temperature and supply voltage. Renode has no calibration values, so there's
+    /// nothing to report there
+    async fn update(&mut self, db: &mut Database) {
         let (ts_cal1, ts_cal2, vref_cal) = unsafe {
             (
                 i32::from(TS_CAL1.read_volatile()),
@@ -410,41 +381,13 @@ impl Sensors {
         }
         let (vref, ts) = (vref / SAMPLES, ts / SAMPLES);
         if ts_cal1 == ts_cal2 || vref_cal == 0 || vref == 0 {
-            return None;
+            return;
         }
         // the sensor's reading as it would be at the 3.3 V the calibration used
         let ts = (ts * vref_cal / vref) as i32;
-        Some(Reading {
-            temperature_tenths: 300 + (ts - ts_cal1) * 800 / (ts_cal2 - ts_cal1),
-            supply_mv: 3300 * vref_cal / vref,
-        })
-    }
-}
-
-/// The share of time the CPU wasn't asleep, between one reading and the next
-struct CpuUse {
-    ticks: u32,
-    idle: u32,
-}
-
-impl CpuUse {
-    fn new() -> Self {
-        Self {
-            ticks: Instant::now().as_ticks() as u32,
-            idle: IDLE_TICKS.load(Ordering::Relaxed),
-        }
-    }
-
-    /// CPU use since the last call, in tenths of a percent, or `None` if less than a millisecond
-    /// has passed, as on the first call
-    fn tenths_since_last(&mut self) -> Option<u32> {
-        let last = core::mem::replace(self, Self::new());
-        let elapsed = self.ticks.wrapping_sub(last.ticks);
-        let idle = self.idle.wrapping_sub(last.idle).min(elapsed);
-        if elapsed < 1000 {
-            return None;
-        }
-        Some((u64::from(elapsed - idle) * 1000 / u64::from(elapsed)) as u32)
+        let tenths = 300 + (ts - ts_cal1) * 800 / (ts_cal2 - ts_cal1);
+        update(db, TEMPERATURE, analog(tenths.into()));
+        update(db, SUPPLY, analog((3300 * vref_cal / vref).into()));
     }
 }
 
@@ -454,7 +397,7 @@ fn increment(counter: &AtomicU32) {
 }
 
 fn monotonic() -> MonotonicTime {
-    MonotonicTime::from_elapsed(Duration::from_micros(Instant::now().as_micros()))
+    MonotonicTime::from_elapsed(core::time::Duration::from_micros(Instant::now().as_micros()))
 }
 
 /// The time to pass the outstation, which never reads the wall time

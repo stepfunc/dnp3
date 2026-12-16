@@ -3,3 +3,7 @@ target = "thumbv6m-none-eabi"
 
 [target.thumbv6m-none-eabi]
 rustflags = ["-C", "link-arg=-Tlink.x"]
+# `cargo run --release` flashes the board and starts it. Resetting it with `probe-rs reset` instead
+# can race the firmware's startup: on attach, probe-rs read-modify-writes RCC_APB2ENR to clock the
+# debug unit, and can write back a peripheral enable (the ADC's) the firmware has just set
+runner = "probe-rs run --chip STM32F091RC"
