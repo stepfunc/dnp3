@@ -11,7 +11,7 @@
 //! | Point | Source | Class |
 //! |---|---|---|
 //! | Binary input 0 | user button B1 (PC13), 1 while pressed | 1 |
-//! | Binary output 0 | user LED LD2 (PA5): CROB latch on and off | 1 |
+//! | Binary output 3 | user LED LD2 (PA5): CROB latch on and off | 1 |
 //! | Analog input 0 | die temperature, tenths of a degree C, 0.5 degree deadband | 1 |
 //! | Analog input 1 | supply voltage (VDDA), mV, 20 mV deadband | 2 |
 //! | Analog input 2 | peak heap use, bytes | 3 |
@@ -78,13 +78,13 @@ const ANALOG_PERIOD_MS: u32 = 1000;
 
 /// Binary inputs, binary outputs and analog inputs
 const BUTTON: u16 = 0;
-const LED: u16 = 0;
+const LED: u16 = 3;
 const TEMPERATURE: u16 = 0;
 const SUPPLY: u16 = 1;
 const HEAP_USE: u16 = 2;
 const STACK_USE: u16 = 3;
 
-/// Operates the LED for CROBs on binary output 0
+/// Operates the LED for CROBs on binary output 3
 struct Application;
 
 impl OutstationApplication for Application {
@@ -115,7 +115,7 @@ impl OutstationApplication for Application {
     }
 }
 
-/// The LED state a CROB asks for: only latch on and latch off, on binary output 0
+/// The LED state a CROB asks for: only latch on and latch off, on binary output 3
 fn led_command(control: Group12Var1, index: u16) -> Option<bool> {
     match (index, control.code.op_type) {
         (LED, OpType::LatchOn) => Some(true),

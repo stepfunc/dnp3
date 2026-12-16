@@ -14,7 +14,7 @@ enables them. Timestamps are milliseconds since boot, marked unsynchronized.
 | Point | Source | Class |
 |---|---|---|
 | Binary input 0 | user button B1 (PC13), 1 while pressed, read every 50 ms | 1 |
-| Binary output status 0 | user LED LD2 (PA5), set by CROB latch on and off on index 0 | 1 |
+| Binary output status 3 | user LED LD2 (PA5), set by CROB latch on and off on index 3, where the `dnp3` example master's `cmd` latches it on | 1 |
 | Analog input 0 | die temperature, tenths of a degree C, 0.5 degree deadband | 1 |
 | Analog input 1 | supply voltage (VDDA), mV, 20 mV deadband | 2 |
 | Analog input 2 | peak heap use, bytes | 3 |
