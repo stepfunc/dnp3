@@ -19,6 +19,7 @@ enables them. Timestamps are milliseconds since boot, marked unsynchronized.
 | Analog input 1 | supply voltage (VDDA), mV, 20 mV deadband | 2 |
 | Analog input 2 | peak heap use, bytes | 3 |
 | Analog input 3 | peak stack use, bytes | 3 |
+| Analog input 4 | CPU use over the last second, tenths of a percent, 1% deadband | 3 |
 
 The temperature and supply voltage come from the ADC's internal channels and the factory
 calibration values in system memory; they are measured once a second. The temperature is the die's,
@@ -26,6 +27,13 @@ a few degrees above ambient. Renode has no calibration values, so neither point 
 
 Received bytes go from the USART interrupt into a ring that neither side locks: the F0's USART holds
 a single received byte, so masking interrupts for longer than a character time loses data.
+Transmitted bytes go out by DMA (DMA1 channel 4, request 9 in `DMA1_CSELR`) while the CPU sleeps.
+
+CPU use is the share of each second the main loop wasn't asleep in `wfi`, timed with TIM2 at the
+8 MHz CPU clock. Interrupts are masked from the decision to sleep until the idle time is counted, so
+interrupt handlers count as busy. At rest it reads about 3%, most of it the 1 ms SysTick waking the
+loop; the ADC's busy wait each second adds about 0.2%.
+
 `RX_OVERRUNS` and `RX_OVERFLOWS` count lost bytes, and `HEAP_PEAK` the peak heap, for a debugger
 (`probe-rs read --chip STM32F091RC b32 <address> 1`, with the address from `llvm-nm`).
 

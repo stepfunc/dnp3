@@ -16,8 +16,12 @@
 //! | Analog input 1 | supply voltage (VDDA), mV, 20 mV deadband | 2 |
 //! | Analog input 2 | peak heap use, bytes | 3 |
 //! | Analog input 3 | peak stack use, bytes | 3 |
+//! | Analog input 4 | CPU use over the last second, tenths of a percent, 1% deadband | 3 |
 //!
 //! Timestamps are milliseconds since boot, marked unsynchronized.
+//!
+//! Received bytes arrive through the USART interrupt; transmitted bytes go out by DMA, while the
+//! CPU sleeps. CPU use is the share of time the main loop wasn't asleep, timed with TIM2.
 
 #![no_std]
 #![no_main]
@@ -25,7 +29,7 @@
 use core::future::Future;
 use core::mem::MaybeUninit;
 use core::pin::pin;
-use core::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use core::task::{Context, Poll, Waker};
 use core::time::Duration;
 
@@ -83,6 +87,7 @@ const TEMPERATURE: u16 = 0;
 const SUPPLY: u16 = 1;
 const HEAP_USE: u16 = 2;
 const STACK_USE: u16 = 3;
+const CPU_USE: u16 = 4;
 
 /// Operates the LED for CROBs on binary output 3
 struct Application;
@@ -135,6 +140,8 @@ fn main() -> ! {
     let mut cp = cortex_m::Peripherals::take().unwrap();
     init_gpio(&dp);
     init_usart2(&dp);
+    init_tx_dma(&dp);
+    init_cycle_counter(&dp);
     let adc = Adc::new(&dp);
     cp.SYST
         .set_clock_source(cortex_m::peripheral::syst::SystClkSource::Core);
@@ -142,7 +149,10 @@ fn main() -> ! {
     cp.SYST.clear_current();
     cp.SYST.enable_counter();
     cp.SYST.enable_interrupt();
-    unsafe { cortex_m::peripheral::NVIC::unmask(pac::Interrupt::USART2) };
+    unsafe {
+        cortex_m::peripheral::NVIC::unmask(pac::Interrupt::USART2);
+        cortex_m::peripheral::NVIC::unmask(pac::Interrupt::DMA1_CH4_5_6_7_DMA2_CH3_4_5);
+    }
 
     let address = EndpointAddress::try_new(1024).unwrap();
     // the smallest buffers the standard allows, which RAM this size needs
@@ -165,12 +175,13 @@ fn main() -> ! {
     let mut session = outstation.begin_session(None);
     let mut next_button = millis();
     let mut next_analog = millis();
+    let mut cpu = CpuUse::new();
     loop {
         if is_due(next_button) {
             if let Some(db) = session.manage().database(address) {
                 update_button(&dp, db);
                 if is_due(next_analog) {
-                    update_analogs(&adc, db);
+                    update_analogs(&adc, &mut cpu, db);
                     next_analog = next_analog.wrapping_add(ANALOG_PERIOD_MS);
                 }
             }
@@ -214,6 +225,11 @@ fn add_points(db: &mut Database) {
     );
     db.add(HEAP_USE, Some(EventClass::Class3), AnalogInputConfig::default());
     db.add(STACK_USE, Some(EventClass::Class3), AnalogInputConfig::default());
+    db.add(
+        CPU_USE,
+        Some(EventClass::Class3),
+        AnalogInputConfig::default().deadband(tenths(10.0)),
+    );
     // the LED starts off
     db.update(
         LED,
@@ -232,7 +248,7 @@ fn update_button(dp: &pac::Peripherals, db: &mut Database) {
     );
 }
 
-fn update_analogs(adc: &Adc, db: &mut Database) {
+fn update_analogs(adc: &Adc, cpu: &mut CpuUse, db: &mut Database) {
     let mut set = |index, value: f64| {
         db.update(
             index,
@@ -240,6 +256,11 @@ fn update_analogs(adc: &Adc, db: &mut Database) {
             UpdateOptions::default(),
         );
     };
+    // before the ADC's own busy wait, which the next reading counts: on the first call, at boot,
+    // the window is too short to report
+    if let Some(tenths) = cpu.tenths_since_last() {
+        set(CPU_USE, tenths.into());
+    }
     // Renode has no calibration values, so there is nothing to report there
     if let Some(reading) = adc.measure() {
         set(TEMPERATURE, reading.temperature_tenths.into());
@@ -256,7 +277,8 @@ fn timestamp() -> Time {
 /// Write the bytes `tx` offers, and each frame that follows them
 fn transmit(dp: &pac::Peripherals, mut tx: Transmit<'_, Core>) {
     loop {
-        write(dp, tx.chunk().bytes());
+        // the DMA reads the chunk the token lends, so the token is handed back only once it's sent
+        send(dp, tx.chunk().bytes());
         match tx.written(now()) {
             Some(next) => tx = next,
             None => return,
@@ -275,7 +297,68 @@ fn read_until(mut read: Read<'_, Core>, until: u32) {
         if is_due(until) {
             return;
         }
+        sleep_unless(|| rx_pending() || is_due(until));
+    }
+}
+
+/// Sleep until an interrupt unless `ready` holds already, counting the time asleep as idle.
+/// Interrupts stay masked from the check through the sleep: one that arrives after the check
+/// still wakes the core, instead of being missed, and its handler runs once the idle time is
+/// counted, so handlers count as busy.
+fn sleep_unless<F: Fn() -> bool>(ready: F) {
+    cortex_m::interrupt::disable();
+    if !ready() {
+        let start = cycles();
         cortex_m::asm::wfi();
+        IDLE_CYCLES.store(
+            IDLE_CYCLES
+                .load(Ordering::Relaxed)
+                .wrapping_add(cycles().wrapping_sub(start)),
+            Ordering::Relaxed,
+        );
+    }
+    unsafe { cortex_m::interrupt::enable() };
+}
+
+/// CPU cycles spent asleep, written only by the main loop
+static IDLE_CYCLES: AtomicU32 = AtomicU32::new(0);
+
+/// TIM2 counts every CPU cycle, wrapping every nine minutes at 8 MHz
+fn init_cycle_counter(dp: &pac::Peripherals) {
+    dp.RCC.apb1enr().modify(|_, w| w.tim2en().set_bit());
+    dp.TIM2.psc().write(|w| w.psc().set(0));
+    dp.TIM2.arr().write(|w| w.arr().set(u32::MAX));
+    dp.TIM2.cr1().write(|w| w.cen().set_bit());
+}
+
+fn cycles() -> u32 {
+    unsafe { &*pac::TIM2::ptr() }.cnt().read().cnt().bits()
+}
+
+/// The share of time the CPU wasn't asleep, between one reading and the next
+struct CpuUse {
+    cycles: u32,
+    idle: u32,
+}
+
+impl CpuUse {
+    fn new() -> Self {
+        Self {
+            cycles: cycles(),
+            idle: IDLE_CYCLES.load(Ordering::Relaxed),
+        }
+    }
+
+    /// CPU use since the last call, in tenths of a percent, or `None` if less than a millisecond
+    /// has passed, as on the first call
+    fn tenths_since_last(&mut self) -> Option<u32> {
+        let last = core::mem::replace(self, Self::new());
+        let elapsed = self.cycles.wrapping_sub(last.cycles);
+        let idle = self.idle.wrapping_sub(last.idle).min(elapsed);
+        if elapsed < SYSCLK_HZ / 1000 {
+            return None;
+        }
+        Some((u64::from(elapsed - idle) * 1000 / u64::from(elapsed)) as u32)
     }
 }
 
@@ -397,12 +480,66 @@ fn take_rx(space: &mut [u8]) -> usize {
     count
 }
 
-fn write(dp: &pac::Peripherals, bytes: &[u8]) {
-    for &b in bytes {
-        while dp.USART2.isr().read().txe().bit_is_clear() {}
-        dp.USART2.tdr().write(|w| w.tdr().set(b.into()));
+/// Send `bytes` by DMA, sleeping until the last one is handed to the USART
+fn send(dp: &pac::Peripherals, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
     }
-    while dp.USART2.isr().read().tc().bit_is_clear() {}
+    let ch = dp.DMA1.ch4();
+    TX_DONE.store(false, Ordering::Relaxed);
+    ch.mar().write(|w| unsafe { w.ma().bits(bytes.as_ptr() as u32) });
+    ch.ndtr().write(|w| w.ndt().set(bytes.len() as u16));
+    ch.cr().modify(|_, w| w.en().set_bit());
+    while !TX_DONE.load(Ordering::Acquire) {
+        sleep_unless(|| TX_DONE.load(Ordering::Acquire));
+    }
+    // a channel is configured only while disabled
+    ch.cr().modify(|_, w| w.en().clear_bit());
+}
+
+/// Set by the DMA interrupt when a transfer completes
+static TX_DONE: AtomicBool = AtomicBool::new(false);
+
+/// DMA1 channel 4 feeds USART2's transmitter, one byte each time the USART asks for one
+fn init_tx_dma(dp: &pac::Peripherals) {
+    dp.RCC.ahbenr().modify(|_, w| w.dmaen().set_bit());
+    // the F09x routes requests to channels through DMA1_CSELR, which maps nothing at reset and
+    // which the F0x1 PAC lacks: USART2 TX is request 9 on channel 4 (bits 15:12)
+    const DMA1_CSELR: *mut u32 = 0x4002_00A8 as *mut u32;
+    unsafe {
+        let value = DMA1_CSELR.read_volatile() & !(0xF << 12);
+        DMA1_CSELR.write_volatile(value | (9 << 12));
+    }
+    let ch = dp.DMA1.ch4();
+    ch.par()
+        .write(|w| unsafe { w.pa().bits(dp.USART2.tdr().as_ptr() as u32) });
+    ch.cr().write(|w| {
+        w.dir()
+            .from_memory()
+            .minc()
+            .enabled()
+            .psize()
+            .bits8()
+            .msize()
+            .bits8()
+            .tcie()
+            .set_bit()
+    });
+    dp.USART2.cr3().modify(|_, w| w.dmat().set_bit());
+}
+
+#[interrupt]
+fn DMA1_CH4_5_6_7_DMA2_CH3_4_5() {
+    let dma = unsafe { &*pac::DMA1::ptr() };
+    if dma.isr().read().tcif4().bit_is_set() {
+        dma.ifcr().write(|w| w.ctcif4().set_bit());
+        TX_DONE.store(true, Ordering::Release);
+    }
+}
+
+/// Whether the USART interrupt has bytes the main loop hasn't taken
+fn rx_pending() -> bool {
+    RX_TAIL.load(Ordering::Acquire) != RX_HEAD.load(Ordering::Relaxed)
 }
 
 fn init_usart2(dp: &pac::Peripherals) {

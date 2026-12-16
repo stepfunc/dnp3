@@ -37,12 +37,15 @@ termios.tcflush(fd, termios.TCIOFLUSH)
 
 # DIR and PRM set, function 9: from master 1 to outstation 1024
 os.write(fd, header(0xC9, 1024, 1))
-reply = b""
-deadline = time.time() + 5
-while len(reply) < 10 and time.time() < deadline:
-    reply += os.read(fd, 10 - len(reply))
-# DIR and PRM clear, function 11: from outstation 1024 to master 1
+# DIR and PRM clear, function 11: from outstation 1024 to master 1. Other traffic can come first:
+# the outstation's unsolicited responses and keep-alives, and bytes the ST-LINK held while the
+# port was closed
 expected = header(0x0B, 1, 1024)
-print("received:", reply.hex(" ") or "nothing")
-print("LINK_STATUS from outstation 1024: " + ("ok" if reply == expected else "FAILED, expected " + expected.hex(" ")))
-sys.exit(reply != expected)
+received = b""
+deadline = time.time() + 5
+while expected not in received and time.time() < deadline:
+    received += os.read(fd, 512)
+print("received:", received.hex(" ") or "nothing")
+found = expected in received
+print("LINK_STATUS from outstation 1024: " + ("ok" if found else "FAILED, expected " + expected.hex(" ")))
+sys.exit(not found)
