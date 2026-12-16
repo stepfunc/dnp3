@@ -6,8 +6,28 @@ CI.
 
 It talks on USART2 (PA2/PA3), which the board wires to the ST-LINK's virtual COM port, so the
 ST-LINK's USB Mini-B connector carries both flashing and DNP3: 115200 8N1, outstation 1024, master
-1. Analog input 0 changes every second and goes out in an unsolicited response once the master
-enables them. It uses `dnp3-core` unchanged, with no logging.
+1. It uses `dnp3-core` unchanged, with no logging.
+
+Every point is in an event class, and changes go out in unsolicited responses once the master
+enables them. Timestamps are milliseconds since boot, marked unsynchronized.
+
+| Point | Source | Class |
+|---|---|---|
+| Binary input 0 | user button B1 (PC13), 1 while pressed, read every 50 ms | 1 |
+| Binary output status 0 | user LED LD2 (PA5), set by CROB latch on and off on index 0 | 1 |
+| Analog input 0 | die temperature, tenths of a degree C, 0.5 degree deadband | 1 |
+| Analog input 1 | supply voltage (VDDA), mV, 20 mV deadband | 2 |
+| Analog input 2 | peak heap use, bytes | 3 |
+| Analog input 3 | peak stack use, bytes | 3 |
+
+The temperature and supply voltage come from the ADC's internal channels and the factory
+calibration values in system memory; they are measured once a second. The temperature is the die's,
+a few degrees above ambient. Renode has no calibration values, so neither point changes there.
+
+Received bytes go from the USART interrupt into a ring that neither side locks: the F0's USART holds
+a single received byte, so masking interrupts for longer than a character time loses data.
+`RX_OVERRUNS` and `RX_OVERFLOWS` count lost bytes, and `HEAP_PEAK` the peak heap, for a debugger
+(`probe-rs read --chip STM32F091RC b32 <address> 1`, with the address from `llvm-nm`).
 
 ## Building
 

@@ -124,7 +124,6 @@ version = "0.0.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
- "critical-section",
  "dnp3-core",
  "embedded-alloc",
  "panic-halt",
