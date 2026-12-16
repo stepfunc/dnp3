@@ -8,7 +8,7 @@
 set -e
 cd "$(dirname "$0")/.."
 HERE=$(pwd); OUT=$HERE/target/sim
-ELF=${CARGO_TARGET_DIR:-$HERE/target}/thumbv6m-none-eabi/release/f091rc-embassy
+ELF=${CARGO_TARGET_DIR:-$HERE/target}/thumbv6m-none-eabi/release/nucleo-f091rc
 mkdir -p "$OUT"; rm -f "$OUT/uart"
 cat > "$OUT/run.resc" <<RESC
 mach create "f091rc"

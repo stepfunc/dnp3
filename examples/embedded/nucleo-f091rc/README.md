@@ -26,7 +26,7 @@ so it fits the chip's 32 KB of SRAM: about 3 KB of statics, a 14 KB heap of whic
 ## Building and flashing
 
 ```
-cd embedded/f091rc-embassy
+cd examples/embedded/nucleo-f091rc
 cargo run --release
 ```
 

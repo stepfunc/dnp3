@@ -25,7 +25,7 @@ a release includes it, the temperature goes in as analog input 0, as on the F091
 ## Building and flashing
 
 ```
-cd embedded/h723zg-embassy
+cd examples/embedded/nucleo-h723zg
 cargo run --release
 ```
 

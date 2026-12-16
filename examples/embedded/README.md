@@ -6,8 +6,8 @@ built for its board's target.
 
 | Directory | Board | Transport |
 |---|---|---|
-| [`f091rc-embassy`](f091rc-embassy) | NUCLEO-F091RC (Cortex-M0, 256 KB flash, 32 KB RAM) | Serial on the ST-LINK's virtual COM port |
-| [`h723zg-embassy`](h723zg-embassy) | NUCLEO-H723ZG (Cortex-M7, 1 MB flash, 564 KB RAM) | TCP on the on-board Ethernet, port 20000 |
+| [`nucleo-f091rc`](nucleo-f091rc) | NUCLEO-F091RC (Cortex-M0, 256 KB flash, 32 KB RAM) | Serial on the ST-LINK's virtual COM port |
+| [`nucleo-h723zg`](nucleo-h723zg) | NUCLEO-H723ZG (Cortex-M7, 1 MB flash, 564 KB RAM) | TCP on the on-board Ethernet, port 20000 |
 
 Both use `dnp3-core` unchanged, with no logging, and have the same shape. The main task builds the
 outstation and runs its session: it polls the session and does the one thing each poll returns,
@@ -43,6 +43,6 @@ layer cases.
   checks the LINK_STATUS reply, over serial at 115200 8N1 or TCP.
 - `tools/memory_usage.py <probe-rs chip> <ELF> <heap size>` reports a running board's heap
   high-water mark and deepest stack, for example
-  `python3 tools/memory_usage.py STM32F091RC f091rc-embassy/target/thumbv6m-none-eabi/release/f091rc-embassy 14336`.
-- `f091rc-embassy/sim/run.sh` runs the F091RC firmware in [Renode](https://renode.io), runs a
+  `python3 tools/memory_usage.py STM32F091RC nucleo-f091rc/target/thumbv6m-none-eabi/release/nucleo-f091rc 14336`.
+- `nucleo-f091rc/sim/run.sh` runs the F091RC firmware in [Renode](https://renode.io), runs a
   command you give it, then stops Renode. The portable Renode release needs no root.

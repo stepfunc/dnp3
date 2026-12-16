@@ -1,11 +1,11 @@
 [package]
-name = "h723zg-embassy"
+name = "nucleo-h723zg"
 version = "0.0.0"
 edition = "2021"
 publish = false
 
 [dependencies]
-dnp3-core = { path = "../../dnp3-core" }
+dnp3-core = { path = "../../../dnp3-core" }
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = { version = "0.7.7", features = ["paint-stack"] }
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
