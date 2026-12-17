@@ -12,7 +12,8 @@
 //! event: binary inputs, double-bit binary inputs and binary output status in class 1, counters
 //! and frozen counters in class 2, analog inputs, analog output status and octet strings in
 //! class 3. It also holds two attributes, the device serial number in set 0 and an octet string
-//! in set 1. The IIN that g80v1 objects report is [`IIN`].
+//! in set 1. The IIN that g80v1 objects report is [`IIN`], and the time a g50v1 object reports
+//! is [`TIME`].
 //!
 //! The expected bytes are decimal. In response object headers, qualifier 0 is an 8-bit start and
 //! stop, 1 a 16-bit start and stop, 7 an 8-bit count, 23 (0x17) an 8-bit count with 8-bit indices
@@ -26,7 +27,9 @@ use crate::app::attr::*;
 use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
-use crate::app::{FunctionCode, Iin, Iin1, Iin2, ObjectParseError, QualifierCode, Variation};
+use crate::app::{
+    FunctionCode, Iin, Iin1, Iin2, ObjectParseError, QualifierCode, Timestamp, Variation,
+};
 use crate::outstation::database::read::{DeviceObjects, ReadSelection};
 use crate::outstation::database::*;
 
@@ -137,7 +140,8 @@ fn read(objects: &[u8]) -> Outcome {
     );
     handle.with_database(setup);
     handle.with_database(|db| db.reset());
-    let ReadSelection { iin2, mut device } = select_read(&mut handle, &headers, true).unwrap();
+    let ReadSelection { iin2, device } = select_read(&mut handle, &headers, true).unwrap();
+    let mut device = device.objects(device.time().then(|| Timestamp::new(TIME)));
     let mut buffer = [0u8; 4096];
     let mut cursor = WriteCursor::new(&mut buffer);
     let info = handle.with_database(|db| db.write_response_headers(&mut cursor, &mut device));
@@ -379,7 +383,7 @@ const ROWS: &[Row] = &[
     row([43, 6], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
     row([43, 7], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
     row([43, 8], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
-    row([50, 1], BadQ, BadQ, R(OU, &[]), R(OU, &[]), BadQ, BadQ),
+    row([50, 1], BadQ, BadQ, R(NONE, &[50, 1, 7, 1, 1, 2, 3, 4, 5, 6]), R(PE, &[]), BadQ, BadQ),
     row([50, 2], BadQ, BadQ, R(OU, &[]), R(OU, &[]), BadQ, BadQ),
     row([50, 3], BadQ, BadQ, R(OU, &[]), R(OU, &[]), BadQ, BadQ),
     row([50, 4], BadQ, BadQ, R(OU, &[]), R(OU, &[]), BadQ, BadQ),
@@ -584,8 +588,10 @@ const EDGES: &[([u8; 2], QualifierCode, &[u8], Expect)] = &[
     ([50, 1], QualifierCode::Range8, &[1, 6], BadQ),
     ([50, 1], QualifierCode::Range8, &[0, 255], BadQ),
     ([50, 1], QualifierCode::Range16, &[0, 0, 255, 255], BadQ),
-    ([50, 1], QualifierCode::Count8, &[255], R(OU, &[])),
-    ([50, 1], QualifierCode::Count16, &[255, 255], R(OU, &[])),
+    ([50, 1], QualifierCode::Count8, &[2], R(PE, &[])),
+    ([50, 1], QualifierCode::Count16, &[2, 0], R(PE, &[])),
+    ([50, 1], QualifierCode::Count8, &[255], R(PE, &[])),
+    ([50, 1], QualifierCode::Count16, &[255, 255], R(PE, &[])),
     ([60, 1], QualifierCode::Range8, &[5, 6], BadQ),
     ([60, 1], QualifierCode::Range8, &[1, 6], BadQ),
     ([60, 1], QualifierCode::Range8, &[0, 255], BadQ),

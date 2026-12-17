@@ -127,6 +127,8 @@ pub(crate) enum Event {
     ColdRestart(Option<RestartDelay>),
     WarmRestart(Option<RestartDelay>),
     ClearRestartIIN,
+    /// the application was asked for its time, whatever it answered
+    CurrentTime,
     WriteAbsoluteTime(Timestamp),
     BeginWriteDeadBands,
     WriteDeadBand(u16, f64),

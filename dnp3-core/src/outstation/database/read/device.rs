@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! The objects a READ asks for that the outstation reports from its own state rather than its
-//! database: its internal indications (g80v1)
+//! database: its time (g50v1) and its internal indications (g80v1)
 //!
 //! They are static objects, so a response carries them after its events and before the static
 //! data of the database (IEEE 1815-2012 4.4.2.1, Rule 5). A g80v1 object reports the IIN of the
@@ -16,21 +16,35 @@ use scursor::{WriteCursor, WriteError};
 
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::range::Range;
-use crate::app::{Iin, Iin2, Variation};
+use crate::app::variations::Group50Var1;
+use crate::app::{Iin, Iin2, Timestamp, Variation};
 use crate::outstation::database::details::WriteProgress;
 
 /// What a READ header of the outstation's own objects asks for
 #[derive(Copy, Clone)]
 pub(crate) enum DeviceHeader {
+    /// its time (g50v1)
+    Time,
     /// IIN bits (g80v1) by index, IIN1.0 being index 0 and IIN2.7 index 15
     Iin(Range),
 }
 
-/// The outstation's own objects that a READ asks for and that no fragment of its response has
-/// carried yet: the IIN bits by index, bit 0 being IIN1.0 and bit 15 IIN2.7
+/// The outstation's own objects that a READ asks for: whether it asks for the time, and the IIN
+/// bits by index, bit 0 being IIN1.0 and bit 15 IIN2.7
+#[derive(Copy, Clone, Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(crate) struct DeviceRequest {
+    time: bool,
+    iin: u16,
+}
+
+/// The outstation's own objects that the READ being answered asks for and that no fragment of
+/// its response has carried yet: its time, if it asks for it and the application has a clock, and
+/// the IIN bits by index, as in [`DeviceRequest`]
 #[derive(Copy, Clone, Default)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct DeviceObjects {
+    time: Option<Timestamp>,
     iin: u16,
 }
 
@@ -41,17 +55,22 @@ pub(crate) struct DeviceObjects {
 pub(crate) struct IinObjects {
     /// position of the first object in the fragment
     at: usize,
-    /// the indices, as in [`DeviceObjects`]
+    /// the indices, as in [`DeviceRequest`]
     mask: u16,
 }
 
-impl DeviceObjects {
+impl DeviceRequest {
     /// Add what `header` asks for, giving IIN2.2 if it names indices that don't exist, which it
     /// reports without them
     ///
-    /// The ranges of several headers report their union, so a repeat isn't an error.
+    /// The ranges of several headers report their union, and the time is reported once however
+    /// many headers ask for it, so a repeat isn't an error.
     pub(crate) fn add(&mut self, header: DeviceHeader) -> Iin2 {
         match header {
+            DeviceHeader::Time => {
+                self.time = true;
+                Iin2::default()
+            }
             DeviceHeader::Iin(range) => {
                 let (start, stop) = (range.get_start(), range.get_stop());
                 self.iin |= iin_indices(start, stop);
@@ -64,27 +83,54 @@ impl DeviceObjects {
         }
     }
 
-    /// Write the objects whole, with their IIN bits zero, and clear them, or leave them for the
-    /// next fragment if they don't fit this one; returns where the IIN objects are, if it wrote
-    /// any
+    /// Whether the READ asks for the outstation's time
+    pub(crate) fn time(self) -> bool {
+        self.time
+    }
+
+    /// The objects to write for the request, with `time`, the outstation's time if the request
+    /// asks for it and the application has a clock
+    pub(crate) fn objects(self, time: Option<Timestamp>) -> DeviceObjects {
+        DeviceObjects {
+            time,
+            iin: self.iin,
+        }
+    }
+}
+
+impl DeviceObjects {
+    /// Write the objects whole, the time first and the IIN bits zero, and clear them, or leave
+    /// them for the next fragment if they don't fit this one; returns where the IIN objects are,
+    /// if it wrote any
     ///
-    /// They are at most 48 bytes (eight g80v1 runs of one bit), which fits any empty fragment, so
-    /// they never stop a response from making progress.
+    /// They are at most 58 bytes (the time's 10 and eight g80v1 runs of one bit), which fits any
+    /// empty fragment, so they never stop a response from making progress.
     pub(crate) fn write(
         &mut self,
         cursor: &mut WriteCursor,
     ) -> (WriteProgress, Option<IinObjects>) {
-        if self.iin == 0 {
+        if self.time.is_none() && self.iin == 0 {
             return (WriteProgress::Complete, None);
         }
-        let objects = IinObjects {
-            at: cursor.position(),
-            mask: self.iin,
-        };
-        match cursor.transaction(|cursor| objects.write_runs(cursor, 0)) {
-            Ok(()) => {
+        let written = cursor.transaction(|cursor| {
+            if let Some(time) = self.time {
+                // IEEE 1815-2012 A.23.1.2.3: qualifier 07, quantity 1
+                HeaderWriter::new(cursor).write_count_of_one(Group50Var1 { time })?;
+            }
+            let objects = IinObjects {
+                at: cursor.position(),
+                mask: self.iin,
+            };
+            objects.write_runs(cursor, 0)?;
+            Ok(objects)
+        });
+        match written {
+            Ok(objects) => {
                 *self = Self::default();
-                (WriteProgress::Complete, Some(objects))
+                (
+                    WriteProgress::Complete,
+                    (objects.mask != 0).then_some(objects),
+                )
             }
             Err(_) => (WriteProgress::Partial, None),
         }

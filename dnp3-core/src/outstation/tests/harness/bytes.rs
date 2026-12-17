@@ -77,6 +77,8 @@ pub(crate) mod header {
     pub(crate) const CLASS_3: &[u8] = &[60, 4, 0x06];
     /// g0v254, every attribute of every set
     pub(crate) const ALL_ATTRIBUTES: &[u8] = &[0, 254, 0x06];
+    /// g50v1, the absolute time, with a 1-byte count of 1
+    pub(crate) const TIME: &[u8] = &[50, 1, 0x07, 1];
 }
 
 /// ENABLE_UNSOLICITED for classes 1, 2 and 3
@@ -281,6 +283,13 @@ pub(crate) fn g1v2_values(start: u16, flags: &[u8]) -> Vec<u8> {
 pub(crate) fn g80v1(start: u8, stop: u8, bits: &[u8]) -> Vec<u8> {
     let mut bytes = vec![80, 1, 0x00, start, stop];
     bytes.extend_from_slice(bits);
+    bytes
+}
+
+/// g50v1, the absolute time `time` (48 bits), with a 1-byte count of 1
+pub(crate) fn g50v1(time: u64) -> Vec<u8> {
+    let mut bytes = vec![50, 1, 0x07, 1];
+    bytes.extend_from_slice(&time.to_le_bytes()[..6]);
     bytes
 }
 

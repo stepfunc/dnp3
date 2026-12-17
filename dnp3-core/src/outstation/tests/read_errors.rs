@@ -135,13 +135,22 @@ fn reads_of_objects_the_outstation_cannot_report_set_object_unknown() {
             &[111, 0, 6],
             object_unknown(),
         ),
-        (
-            "g50v1 with a count, then class 1 and class 2, which are answered",
-            add_binary_event,
-            &[0x32, 0x01, 0x07, 0x01, 0x3C, 0x02, 0x06, 0x3C, 0x03, 0x06],
-            g2v1_response(0, iin1::RESTART, iin2::OBJECT_UNKNOWN, 0..1),
-        ),
     ]);
+}
+
+/// Catches a READ of the time without a clock rejected whole, answered without the error, or
+/// answered with a time of zero, and an application asked for no time when the READ names it
+#[test]
+fn a_read_of_the_time_without_a_clock_is_object_unknown() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.transaction(add_binary_event);
+
+    harness.test_request_response(
+        &read(&[header::TIME, header::CLASS_1, header::CLASS_2]),
+        &g2v1_response(0, iin1::RESTART, iin2::OBJECT_UNKNOWN, 0..1),
+    );
+    harness.check_events(&[Event::CurrentTime, Event::EnterSolicitedConfirmWait(0)]);
 }
 
 /// analog input 0 with the value 42, without events

@@ -709,6 +709,11 @@ impl OutstationApplication for ExampleOutstationApplication {
         }
     }
 
+    fn current_time(&self) -> Option<Timestamp> {
+        // the system time, which a READ of the time reports; a device without a clock returns None
+        Some(get_current_time().timestamp())
+    }
+
     async fn write_absolute_time(&mut self, time: Timestamp) -> Result<(), RequestError> {
         // a real device sets its clock here, and sets need_time again when its clock drifts
         tracing::info!("write absolute time: {time}");

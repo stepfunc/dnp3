@@ -13,7 +13,7 @@ use crate::outstation::database::EventClass;
 use crate::outstation::read_log::ReadLog;
 use crate::outstation::target::{Selector, Target};
 
-use super::{target, DeviceHeader, DeviceObjects};
+use super::{target, DeviceHeader, DeviceRequest};
 
 /// The static points of one type that a READ selects, in the variation it asks for, if any
 #[derive(Copy, Clone)]
@@ -118,6 +118,8 @@ pub(crate) enum ReadTarget {
     Attr(u8),
     /// the outstation's IIN bits (g80v1)
     Iin,
+    /// the outstation's time (g50v1)
+    Time,
 }
 
 /// What a READ selected outside the database: the error IIN2 bits of its headers, and the
@@ -126,7 +128,7 @@ pub(crate) enum ReadTarget {
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct ReadSelection {
     pub(crate) iin2: Iin2,
-    pub(crate) device: DeviceObjects,
+    pub(crate) device: DeviceRequest,
 }
 
 impl ReadSelection {
@@ -228,11 +230,20 @@ impl Target for ReadTarget {
             (Self::Iin, ReadQualifier::Range(_, range)) => {
                 return Some(ReadSelect::Device(DeviceHeader::Iin(range)));
             }
+            // IEEE 1815-2012 A.23.1.2.3: g50v1 is read with a quantity of 1, accepted at either
+            // width of count as a WRITE of it is
+            (Self::Time, ReadQualifier::Count(_, 1)) => {
+                return Some(ReadSelect::Device(DeviceHeader::Time));
+            }
             (Self::Class0, ReadQualifier::Range(_, _) | ReadQualifier::Count(_, _))
             | (Self::Static(_), ReadQualifier::Count(_, _))
             | (Self::Event(_), ReadQualifier::Range(_, _))
             | (Self::Attr(_), ReadQualifier::Count(_, _))
-            | (Self::Iin, ReadQualifier::AllObjects | ReadQualifier::Count(_, _)) => None,
+            | (Self::Iin, ReadQualifier::AllObjects | ReadQualifier::Count(_, _))
+            | (
+                Self::Time,
+                ReadQualifier::AllObjects | ReadQualifier::Range(_, _) | ReadQualifier::Count(_, _),
+            ) => None,
         };
         records.map(ReadSelect::Records)
     }

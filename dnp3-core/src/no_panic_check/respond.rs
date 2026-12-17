@@ -28,10 +28,10 @@
 //!   with its IIN2 bits, dispatched as `Database::select_read` does
 //! - [`budget`]: `WorkBudget` with any sizes, charged any sequence of counts to either pool, each
 //!   count stopped at the pool's limit as a range's count is
-//! - [`device`]: the outstation's own objects that any parsed READ asks for, written whole or not
-//!   at all from any position of a fragment of any size, then what a fragment that didn't fit them
-//!   left, from any position of the next one, as a continuation would, and each g80v1 run filled
-//!   with any IIN where it was written
+//! - [`device`]: the outstation's own objects that any parsed READ asks for, with or without any
+//!   time, written whole or not at all from any position of a fragment of any size, then what a
+//!   fragment that didn't fit them left, from any position of the next one, as a continuation
+//!   would, and each g80v1 run filled with any IIN where it was written
 //! - [`respond`]: the event writers for solicited responses, every variation, with and without
 //!   CTO, the removal of an event that can't fit before any other is written, the progress that
 //!   decides whether a fragment continues, and the overflow the response reports
@@ -79,7 +79,7 @@ use crate::app::parse::cost::{names, Named};
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
 use crate::app::EventClasses;
-use crate::app::{Iin, Iin1, Iin2, QualifierCode, Sequence, Variation};
+use crate::app::{Iin, Iin1, Iin2, QualifierCode, Sequence, Timestamp, Variation};
 use crate::driver::PhysAddr;
 use crate::link::header::Destination;
 use crate::link::EndpointAddress;
@@ -149,8 +149,17 @@ fn select(db: &mut Database, headers: &HeaderCollection) -> Option<ReadSelection
 }
 
 #[no_panic::no_panic]
-fn device(headers: &HeaderCollection, iin: Iin, positions: [usize; 2], buffer: &mut [u8]) {
-    let mut device = ReadHeaders::new(headers).finish::<Quiet>().device;
+fn device(
+    headers: &HeaderCollection,
+    time: Option<Timestamp>,
+    iin: Iin,
+    positions: [usize; 2],
+    buffer: &mut [u8],
+) {
+    let mut device = ReadHeaders::new(headers)
+        .finish::<Quiet>()
+        .device
+        .objects(time);
     for position in positions {
         let mut cursor = WriteCursor::new(buffer);
         let objects = match cursor.skip(position) {
@@ -774,9 +783,10 @@ fn responses(source: &mut Source) {
                 let request = source.bytes();
                 if let Ok(fragment) = ParsedFragment::parse(parse_options(source), &request) {
                     if let Ok(headers) = fragment.objects {
+                        let time = source.bool().then(|| Timestamp::new(source.u64()));
                         let iin = Iin::new(Iin1::new(source.u8()), Iin2::new(source.u8()));
                         let positions = [source.len(), source.len()];
-                        device(&headers, iin, positions, &mut source.buffer());
+                        device(&headers, time, iin, positions, &mut source.buffer());
                     }
                 }
             }

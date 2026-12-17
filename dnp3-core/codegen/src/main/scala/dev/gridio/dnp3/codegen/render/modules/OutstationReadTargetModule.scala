@@ -7,13 +7,13 @@
 package dev.gridio.dnp3.codegen.render.modules
 
 import dev.gridio.dnp3.codegen.model.*
-import dev.gridio.dnp3.codegen.model.groups.SpecificAttribute
+import dev.gridio.dnp3.codegen.model.groups.{Group50Var1, SpecificAttribute}
 import dev.gridio.dnp3.codegen.render.*
 import dev.gridio.dnp3.codegen.render.given_Conversion_String_RenderString
 
 /**
  * What the outstation selects when a READ names each variation: the static points or events of a
- * family, a class, a set of device attributes, or its own internal indications
+ * family, a class, a set of device attributes, or its own time or internal indications
  */
 object OutstationReadTargetModule extends Module {
 
@@ -57,7 +57,7 @@ object OutstationReadTargetModule extends Module {
   // in the order rustfmt sorts them
   private def uses: List[String] = {
     val enums = OutstationEnum.all.map(e => s"${e.name}::*")
-    ("ReadTarget::{Attr, Class0, Event, Iin, Static}" :: enums).sorted
+    ("ReadTarget::{Attr, Class0, Event, Iin, Static, Time}" :: enums).sorted
   }
 
   private def familyArms(family: OutstationFamily, g: ObjectGroup, isEvent: Boolean): List[Arm] = {
@@ -97,6 +97,11 @@ object OutstationReadTargetModule extends Module {
     }
   }
 
+  // the absolute time (g50v1) is read; no other time object is
+  private def timeArms(g: ObjectGroup): List[Arm] = g.variations.collect {
+    case v @ Group50Var1 => Arm(v, s"Variation::${v.name}", "Time")
+  }
+
   private def arms(g: ObjectGroup): List[Arm] = {
     val static = OutstationFamily.all.filter(_.staticGroup == g).map(f => familyArms(f, g, isEvent = false))
     val event = OutstationFamily.all.filter(_.eventGroup.contains(g)).map(f => familyArms(f, g, isEvent = true))
@@ -104,6 +109,7 @@ object OutstationReadTargetModule extends Module {
       case GroupType.DeviceAttributes => List(attributeArms(g))
       case GroupType.ClassData => List(classArms(g))
       case GroupType.InternalIndications => List(iinArms(g))
+      case GroupType.Time => List(timeArms(g))
       case _ => Nil
     }
     (static ++ event ++ rules) match {

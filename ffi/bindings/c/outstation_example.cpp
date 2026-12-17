@@ -466,6 +466,13 @@ public:
         return iin;
     }
 
+    UtcTimestamp get_current_time() override
+    {
+        // the system time, which a READ of the time reports; a device without a clock returns an invalid time
+        const auto time_since_epoch = std::chrono::system_clock::now().time_since_epoch();
+        return UtcTimestamp::valid(std::chrono::duration_cast<std::chrono::milliseconds>(time_since_epoch).count());
+    }
+
     WriteTimeResult write_absolute_time(uint64_t time) override
     {
         // a real device sets its clock here, and sets need_time again when its clock drifts

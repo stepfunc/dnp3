@@ -183,6 +183,11 @@ impl OutstationApplication for ReentrantCallbacks {
         ApplicationIin::default()
     }
 
+    fn current_time(&self) -> Option<Timestamp> {
+        self.touch_db("current_time");
+        Some(Timestamp::new(0))
+    }
+
     async fn cold_restart(&mut self) -> Option<RestartDelay> {
         self.touch_db("cold_restart");
         Some(RestartDelay::Milliseconds(10))
@@ -477,10 +482,14 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     clock.advance(Duration::from_secs(2));
     assert!(matches!(session.poll(clock.now()), Action::Wait { .. }));
 
+    // 8. READ g50v1, the time.
+    exchange_ok(&mut session, &clock, &[0xC0, 0x01, 50, 1, 0x07, 0x01]);
+
     let expected: BTreeSet<&'static str> = [
         "processing_delay_ms",
         "write_absolute_time",
         "application_iin",
+        "current_time",
         "cold_restart",
         "warm_restart",
         "freeze_counter",

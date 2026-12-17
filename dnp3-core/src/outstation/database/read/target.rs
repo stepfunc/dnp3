@@ -34,7 +34,7 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
     use EventDoubleBitBinaryInputVariation::*;
     use EventFrozenAnalogInputVariation::*;
     use EventFrozenCounterVariation::*;
-    use ReadTarget::{Attr, Class0, Event, Iin, Static};
+    use ReadTarget::{Attr, Class0, Event, Iin, Static, Time};
     use StaticAnalogInputVariation::*;
     use StaticAnalogOutputStatusVariation::*;
     use StaticBinaryInputVariation::*;
@@ -159,6 +159,8 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
         Variation::Group42Var6 => Event(EventTarget::AnalogOutputStatus(Some(Group42Var6))),
         Variation::Group42Var7 => Event(EventTarget::AnalogOutputStatus(Some(Group42Var7))),
         Variation::Group42Var8 => Event(EventTarget::AnalogOutputStatus(Some(Group42Var8))),
+        // group 50
+        Variation::Group50Var1 => Time,
         // group 60
         Variation::Group60Var1 => Class0,
         Variation::Group60Var2 => Event(EventTarget::Class(EventClass::Class1)),
@@ -188,7 +190,6 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
         | Variation::Group43Var6
         | Variation::Group43Var7
         | Variation::Group43Var8
-        | Variation::Group50Var1
         | Variation::Group50Var2
         | Variation::Group50Var3
         | Variation::Group50Var4

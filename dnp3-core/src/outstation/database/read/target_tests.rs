@@ -18,7 +18,7 @@ use crate::outstation::target::Target;
 
 use super::{EventTarget as E, ReadTarget, StaticTarget as S};
 
-use ReadTarget::{Attr, Class0, Event, Iin, Static};
+use ReadTarget::{Attr, Class0, Event, Iin, Static, Time};
 
 /// The groups whose variations are sized or numbered by the request, sampled below
 const DYNAMIC_GROUPS: [u8; 3] = [0, 110, 111];
@@ -147,8 +147,8 @@ const ROWS: &[([u8; 2], Option<ReadTarget>)] = &[
     ([43, 6], None),
     ([43, 7], None),
     ([43, 8], None),
-    // time and delay objects are not read
-    ([50, 1], None),
+    // the absolute time is read; the other time and delay objects are not
+    ([50, 1], Some(Time)),
     ([50, 2], None),
     ([50, 3], None),
     ([50, 4], None),
