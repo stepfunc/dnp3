@@ -42,12 +42,16 @@ DNP3 defines four subset levels of interoperability:
 
 The master and the outstation are fully Level 3 compliant, and the outstation passes the
 [certification procedures](#conformance-testing) at Level 3. Optional outstation features, such as unsolicited reporting
-and event class assignment, are off until you turn them on.
+and event class assignment, are off until you turn them on. When a master reads the outstation's time, the outstation
+reports it only if your application supplies it.
 
-### Level 4: everything but one feature
+### Level 4: complete, with one exception
 
-The library supports all of Level 4 except outstation command events (binary and analog output command events), which
-are next on our list:
+The master and the outstation support all of Level 4, as amended by the DNP3 technical bulletins, except one request the
+outstation refuses on purpose: a WRITE of the maximum transmit fragment size (group 0 variation 240). A remote master
+shouldn't be able to change how the outstation sends, so it answers that write with IIN2.1 and keeps the size you
+configured. Output command events (groups 13 and 43) are optional at every level: the outstation doesn't report them and
+answers a READ of them with IIN2.1, and the master reads them.
 
 | Level 4 feature          | Objects                                                     |
 |--------------------------|-------------------------------------------------------------|
@@ -59,6 +63,9 @@ are next on our list:
 | Event class assignment   | ASSIGN_CLASS                                                |
 | LAN time synchronization | Group 50 variation 3                                        |
 | Self-address support     | Link layer                                                  |
+
+An ASSIGN_CLASS request can also name binary and analog output commands (groups 12 and 41). The outstation accepts those
+headers and assigns nothing for them, since it reports no output command events, and it doesn't check their indices.
 
 ### Beyond Level 4
 

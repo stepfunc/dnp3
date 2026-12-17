@@ -209,6 +209,15 @@ fn sampled_variations_of_the_dynamic_groups_have_their_read_target() {
     check(SAMPLES);
 }
 
+/// The any-variations of the output command groups, which only ASSIGN_CLASS parses and so
+/// `Variation::lookup` (behind the table check) doesn't return, select nothing. Catches the
+/// generator giving them a READ target, such as the output status of their type
+#[test]
+fn output_command_any_variations_are_not_read() {
+    assert_eq!(ReadTarget::get(Variation::Group12Var0), None);
+    assert_eq!(ReadTarget::get(Variation::Group41Var0), None);
+}
+
 #[test]
 fn table_covers_every_variation_outside_the_dynamic_groups() {
     for variation in Variation::all() {

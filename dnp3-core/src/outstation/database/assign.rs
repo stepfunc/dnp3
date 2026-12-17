@@ -26,7 +26,9 @@ pub(crate) struct Assignment {
 /// A class header starts an assignment set (IEEE 1815-2012 4.4.14). A point header before any
 /// class header assigns its points to no class (TB2021-001), which also removes them from class
 /// 0 and isn't supported: it's an error, IIN2.2. An index list is one assignment of a single
-/// point for each of its indices, in order, repeated ones included.
+/// point for each of its indices, in order, repeated ones included. An output command header
+/// (g12v0, g41v0) in a set is no assignment, since the outstation reports no output command
+/// events, and before any class header it's the same error as a point header.
 pub(crate) struct Assignments<'a> {
     headers: HeaderIterator<'a>,
     selector: Selector,
@@ -74,9 +76,17 @@ impl Iterator for Assignments<'_> {
                         indices: list.iter(),
                     });
                 }
-                (Ok(AssignClassHeader::Points(..) | AssignClassHeader::List(..)), None) => {
+                (Ok(AssignClassHeader::Commands), Some(_)) => {}
+                (
+                    Ok(
+                        AssignClassHeader::Points(..)
+                        | AssignClassHeader::List(..)
+                        | AssignClassHeader::Commands,
+                    ),
+                    None,
+                ) => {
                     warn!(
-                        "ASSIGN_CLASS of points to no class, before any class header, isn't supported"
+                        "ASSIGN_CLASS to no class, a header before any class header, isn't supported"
                     );
                     return Some(Err(Iin2::PARAMETER_ERROR));
                 }
@@ -238,6 +248,37 @@ mod tests {
         // g1v0, one-byte list of index 0
         assert_eq!(
             assignments(&[1, 0, 0x17, 1, 0, 60, 2, 6]),
+            [Err(Iin2::PARAMETER_ERROR)]
+        );
+    }
+
+    /// Output command headers in a set assign nothing, and the headers after them are still
+    /// read. Catches a command header reported as an assignment or an error, and the iteration
+    /// ending at it
+    #[test]
+    fn output_commands_in_a_set_are_skipped() {
+        // class 2, g12v0 all objects, g41v0 two-byte range 0 to 3, g1v0 all objects
+        let objects = [60, 3, 6, 12, 0, 6, 41, 0, 0x01, 0, 0, 3, 0, 1, 0, 6];
+        assert_eq!(
+            assignments(&objects),
+            [assignment(
+                PointType::BinaryInput,
+                PointIndices::All,
+                CLASS_2
+            )]
+        );
+    }
+
+    /// Catches an output command header before any class header skipped like one in a set
+    #[test]
+    fn output_commands_before_any_class_header_are_an_error() {
+        assert_eq!(
+            assignments(&[12, 0, 6, 60, 2, 6]),
+            [Err(Iin2::PARAMETER_ERROR)]
+        );
+        // g41v0, one-byte range 0 to 3
+        assert_eq!(
+            assignments(&[41, 0, 0x00, 0, 3, 60, 2, 6]),
             [Err(Iin2::PARAMETER_ERROR)]
         );
     }

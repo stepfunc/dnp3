@@ -249,6 +249,69 @@ fn each_point_type_is_assigned_in_its_own_points() {
     }
 }
 
+/// Output command headers in a set are accepted and assign nothing, since the outstation reports
+/// no output command events: the request gets a null response and reports only its point header,
+/// whose events then come in the set's class. Catches a command header refused, reported as an
+/// assignment, or ending the set before the point header after it
+#[test]
+fn output_commands_in_a_set_are_accepted_and_assign_nothing() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.transaction(binary_inputs(1));
+    // class 2, g12v0 all objects, g41v0 two-byte range 0 to 3, all binary inputs
+    let request = assign_class(
+        0,
+        &[
+            header::CLASS_2,
+            &[12, 0, 0x06],
+            &[41, 0, 0x01, 0, 0, 3, 0],
+            ALL_BINARY,
+        ],
+    );
+    harness.test_request_response(&request, &empty_response(0, 0));
+    harness.check_events(&assigned_all_binary_inputs(Some(EventClass::Class2)));
+
+    harness.transaction(|db| set_binary(db, 0, true));
+    harness.test_request_response(
+        &read_class_3(1),
+        &solicited(1, false, iin1::RESTART | iin1::CLASS_2, 0),
+    );
+}
+
+/// A request that names only output commands is accepted with a null response, reported by its
+/// begin and end alone, and leaves the output status points in their class. Run once with only
+/// binary output status installed and once with only analog output status, so each command group
+/// is checked against its own status type. Catches a command header applied to the output status
+/// points of its type
+#[test]
+fn a_request_of_only_output_commands_changes_no_class() {
+    let status_types = OTHER_POINT_TYPES.into_iter().filter(|(_, point_type, ..)| {
+        matches!(
+            point_type,
+            PointType::BinaryOutputStatus | PointType::AnalogOutputStatus
+        )
+    });
+    for (group, _, add, change) in status_types {
+        named_case(group, || {
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
+            harness.transaction(add);
+
+            // no class, g41v0 all objects, g12v0 one-byte range 0 to 3
+            let request = assign_class(0, &[header::CLASS_0, &[41, 0, 0x06], &[12, 0, 0x00, 0, 3]]);
+            harness.test_request_response(&request, &empty_response(0, 0));
+            harness.check_events(&[Event::BeginAssignClass, Event::EndAssignClass]);
+
+            // the point's event is still in class 1
+            harness.transaction(change);
+            harness.test_request_response(
+                &read_class_3(1),
+                &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
+            );
+        });
+    }
+}
+
 /// An ASSIGN_CLASS of a range of octet strings, named by g110v0, with the default parse options.
 /// Catches the range refused without the option to parse zero-length strings, or applied to other
 /// indices

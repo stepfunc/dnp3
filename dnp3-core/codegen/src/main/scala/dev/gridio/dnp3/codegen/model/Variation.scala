@@ -57,6 +57,13 @@ class FreeFormat(g: ObjectGroup, v: Byte, desc: String) extends BasicGroupVariat
 
 class AnyVariation(g: ObjectGroup, v: Byte) extends BasicGroupVariation(g, Variation.Value(v), VariationNames.anyVariation)
 
+/**
+ * Any variation of an output command group, which only an ASSIGN_CLASS request names. The parser
+ * recognizes it for that function alone, so the variation lookup and the bindings leave it out, and
+ * every other function and the master keep rejecting it as unknown
+ */
+class AssignClassOnlyVariation(g: ObjectGroup, v: Byte) extends BasicGroupVariation(g, Variation.Value(v), VariationNames.anyVariation)
+
 class ClassData(g: ObjectGroup, v: Byte, desc: String) extends BasicGroupVariation(g,  Variation.Value(v), desc)
 
 class SizedByVariation(g: ObjectGroup, v: Byte) extends BasicGroupVariation(g,  Variation.Value(v), "Sized by variation")

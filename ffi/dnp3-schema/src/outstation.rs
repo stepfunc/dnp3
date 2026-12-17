@@ -1115,7 +1115,7 @@ fn define_outstation_application(
             .end_callback()?
         .begin_callback("assign_class_all",
                         doc("Called for a point header of an accepted ASSIGN_CLASS request that names every point of a type")
-                            .details("Headers are reported even when they name the same points, which are then in more than one call; the last header that names a point sets its class. The calls come after the whole request has been applied to the database, outside its lock, and report it: they can't reject it. This callback allows application code to persist the assignment; an outstation that doesn't reverts to its configured classes when it restarts. Replaying the calls in order reproduces the assignment.")
+                            .details("Headers are reported even when they name the same points, which are then in more than one call; the last header that names a point sets its class. A header that names binary or analog output commands is accepted with no call for it: the outstation reports no output command events, and doesn't check the commands' indices. The calls come after the whole request has been applied to the database, outside its lock, and report it: they can't reject it. This callback allows application code to persist the assignment; an outstation that doesn't reverts to its configured classes when it restarts. Replaying the calls in order reproduces the assignment.")
             )?
             .param("point_type", point_type.clone(), "Type of the points")?
             .param("point_class", shared.event_class.clone(), "Class the header assigns the points' events to, or none")?

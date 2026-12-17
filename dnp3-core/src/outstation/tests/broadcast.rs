@@ -100,6 +100,19 @@ const CASES: &[Case] = &[
         events: &[Event::ClearRestartIIN, refused(FunctionCode::Write)],
         iin1: 0,
     },
+    // any variation of an output command group is known only to ASSIGN_CLASS: catches g12v0
+    // recognized in a WRITE, which refuses that header alone and clears the restart IIN
+    Case {
+        name: "WRITE of all binary output commands, then of IIN1.7 = 0, which fails to parse",
+        config: get_default_config,
+        mode: BroadcastConfirmMode::NotRequired,
+        request: &[0xC0, 0x02, 12, 0, 0x06, 80, 1, 0x00, 7, 7, 0x00],
+        events: &[Event::BroadcastReceived(
+            FunctionCode::Write,
+            BroadcastAction::BadObjectHeaders,
+        )],
+        iin1: iin1::RESTART,
+    },
     Case {
         name: "IMMEDIATE_FREEZE_NR of all counters",
         config: get_default_config,

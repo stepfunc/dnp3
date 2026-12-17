@@ -293,8 +293,9 @@ pub(crate) enum ObjectHeader<'a> {
     /// the count of a free-format header is always 1
     FreeFormat(FreeFormatVariation<'a>),
     /// a header that carries no objects, only its variation and an all-objects, range or count
-    /// qualifier: a READ request's header with one of those qualifiers, and an ASSIGN_CLASS
-    /// request's g110v0 range
+    /// qualifier: a READ request's header with one of those qualifiers, an ASSIGN_CLASS
+    /// request's g110v0 range, and its output command header (g12v0 or g41v0, all objects or a
+    /// range)
     HeaderOnly(Variation, ReadQualifier),
     /// a header that names points by an index list, qualifier 0x17 or 0x28, and carries no
     /// values: an ASSIGN_CLASS request's point header
@@ -622,7 +623,7 @@ impl<'a> ObjectParser<'a> {
     }
 
     fn parse_one_inner(&mut self) -> Result<ObjectHeader<'a>, ObjectParseError> {
-        let gv = Variation::parse(&mut self.cursor)?;
+        let gv = Variation::parse(self.function, &mut self.cursor)?;
         let qualifier = QualifierCode::parse(&mut self.cursor)?;
         match qualifier {
             QualifierCode::AllObjects => self.parse_all_objects(gv),
@@ -657,6 +658,10 @@ impl<'a> ObjectParser<'a> {
     fn parse_all_objects(&mut self, v: Variation) -> Result<ObjectHeader<'a>, ObjectParseError> {
         if self.function == FunctionCode::Read {
             return Self::parse_read(v, ReadQualifier::AllObjects);
+        }
+        // only ASSIGN_CLASS parses these, and names all output commands of a type with them
+        if is_output_command(v) {
+            return Ok(ObjectHeader::HeaderOnly(v, ReadQualifier::AllObjects));
         }
         match AllObjectsVariation::get(v) {
             Some(av) => Ok(ObjectHeader::AllObjects(av)),
@@ -693,8 +698,11 @@ impl<'a> ObjectParser<'a> {
             return Self::parse_read(v, ReadQualifier::Range(width, range));
         }
         // ASSIGN_CLASS names octet strings by a g110v0 range (IEEE 1815-2012 Table 4-12), which
-        // is indices, never values, so the option to parse zero-length strings doesn't apply
-        if self.function == FunctionCode::AssignClass && v == Variation::Group110(0) {
+        // is indices, never values, so the option to parse zero-length strings doesn't apply; it
+        // names output commands by a g12v0 or g41v0 range, which has no objects either
+        if self.function == FunctionCode::AssignClass
+            && (v == Variation::Group110(0) || is_output_command(v))
+        {
             return Ok(ObjectHeader::HeaderOnly(
                 v,
                 ReadQualifier::Range(width, range),
@@ -777,14 +785,32 @@ impl<'a> Iterator for ObjectParser<'a> {
 }
 
 impl Variation {
-    pub(crate) fn parse(cursor: &mut ReadCursor) -> Result<Variation, ObjectParseError> {
+    /// The variation of a header of a request or response with `function`
+    ///
+    /// Any variation of the output command groups (g12v0, g41v0) is recognized only in
+    /// ASSIGN_CLASS (IEEE 1815-2012 Table 4-12), so every other function, and a response, still
+    /// rejects it as unknown before any handler sees it.
+    pub(crate) fn parse(
+        function: FunctionCode,
+        cursor: &mut ReadCursor,
+    ) -> Result<Variation, ObjectParseError> {
         let group = cursor.read_u8()?;
         let var = cursor.read_u8()?;
-        match Self::lookup(group, var) {
+        let assign_class_only = match (function, group, var) {
+            (FunctionCode::AssignClass, 12, 0) => Some(Variation::Group12Var0),
+            (FunctionCode::AssignClass, 41, 0) => Some(Variation::Group41Var0),
+            _ => None,
+        };
+        match assign_class_only.or_else(|| Self::lookup(group, var)) {
             Some(gv) => Ok(gv),
             None => Err(ObjectParseError::UnknownGroupVariation(group, var)),
         }
     }
+}
+
+/// Whether `v` is any variation of an output command group, which only ASSIGN_CLASS parses
+fn is_output_command(v: Variation) -> bool {
+    matches!(v, Variation::Group12Var0 | Variation::Group41Var0)
 }
 
 impl QualifierCode {
@@ -1261,6 +1287,115 @@ mod test {
                 QualifierCode::CountAndPrefix16,
             ),
         );
+    }
+
+    /// An ASSIGN_CLASS names output commands by g12v0 or g41v0 with all objects or a range of
+    /// either width, which carries no objects and takes only its own bytes. Catches the range
+    /// parsed as command objects, read at the other width, garbling the header after it, and the
+    /// two groups crossed
+    #[test]
+    fn an_assign_class_names_output_commands_without_objects() {
+        // g12v0 all objects; g41v0 one-byte range 2 to 3; g12v0 two-byte range 0x0102 to 0x0203;
+        // g60v2 all objects
+        let objects = [
+            12, 0, 0x06, 41, 0, 0x00, 2, 3, 12, 0, 0x01, 0x02, 0x01, 0x03, 0x02, 60, 2, 0x06,
+        ];
+        let mut headers = parse_objects(FunctionCode::AssignClass, &objects);
+        assert_matches!(
+            headers.next().unwrap(),
+            ObjectHeader::HeaderOnly(Variation::Group12Var0, ReadQualifier::AllObjects)
+        );
+        assert_matches!(
+            headers.next().unwrap(),
+            ObjectHeader::HeaderOnly(
+                Variation::Group41Var0,
+                ReadQualifier::Range(Width::One, range)
+            ) if range == Range::from(2, 3).unwrap()
+        );
+        assert_matches!(
+            headers.next().unwrap(),
+            ObjectHeader::HeaderOnly(
+                Variation::Group12Var0,
+                ReadQualifier::Range(Width::Two, range)
+            ) if range == Range::from(0x0102, 0x0203).unwrap()
+        );
+        assert_eq!(headers.next().unwrap().variation(), Variation::Group60Var2);
+        assert_matches!(headers.next(), None);
+    }
+
+    /// An ASSIGN_CLASS output command header with a count or an index list, or a reversed range,
+    /// fails the request. Catches the header accepted with any qualifier, its count or list taken
+    /// as indices of points, and a range built without its check
+    #[test]
+    fn assign_class_output_commands_take_only_all_objects_or_a_range() {
+        let cases: [(&[u8], ObjectParseError); 5] = [
+            (
+                &[12, 0, 0x17, 1, 7],
+                ObjectParseError::InvalidQualifierForVariation(
+                    Variation::Group12Var0,
+                    QualifierCode::CountAndPrefix8,
+                ),
+            ),
+            (
+                &[41, 0, 0x28, 1, 0, 7, 0],
+                ObjectParseError::InvalidQualifierForVariation(
+                    Variation::Group41Var0,
+                    QualifierCode::CountAndPrefix16,
+                ),
+            ),
+            (
+                &[41, 0, 0x07, 1],
+                ObjectParseError::InvalidQualifierForVariation(
+                    Variation::Group41Var0,
+                    QualifierCode::Count8,
+                ),
+            ),
+            (
+                &[12, 0, 0x08, 1, 0],
+                ObjectParseError::InvalidQualifierForVariation(
+                    Variation::Group12Var0,
+                    QualifierCode::Count16,
+                ),
+            ),
+            (&[12, 0, 0x00, 3, 2], ObjectParseError::InvalidRange(3, 2)),
+        ];
+        for (objects, err) in cases {
+            test_parse_error(objects, FunctionCode::AssignClass, err);
+        }
+    }
+
+    /// Every function but ASSIGN_CLASS, and a response, rejects g12v0 and g41v0 as unknown, from
+    /// the group and variation alone, so no handler sees them: a COLD_RESTART or WRITE naming one
+    /// is rejected whole, as before. Catches the variation lookup knowing them, which would let
+    /// those requests run, and the qualifier read first
+    #[test]
+    fn output_command_any_variations_are_unknown_outside_assign_class() {
+        let functions = [
+            FunctionCode::Read,
+            FunctionCode::Write,
+            FunctionCode::Select,
+            FunctionCode::ColdRestart,
+            FunctionCode::ImmediateFreeze,
+            FunctionCode::EnableUnsolicited,
+            FunctionCode::Response,
+        ];
+        let headers: [(&[u8], ObjectParseError); 3] = [
+            (
+                &[12, 0, 0x06],
+                ObjectParseError::UnknownGroupVariation(12, 0),
+            ),
+            (
+                &[41, 0, 0x00, 0, 3],
+                ObjectParseError::UnknownGroupVariation(41, 0),
+            ),
+            // no qualifier at all
+            (&[41, 0], ObjectParseError::UnknownGroupVariation(41, 0)),
+        ];
+        for function in functions {
+            for (objects, err) in headers {
+                test_parse_error(objects, function, err);
+            }
+        }
     }
 
     #[test]

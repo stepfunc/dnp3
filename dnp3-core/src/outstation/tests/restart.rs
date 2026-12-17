@@ -64,6 +64,22 @@ fn restarts_are_answered_with_the_delay_the_application_returns() {
     }
 }
 
+/// Any variation of an output command group (g41v0) is known only to ASSIGN_CLASS, so a
+/// COLD_RESTART naming it fails to parse and never restarts. Catches the variation recognized for
+/// every function, which lets the restart run
+#[test]
+fn a_cold_restart_naming_output_commands_is_rejected_whole() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.application_data.lock().unwrap().restart_delay =
+        Some(RestartDelay::Milliseconds(0xCAFE));
+    harness.test_request_response(
+        &[0xC0, 13, 41, 0, 0x06],
+        &empty_response(0, iin2::OBJECT_UNKNOWN),
+    );
+    harness.check_no_events();
+}
+
 #[test]
 fn write_of_the_restart_iin_to_one_sets_parameter_error_and_keeps_it_set() {
     let mut outstation = TestOutstation::new(get_default_config());

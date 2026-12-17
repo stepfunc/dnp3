@@ -193,7 +193,7 @@ fn new_read_discards_attributes_left_by_an_unfinished_response() {
 }
 
 fn variation(group: u8, var: u8) -> Variation {
-    Variation::parse(&mut ReadCursor::new(&[group, var])).unwrap()
+    Variation::parse(FunctionCode::Read, &mut ReadCursor::new(&[group, var])).unwrap()
 }
 
 fn header(gv: [u8; 2], qualifier: QualifierCode, rest: &[u8]) -> Vec<u8> {

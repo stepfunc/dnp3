@@ -9,7 +9,8 @@
 //! header the parser rejects or that is truncated
 //!
 //! Outside a READ, every function parses headers alike except one: an ASSIGN_CLASS g110v0 range,
-//! and its index list of a point variation, name indices and carry no values, which `parser.rs`
+//! and its index list of a point variation, name indices and carry no values, and only an
+//! ASSIGN_CLASS knows g12v0 and g41v0 (all objects or a range, without objects), which `parser.rs`
 //! pins.
 //!
 //! Each header names one object (a range of index 0, or a count of 1) and its payload is found by

@@ -94,8 +94,8 @@ pub(crate) enum Named<'a> {
 /// objects, such as its IIN bits, names no records. Outside a READ, a header names records only if
 /// it's an all-objects or dataless range header of a point type the function acts on: counters
 /// for the freezes, and the point types of an ASSIGN_CLASS, including a `g110v0` range, which
-/// names octet strings and is never values, and an ASSIGN_CLASS index list. Class headers name no
-/// records.
+/// names octet strings and is never values, and an ASSIGN_CLASS index list. Class headers and
+/// output command headers name no records.
 pub(crate) fn names(function: FunctionCode, header: ObjectHeader<'_>) -> Option<Named<'_>> {
     match function {
         FunctionCode::Read => match target::<ReadTarget>(header)? {
@@ -118,7 +118,7 @@ pub(crate) fn names(function: FunctionCode, header: ObjectHeader<'_>) -> Option<
             Some(AssignClassHeader::List(point_type, list)) => {
                 Some(Named::PointList(point_type, list))
             }
-            Some(AssignClassHeader::Class(_)) | None => None,
+            Some(AssignClassHeader::Class(_) | AssignClassHeader::Commands) | None => None,
         },
         FunctionCode::Confirm
         | FunctionCode::Write

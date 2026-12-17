@@ -345,8 +345,10 @@ pub trait OutstationApplication {
     /// Called for each point header of an accepted ASSIGN_CLASS request, in request order, with
     /// the class the header assigns its points' events to, or `None` for no events
     ///
-    /// A header with an index list is reported as one call for each index. The calls come after
-    /// the request has been applied, outside the database lock, so they can't reject it.
+    /// A header with an index list is reported as one call for each index. A header that names
+    /// binary or analog output commands is accepted with no call for it: the outstation reports no
+    /// output command events, and doesn't check the commands' indices. The calls come after the
+    /// request has been applied, outside the database lock, so they can't reject it.
     ///
     /// Replaying the calls in order reproduces the assignment, so the application can save it; an
     /// outstation that doesn't reverts to its configured classes when it restarts.

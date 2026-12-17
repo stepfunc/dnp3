@@ -7,7 +7,7 @@
 package dev.gridio.dnp3.codegen.render.modules
 
 import dev.gridio.dnp3.codegen.model.groups.SpecificAttribute
-import dev.gridio.dnp3.codegen.model.{AnyVariation, FixedSize, GroupType, ObjectGroup, SizedByVariation, Variation}
+import dev.gridio.dnp3.codegen.model.{AnyVariation, AssignClassOnlyVariation, FixedSize, GroupType, ObjectGroup, SizedByVariation, Variation}
 import dev.gridio.dnp3.codegen.render.*
 import dev.gridio.dnp3.codegen.render.given_Conversion_String_RenderString
 
@@ -60,7 +60,8 @@ object VariationEnumModule extends Module {
             }
           case _ =>
             bracketComma(s"${g.group} => match var") {
-              g.variations.iterator.flatMap { v =>
+              // `Variation::parse` names the ones only ASSIGN_CLASS recognizes itself
+              g.variations.iterator.filterNot(_.isInstanceOf[AssignClassOnlyVariation]).flatMap { v =>
                 s"${v.variation} => Some(Variation::${v.name}),".eol
               } ++ "_ => None,".eol
             }

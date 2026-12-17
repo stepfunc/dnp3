@@ -7,20 +7,26 @@
 package dev.gridio.dnp3.codegen.render.modules
 
 import dev.gridio.dnp3.codegen.model.groups.*
-import dev.gridio.dnp3.codegen.model.{ObjectGroup, SizedByVariation, Variation}
+import dev.gridio.dnp3.codegen.model.{AssignClassOnlyVariation, ObjectGroup, SizedByVariation, Variation}
 import dev.gridio.dnp3.codegen.render.*
 import dev.gridio.dnp3.codegen.render.given_Conversion_String_RenderString
 
 /**
- * The FFI `Variation` enum: one value for each variant of the Rust `Variation` enum
+ * The FFI `Variation` enum: one value for each variant of the Rust `Variation` enum that a binding
+ * API carries
  */
 private object FfiVariation {
 
   /**
    * The order of the FFI values, which sets their published discriminants. It is the model's order,
-   * except that the specific attribute (`Group0(u8)`) comes before `Group0Var254`.
+   * except that the specific attribute (`Group0(u8)`) comes before `Group0Var254`, and the
+   * variations only ASSIGN_CLASS recognizes, which no binding API carries, are left out.
    */
-  val all: List[Variation] = SpecificAttribute :: ObjectGroup.allVariations.filterNot(_ == SpecificAttribute)
+  val all: List[Variation] = SpecificAttribute :: ObjectGroup.allVariations.filterNot {
+    case SpecificAttribute => true
+    case _: AssignClassOnlyVariation => true
+    case _ => false
+  }
 
   /**
    * Rust variants that carry the variation as a payload map to one FFI value without it
