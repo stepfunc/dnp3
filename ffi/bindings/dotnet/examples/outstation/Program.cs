@@ -419,6 +419,12 @@ class ExampleOutstation
             return new ApplicationIin { NeedTime = needTime };
         }
 
+        public UtcTimestamp GetCurrentTime()
+        {
+            // the system time, which a READ of the time reports; a device without a clock returns an invalid time
+            return UtcTimestamp.Valid((ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        }
+
         public WriteTimeResult WriteAbsoluteTime(ulong time)
         {
             // a real device sets its clock here, and sets NeedTime again when its clock drifts

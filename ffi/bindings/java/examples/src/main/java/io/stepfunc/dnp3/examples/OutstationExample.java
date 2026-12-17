@@ -393,6 +393,12 @@ class ExampleOutstationApplication implements OutstationApplication {
   }
 
   @Override
+  public UtcTimestamp getCurrentTime() {
+    // the system time, which a READ of the time reports; a device without a clock returns an invalid time
+    return UtcTimestamp.valid(ulong(System.currentTimeMillis()));
+  }
+
+  @Override
   public WriteTimeResult writeAbsoluteTime(ULong time) {
     // a real device sets its clock here, and sets needTime again when its clock drifts
     System.out.println("write absolute time: " + time);

@@ -20,7 +20,7 @@ so keep them quick. Each callback covers one job:
 | Job | Called when | What your code does |
 |-----|-------------|---------------------|
 | [IIN bits](#iin-bits) | The outstation builds a response | Reports the state of your device |
-| [Time synchronization](#time-synchronization) | The master writes the time | Sets the clock, if it accepts the master's time |
+| [Time synchronization](#time-synchronization) | The master writes or reads the time | Sets the clock, if it accepts the master's time, and reports it |
 | [Restarts](#restarts) | The master asks for a cold or warm restart | Usually reports that restarts aren't supported |
 | [Counter freezes](#counter-freezes) | The master freezes counters | Copies counters to frozen counters |
 | [Saving changes](#saving-what-the-master-changes) | The master writes deadbands, event classes or device attributes | Saves them so they survive a restart |
@@ -50,7 +50,13 @@ some masters then write the time over and over.
 An outstation that gets its time from another source, such as NTP or IRIG-B, usually rejects the master's time unless that
 source is unavailable. One that doesn't support time synchronization at all returns `NOT_SUPPORTED`.
 
-The example outstations ask for the time when they start, and clear the request when the master writes it:
+A master can also read the outstation's time. The outstation calls `getCurrentTime()` (Rust: `current_time`) once for
+each READ that asks for it, and the response reports what it returns. Return your clock's time even when it needs
+synchronizing: `needTime` is how the master learns that. If your device has no clock, keep the default, an invalid time
+(Rust: `None`), and the outstation answers that it doesn't know the object (IIN2.1).
+
+The example outstations report the system time, ask for the time when they start, and clear the request when the master
+writes it:
 
 <Tabs
 groupId="language"

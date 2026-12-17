@@ -44,6 +44,9 @@ The master and the outstation are fully Level 3 compliant, and the outstation pa
 [certification procedures](#conformance-testing) at Level 3. Optional outstation features, such as unsolicited reporting
 and event class assignment, are off until you turn them on.
 
+The outstation reports its time (g50v1) only if your application supplies it. A READ of its internal indications
+(g80v1) reports them as they were when the outstation processed the READ, which can differ from the response header.
+
 ### Level 4: everything but one feature
 
 The library supports all of Level 4 except outstation command events (binary and analog output command events), which

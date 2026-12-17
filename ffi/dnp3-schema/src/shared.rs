@@ -33,6 +33,7 @@ pub(crate) struct SharedDefinitions {
     pub function_code: EnumHandle,
     pub flags: UniversalStructHandle,
     pub timestamp: UniversalStructHandle,
+    pub utc_timestamp: UniversalStructHandle,
     pub binary_point: UniversalStructHandle,
     pub binary_it: AbstractIteratorHandle,
     pub double_bit_binary_point: UniversalStructHandle,
@@ -356,6 +357,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
         function_code: define_function_code(lib)?,
         flags: flags_struct,
         timestamp: timestamp_struct,
+        utc_timestamp: define_utc_timestamp(lib)?,
         binary_point,
         binary_it,
         double_bit_binary_point,
@@ -1182,4 +1184,26 @@ fn define_line_read_mode(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
         .build()?;
 
     Ok(value)
+}
+
+fn define_utc_timestamp(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructHandle> {
+    let value = Name::create("value")?;
+    let is_valid = Name::create("is_valid")?;
+
+    let timestamp_utc = lib.declare_universal_struct("utc_timestamp")?;
+    let timestamp_utc = lib.define_universal_struct(timestamp_utc)?
+        .add(&value, Primitive::U64, doc("Count of milliseconds since UNIX epoch").warning("Only the lower 48-bits are used in DNP3 timestamps and time synchronization"))?
+        .add(&is_valid, Primitive::Bool, "True if the timestamp is valid, false otherwise.")?
+        .doc(doc("A time that may be unavailable, as {interface:master_application.get_current_time()} and {interface:outstation_application.get_current_time()} return it").details("{struct:utc_timestamp.value} is only valid if {struct:utc_timestamp.is_valid} is true."))?
+        .end_fields()?
+        .begin_initializer("valid", InitializerType::Static, "Construct a valid {struct:utc_timestamp}")?
+        .default(&is_valid, true)?
+        .end_initializer()?
+        .begin_initializer("invalid", InitializerType::Static, "Construct an invalid {struct:utc_timestamp}")?
+        .default(&is_valid, false)?
+        .default(&value, NumberValue::U64(0))?
+        .end_initializer()?
+        .build()?;
+
+    Ok(timestamp_utc)
 }
