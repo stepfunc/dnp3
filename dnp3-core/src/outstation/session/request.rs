@@ -247,7 +247,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         if !self.state.deferred_read.is_set() {
             return None;
         }
-        let device = self.device_values(self.state.deferred_read.names());
+        let device = self.device_values(self.state.deferred_read.headers());
         let deferred_read = &mut self.state.deferred_read;
         let deferred = self
             .db

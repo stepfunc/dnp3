@@ -7,7 +7,7 @@
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::Sequence;
 use crate::app::{Iin2, QualifierCode, Variation};
-use crate::outstation::database::read::{DeviceObjects, DeviceValues, ReadHeader, ReadHeaders};
+use crate::outstation::database::read::{DeviceValues, ReadHeader, ReadHeaders};
 use crate::outstation::database::Database;
 use crate::outstation::read_log::{ReadLog, Tracing};
 use crate::transport::FragmentInfo;
@@ -87,9 +87,9 @@ impl DeferredRead {
         self.info = Some(DeferredInfo::new(hash, seq, info, iin2));
     }
 
-    /// Which of the outstation's internal indications and time the READ names
-    pub(super) fn names(&self) -> DeviceObjects {
-        DeviceObjects::named(self.headers.iter().copied())
+    /// The headers of the deferred READ, if one is deferred
+    pub(super) fn headers(&self) -> impl Iterator<Item = ReadHeader> + '_ {
+        self.headers.iter().copied()
     }
 
     /// Select the READ, if one is deferred, with its internal indications and time reporting
