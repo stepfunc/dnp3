@@ -156,9 +156,7 @@ impl AttrHandler {
     pub(crate) fn sets_named(&self, header: AttrHeader) -> usize {
         match header {
             AttrHeader::All(_) => self.set_count(),
-            AttrHeader::Sets { first, last, .. } => {
-                usize::from(last.abs_diff(first)).saturating_add(1)
-            }
+            AttrHeader::Sets { first, last, .. } => (first..=last).len(),
         }
     }
 
@@ -192,10 +190,8 @@ impl AttrHandler {
 
     /// Select a variation of one set, which is a parameter error if the set isn't defined
     fn select_in(&mut self, set: AttrSet, variation: u8) -> Iin2 {
-        if !self.map.defines(set) {
-            return Iin2::PARAMETER_ERROR;
-        }
         match variation {
+            254 | 255 if !self.map.defines(set) => Iin2::PARAMETER_ERROR,
             254 => self.selection.push(Selected::all(set)),
             255 => self.selection.push(Selected::single(set, 255)),
             _ => match self.map.get(set, variation) {

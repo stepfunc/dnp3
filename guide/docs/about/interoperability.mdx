@@ -56,21 +56,21 @@ configured.
 
 Some of what Level 4 reports comes from your application: the outstation reports device attributes only if your
 application defines them, and an event your application records without a time is reported in the variation without
-time, even when the master asks for one with time. One READ reports at most 32 attribute sets, so a master reads an
-outstation that defines more sets in requests of up to 32 sets each. Output command events (groups 13 and 43) are
-optional at every level: the outstation doesn't report them and answers a READ of them with IIN2.1, and the master reads
-them.
+time, even when the master asks for one with time. One READ answers at most 32 attribute requests, counting each header
+once for every set it names, so a master reads more than that in several requests. Past 32, the outstation answers the
+first 32 and sets IIN2.2. Output command events (groups 13 and 43) are optional at every level: the outstation doesn't
+report them and answers a READ of them with IIN2.1, and the master reads them.
 
-| Level 4 feature          | Objects                                                     |
-|--------------------------|-------------------------------------------------------------|
-| Device attributes        | Group 0                                                     |
-| Double-bit binary inputs | Groups 3 and 4                                              |
-| Floating-point AI/AO     | Float and double variations in groups 30, 32, 40, 41 and 42 |
-| Analog input deadbands   | Group 34                                                    |
-| BO/AO events             | Groups 11 and 42                                            |
-| Event class assignment   | ASSIGN_CLASS                                                |
-| LAN time synchronization | Group 50 variation 3                                        |
-| Self-address support     | Link layer                                                  |
+| Level 4 feature          | Objects                                            |
+|--------------------------|----------------------------------------------------|
+| Device attributes        | Group 0                                            |
+| Double-bit binary inputs | Groups 3 and 4                                     |
+| Single-precision AI/AO   | g30v5, g32v5, g32v7, g40v3, g41v3, g42v5 and g42v7 |
+| Analog input deadbands   | Group 34                                           |
+| BO/AO events             | Groups 11 and 42                                   |
+| Event class assignment   | ASSIGN_CLASS                                       |
+| LAN time synchronization | Group 50 variation 3                               |
+| Self-address support     | Link layer                                         |
 
 An ASSIGN_CLASS request can also name binary and analog output commands (groups 12 and 41). The outstation accepts those
 headers and assigns nothing for them, since it reports no output command events, and it doesn't check their indices.
@@ -79,7 +79,8 @@ headers and assigns nothing for them, since it reports no output command events,
 
 The library also supports features that no subset level defines:
 
-| Feature                   | Objects                                                  |
-|---------------------------|----------------------------------------------------------|
-| Octet strings             | Groups 110 and 111                                       |
-| Master file transfer      | Group 70: read and write files, file info, directories  |
+| Feature                | Objects                                                |
+|------------------------|--------------------------------------------------------|
+| Double-precision AI/AO | g30v6, g32v6, g32v8, g40v4, g41v4, g42v6 and g42v8     |
+| Octet strings          | Groups 110 and 111                                     |
+| Master file transfer   | Group 70: read and write files, file info, directories |

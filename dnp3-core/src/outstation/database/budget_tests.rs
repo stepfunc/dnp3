@@ -363,6 +363,22 @@ fn a_range_of_attribute_sets_names_each_set_of_it() {
     assert_eq!(read(&mut db, &request(16)), (PE, vec![]));
 }
 
+/// Catches pricing a range of attribute sets from 0 whatever its start, which rejects the READ
+/// that fits, and a price that saturates at 255 sets, which admits the READ one set over
+#[test]
+fn a_range_of_attribute_sets_is_priced_from_its_start_to_its_stop() {
+    // 2 attribute sets and no points allow the minimum of 4096
+    let mut db = handle(EventBufferConfig::no_events());
+    define_sets(&mut db, 2);
+    // g0v254 of sets `first` to `last`, with a 1-byte start and stop
+    let sets = |first, last| vec![0, 254, 0, first, last];
+    // 15 full ranges, sets 1 to 255, and one or two more sets: 4096, then 4097
+    let request = |last| [repeat(&sets(0, 255), 15), sets(1, 255), sets(0, last)].concat();
+    let read = FunctionCode::Read;
+    assert_eq!(admit(&mut db, read, &request(0)), Ok(()));
+    assert_eq!(admit(&mut db, read, &request(1)), over_static(4096));
+}
+
 /// Catches pricing an all-objects attribute header of a variation other than 254 and 255, which
 /// selecting rejects and so selects nothing
 #[test]
