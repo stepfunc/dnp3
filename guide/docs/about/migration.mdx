@@ -95,6 +95,9 @@ needed for it, but raise the channel's `write_timeout` if your links need longer
 The .NET bindings target .NET 8, and the Java bindings Java 17. Earlier runtimes, such as .NET Framework, .NET Standard
 2.0 or Java 8, can't load them. The minimum supported Rust version is 1.100.
 
+Prebuilt bindings are no longer shipped for Linux x86, Linux ARMv7hf, Linux ARMv6 soft float or macOS x64. On ARMv7, use
+the ARMv6hf library.
+
 ## Smaller changes
 
 | In 1.x | In 2.0 |
