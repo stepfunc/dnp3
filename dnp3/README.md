@@ -2,7 +2,7 @@ Commercial library by [Step Function I/O](https://stepfunc.io/)
 
 # DNP3
 
-A Subset Level 3 DNP3 (IEEE 1815) master and outstation for [Tokio](https://tokio.rs/). It runs the
+A Subset Level 4 DNP3 (IEEE 1815) master and outstation for [Tokio](https://tokio.rs/). It runs the
 protocol stack of [dnp3-core] and adds what a Tokio application needs: TCP, TLS, UDP and serial
 transports, the tasks that run each channel and reconnect it, servers that route each connection to
 its channel, and the handles that control them. The

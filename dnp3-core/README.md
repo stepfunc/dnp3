@@ -12,7 +12,10 @@ the bindings for C, C++, .NET and Java are built on it.
 
 # Features
 
-- Subset Level 3 master and outstation
+- Subset Level 4 master and outstation, plus octet strings and master file transfer, which no subset
+  level defines. By design, the outstation refuses one Level 4 request, a WRITE of its maximum transmit
+  fragment size (g0v240); the guide's [interoperability page](https://docs.stepfunc.io/dnp3/2.0.0-M1/guide/docs/interop#subset-levels)
+  explains why.
 - Converts between DNP3 objects and measurement types such as `BinaryInput` and `AnalogInput`
 - Zero-copy, zero-allocation parsing of application data
 - Written in safe Rust, with sources of panics restricted by lints, and the parsing of data received
