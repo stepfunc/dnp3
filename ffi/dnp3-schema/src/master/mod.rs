@@ -960,33 +960,11 @@ fn define_master_channel_config(
     Ok(config)
 }
 
-fn define_utc_timestamp(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructHandle> {
-    let value = Name::create("value")?;
-    let is_valid = Name::create("is_valid")?;
-
-    let timestamp_utc = lib.declare_universal_struct("utc_timestamp")?;
-    let timestamp_utc = lib.define_universal_struct(timestamp_utc)?
-        .add(&value, Primitive::U64, doc("Count of milliseconds since UNIX epoch").warning("Only the lower 48-bits are used in DNP3 timestamps and time synchronization"))?
-        .add(&is_valid, Primitive::Bool, "True if the timestamp is valid, false otherwise.")?
-        .doc(doc("Timestamp value returned by {interface:master_application.get_current_time()}.").details("{struct:utc_timestamp.value} is only valid if {struct:utc_timestamp.is_valid} is true."))?
-        .end_fields()?
-        .begin_initializer("valid", InitializerType::Static, "Construct a valid {struct:utc_timestamp}")?
-        .default(&is_valid, true)?
-        .end_initializer()?
-        .begin_initializer("invalid", InitializerType::Static, "Construct an invalid {struct:utc_timestamp}")?
-        .default(&is_valid, false)?
-        .default(&value, NumberValue::U64(0))?
-        .end_initializer()?
-        .build()?;
-
-    Ok(timestamp_utc)
-}
-
 fn define_master_application(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
 ) -> BackTraced<AsynchronousInterface> {
-    let timestamp_utc = define_utc_timestamp(lib)?;
+    let timestamp_utc = shared.utc_timestamp.clone();
     let invalid_timestamp = timestamp_utc.zero_parameter_initializer("invalid")?;
 
     let task_type = lib

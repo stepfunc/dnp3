@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::EventClasses;
+use crate::app::{EventClasses, Iin, Iin1, Iin2};
 
 pub(crate) struct ResponseInfo {
     /// true if the written response contains events
@@ -18,6 +18,27 @@ pub(crate) struct EventsInfo {
     pub(crate) unwritten_classes: EventClasses,
     /// True if an overflow occurred
     pub(crate) is_overflown: bool,
+}
+
+impl EventsInfo {
+    /// The bits that report the events: those of the classes with unwritten events, and the
+    /// overflow
+    pub(crate) fn iin(&self) -> Iin {
+        let mut iin = Iin::default();
+        if self.unwritten_classes.class1 {
+            iin |= Iin1::CLASS_1_EVENTS;
+        }
+        if self.unwritten_classes.class2 {
+            iin |= Iin1::CLASS_2_EVENTS;
+        }
+        if self.unwritten_classes.class3 {
+            iin |= Iin1::CLASS_3_EVENTS;
+        }
+        if self.is_overflown {
+            iin |= Iin2::EVENT_BUFFER_OVERFLOW;
+        }
+        iin
+    }
 }
 
 impl ResponseInfo {

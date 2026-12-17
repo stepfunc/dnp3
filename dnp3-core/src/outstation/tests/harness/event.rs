@@ -128,6 +128,8 @@ pub(crate) enum Event {
     WarmRestart(Option<RestartDelay>),
     ClearRestartIIN,
     WriteAbsoluteTime(Timestamp),
+    /// the application was asked for its time
+    CurrentTime,
     BeginWriteDeadBands,
     WriteDeadBand(u16, f64),
     EndWriteDeadBands,

@@ -709,6 +709,12 @@ impl OutstationApplication for ExampleOutstationApplication {
         }
     }
 
+    fn current_time(&self) -> Option<Timestamp> {
+        // the system time, which a READ of the time reports, or None (no clock) if it's before
+        // 1970 or past what DNP3 can represent
+        Timestamp::try_from_system_time(std::time::SystemTime::now())
+    }
+
     async fn write_absolute_time(&mut self, time: Timestamp) -> Result<(), RequestError> {
         // a real device sets its clock here, and sets need_time again when its clock drifts
         tracing::info!("write absolute time: {time}");

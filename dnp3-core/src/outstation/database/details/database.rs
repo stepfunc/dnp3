@@ -9,9 +9,10 @@ use crate::app::Iin2;
 use crate::outstation::database::details::event::buffer::{EventBuffer, InsertError};
 use crate::outstation::database::details::family::{Family, UpdatableFlags};
 use crate::outstation::database::details::range::static_db::{PointConfig, StaticDatabase};
-use crate::outstation::database::read::{EventTarget, ReadHeader};
+use crate::outstation::database::read::{DeviceValues, EventTarget, ReadHeader};
 use crate::outstation::database::{
-    ClassZeroConfig, EventBufferConfig, ResponseInfo, UpdateFlagsType, UpdateInfo, UpdateOptions,
+    ClassZeroConfig, EventBufferConfig, EventsInfo, ResponseInfo, UpdateFlagsType, UpdateInfo,
+    UpdateOptions,
 };
 
 use crate::app::measurement::{
@@ -90,12 +91,24 @@ impl Database {
     /// Start the selection for a READ from a reset, so that it never inherits what an earlier
     /// selection left selected or written
     ///
+    /// The internal indications it reports are `device`'s, with the events' bits as they are
+    /// now: the overflow is only peeked, since the response's header reports it.
+    ///
     /// Only an admitted READ is selected, so its work is bounded by its admission
     pub(crate) fn select_read<L: ReadLog>(
         &mut self,
         headers: impl Iterator<Item = ReadHeader>,
+        device: DeviceValues,
     ) -> Iin2 {
         self.reset();
+        let events = EventsInfo {
+            unwritten_classes: self.unwritten_classes(),
+            is_overflown: self.event_buffer.is_overflown(),
+        };
+        self.static_db.capture(DeviceValues {
+            iin: device.iin | events.iin(),
+            ..device
+        });
         let iin2 = headers.fold(Iin2::default(), |iin2, header| {
             iin2 | self.select_by_header(header)
         });
@@ -133,7 +146,13 @@ impl Database {
     fn pool(named: Named) -> Pool {
         match named {
             Named::Read(ReadHeader::Event(..)) => Pool::Event,
-            Named::Read(ReadHeader::Class0 | ReadHeader::Static(..) | ReadHeader::Attr(_))
+            Named::Read(
+                ReadHeader::Class0
+                | ReadHeader::Static(..)
+                | ReadHeader::Attr(_)
+                | ReadHeader::Iin(_)
+                | ReadHeader::Time,
+            )
             | Named::Points(..)
             | Named::PointList(..) => Pool::Static,
         }
@@ -144,9 +163,11 @@ impl Database {
     /// is installed, as often as it appears, the event buffer's capacity for events, and the
     /// attribute sets, all of them or one
     ///
-    /// A header that selects nothing, such as one for frozen analogs, names nothing.
+    /// A header that selects nothing, such as one for frozen analogs, names nothing, and the
+    /// outstation's internal indications and time are no records.
     fn count(&self, named: Named, limit: usize) -> usize {
         match named {
+            Named::Read(ReadHeader::Iin(_) | ReadHeader::Time) => 0,
             Named::Read(ReadHeader::Class0) => self.static_db.class_zero_points(),
             Named::Read(ReadHeader::Static(target, range)) => {
                 self.static_db.count(target, range, limit)
@@ -209,6 +230,8 @@ impl Database {
             ReadHeader::Static(target, range) => self.static_db.select(target, range),
             ReadHeader::Event(target, limit) => self.select_events(target, limit),
             ReadHeader::Attr(header) => self.attrs.select(header),
+            ReadHeader::Iin(range) => self.static_db.select_iin(range),
+            ReadHeader::Time => self.static_db.select_time(),
         }
     }
 

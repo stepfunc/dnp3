@@ -382,3 +382,34 @@ impl CoreHarness<'_> {
         );
     }
 }
+
+/// The overflow is in a g80v1 object and still in the response header, which reports it once:
+/// catches the object reporting the overflow, which ends an overflow that no full class sustains
+/// before the header can carry it, and an object without it
+#[test]
+fn an_iin_object_shows_the_overflow_that_the_response_header_reports() {
+    let mut outstation = outstation(<BufferSize>::default().value(), <BufferSize>::MIN, 1);
+    let mut harness = outstation.begin_unsolicited();
+    harness.transaction(|db| {
+        add_binary_event(db);
+        add_octet_event(db, 0, 255)
+    });
+    // the unsolicited build drops the octet string event, which no fragment can carry, and sends
+    // nothing, leaving class 1 with room and the overflow unreported
+    harness.expect_silence_for(Duration::from_secs(10));
+
+    // g80v1, 8 to 15, and its object with a 2-byte start and stop
+    let read_iin2 = |seq| app_request(FunctionCode::Read, seq, &[&[80, 1, 0x00, 8, 15]]);
+    let object = |bits| [80, 1, 0x01, 8, 0, 15, 0, bits];
+    harness.test_request_response(
+        &read_iin2(1),
+        &with_objects(
+            empty_response(1, iin2::EVENT_BUFFER_OVERFLOW),
+            &object(iin2::EVENT_BUFFER_OVERFLOW),
+        ),
+    );
+    harness.test_request_response(
+        &read_iin2(2),
+        &with_objects(empty_response(2, 0), &object(0)),
+    );
+}

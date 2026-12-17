@@ -20,6 +20,7 @@
 
 use scursor::{ReadCursor, WriteCursor};
 
+use crate::outstation::database::read::DeviceValues;
 use crate::outstation::database::DatabaseConfig;
 
 use crate::app::attr::*;
@@ -133,7 +134,7 @@ fn read(objects: &[u8]) -> Outcome {
     );
     handle.with_database(setup);
     handle.with_database(|db| db.reset());
-    let iin2 = select_read(&mut handle, &headers, true).unwrap();
+    let iin2 = select_read(&mut handle, &headers, true, DeviceValues::default()).unwrap();
     let mut buffer = [0u8; 4096];
     let mut cursor = WriteCursor::new(&mut buffer);
     let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
@@ -151,7 +152,10 @@ fn new_read_discards_attributes_left_by_an_unfinished_response() {
     handle.with_database(setup);
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &[0, 254, 6]).unwrap();
-    assert_eq!(select_read(&mut handle, &headers, true), Ok(NONE));
+    assert_eq!(
+        select_read(&mut handle, &headers, true, DeviceValues::default()),
+        Ok(NONE)
+    );
 
     // Only the serial-number attribute fits; the private-set attribute remains selected.
     let mut buffer = [0; 8];
@@ -163,7 +167,10 @@ fn new_read_discards_attributes_left_by_an_unfinished_response() {
 
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &[]).unwrap();
-    assert_eq!(select_read(&mut handle, &headers, true), Ok(NONE));
+    assert_eq!(
+        select_read(&mut handle, &headers, true, DeviceValues::default()),
+        Ok(NONE)
+    );
     let mut cursor = WriteCursor::new(&mut buffer);
     let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
     assert!(info.complete);
@@ -364,7 +371,7 @@ const ROWS: &[Row] = &[
     row([43, 6], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
     row([43, 7], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
     row([43, 8], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
-    row([50, 1], BadQ, BadQ, R(OU, &[]), R(OU, &[]), BadQ, BadQ),
+    row([50, 1], BadQ, BadQ, R(OU, &[]), R(PE, &[]), BadQ, BadQ),
     row([50, 2], BadQ, BadQ, R(OU, &[]), R(OU, &[]), BadQ, BadQ),
     row([50, 3], BadQ, BadQ, R(OU, &[]), R(OU, &[]), BadQ, BadQ),
     row([50, 4], BadQ, BadQ, R(OU, &[]), R(OU, &[]), BadQ, BadQ),
@@ -383,7 +390,7 @@ const ROWS: &[Row] = &[
     row([70, 6], BadQ, BadQ, BadQ, BadQ, BadQ, Bad(E::InsufficientBytes)),
     row([70, 7], BadQ, BadQ, BadQ, BadQ, BadQ, Bad(E::InsufficientBytes)),
     row([70, 8], BadQ, BadQ, BadQ, BadQ, BadQ, R(OU, &[])),
-    row([80, 1], R(OU, &[]), R(OU, &[]), BadQ, BadQ, BadQ, BadQ),
+    row([80, 1], R(PE, &[]), R(NONE, &[80, 1, 1, 1, 0, 1, 0, 1]), BadQ, BadQ, BadQ, BadQ),
     row([102, 0], R(OU, &[]), R(OU, &[]), BadQ, BadQ, BadQ, BadQ),
     row([102, 1], R(OU, &[]), R(OU, &[]), BadQ, BadQ, BadQ, BadQ),
     row([110, 0], R(NONE, &[110, 1, 1, 0, 0, 1, 0, 9, 9]), R(NONE, &[110, 1, 1, 1, 0, 1, 0, 9]), BadQ, BadQ, BadQ, BadQ),
@@ -569,8 +576,8 @@ const EDGES: &[([u8; 2], QualifierCode, &[u8], Expect)] = &[
     ([50, 1], QualifierCode::Range8, &[1, 6], BadQ),
     ([50, 1], QualifierCode::Range8, &[0, 255], BadQ),
     ([50, 1], QualifierCode::Range16, &[0, 0, 255, 255], BadQ),
-    ([50, 1], QualifierCode::Count8, &[255], R(OU, &[])),
-    ([50, 1], QualifierCode::Count16, &[255, 255], R(OU, &[])),
+    ([50, 1], QualifierCode::Count8, &[255], R(PE, &[])),
+    ([50, 1], QualifierCode::Count16, &[255, 255], R(PE, &[])),
     ([60, 1], QualifierCode::Range8, &[5, 6], BadQ),
     ([60, 1], QualifierCode::Range8, &[1, 6], BadQ),
     ([60, 1], QualifierCode::Range8, &[0, 255], BadQ),
@@ -595,10 +602,10 @@ const EDGES: &[([u8; 2], QualifierCode, &[u8], Expect)] = &[
     ([60, 4], QualifierCode::Range16, &[0, 0, 255, 255], BadQ),
     ([60, 4], QualifierCode::Count8, &[255], R(NONE, &[32, 1, 40, 1, 0, 0, 0, 1, 7, 0, 0, 0, 42, 1, 40, 1, 0, 0, 0, 1, 8, 0, 0, 0, 111, 1, 40, 1, 0, 0, 0, 9, 32, 1, 40, 1, 0, 1, 0, 1, 7, 0, 0, 0, 42, 1, 40, 1, 0, 1, 0, 1, 8, 0, 0, 0, 111, 1, 40, 1, 0, 1, 0, 9])),
     ([60, 4], QualifierCode::Count16, &[255, 255], R(NONE, &[32, 1, 40, 1, 0, 0, 0, 1, 7, 0, 0, 0, 42, 1, 40, 1, 0, 0, 0, 1, 8, 0, 0, 0, 111, 1, 40, 1, 0, 0, 0, 9, 32, 1, 40, 1, 0, 1, 0, 1, 7, 0, 0, 0, 42, 1, 40, 1, 0, 1, 0, 1, 8, 0, 0, 0, 111, 1, 40, 1, 0, 1, 0, 9])),
-    ([80, 1], QualifierCode::Range8, &[5, 6], R(OU, &[])),
-    ([80, 1], QualifierCode::Range8, &[1, 6], R(OU, &[])),
-    ([80, 1], QualifierCode::Range8, &[0, 255], R(OU, &[])),
-    ([80, 1], QualifierCode::Range16, &[0, 0, 255, 255], R(OU, &[])),
+    ([80, 1], QualifierCode::Range8, &[5, 6], R(NONE, &[80, 1, 1, 5, 0, 6, 0, 0])),
+    ([80, 1], QualifierCode::Range8, &[1, 6], R(NONE, &[80, 1, 1, 1, 0, 6, 0, 7])),
+    ([80, 1], QualifierCode::Range8, &[0, 255], R(PE, &[])),
+    ([80, 1], QualifierCode::Range16, &[0, 0, 255, 255], R(PE, &[])),
     ([80, 1], QualifierCode::Count8, &[255], BadQ),
     ([80, 1], QualifierCode::Count16, &[255, 255], BadQ),
     ([102, 0], QualifierCode::Range8, &[5, 6], R(OU, &[])),

@@ -54,6 +54,11 @@ impl OutstationApplication for Application {
             .unwrap_or_default()
     }
 
+    fn current_time(&self) -> Option<Timestamp> {
+        // an invalid time is no clock
+        ffi::OutstationApplication::get_current_time(&self.app).and_then(Option::from)
+    }
+
     fn cold_restart(&mut self) -> impl Future<Output = Option<RestartDelay>> {
         ready(ffi::OutstationApplication::cold_restart(&self.app).and_then(|delay| delay.into()))
     }

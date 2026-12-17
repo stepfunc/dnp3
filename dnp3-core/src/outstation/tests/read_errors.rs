@@ -135,12 +135,6 @@ fn reads_of_objects_the_outstation_cannot_report_set_object_unknown() {
             &[111, 0, 6],
             object_unknown(),
         ),
-        (
-            "g50v1 with a count, then class 1 and class 2, which are answered",
-            add_binary_event,
-            &[0x32, 0x01, 0x07, 0x01, 0x3C, 0x02, 0x06, 0x3C, 0x03, 0x06],
-            g2v1_response(0, iin1::RESTART, iin2::OBJECT_UNKNOWN, 0..1),
-        ),
     ]);
 }
 

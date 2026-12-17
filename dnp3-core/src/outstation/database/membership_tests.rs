@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use proptest::prelude::*;
 use scursor::WriteCursor;
 
+use crate::outstation::database::read::DeviceValues;
 use crate::outstation::database::DatabaseConfig;
 
 use crate::app::measurement::*;
@@ -275,7 +276,7 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
     let headers = HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request)
         .map_err(|err| TestCaseError::fail(format!("the READ doesn't parse: {err:?}")))?;
     handle.with_database(|db| db.reset());
-    select_read(&mut handle, &headers, true)
+    select_read(&mut handle, &headers, true, DeviceValues::default())
         .map_err(|over| TestCaseError::fail(format!("the READ isn't admitted: {over:?}")))?;
     let mut pending = model.select(&spec.reads);
 

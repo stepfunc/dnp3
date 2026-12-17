@@ -13,6 +13,7 @@ use super::phase::SolTx;
 use super::state::ResponseKind;
 use crate::app::*;
 use crate::outstation::config::OutstationConfig;
+use crate::outstation::database::read::{DeviceValues, ReadHeader};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::FragmentAddr;
@@ -227,34 +228,47 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     }
 
     fn get_response_iin(&mut self) -> Iin {
-        let mut iin = Iin::default();
-
-        // Restart IIN bit
-        if self.state.restart_iin_asserted {
-            iin |= Iin1::RESTART
-        }
-
         // Events available & buffer overflow (short DB lock, released before application callback)
         // reporting the overflow can end it, so only a published response reads it
         let events_info = self.db.with_database(|db| db.events_info_for_response());
-        if events_info.unwritten_classes.class1 {
-            iin |= Iin1::CLASS_1_EVENTS;
-        }
-        if events_info.unwritten_classes.class2 {
-            iin |= Iin1::CLASS_2_EVENTS;
-        }
-        if events_info.unwritten_classes.class3 {
-            iin |= Iin1::CLASS_3_EVENTS;
-        }
+        events_info.iin() | self.own_iin()
+    }
 
-        if events_info.is_overflown {
-            iin |= Iin2::EVENT_BUFFER_OVERFLOW;
+    /// What a READ's internal indications (g80v1) and time (g50v1) report, as far as the session
+    /// knows them, before the database adds the events' bits: the restart bit, the application's
+    /// bits and a broadcast's IIN1.0, which this doesn't report, and the application's time. Only
+    /// what the READ's `headers` name is asked of the application, since in the bindings each is
+    /// a call into the application's language.
+    pub(super) fn device_values<I: Iterator<Item = ReadHeader>>(&self, headers: I) -> DeviceValues {
+        let (mut iin, mut time) = (false, false);
+        for header in headers {
+            match header {
+                ReadHeader::Iin(_) => iin = true,
+                ReadHeader::Time => time = true,
+                _ => {}
+            }
         }
+        DeviceValues {
+            iin: if iin {
+                self.own_iin() | self.state.broadcast.iin()
+            } else {
+                Iin::default()
+            },
+            time: if time {
+                self.application.current_time()
+            } else {
+                None
+            },
+        }
+    }
 
-        // Application-controlled IIN bits (outside DB lock)
-        iin = self.application.application_iin().apply(iin);
-
-        iin
+    /// The restart bit and the application's bits
+    fn own_iin(&self) -> Iin {
+        let mut iin = Iin::default();
+        if self.state.restart_iin_asserted {
+            iin |= Iin1::RESTART
+        }
+        self.application.application_iin().apply(iin)
     }
 }
 

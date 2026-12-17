@@ -6,7 +6,7 @@
 
 use crate::app::attr::{var, AttrSet};
 use crate::app::parse::parser::{HeaderCollection, HeaderIterator, ObjectHeader, ReadQualifier};
-use crate::app::{FunctionCode, Iin2, QualifierCode, Variation};
+use crate::app::{FunctionCode, Iin, Iin2, QualifierCode, Timestamp, Variation};
 use crate::outstation::database::details::range::static_db::IndexRange;
 use crate::outstation::database::variations::*;
 use crate::outstation::database::EventClass;
@@ -98,6 +98,20 @@ pub(crate) enum ReadHeader {
     /// the events of a class or of one type: all of them, or at most a count
     Event(EventTarget, Option<usize>),
     Attr(AttrHeader),
+    /// the outstation's internal indications in a range of their bits, 0 to 15 (g80v1)
+    Iin(IndexRange),
+    /// the outstation's time (g50v1)
+    Time,
+}
+
+/// What a READ of the outstation's internal indications (g80v1) and time (g50v1) reports, taken
+/// once when the READ is selected
+#[derive(Copy, Clone, Default)]
+pub(crate) struct DeviceValues {
+    /// the session's bits, if the READ names the internal indications
+    pub(crate) iin: Iin,
+    /// `None` without a clock, or when the READ doesn't ask for the time
+    pub(crate) time: Option<Timestamp>,
 }
 
 /// What a READ of a variation selects, whatever its qualifier
@@ -108,6 +122,8 @@ pub(crate) enum ReadTarget {
     Static(StaticTarget),
     Event(EventTarget),
     Attr(u8),
+    Iin,
+    Time,
 }
 
 impl ReadHeader {
@@ -163,6 +179,9 @@ impl Iterator for ReadHeaders<'_> {
     }
 }
 
+/// The index of the last bit of the internal indications, IIN2.7
+const LAST_IIN_BIT: u16 = 15;
+
 impl Target for ReadTarget {
     type Header<'a> = ReadHeader;
 
@@ -197,10 +216,20 @@ impl Target for ReadTarget {
             (Self::Attr(var), ReadQualifier::Range(_, range)) => AttrSet::from_range(range)
                 .ok()
                 .map(|set| ReadHeader::Attr(AttrHeader::Specific(var, set))),
+            // the internal indications are 16 bits
+            (Self::Iin, ReadQualifier::Range(_, range)) => {
+                (range.get_stop() <= LAST_IIN_BIT).then(|| ReadHeader::Iin(range.into()))
+            }
+            // the time is one object
+            (Self::Time, ReadQualifier::Count(_, count)) => {
+                (count == 1).then_some(ReadHeader::Time)
+            }
             (Self::Class0, ReadQualifier::Range(_, _) | ReadQualifier::Count(_, _))
             | (Self::Static(_), ReadQualifier::Count(_, _))
             | (Self::Event(_), ReadQualifier::Range(_, _))
-            | (Self::Attr(_), ReadQualifier::Count(_, _)) => None,
+            | (Self::Attr(_), ReadQualifier::Count(_, _))
+            | (Self::Iin, ReadQualifier::AllObjects | ReadQualifier::Count(_, _))
+            | (Self::Time, ReadQualifier::AllObjects | ReadQualifier::Range(_, _)) => None,
         }
     }
 

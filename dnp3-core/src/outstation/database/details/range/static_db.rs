@@ -9,23 +9,25 @@ use core::fmt::Formatter;
 use core::ops::Bound;
 use core::ops::RangeBounds;
 
+use crate::app::format::write::HeaderWriter;
 use crate::app::measurement::*;
 use crate::app::parse::range::Range;
-use crate::app::Iin2;
+use crate::app::variations::{Group50Var1, Variation};
+use crate::app::{Iin, Iin2, Timestamp};
 use crate::outstation::database::assign::Assignment;
 use crate::outstation::database::config::AnalogDeadband;
 use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::range::traits::StaticVariation;
 use crate::outstation::database::details::range::writer::RangeWriter;
 use crate::outstation::database::details::WriteProgress;
-use crate::outstation::database::read::StaticTarget;
+use crate::outstation::database::read::{DeviceValues, StaticTarget};
 use crate::outstation::database::variations::*;
 use crate::outstation::database::DatabaseConfig;
 use crate::outstation::database::{ClassZeroConfig, EventClass, EventMode, UpdateOptions};
 use crate::outstation::{PointIndices, PointType};
 
 use crate::util::bounded::{BoundedQueue, Full};
-use scursor::WriteCursor;
+use scursor::{WriteCursor, WriteError};
 
 pub(crate) trait EventDetector<T>
 where
@@ -128,6 +130,10 @@ pub(crate) enum SpecificVariation {
     AnalogOutputStatus(Option<StaticAnalogOutputStatusVariation>),
     OctetString,
     AnalogDeadBand(Option<AnalogInputDeadBandVariation>),
+    /// the internal indications in the range, as the selection's device values have them
+    Iin,
+    /// the time the selection's device values have, one object whatever the range
+    Time,
 }
 
 impl SpecificVariation {
@@ -326,6 +332,8 @@ where
 pub(crate) struct StaticDatabase {
     class_zero: ClassZeroConfig,
     selected: BoundedQueue<VariationRange>,
+    /// what the selected internal indications and time report, for every fragment of the READ
+    device: DeviceValues,
     // maps for the various types
     pub(crate) binary: PointMap<BinaryInput>,
     pub(crate) double_bit_binary: PointMap<DoubleBitBinaryInput>,
@@ -351,6 +359,7 @@ impl StaticDatabase {
         Self {
             class_zero,
             selected: BoundedQueue::new(max_read_selection.into()),
+            device: DeviceValues::default(),
             binary: PointMap::empty(),
             double_bit_binary: PointMap::empty(),
             binary_output_status: PointMap::empty(),
@@ -386,6 +395,24 @@ impl StaticDatabase {
 
     pub(crate) fn reset(&mut self) {
         self.selected.clear();
+    }
+
+    /// Keep what the internal indications and time of the READ being selected report
+    pub(crate) fn capture(&mut self, device: DeviceValues) {
+        self.device = device;
+    }
+
+    /// Select the internal indications in `range` (g80v1)
+    pub(crate) fn select_iin(&mut self, range: IndexRange) -> Iin2 {
+        self.push_selection(SpecificVariation::Iin.with(range))
+    }
+
+    /// Select the time (g50v1), or IIN2.1 if the outstation has no clock
+    pub(crate) fn select_time(&mut self) -> Iin2 {
+        if self.device.time.is_none() {
+            return Iin2::OBJECT_UNKNOWN;
+        }
+        self.push_selection(SpecificVariation::Time.with(IndexRange { start: 0, stop: 0 }))
     }
 
     /// Check an assignment; see [`PointMap::check_assignment`]
@@ -631,6 +658,11 @@ impl StaticDatabase {
             SpecificVariation::AnalogDeadBand(var) => {
                 self.write_analog_dead_bands(cursor, range.range, var)
             }
+            // each object is written whole, or left for the next fragment
+            SpecificVariation::Iin => {
+                write_iin(cursor, range.range, self.device.iin).map_err(|_| range)
+            }
+            SpecificVariation::Time => write_time(cursor, self.device.time).map_err(|_| range),
         }
     }
 
@@ -951,6 +983,49 @@ where
     }
 
     Ok(())
+}
+
+/// Write the bits of `iin` in `range` as one g80v1 object, or nothing if it doesn't fit
+///
+/// A range past the 16 bits, which a READ never selects, reports zeros there.
+pub(crate) fn write_iin(
+    cursor: &mut WriteCursor,
+    range: IndexRange,
+    iin: Iin,
+) -> Result<(), WriteError> {
+    let all = u16::from_le_bytes([iin.iin1.value, iin.iin2.value]);
+    // the bits from the start of the range, without those past its stop
+    let past_stop = u16::MAX
+        .checked_shl(u32::from(range.stop).saturating_add(1))
+        .unwrap_or(0);
+    let [low, high] = (all & !past_stop)
+        .checked_shr(range.start.into())
+        .unwrap_or(0)
+        .to_le_bytes();
+    cursor.transaction(|cursor| {
+        HeaderWriter::new(cursor).write_range_only(
+            Variation::Group80Var1,
+            range.start,
+            range.stop,
+        )?;
+        cursor.write_u8(low)?;
+        if range.len() > 8 {
+            cursor.write_u8(high)?;
+        }
+        Ok(())
+    })
+}
+
+/// Write `time` as one g50v1 object, or nothing if it doesn't fit or there's no time, which a
+/// READ never selects
+pub(crate) fn write_time(
+    cursor: &mut WriteCursor,
+    time: Option<Timestamp>,
+) -> Result<(), WriteError> {
+    let Some(time) = time else {
+        return Ok(());
+    };
+    cursor.transaction(|cursor| HeaderWriter::new(cursor).write_count_of_one(Group50Var1 { time }))
 }
 
 /// Write the analog input dead-bands of a `range`, as the requested variation or g34v3, or the

@@ -17,6 +17,7 @@
 
 use scursor::WriteCursor;
 
+use crate::outstation::database::read::DeviceValues;
 use crate::outstation::database::DatabaseConfig;
 
 use crate::app::attr::{AttrProp, AttrSet, OwnedAttrValue, OwnedAttribute};
@@ -113,7 +114,7 @@ fn parse(function: FunctionCode, objects: &[u8]) -> HeaderCollection<'_> {
 /// fragment, or give the IIN2.2 and no objects of a READ that isn't admitted
 fn read(handle: &mut Database, objects: &[u8]) -> (Iin2, Vec<u8>) {
     let headers = parse(FunctionCode::Read, objects);
-    let Ok(iin2) = select_read(handle, &headers, true) else {
+    let Ok(iin2) = select_read(handle, &headers, true, DeviceValues::default()) else {
         return (PE, vec![]);
     };
     let mut buffer = vec![0u8; 1 << 20];
@@ -189,6 +190,24 @@ fn a_range_one_point_over_what_remains_is_rejected() {
 
     // and 97 in 0 to 192
     assert_eq!(read(&mut db, &request(192)), (PE, vec![]));
+}
+
+/// Catches the internal indications (g80v1) or the time (g50v1) charged a record: after headers
+/// that spend the whole static budget, they're still admitted and answered, the time with IIN2.1
+/// since the selection has no time
+#[test]
+fn iin_and_time_headers_name_no_records() {
+    let mut db = binary_inputs(0..1000);
+    let request = [
+        repeat(ALL_BINARY, 8),
+        vec![80, 1, 0, 0, 7],
+        vec![50, 1, 7, 1],
+    ]
+    .concat();
+    let mut expected = each_alone(&mut db, &[ALL_BINARY; 8]);
+    // the internal indications of the default device values
+    expected.extend([80, 1, 1, 0, 0, 7, 0, 0]);
+    assert_eq!(read(&mut db, &request), (OU, expected));
 }
 
 #[test]

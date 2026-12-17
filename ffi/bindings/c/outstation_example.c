@@ -82,6 +82,7 @@ void analog_output_status_transaction(dnp3_database_t *db, void *context);
 void octet_string_transaction(dnp3_database_t *db, void *context);
 void run_transaction(dnp3_outstation_t *outstation, void (*execute)(dnp3_database_t *, void *), void *context);
 dnp3_timestamp_t now(void);
+uint64_t now_ms(void);
 bool read_line(char *line, size_t size);
 void print_usage(void);
 
@@ -549,6 +550,9 @@ dnp3_application_iin_t get_application_iin(void *context)
     return iin;
 }
 
+// the system time, which a READ of the time reports; a device without a clock returns dnp3_utc_timestamp_invalid()
+dnp3_utc_timestamp_t get_current_time(void *context) { return dnp3_utc_timestamp_valid(now_ms()); }
+
 dnp3_write_time_result_t write_absolute_time(uint64_t time, void *context)
 {
     // a real device sets its clock here, and sets need_time again when its clock drifts
@@ -767,6 +771,7 @@ dnp3_outstation_application_t get_outstation_application(void)
     return (dnp3_outstation_application_t){
         .get_application_iin = &get_application_iin,
         .write_absolute_time = &write_absolute_time,
+        .get_current_time = &get_current_time,
         .freeze_counters_all = &freeze_counters_all,
         .freeze_counters_range = &freeze_counters_range,
         .support_write_analog_dead_bands = &support_write_analog_dead_bands,
@@ -928,6 +933,14 @@ dnp3_timestamp_t now(void)
     timespec_get(&ts, TIME_UTC);
     uint64_t milliseconds = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
     return dnp3_timestamp_synchronized_timestamp(milliseconds);
+}
+
+// current time in milliseconds since the UNIX epoch
+uint64_t now_ms(void)
+{
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 }
 
 // read one line without its line ending, returns false at the end of input

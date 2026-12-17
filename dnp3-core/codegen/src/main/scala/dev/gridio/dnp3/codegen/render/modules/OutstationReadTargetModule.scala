@@ -7,13 +7,13 @@
 package dev.gridio.dnp3.codegen.render.modules
 
 import dev.gridio.dnp3.codegen.model.*
-import dev.gridio.dnp3.codegen.model.groups.SpecificAttribute
+import dev.gridio.dnp3.codegen.model.groups.{Group50Var1, Group80Var1, SpecificAttribute}
 import dev.gridio.dnp3.codegen.render.*
 import dev.gridio.dnp3.codegen.render.given_Conversion_String_RenderString
 
 /**
  * What the outstation selects when a READ names each variation: the static points or events of a
- * family, a class, or a set of device attributes
+ * family, a class, a set of device attributes, or the outstation's own internal indications or time
  */
 object OutstationReadTargetModule extends Module {
 
@@ -56,7 +56,7 @@ object OutstationReadTargetModule extends Module {
   // in the order rustfmt sorts them
   private def uses: List[String] = {
     val enums = OutstationEnum.all.map(e => s"${e.name}::*")
-    ("ReadTarget::{Attr, Class0, Event, Static}" :: enums).sorted
+    ("ReadTarget::{Attr, Class0, Event, Iin, Static, Time}" :: enums).sorted
   }
 
   private def familyArms(family: OutstationFamily, g: ObjectGroup, isEvent: Boolean): List[Arm] = {
@@ -88,12 +88,20 @@ object OutstationReadTargetModule extends Module {
     }
   }
 
+  // the outstation's own internal indications (g80v1) and time (g50v1); the other time objects
+  // aren't readable
+  private def deviceArms(g: ObjectGroup): List[Arm] = g.variations.collect {
+    case v @ Group80Var1 => Arm(s"Variation::${v.name}", "Iin")
+    case v @ Group50Var1 => Arm(s"Variation::${v.name}", "Time")
+  }
+
   private def arms(g: ObjectGroup): List[Arm] = {
     val static = OutstationFamily.all.filter(_.staticGroup == g).map(f => familyArms(f, g, isEvent = false))
     val event = OutstationFamily.all.filter(_.eventGroup.contains(g)).map(f => familyArms(f, g, isEvent = true))
     val rules = g.groupType match {
       case GroupType.DeviceAttributes => List(attributeArms(g))
       case GroupType.ClassData => List(classArms(g))
+      case GroupType.InternalIndications | GroupType.Time => List(deviceArms(g))
       case _ => Nil
     }
     (static ++ event ++ rules) match {
@@ -107,11 +115,12 @@ object OutstationReadTargetModule extends Module {
 
   // every variation without a target, and the sizes of the sized-by-variation groups other than 0
   private def notReadable: List[String] = ObjectGroup.all.flatMap { g =>
-    val handled = arms(g).nonEmpty
+    val patterns = arms(g).map(_.pattern).toSet
     g.variations.flatMap {
       case _: SizedByVariation => List(s"Variation::${g.name}(_)")
-      case SpecificAttribute if !handled => List(s"Variation::${g.name}(_)")
-      case v if !handled => List(s"Variation::${v.name}")
+      case SpecificAttribute if patterns.isEmpty => List(s"Variation::${g.name}(_)")
+      case SpecificAttribute => Nil
+      case v if !patterns.contains(s"Variation::${v.name}") => List(s"Variation::${v.name}")
       case _ => Nil
     }
   }
