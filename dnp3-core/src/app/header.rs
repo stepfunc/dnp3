@@ -21,7 +21,7 @@ pub struct ControlField {
     pub fir: bool,
     /// FIN bit - set if the final fragment in a multi-fragmented response
     pub fin: bool,
-    /// FIN bit - set if the fragment is requesting confirmation
+    /// CON bit - set if the fragment is requesting confirmation
     pub con: bool,
     /// UNS bit - set if sequence number is interpreted for unsolicited responses
     pub uns: bool,
@@ -211,7 +211,7 @@ impl Iin1 {
         self.value.bit_6()
     }
 
-    /// test IIN.1 to see if the DEVICE_RESTART bit is set
+    /// test IIN.1 to see if the DEVICE_RESTART bit (the `RESTART` constant) is set
     pub fn device_restart(self) -> bool {
         self.value.bit_7()
     }
@@ -266,7 +266,7 @@ impl Iin2 {
         self.value.bit_1()
     }
 
-    /// test IIN.2 to see if the GET_PARAMETER_ERROR bit is set
+    /// test IIN.2 to see if the PARAMETER_ERROR bit is set
     pub fn parameter_error(self) -> bool {
         self.value.bit_2()
     }

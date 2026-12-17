@@ -36,7 +36,7 @@ impl Endpoint {
         }
     }
 
-    /// Create an endpoint which will be resolved as a hostname
+    /// Create an endpoint from a socket address, used as is
     pub fn address(addr: SocketAddr) -> Self {
         Self {
             inner: EndpointInner::Address(addr),
@@ -112,12 +112,14 @@ impl ConnectionInfo {
 
     /// Change the master address for this and all subsequent connections.
     ///
-    /// The master address change is persistent and remains active across reconnections
-    /// until explicitly changed again. This is useful when an outstation needs to communicate
-    /// with different masters at different endpoints, such as during failover scenarios or
-    /// when connecting to a backup master.
+    /// The address applies to every outstation of the channel, replacing the master address of
+    /// each one's configuration. The change is persistent and remains active across
+    /// reconnections until explicitly changed again. This is useful when an outstation needs to
+    /// communicate with different masters at different endpoints, such as during failover
+    /// scenarios or when connecting to a backup master.
     ///
-    /// By default, the outstation uses the master address specified in its configuration.
+    /// By default, each outstation uses the master address specified in its configuration. A
+    /// master channel ignores this setting.
     #[must_use]
     pub fn master_address(self, address: EndpointAddress) -> Self {
         Self {

@@ -67,7 +67,9 @@ impl LinkIdConfig {
         Self { max_tasks, ..self }
     }
 
-    /// Set the maximum number of time period to wait before receiving a link frame from the outstation
+    /// How long to wait for the header of the outstation's first link frame (default: 5 seconds)
+    ///
+    /// A connection that doesn't send one in time is closed.
     #[must_use]
     pub fn timeout(self, timeout: Period) -> Self {
         Self { timeout, ..self }

@@ -293,8 +293,10 @@ async fn run_tcp_client(
     let outstation = add_outstation(&mut builder, cli.outstation_address, cli)?;
     // ANCHOR_END: outstation_builder
 
+    // ANCHOR: create_tcp_client
     let client = TcpClient::new(EndpointList::new(endpoint.to_string()))
         .listener(LogListener::create("client"));
+    // ANCHOR_END: create_tcp_client
     // ANCHOR: run_outstation_task
     tokio::spawn(builder.tcp_client(client).run());
     // ANCHOR_END: run_outstation_task
@@ -787,13 +789,13 @@ impl OutstationApplication for ExampleOutstationApplication {
     async fn end_assign_class(&mut self) {
         tracing::info!("end assigning classes: save them here");
     }
-    // ANCHOR_END: save_changes
 
     async fn write_device_attr(&mut self, attr: Attribute<'_>) -> bool {
         tracing::info!("write device attribute: {:?}", attr);
-        // Allow writing any attribute that has been defined as writable
+        // accept the value: a device would check it and save it here
         true
     }
+    // ANCHOR_END: save_changes
 
     // ANCHOR: control_handler
     async fn select_crob(

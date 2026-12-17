@@ -9,14 +9,14 @@ import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
 An association is how the master talks to one outstation on a channel. Add one to a `MasterChannel` with
-`addAssociation` (`add_association` in Rust), and supply:
+`addAssociation`, and supply:
 
 | What you supply | What it does |
 |-----------------|--------------|
 | Outstation address | Which outstation on the channel the association talks to |
 | [AssociationConfig](./association_config.mdx) | The startup sequence, time synchronization, how the master reacts to the outstation, and timeouts |
 | [ReadHandler](./read_handler.mdx) | Receives every value the outstation reports |
-| [MasterApplication](./association_information.mdx) | Supplies the [time](./association_handler.mdx), and reports each task |
+| [MasterApplication](./master_application.mdx) | Supplies the [time](./time_sync.mdx), and reports each task |
 
 :::note
 In Rust, the two interfaces are one application type that implements `MasterApplication`, a `ReadHandler` with the time
@@ -40,8 +40,9 @@ values={[
 {{#include ../examples/master/src/main.rs:association_create}}
 ```
 
-In Rust, associations are added to the `MasterBuilder` before the master runs, or later through its `MasterChannel`.
-Then the master is given its connection, and the future that `MasterTask::run` returns is spawned:
+In Rust, associations are added to the `MasterBuilder` before the master runs, or later through its `MasterChannel`
+(see [builder or running channel](./overview.mdx#rust-builder-or-running-channel)). Then the builder is given its
+connection, here a TCP client or a serial port, and the future that `MasterTask::run` returns is spawned:
 
 ```rust
 {{#include ../examples/master/src/main.rs:spawn_master}}
@@ -83,13 +84,11 @@ The master shuts down once the channel and every handle made from it are dropped
 
 Each outstation address can be used once per channel: the master rejects a second association with the same address.
 
-On a UDP channel, use `addUdpAssociation` (in Rust, `add_association` on a `UdpMasterBuilder` or `UdpMasterChannel`),
-which also takes the outstation's endpoint;
-see [UDP](./udp.mdx).
+On a UDP channel, use `addUdpAssociation` (Rust: `add_association` on a `UdpMasterBuilder` or `UdpMasterChannel`),
+which also takes the outstation's endpoint; see [UDP](./udp.mdx).
 
 ## Removing
 
 An association stays on the channel until you remove it, even if you discard what `addAssociation` returned. Remove it
-with `removeAssociation` on the `MasterChannel` (in Rust, `remove` on the association or `remove_association` on the
-channel). This stops its polls and automatic tasks, and its request in progress and any still waiting in the queue
-fail.
+with `MasterChannel.removeAssociation` (Rust: `AssociationHandle::remove` or `MasterChannel::remove_association`).
+This stops its polls and automatic tasks, and its request in progress and any still waiting in the queue fail.

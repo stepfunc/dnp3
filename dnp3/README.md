@@ -7,7 +7,7 @@ Rust implementation of DNP3 (IEEE 1815) with idiomatic bindings for C, C++, .NET
 # Features
 
 - Subset Level 3 master and outstation components in a single library
-- Written in safe Rust with idiomatic bindings for C, C++, .NET Core, and Java.
+- Written in safe Rust with idiomatic bindings for C, C++, .NET 8, and Java.
 - Supports TCP, TLS, UDP, and serial communication channels
 - TLS is implemented using [rustls](https://github.com/rustls/rustls) not OpenSSL.
 - Automatic mapping between DNP3 and higher-level measurement types
@@ -62,5 +62,5 @@ The `LICENSE.txt` included with each release governs that release; the latest ve
 
 ## Bindings
 
-Bindings in C, C++, Java, and .NET Core are available for this library. See the
+Bindings in C, C++, Java, and .NET 8 are available for this library. See the
 [documentation](https://stepfunc.io/products/libraries/dnp3/) for more details.

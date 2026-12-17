@@ -449,7 +449,7 @@ dnp3::TlsClientConfig get_tls_ca_config()
 {
     // ANCHOR: tls_ca_chain_config
     // defaults to CA mode
-    dnp3::TlsClientConfig config(
+    dnp3::TlsClientConfig tls_config(
         TLS_DOMAIN,
         CA_CHAIN_CA_CERT,
         CA_CHAIN_ENTITY_CERT,
@@ -457,22 +457,22 @@ dnp3::TlsClientConfig get_tls_ca_config()
         "" // no password
     );
     // ANCHOR_END: tls_ca_chain_config
-    return config;
+    return tls_config;
 }
 
 dnp3::TlsClientConfig get_tls_self_signed_config()
 {
     // ANCHOR: tls_self_signed_config
-    dnp3::TlsClientConfig config(
+    dnp3::TlsClientConfig tls_config(
         TLS_DOMAIN,
         SELF_SIGNED_PEER_CERT,
         SELF_SIGNED_ENTITY_CERT,
         SELF_SIGNED_ENTITY_KEY,
         "" // no password
     );
-    config.certificate_mode = dnp3::CertificateMode::self_signed;
+    tls_config.certificate_mode = dnp3::CertificateMode::self_signed;
     // ANCHOR_END: tls_self_signed_config
-    return config;
+    return tls_config;
 }
 
 // ANCHOR: logging_interface
@@ -767,12 +767,17 @@ void print_attribute_start(const dnp3::HeaderInfo &info, uint8_t set, uint8_t va
 // ANCHOR_END: read_handler
 
 // ANCHOR: master_application
-// the task callbacks keep their default: do nothing
+// the other task callbacks keep their default: do nothing
 class MasterApplication : public dnp3::MasterApplication {
     dnp3::UtcTimestamp get_current_time() override
     {
         const auto time_since_epoch = std::chrono::system_clock::now().time_since_epoch();
         return dnp3::UtcTimestamp::valid(std::chrono::duration_cast<std::chrono::milliseconds>(time_since_epoch).count());
+    }
+
+    void task_fail(dnp3::TaskType task_type, dnp3::TaskError error) override
+    {
+        std::cout << "task " << dnp3::to_string(task_type) << " failed: " << dnp3::to_string(error) << std::endl;
     }
 };
 

@@ -101,8 +101,10 @@ impl FileReadConfig {
         }
     }
 
-    /// Maximum file size accepted by the master (default: none for a file, 2048 bytes for a
-    /// directory's listing), which applies to every operation, including `usize::MAX`
+    /// Maximum file size accepted by the master
+    ///
+    /// Without it, a file read has no limit and a directory listing is limited to 2048 bytes.
+    /// Setting it replaces both defaults with this one value, even when the value is `usize::MAX`.
     ///
     /// This limit applies to the total number of bytes actually returned in READ operations,
     /// including a directory's information. The file size reported by the outstation in the OPEN
@@ -301,7 +303,7 @@ impl FileMode {
     }
 }
 
-/// Describes whether a file operation should continue (No) or abort (Yes)
+/// Whether a file transfer continues or aborts
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum FileAction {
     /// Abort the operation
@@ -331,8 +333,8 @@ pub trait FileReader {
 
     /// Called when the next block is received
     ///
-    /// Returning [`FileAction::Abort`] will abort the transfer. This allows the application abort
-    /// on internal errors like being or by user request.
+    /// Returning [`FileAction::Abort`] aborts the transfer, which lets the application stop on an
+    /// internal error or at a user's request.
     ///
     /// It can be written as an `async fn`. The master awaits it before it requests the next
     /// block, and waits for nothing else meanwhile. Don't await a request on the same master

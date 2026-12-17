@@ -8,7 +8,7 @@ slug: /api/outstation/outstation_handle
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Adding an outstation to an `OutstationBuilder` gives you its `Outstation` (in Rust, its `OutstationHandle`). In the
+Adding an outstation to an `OutstationBuilder` gives you its `Outstation` (Rust: `OutstationHandle`). In the
 bindings, starting the builder on a connection, or adding it to an `OutstationServer`, gives you the channel's
 `OutstationChannel`; in Rust, `OutstationBuilder::new` returns it with the builder. Behind them, an asynchronous task runs the channel's outstations and answers the requests of their
 master. Your application keeps them for as long as the channel runs and uses them to:
@@ -17,7 +17,7 @@ master. Your application keeps them for as long as the channel runs and uses the
 |---------|------|
 | Update the values the master reads, in transactions | `Outstation`'s `transaction`, see [Database](./database.mdx) |
 | Start or stop communicating | `OutstationChannel`'s `enable` and `disable` |
-| Change how much of the protocol traffic is logged, for example to debug a site | `OutstationChannel`'s `set_decode_level` |
+| Change how much of the protocol traffic is logged, for example to debug a site | `OutstationChannel`'s `setDecodeLevel` |
 | Stop the channel for good | `OutstationChannel`'s `shutdown` |
 
 Each `Outstation` reaches the database of its own outstation. The `OutstationChannel` acts on every outstation of the
@@ -40,5 +40,5 @@ collector finds them unreachable, so keep the channel or one of its outstations 
 and call `shutdown` to stop it at a known time. A channel on an `OutstationServer` is also kept running by the server.
 
 `shutdown` stops a channel at any time. One on a server stops while the server and its other channels keep running,
-and the server closes later connections for it. Afterwards, `enable` and `disable` do nothing, and `set_decode_level`
-fails with `AlreadyShutdown`. Transactions still work: their updates are stored, but nothing sends them.
+and the server closes later connections for it. Afterwards, `enable` and `disable` do nothing, and `setDecodeLevel`
+fails with `AlreadyShutdown` (Rust: `Shutdown`). Transactions still work: their updates are stored, but nothing sends them.

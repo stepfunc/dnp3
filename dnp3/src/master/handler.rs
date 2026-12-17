@@ -635,16 +635,16 @@ impl<A: MasterApplication> AssociationHandle<A> {
             .await
     }
 
-    /// Perform write one or more headers of analog input dead-bands to the outstation
+    /// Write one or more headers of analog input dead-bands to the outstation
     pub async fn write_dead_bands(&self, headers: Vec<DeadBandHeader>) -> Result<(), TaskError> {
         self.request(move |promise| RequestMsg::WriteDeadBands(headers, promise))
             .await
     }
 
-    /// Trigger the master to issue a REQUEST_LINK_STATUS function in advance of the link status timeout
+    /// Send a `REQUEST_LINK_STATUS` now, without waiting for the keep-alive period
     ///
-    /// This function is provided for testing purposes. Using the configured link status timeout
-    /// is the preferred so that the master automatically issues these requests.
+    /// This is meant for testing. The preferred way is to configure
+    /// [`AssociationConfig::keep_alive`], so that the master sends these requests on its own.
     ///
     /// If the link answers with something other than the expected `LINK_STATUS`, this returns a
     /// [`TaskError`] even though the link may still be alive.

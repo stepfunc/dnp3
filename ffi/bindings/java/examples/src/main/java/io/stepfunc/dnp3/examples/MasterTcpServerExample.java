@@ -138,7 +138,15 @@ class ConnectionHandler implements io.stepfunc.dnp3.ConnectionHandler {
 
     @Override
     public void acceptWithLinkId(String remoteAddr, UShort source, UShort destination, IdentifiedLinkHandler acceptor) {
-        MasterChannelConfig config = new MasterChannelConfig(destination);
+        MasterChannelConfig config;
+        try {
+            // the frame's destination is the master's address
+            config = new MasterChannelConfig(destination);
+        } catch (ParamException ex) {
+            // a reserved address can't be the master's: returning without accepting rejects the connection
+            System.out.println("rejecting " + remoteAddr + ": " + ex.getMessage());
+            return;
+        }
         config.setDecodeLevel(new DecodeLevel().withApplication(AppDecodeLevel.OBJECT_VALUES));
         acceptor.accept(LinkErrorMode.CLOSE, config);
     }

@@ -5,9 +5,6 @@ sidebar_label: TLS
 slug: /api/tls
 ---
 
-import Tabs from '@theme/Tabs';
-import TabItem from '@theme/TabItem';
-
 Masters and outstations can use TLS for encryption and authentication. The library uses
 [rustls](https://github.com/rustls/rustls) instead of OpenSSL:
 
@@ -55,11 +52,20 @@ New certificates should always include the SAN extension. Performing name verifi
 is still secure, but it is deprecated for new use cases.
 :::
 
+Name validation can be turned off. In Rust, pass `None` as the peer's name to `full_pki`. In the bindings, set the
+config's `dns_name` to `*` and turn on `allow_server_name_wildcard` (`TlsClientConfig`) or `allow_client_name_wildcard`
+(`TlsServerConfig`). The peer is then still authenticated, but any certificate your CA signed is accepted.
+
+:::caution
+Without name validation, every certificate issued by the CA you trust can connect as any master or outstation. Turn it
+off only if that CA signs certificates for nothing else.
+:::
+
 ### Private key encryption
 
 Private keys are PEM files in PKCS#1 or PKCS#8 format. An encrypted key must be PKCS#8
 (`BEGIN ENCRYPTED PRIVATE KEY`) using scrypt or PBKDF2 with AES-CBC. Legacy SHA-1 and DES/3DES encryption isn't
-supported. The OpenSSL [pkcs8 command](https://www.openssl.org/docs/man1.1.1/man1/openssl-pkcs8.html) can convert a key.
+supported. The OpenSSL [pkcs8 command](https://docs.openssl.org/3.5/man1/openssl-pkcs8/) can convert a key.
 
 :::tip
 Encrypting private keys for use with TLS rarely addresses a meaningful threat model. Encrypting a private key and storing the password in a configuration file

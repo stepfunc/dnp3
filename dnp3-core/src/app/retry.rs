@@ -10,6 +10,8 @@ use crate::app::Period;
 
 /// Parameterizes the minimum and maximum delays between retries
 /// for a retry strategy based on exponential backoff
+///
+/// The default is a minimum of 1 second and a maximum of 10 seconds.
 #[derive(Copy, Clone, Debug)]
 pub struct RetryStrategy {
     min_delay: Duration,

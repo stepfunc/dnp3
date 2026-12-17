@@ -731,13 +731,18 @@ class ExampleMaster
     // ANCHOR_END: read_handler
 
     // ANCHOR: master_application
-    // the task callbacks keep their default: do nothing
+    // the other task callbacks keep their default: do nothing
     class ExampleMasterApplication : IMasterApplication
     {
         // the system time in milliseconds since the epoch, used to synchronize the outstation's clock
         public UtcTimestamp GetCurrentTime()
         {
             return UtcTimestamp.Valid((ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        }
+
+        public void TaskFail(TaskType taskType, TaskError error)
+        {
+            Console.WriteLine($"task {taskType} failed: {error}");
         }
     }
     // ANCHOR_END: master_application

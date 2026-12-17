@@ -1,14 +1,16 @@
 ---
 id: tcp_client
-title: TCP client
-sidebar_label: TCP client
+title: TCP and TLS client
+sidebar_label: TCP and TLS client
 slug: /api/master/tcp_client
 ---
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Create a `TcpClient` from the endpoints to connect to, set its `ClientStateListener`, and start the channel on it with the runtime and the [channel configuration](./channel_config.mdx). Starting the channel consumes the client.
+Create a `TcpClient` from the endpoints to connect to, set its `ClientStateListener`, and start the channel on it with
+`MasterChannel.startTcpClient` (Rust: `MasterBuilder::tcp_client`), the runtime and the
+[channel configuration](./channel_config.mdx). Starting the channel consumes the client.
 
 <Tabs
 groupId="language"
@@ -25,8 +27,6 @@ values={[
 ```rust
 {{#include ../examples/master/src/main.rs:create_tcp_client}}
 ```
-
-In Rust, `MasterBuilder::tcp_client` binds the master to the `TcpClient`.
 
 </TabItem>
 <TabItem value="C">
@@ -60,6 +60,9 @@ In Rust, `MasterBuilder::tcp_client` binds the master to the `TcpClient`.
 </TabItem>
 </Tabs>
 
+The channel starts disabled, like any other. Once [enabled](./channel_config.mdx#enabling), it connects in the
+background, and reconnects after the connection fails.
+
 ## EndpointList
 
 An `EndpointList` contains remote endpoints the master will try to connect to. It must have at least one entry; additional entries serve as backups. The channel tries each endpoint in order, back to back, until one connects.
@@ -74,3 +77,143 @@ After a successful connection, the next attempt starts again at the first endpoi
 The `ConnectStrategy` controls the rate at which the master retries failed connection attempts. The master uses exponential backoff when attempting to establish
 a connection. Each time every endpoint in the list fails, the master waits before trying the list again. This delay doubles from `minConnectDelay` up to `maxConnectDelay`. If a connection fails after previously connecting, it will
 wait `reconnectDelay` before the next attempt.
+
+## ClientConnectionHandler
+
+To decide each connection attempt yourself, implement a `ClientConnectionHandler` and create the client with
+`TcpClient.createWithHandler` (Rust: `with_handler`) instead of an `EndpointList`. Its `next` callback picks
+the endpoint of the next attempt, with its own timeout and local address, or says how long to wait before asking
+again. `disconnected` returns the delay before reconnecting after a connection fails. The other callbacks report each
+attempt: `connecting`, then `connected` or `connectFailed`, and `resolutionFailed` when a name doesn't resolve.
+
+An attempt cut short because the channel was disabled or shut down reports `connecting`, then neither `connected` nor
+`connectFailed`.
+
+In Rust, `EndpointList::into_handler` returns the handler that a client created from the list uses, so a handler of your
+own can wrap it.
+
+## TLS
+
+To connect with TLS, give the client a `TlsClientConfig` with `TcpClient.setTls` (Rust: `tls`) before you
+start the channel. Everything else on this page applies unchanged. See [TLS](../tls.mdx) for the configuration's
+options and for generating certificates.
+
+### Certificate authority-based configuration
+
+<Tabs
+groupId="language"
+defaultValue="Rust"
+values={[
+{label: 'Rust', value: 'Rust'},
+{label: 'C', value: 'C'},
+{label: 'C++', value: 'C++'},
+{label: 'Java', value: 'Java'},
+{label: 'C#', value: 'C#'},
+]}>
+<TabItem value="Rust">
+
+```rust
+{{#include ../examples/master/src/main.rs:tls_ca_chain_config}}
+
+{{#include ../examples/master/src/main.rs:create_tls_client}}
+```
+
+</TabItem>
+<TabItem value="C">
+
+```c
+{{#include ../ffi/bindings/c/master_example.c:tls_ca_chain_config}}
+
+{{#include ../ffi/bindings/c/master_example.c:create_tls_channel}}
+// check error
+```
+
+</TabItem>
+<TabItem value="C++">
+
+```cpp
+{{#include ../ffi/bindings/c/master_example.cpp:tls_ca_chain_config}}
+
+{{#include ../ffi/bindings/c/master_example.cpp:create_tls_channel}}
+```
+
+</TabItem>
+<TabItem value="Java">
+
+```java
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/MasterExample.java:tls_ca_chain_config}}
+
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/MasterExample.java:create_tls_channel}}
+```
+
+</TabItem>
+<TabItem value="C#">
+
+```csharp
+{{#include ../ffi/bindings/dotnet/examples/master/Program.cs:tls_ca_chain_config}}
+
+{{#include ../ffi/bindings/dotnet/examples/master/Program.cs:create_tls_channel}}
+```
+
+</TabItem>
+</Tabs>
+
+### Self-signed certificate configuration
+
+<Tabs
+groupId="language"
+defaultValue="Rust"
+values={[
+{label: 'Rust', value: 'Rust'},
+{label: 'C', value: 'C'},
+{label: 'C++', value: 'C++'},
+{label: 'Java', value: 'Java'},
+{label: 'C#', value: 'C#'},
+]}>
+<TabItem value="Rust">
+
+```rust
+{{#include ../examples/master/src/main.rs:tls_self_signed_config}}
+
+{{#include ../examples/master/src/main.rs:create_tls_client}}
+```
+
+</TabItem>
+<TabItem value="C">
+
+```c
+{{#include ../ffi/bindings/c/master_example.c:tls_self_signed_config}}
+
+{{#include ../ffi/bindings/c/master_example.c:create_tls_channel}}
+// check error
+```
+
+</TabItem>
+<TabItem value="C++">
+
+```cpp
+{{#include ../ffi/bindings/c/master_example.cpp:tls_self_signed_config}}
+
+{{#include ../ffi/bindings/c/master_example.cpp:create_tls_channel}}
+```
+
+</TabItem>
+<TabItem value="Java">
+
+```java
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/MasterExample.java:tls_self_signed_config}}
+
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/MasterExample.java:create_tls_channel}}
+```
+
+</TabItem>
+<TabItem value="C#">
+
+```csharp
+{{#include ../ffi/bindings/dotnet/examples/master/Program.cs:tls_self_signed_config}}
+
+{{#include ../ffi/bindings/dotnet/examples/master/Program.cs:create_tls_channel}}
+```
+
+</TabItem>
+</Tabs>

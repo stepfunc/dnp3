@@ -18,7 +18,8 @@ connect. A master TCP server accepts these connections and gives you a `MasterCh
 | [`acceptWithLinkId`](#identifying-the-outstation) | The outstation's first link frame arrives | Accepts or rejects it by source and destination address |
 | [`start`, `startWithLinkId`](#starting-the-channel) | The channel is created | Adds an association and enables the channel |
 
-In Rust, `acceptWithLinkId` is named `accept_link_id`.
+In Rust, `acceptWithLinkId` is named `accept_link_id`. The server accepts plain TCP connections only: it doesn't support
+TLS.
 
 ## Creating the server
 
@@ -45,14 +46,16 @@ values={[
 <TabItem value="C">
 
 ```c
-// There's no C example yet: call dnp3_master_server_start() with a dnp3_tcp_server_t and a dnp3_connection_handler_t
+// There's no C example yet: call dnp3_master_server_start() with the runtime, a dnp3_tcp_server_t,
+// a dnp3_link_id_config_t and a dnp3_connection_handler_t
 ```
 
 </TabItem>
 <TabItem value="C++">
 
 ```cpp
-// There's no C++ example yet: call dnp3::MasterServer::start() with a dnp3::TcpServer and a dnp3::ConnectionHandler
+// There's no C++ example yet: call dnp3::MasterServer::start() with the runtime, a dnp3::TcpServer,
+// a dnp3::LinkIdConfig and a dnp3::ConnectionHandler
 ```
 
 </TabItem>
@@ -68,7 +71,8 @@ The example also starts the thread that sets up each channel, as [explained belo
 <TabItem value="C#">
 
 ```csharp
-// There's no C# example yet: call MasterServer.Start() with a TcpServer and an IConnectionHandler
+// There's no C# example yet: call MasterServer.Start() with the runtime, a TcpServer,
+// a LinkIdConfig and an IConnectionHandler
 ```
 
 </TabItem>
@@ -86,7 +90,10 @@ The server calls `accept` with the remote address of each new connection. Your c
 In the bindings, `accept` receives an `AcceptHandler`: call its `accept(..)` or `getLinkIdentity()` method, or neither to
 reject the connection. In Rust, `accept` returns an `AcceptAction`, or `Err(Reject)`.
 
-Accepting by remote address works when each outstation connects from an address you know in advance.
+Accepting by remote address works when each outstation connects from an address you know in advance. On an untrusted
+network, reject the addresses you don't expect in `accept`. It's the cheapest place to refuse a connection, and each
+connection the server is asked to identify holds one of a limited number of places until its first frame arrives or it
+times out.
 
 ## Identifying the outstation
 
@@ -155,8 +162,8 @@ values={[
 `start` and `startWithLinkId` hand you the new `MasterChannel`. Like any channel, it doesn't communicate until it's
 enabled: [add an association](./association_create.mdx) for the outstation, then call `enable`.
 
-In Rust, these callbacks also hand you an `AcceptedSession`, the channel's master before it runs, and its
-`ConnectionHandler` names the type of the applications its sessions use (`type Application`). Spawn the session's
+In Rust, these callbacks also hand you an `AcceptedSession`, the channel's master before it runs. Its associations'
+applications are of your `ConnectionHandler`'s `type Application`. Spawn the session's
 `run()` future first, then spawn a task that adds the association and enables the channel: the session serves those
 requests, so setup awaited before it runs never completes. Dropping the session without running it closes the
 connection. In the bindings, the library runs each session itself, but adding an association
@@ -227,7 +234,7 @@ outstation's address and replace the old entry.
 
 ## Shutting down
 
-In Rust, call `ServerHandle::shutdown`, or drop the `ServerHandle`, to stop the server. In the bindings, call `shutdown()` on the `MasterServer`
-(`Shutdown()` in C#, `dnp3_master_server_shutdown()` in C). In C and C++, destroying it also stops it.
+In Rust, call `ServerHandle::shutdown`, or drop the `ServerHandle`, to stop the server. In the bindings, call
+`MasterServer.shutdown`. In C and C++, destroying it also stops it.
 
 The server then stops accepting connections. Channels it has already created keep running until you shut them down.

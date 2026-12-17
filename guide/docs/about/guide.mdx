@@ -26,6 +26,13 @@ The API reference for each language:
   <a className="button button--outline button--primary" style={{textDecoration: 'none'}} href={`https://docs.stepfunc.io/dnp3/${sitedata.version}/dotnet/namespacednp3.html`}>.NET</a>
 </div>
 
+## Embedded use and custom I/O
+
+This library is a high-level API that provides the I/O: TCP, TLS, UDP and serial. Beneath it is
+<a href={`https://docs.stepfunc.io/dnp3/${sitedata.version}/rust/dnp3_core/`}><code>dnp3-core</code></a>, the protocol
+engine, published as a lower-level Rust crate. It needs no operating system, so it can be embedded in firmware, and it
+works with any I/O layer you provide.
+
 ## IEEE-1815
 
 This guide covers many DNP3 concepts but is not a replacement for the standard. If you're developing a DNP3 product, the standard is indispensable. Purchase it from the [DNP3 Users Group](https://dnp.org) or [IEEE](https://standards.ieee.org/standard/1815-2012.html).
@@ -37,14 +44,3 @@ This guide covers many DNP3 concepts but is not a replacement for the standard. 
 :::tip
 If you join the user group to get your copy of the standard you'll also get access to additional valuable documentation along with a forum.
 :::
-
-
-
-
-
-
-
-
-
-
-

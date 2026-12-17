@@ -9,7 +9,7 @@ import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
 The `ReadHandler` interface receives measurement values from the outstation. Each association has one, which you supply
-when you create it, beside its [MasterApplication](./association_information.mdx).
+when you create it, beside its [MasterApplication](./master_application.mdx).
 
 :::note
 In Rust, the association's application is its `ReadHandler`, and a read with its own handler takes a value of the
@@ -33,11 +33,11 @@ flowchart LR
     end
 ```
 
-The handler you pass receives the whole response, from `begin_fragment` to `end_fragment`, and the association's
+The handler you pass receives the whole response, from `beginFragment` to `endFragment`, and the association's
 `ReadHandler` receives none of it. The read is still a task of the association, so its `MasterApplication` reports its
 start and outcome.
 
-The `begin_fragment` and `end_fragment` callbacks receive a read type that tells you which of these the values came from:
+The `beginFragment` and `endFragment` callbacks receive a read type that tells you which of these the values came from:
 
 | Read type | Values from |
 |-----------|-------------|
@@ -53,28 +53,29 @@ See [Scheduling](./scheduling.mdx) for when the master runs integrity and event 
 For every READ response or unsolicited fragment the master accepts, even one without any objects, `ReadHandler` callbacks
 are executed in the following order:
 
-1. `ReadHandler::begin_fragment`
-2. `ReadHandler::handle_<TYPE>` for each object header in the message
-3. `ReadHandler::end_fragment`
+1. `beginFragment`
+2. `handle<Type>`, such as `handleBinaryInput`, for each object header in the message
+3. `endFragment`
 
 The begin and end methods receive the read type and the full header of the response.
 
-To determine if a measurement is a static value or an event, use the `HeaderInfo::is_event` field.
+To determine if a measurement is a static value or an event, use the `isEvent` field of the `HeaderInfo`.
 
 Each value has a set of associated flags. In Rust, check for a flag with `Flags::is_set` and the constants on `Flags`, such
-as `Flags::ONLINE`. In the bindings, compare the `Flags::value` field with the constants defined in `Flag`.
+as `Flags::ONLINE`. In the bindings, compare the `value` field of the `Flags` with the constants defined in `Flag`.
 
 :::tip
-It's common to maintain a list of measurement values in your `ReadHandler` implementation. You can then use the `end_fragment` method as a trigger to publish them.
-Since responses may consist of multiple fragments, you can inspect the `ResponseHeader.Control.Fin` field to determine if the current fragment is the final fragment
-in a response series.
+It's common to maintain a list of measurement values in your `ReadHandler` implementation. You can then use the
+`endFragment` callback as a trigger to publish them. Since a response may consist of multiple fragments, check the FIN
+bit in the control field of the response header that `endFragment` receives: it's set on the final fragment of a
+response.
 :::
 
 The `ReadHandler` also receives [device attributes](./attributes.mdx#receiving-attributes).
 
 ## Ending a read
 
-`end_fragment` returns what the master does with a read after the fragment: continue, or abort. Aborting ends the
+`endFragment` returns what the master does with a read after the fragment: continue, or abort. Aborting ends the
 read after this fragment. The master still confirms the fragment if the outstation asked for a confirmation, then fails
 the read with a `ReadAborted` error. The values already delivered stay delivered. The choice is ignored for unsolicited
 responses.

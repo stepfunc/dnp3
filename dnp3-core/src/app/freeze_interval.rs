@@ -21,7 +21,7 @@ pub enum FreezeInterval {
 }
 
 impl FreezeInterval {
-    /// construct a new FreezeTiming instance from the raw timestamp and interval fields
+    /// construct a new `FreezeInterval` from the raw timestamp and interval fields
     pub fn new(timestamp: Timestamp, interval: u32) -> Self {
         match (timestamp.raw_value(), interval) {
             (0, 0) => Self::FreezeOnceImmediately,
@@ -31,7 +31,7 @@ impl FreezeInterval {
         }
     }
 
-    /// decompose a FreezeTiming instance into the raw timestamp and interval fields
+    /// decompose a `FreezeInterval` into the raw timestamp and interval fields
     pub fn time_and_interval(&self) -> (Timestamp, u32) {
         match self {
             FreezeInterval::FreezeOnceImmediately => (Timestamp::zero(), 0),

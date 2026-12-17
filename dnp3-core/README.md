@@ -9,9 +9,14 @@ nothing, so you can run it on any runtime: Tokio, an embedded executor, or a blo
 metal. It's `no_std` with `alloc`; its `std` feature adds the I/O causes of `std::io` and wall time
 from `SystemTime`. It logs through the [`tracing`](https://crates.io/crates/tracing) crate when its
 `tracing` feature is on, through the [`log`](https://crates.io/crates/log) crate when its `log`
-feature is on, and logs nothing with neither. The two features can't be enabled together. It builds for targets without atomic
-compare-and-swap, such as Cortex-M0 and M0+ (`thumbv6m`) and `riscv32imc`, with the `tracing`
-feature off, since `tracing` needs them.
+feature is on, and logs nothing with neither. The two features can't be enabled together. The
+`dnp3` crate enables `tracing`, so an application of `dnp3` can't also enable `log` here; to send
+its logs to `log`, use the `log` feature of the `tracing` crate.
+
+It builds for targets without atomic compare-and-swap, such as Cortex-M0 and M0+ (`thumbv6m`) and
+`riscv32imc`, with the `tracing` feature off, since `tracing` needs them. On those targets the
+master isn't `Send`: it shares a poll's request with `Rc` instead of `Arc`. They have no threads
+to send it to.
 
 When a connection is up, your I/O loop begins a session of the role and calls the session's `poll`
 with the time, and the role says the one thing to do next: write the bytes it offers, handle the

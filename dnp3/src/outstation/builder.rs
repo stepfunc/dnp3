@@ -39,7 +39,9 @@ impl<A: OutstationApplication> std::fmt::Debug for OutstationBuilder<A> {
     }
 }
 
-/// The task that runs an outstation channel, until [`OutstationTask::run`] is called and awaited
+/// An outstation channel bound to its transport, not yet running
+///
+/// It does nothing until [`OutstationTask::run`] is called and awaited.
 #[must_use = "an OutstationTask does nothing unless you call .run()"]
 pub struct OutstationTask<A: OutstationApplication> {
     setup: ChannelSetup<A>,
@@ -115,12 +117,14 @@ impl<A: OutstationApplication> OutstationBuilder<A> {
 
     /// A channel on a serial port, opened when the task runs and reopened after it fails
     #[cfg(feature = "serial")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "serial")))]
     pub fn serial(self, port: crate::serial::SerialPort) -> OutstationTask<A> {
         self.into_task(PhysLayerKind::Serial(port, None))
     }
 
     /// A channel on a serial port that is already open, reopened by path after it fails
     #[cfg(feature = "serial")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "serial")))]
     pub fn open_serial(self, port: crate::serial::OpenSerialPort) -> OutstationTask<A> {
         self.into_task(PhysLayerKind::Serial(port.port, Some(port.stream)))
     }

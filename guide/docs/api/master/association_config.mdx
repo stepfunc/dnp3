@@ -16,7 +16,7 @@ questions:
 |----------|----------------|
 | What to read at [startup](#initialization) | The integrity poll gives you the current value of every point, at startup and after the outstation restarts |
 | Whether the outstation reports unsolicited | Which event classes the master turns off and back on at startup. Choose none for an outstation that doesn't report unsolicited, and poll it instead |
-| Whether and how to synchronize time | Whether the master sets the outstation's clock when it asks for the time, and with which procedure. See [Time Synchronization](./association_handler.mdx) |
+| Whether and how to synchronize time | Whether the master sets the outstation's clock when it asks for the time, and with which procedure. See [Time Synchronization](./time_sync.mdx) |
 | How to react to the outstation's indications | Which event classes the master scans when the outstation reports events, and whether it runs an integrity poll when the outstation's event buffer overflows |
 | How long to wait, and how to retry | How long the master waits for each response, and how it [retries automatic tasks](./scheduling.mdx#when-something-fails) that fail |
 | When to check a quiet link | How long the link can be silent before the master sends a keep-alive, if at all |

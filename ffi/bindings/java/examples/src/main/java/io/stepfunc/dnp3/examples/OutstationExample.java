@@ -104,11 +104,13 @@ public class OutstationExample {
 
   private static void runTcpClient(Runtime runtime, String endpoint) throws IOException {
     System.out.println("Starting TCP client to " + endpoint);
+    // ANCHOR: create_tcp_client
     TcpClient client = new TcpClient(new EndpointList(endpoint));
     client.setListener(state -> System.out.println("client state: " + state));
     OutstationBuilder builder = new OutstationBuilder();
     Outstation outstation = addOutstation(builder);
     OutstationChannel channel = builder.startTcpClient(runtime, client);
+    // ANCHOR_END: create_tcp_client
 
     runOutstation(channel, outstation);
   }
@@ -481,14 +483,14 @@ class ExampleOutstationApplication implements OutstationApplication {
   public void endAssignClass() {
     System.out.println("end assigning classes: save them here");
   }
-  // ANCHOR_END: save_changes
 
   @Override
   public boolean writeStringAttr(UByte set, UByte variation, StringAttr attrType, String value) {
     System.out.println("write device attribute: set=" + set + " variation=" + variation + " value=" + value);
-    // allow writing any string attribute that has been defined as writable
+    // accept the value: a device would check it and save it here
     return true;
   }
+  // ANCHOR_END: save_changes
 
   // ANCHOR: control_handler
   @Override

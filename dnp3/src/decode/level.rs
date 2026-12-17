@@ -7,7 +7,8 @@
 use dnp3_core::decode::DecodeLevel as CoreDecodeLevel;
 use dnp3_core::decode::{AppDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 
-/// Controls the decoding of transmitted and received data at the application, transport, and link layer
+/// Controls the decoding of transmitted and received data at the application, transport, link,
+/// and physical layers
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct DecodeLevel {
     /// Controls application layer decoding

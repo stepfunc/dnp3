@@ -1,28 +1,38 @@
 ---
 id: tcp_server
-title: TCP server
-sidebar_label: TCP server
+title: TCP and TLS server
+sidebar_label: TCP and TLS server
 slug: /api/outstation/tcp_server
 ---
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Bind one or more outstation channels to a TCP server, each with its own `AddressFilter`. Unlike most server protocols, each outstation can only communicate with one client at a time because DNP3 maintains event data for a specific master. To support multiple masters on the same port, preconfigure each master IP address and associate it with a specific outstation instance.
+An `OutstationServer` (Rust: `Server`) accepts TCP or TLS connections on one endpoint and hands each one to one of
+its outstation channels. Each channel has its own `AddressFilter`, which names the IP addresses of the masters it serves.
+Unlike most server protocols, a channel serves only one connection at a time, because DNP3 keeps its outstations' events
+for one master. To serve several masters on the same port, add a channel for each one, with a filter naming its IP
+address.
 
 ```mermaid
 graph TD
-A[Master #1] --> B[TCP Server ]
+A[Master #1] --> B[TCP server]
 C[Master #2] --> B
 subgraph Application
-B --> D[Outstation #1]
-B --> E[Outstation #2]
+B -->|filter #1| D[Channel #1]
+B -->|filter #2| E[Channel #2]
+D --> F[Outstation 1024]
+D --> G[Outstation 1025]
+E --> H[Outstation 1024]
 end
 ```
 
 ## Creating a server
 
-Create a `TCPServer` instance. Creating a server doesn't initiate `bind/listen` immediately. Specify endpoints as `<address>:<port>` where address is any valid IPv4 or IPv6 local endpoint:
+Create a `TcpServer` with the endpoint to bind, and the server from it with
+`OutstationServer.create(runtime, tcpServer, linkErrorMode)` (Rust: `Server::new(TcpServer::new(..), LinkErrorMode)`).
+Creating the server doesn't bind it: that waits for `bind`, once its channels are added. Specify the endpoint as
+`<address>:<port>`, where the address is any valid IPv4 or IPv6 local address:
 
 * `127.0.0.1` for localhost only
 * `0.0.0.0` for all adapters
@@ -77,12 +87,12 @@ values={[
 </TabItem>
 </Tabs>
 
-`LinkErrorMode` controls what will happen if a malformed link-layer frame is received. Typically, it will close the socket to prevent transmission of corrupted data. However, you can set this value to `Discard` if you want the parser to discard errors and search for the start of the next frame. This behavior is required if you're connecting to a terminal server that bridges TCP to a serial port.
+`LinkErrorMode` controls what happens when a malformed link-layer frame is received, on every channel of the server. Typically, it will close the socket to prevent transmission of corrupted data. However, you can set this value to `Discard` if you want the parser to discard errors and search for the start of the next frame. This behavior is required if you're connecting to a terminal server that bridges TCP to a serial port.
 
-## Adding outstations
+## Adding channels
 
-You can now add one or more outstation channels to the server. `OutstationServer::addChannel` takes the channel's `OutstationBuilder`, with its outstations already added, an `AddressFilter` and a `ConnectionStateListener`, and returns the channel's `OutstationChannel`. The filter determines which masters are allowed to connect to the channel's outstations. Since each connection goes to one channel, the outstations' link addresses need only be unique on their own channel.
-If the filter allows the same address(es) as the filter of a channel already on the server, then `OutstationServer::addChannel` fails. In the bindings, it leaves the builder as it was, so you can add it again with another filter; in Rust, the builder was moved into the call and is gone. The channel starts disabled, like any other: once the server is bound, it closes the connections it's handed until you [enable](./outstation.mdx) it.
+You can now add one or more outstation channels to the server. `OutstationServer.addChannel` takes the channel's `OutstationBuilder`, with its outstations already added, an `AddressFilter` and a `ConnectionStateListener`, and returns the channel's `OutstationChannel`. The filter determines which masters are allowed to connect to the channel's outstations. Since each connection goes to one channel, the outstations' link addresses need only be unique on their own channel.
+If the filter allows any of the addresses that the filter of a channel already on the server allows, then `addChannel` fails. In the bindings, it leaves the builder as it was, so you can add it again with another filter; in Rust, the builder was moved into the call and is gone. The channel starts disabled, like any other: once the server is bound, it closes the connections it's handed until you [enable](./outstation.mdx) it.
 
 <Tabs
 groupId="language"
@@ -135,28 +145,30 @@ In Rust, `add_channel` takes the channel's `OutstationBuilder` and returns the `
 </TabItem>
 </Tabs>
 
-The examples above use `AddressFilter.any()` which allows any master IP to connect. On an untrusted network, use a
-filter naming the masters' addresses instead: the server closes a connection no filter matches before any TLS handshake,
-as [Bounded resources](../../about/security.mdx#bounded-resources) describes.
+The examples above use `AddressFilter.any()` (Rust: `AddressFilter::Any`), which allows any master IP to connect. On
+an untrusted network, use a filter naming the masters' addresses instead: the server closes a connection no filter
+matches before any TLS handshake, as [Bounded resources](../../about/security.mdx#bounded-resources) describes.
 
 ```mermaid
 graph LR
-A[Master] --> B[TCP Server]
+A[Master] --> B[TCP server]
 subgraph Application
-B -->|\*.\*.\*.\*| c[Outstation]
+B -->|\*.\*.\*.\*| c[Channel]
 end
 ```
 
-If you've already connected a master to the outstation and another matching IP address tries to connect, the existing connection will close. The outstation will then begin a communication session with the new master.
+If a master is already connected to a channel and another connection matches its filter, the server closes the existing
+connection, and the channel begins a session with the new one.
 
-The `AddressFilter` constructor accepts IPv4 wildcards (e.g. 192.168.0.*) which are convenient when you want to allow any master IP in a subnet to connect to the outstation.
-
+An `AddressFilter` also accepts IPv4 wildcards (e.g. 192.168.0.*), which allow any master in a subnet to connect to the
+channel.
 
 ## ConnectionStateListener
 
-The `ConnectionStateListener` interface is provided when adding a channel to the TCP server. It has a single method that informs your code when the channel accepts a TCP connection.
-The listener only fires a connected event when it receives an IP address matching the `AddressFilter`. If the outstation that is already connected and processing a connection receives
-another matching connection, the listener will fire a disconnected event before firing a connected event.
+The `ConnectionStateListener` (Rust: a `Listener<ConnectionState>`) given to `addChannel` reports when the channel gains and loses a connection. It reports
+`Connected` only for a connection that the channel's filter matches, and only while the channel is enabled: a disabled
+channel closes the connections it's handed without reporting them. With TLS, it reports `Connected` once the handshake
+has succeeded. When a new connection replaces the channel's current one, it reports `Disconnected`, then `Connected`.
 
 
 ## Binding the server
@@ -216,3 +228,131 @@ Binding may fail if the underlying socket bind/listen calls fail, such as when a
 
 In Rust, `bind` returns the server's handle and the `ServerTask` whose `run` future accepts connections.
 :::
+
+## TLS
+
+To accept TLS connections instead of plain TCP, give the server a `TlsServerConfig` with `OutstationServer.setTls`
+(Rust: `Server::tls`) before you bind it. Everything else is the same. The server checks each connection against its
+channels' filters before the handshake, and runs each handshake in a task of its own, within the limits that
+[Bounded resources](../../about/security.mdx#bounded-resources) describes. See [TLS](../tls.mdx) for the configuration's
+options and for generating certificates.
+
+### Certificate authority
+
+<Tabs
+groupId="language"
+defaultValue="Rust"
+values={[
+{label: 'Rust', value: 'Rust'},
+{label: 'C', value: 'C'},
+{label: 'C++', value: 'C++'},
+{label: 'Java', value: 'Java'},
+{label: 'C#', value: 'C#'},
+]}>
+<TabItem value="Rust">
+
+```rust
+{{#include ../examples/outstation/src/main.rs:tls_ca_chain_config}}
+
+{{#include ../examples/outstation/src/main.rs:create_tls_server}}
+```
+
+</TabItem>
+<TabItem value="C">
+
+```c
+{{#include ../ffi/bindings/c/outstation_example.c:tls_ca_chain_config}}
+
+{{#include ../ffi/bindings/c/outstation_example.c:create_tls_server}}
+// check error
+```
+
+</TabItem>
+<TabItem value="C++">
+
+```cpp
+{{#include ../ffi/bindings/c/outstation_example.cpp:tls_ca_chain_config}}
+
+{{#include ../ffi/bindings/c/outstation_example.cpp:create_tls_server}}
+```
+
+</TabItem>
+<TabItem value="Java">
+
+```java
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/OutstationExample.java:tls_ca_chain_config}}
+
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/OutstationExample.java:create_tls_server}}
+```
+
+</TabItem>
+<TabItem value="C#">
+
+```csharp
+{{#include ../ffi/bindings/dotnet/examples/outstation/Program.cs:tls_ca_chain_config}}
+
+{{#include ../ffi/bindings/dotnet/examples/outstation/Program.cs:create_tls_server}}
+```
+
+</TabItem>
+</Tabs>
+
+### Self-signed certificates
+
+<Tabs
+groupId="language"
+defaultValue="Rust"
+values={[
+{label: 'Rust', value: 'Rust'},
+{label: 'C', value: 'C'},
+{label: 'C++', value: 'C++'},
+{label: 'Java', value: 'Java'},
+{label: 'C#', value: 'C#'},
+]}>
+<TabItem value="Rust">
+
+```rust
+{{#include ../examples/outstation/src/main.rs:tls_self_signed_config}}
+
+{{#include ../examples/outstation/src/main.rs:create_tls_server}}
+```
+
+</TabItem>
+<TabItem value="C">
+
+```c
+{{#include ../ffi/bindings/c/outstation_example.c:tls_self_signed_config}}
+
+{{#include ../ffi/bindings/c/outstation_example.c:create_tls_server}}
+// check error
+```
+
+</TabItem>
+<TabItem value="C++">
+
+```cpp
+{{#include ../ffi/bindings/c/outstation_example.cpp:tls_self_signed_config}}
+
+{{#include ../ffi/bindings/c/outstation_example.cpp:create_tls_server}}
+```
+
+</TabItem>
+<TabItem value="Java">
+
+```java
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/OutstationExample.java:tls_self_signed_config}}
+
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/OutstationExample.java:create_tls_server}}
+```
+
+</TabItem>
+<TabItem value="C#">
+
+```csharp
+{{#include ../ffi/bindings/dotnet/examples/outstation/Program.cs:tls_self_signed_config}}
+
+{{#include ../ffi/bindings/dotnet/examples/outstation/Program.cs:create_tls_server}}
+```
+
+</TabItem>
+</Tabs>

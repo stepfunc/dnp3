@@ -26,12 +26,12 @@ Polls and one-time reads both take a `ReadRequest` that says what to read. It ca
 * [Device attributes](./attributes.mdx)
 
 A `ReadRequest` holds only what a READ can carry. Requests that freeze or write objects are a `Request`, sent with
-`send_and_expect_empty_response`.
+`sendAndExpectEmptyResponse`.
 
 ## Polls
 
-Add a poll to an association with the request and the period. You usually add polls before calling
-`MasterChannel.enable()`, though you can add or remove them at any time.
+Add a poll to an association with `MasterChannel.addPoll`, the request and the period. You usually add polls before
+calling `MasterChannel.enable`, though you can add or remove them at any time.
 
 <Tabs
 groupId="language"
@@ -81,18 +81,20 @@ values={[
 </TabItem>
 </Tabs>
 
-In Rust, `add_poll` returns a `PollHandle`: call `demand()` on it to make the poll due at once, or `remove()` to remove it.
-The bindings return a poll id that you pass to `MasterChannel.demandPoll()` and `MasterChannel.removePoll()`.
+The bindings return a poll id that you pass to `MasterChannel.demandPoll`, to make the poll due at once, and to
+`MasterChannel.removePoll`. In Rust, `AssociationBuilder::add_poll` returns a `PollHandle` before the master runs, and
+`AssociationHandle::add_poll` returns `Result<PollHandle, PollError>` once it runs (see
+[builder or running channel](./overview.mdx#rust-builder-or-running-channel)); call `demand` or `remove` on the
+`PollHandle`.
 
 See [Scheduling](./scheduling.mdx) for when polls run and how they share the channel with other requests.
 
 ## One-time reads
 
 Call `read` to read once. It completes when the outstation's whole response has been received, and the values go to the
-association's `ReadHandler`. In Rust it's a method of the `AssociationHandle`; in the bindings it's a `MasterChannel` method
-that takes the association id.
+association's `ReadHandler`.
 
-To send one read's values somewhere else, call `readWithHandler` (`read_with` in Rust) with a `ReadHandler` of your own.
+To send one read's values somewhere else, call `readWithHandler` (Rust: `read_with`) with a `ReadHandler` of your own.
 That read's values go to the handler you pass instead of the association's. In Rust, it's a value of the application's
 `RequestReader` type, and `read_with` returns it when the read succeeds.
 

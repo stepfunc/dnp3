@@ -91,11 +91,13 @@ class ExampleOutstation
 
     private static void RunTcpClient(Runtime runtime, string endpoint)
     {
+        // ANCHOR: create_tcp_client
         var client = new TcpClient(new EndpointList(endpoint));
         client.SetListener(new LogListener("client"));
         var builder = new OutstationBuilder();
         var outstation = AddOutstation(builder);
         var channel = builder.StartTcpClient(runtime, client);
+        // ANCHOR_END: create_tcp_client
 
         RunOutstation(channel, outstation);
     }
@@ -513,14 +515,14 @@ class ExampleOutstation
         {
             Console.WriteLine("end assigning classes: save them here");
         }
-        // ANCHOR_END: save_changes
 
         public bool WriteStringAttr(byte set, byte variation, StringAttr attrType, string value)
         {
             Console.WriteLine($"write device attribute: {attrType} set={set} variation={variation} value={value}");
-            // allow writing any string attribute that has been defined as writable
+            // accept the value: a device would check it and save it here
             return true;
         }
+        // ANCHOR_END: save_changes
 
         // ANCHOR: control_handler
         public CommandStatus SelectG12v1(Group12Var1 control, ushort index, DatabaseHandle database)

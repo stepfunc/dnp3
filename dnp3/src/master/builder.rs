@@ -167,12 +167,14 @@ impl<A: MasterApplication> MasterBuilder<A> {
 
     /// A master on a serial port, opened when the task runs
     #[cfg(feature = "serial")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "serial")))]
     pub fn serial(self, port: crate::serial::SerialPort) -> MasterTask<A> {
         self.setup.into_task(PhysLayerKind::Serial(port, None))
     }
 
     /// A master on a serial port that is already open
     #[cfg(feature = "serial")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "serial")))]
     pub fn open_serial(self, port: crate::serial::OpenSerialPort) -> MasterTask<A> {
         self.setup
             .into_task(PhysLayerKind::Serial(port.port, Some(port.stream)))

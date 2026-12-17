@@ -37,6 +37,8 @@
 //! - [`link`] has link-layer addresses, and how the link layer treats malformed frames.
 //! - [`decode`] sets how much of what is sent and received is logged.
 #![cfg_attr(not(test), no_std)]
+// docs.rs builds the documentation with `docsrs` set, so it shows which items need a feature
+#![cfg_attr(docsrs, feature(doc_cfg))]
 // the asserts that panic (listed in clippy.toml) are denied outside of test builds, and check
 // results in them
 #![cfg_attr(not(test), deny(clippy::disallowed_macros))]
@@ -107,16 +109,32 @@ mod fmt;
 /// Current version of the library
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Application layer types shared by both the master and outstation APIs
+/// Application layer types shared by the master and outstation: measurements, controls,
+/// variations, timeouts and retry strategies
 pub mod app;
 /// Types used to control decoding in the log
 pub mod decode;
 pub mod driver;
 /// Types specific to the link-layer
 pub mod link;
-/// Types and traits specific to masters
+/// The master: its setup, the core, its sessions, and the callbacks of its associations
+///
+/// Add associations and their polls to a [`MasterSetup`](crate::master::MasterSetup), build the
+/// [`Master`](crate::master::Master) from it with [`Master::stream`](crate::master::Master::stream)
+/// or [`Master::udp`](crate::master::Master::udp), and when a connection is up, begin a
+/// [`Session`](crate::master::Session) with
+/// [`Master::begin_session`](crate::master::Master::begin_session) and poll it. The
+/// [`driver`] module is the guide to that loop.
 pub mod master;
-/// Types and traits specific to outstations
+/// The outstation: its setup, the core, its sessions, its callbacks and its database
+///
+/// Add each outstation of a channel, with its configuration, database and application, to an
+/// [`OutstationSetup`](crate::outstation::OutstationSetup), build the channel's
+/// [`Outstation`](crate::outstation::Outstation) from it with
+/// [`Outstation::new`](crate::outstation::Outstation::new), and when a connection is up, begin a
+/// [`Session`](crate::outstation::Session) with
+/// [`Outstation::begin_session`](crate::outstation::Outstation::begin_session) and poll it. The
+/// [`driver`] module is the guide to that loop.
 pub mod outstation;
 
 pub(crate) mod transport;

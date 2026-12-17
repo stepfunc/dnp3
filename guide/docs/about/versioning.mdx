@@ -5,6 +5,9 @@ sidebar_label: Versioning
 slug: /versioning
 ---
 
+import sitedata from '../../sitedata.json'
+import Changelog from '../CHANGELOG.md';
+
 The underlying Rust library follows the [semantic versioning](https://semver.org/) specification. Refer to the specification for the meaning of the `<major>.<minor>.<patch>`
 fields of the version number when using the library in Rust.
 
@@ -33,16 +36,14 @@ Patch releases are only for fixing bugs that cannot wait for a minor release to 
 e.g. 1.0.0 -> 1.0.1, are API compatible in all languages. The C library (libdnp3_ffi.so) will also be ABI compatible
 between patch versions.
 
+### Pre-releases
 
-
-
-
-import sitedata from '../../sitedata.json'
+Before a release, we publish milestones (for example `2.0.0-M1`) and release candidates (for example `2.0.0-RC1`) for
+early testing. Their API may still change before the final release, so don't depend on it staying the same from one
+pre-release to the next.
 
 <>The latest release (version {sitedata.version}) is available <a href={`${sitedata.github_url}/releases/tag/${sitedata.version}`}>here</a>.</>
 
 ## Changelog
-
-import Changelog from '../CHANGELOG.md';
 
 <Changelog />

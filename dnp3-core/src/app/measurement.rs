@@ -18,7 +18,7 @@ use crate::util::bit::bits;
 use crate::util::bit::BitMask;
 use crate::util::bit::Bitfield;
 
-/// Enumeration modeling two stables states and an in-transit state
+/// Enumeration modeling two stable states and an in-transit state
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DoubleBit {
     /// Transitioning between end conditions
@@ -44,7 +44,7 @@ pub enum Time {
     /// Relative times take the quality of their common time of occurrence (g51v1 or g51v2).
     /// Check [`HeaderInfo::variation`](crate::master::HeaderInfo::variation) to tell these apart.
     Synchronized(Timestamp),
-    /// The device indicates the timestamp may be not be synchronized
+    /// The device indicates the timestamp may not be synchronized
     ///
     /// The master reports this only for relative times measured from an unsynchronized common
     /// time of occurrence (g51v2).
@@ -57,12 +57,12 @@ impl Time {
         core::matches!(self, Self::Synchronized(_))
     }
 
-    /// created a synchronized `Time` from a u64
+    /// create a synchronized `Time` from a u64
     pub fn synchronized(ts: u64) -> Time {
         Self::Synchronized(Timestamp::new(ts))
     }
 
-    /// created an unsynchronized `Time` from a u64
+    /// create an unsynchronized `Time` from a u64
     pub fn unsynchronized(ts: u64) -> Time {
         Self::Unsynchronized(Timestamp::new(ts))
     }
@@ -279,7 +279,7 @@ impl AnalogInput {
     }
 }
 
-/// Measurement type corresponding to groups 30 and 32
+/// Measurement type corresponding to groups 31 and 33
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct FrozenAnalogInput {
     /// value of the type
@@ -291,7 +291,7 @@ pub struct FrozenAnalogInput {
 }
 
 impl FrozenAnalogInput {
-    /// construct an `AnalogInput` from its fields
+    /// construct a `FrozenAnalogInput` from its fields
     pub const fn new(value: f64, flags: Flags, time: Time) -> Self {
         Self {
             value,
@@ -301,9 +301,8 @@ impl FrozenAnalogInput {
     }
 }
 
-/// Event transferred from master to outstation when the outstation receives a control.
-/// The primary use case of these objects are that they allow one master see that commands
-/// were issued to an outstation from another master.
+/// Event an outstation reports to the master when it receives a control.
+/// These events let one master see the commands another master issued to the outstation.
 ///
 /// Maps to group 13 variations 1 and 2.
 ///
@@ -345,9 +344,8 @@ pub enum AnalogCommandValue {
     F64(f64),
 }
 
-/// Event transferred from master to outstation when the outstation receives an analog output.
-/// The primary use case of these objects are that they allow one master see that commands
-/// were issued to an outstation from another master.
+/// Event an outstation reports to the master when it receives an analog output command.
+/// These events let one master see the commands another master issued to the outstation.
 ///
 /// Maps to group 43 variations 1 to 8
 ///
@@ -753,8 +751,9 @@ impl AnalogOutputStatus {
 
 /// Octet string point type corresponding to groups 110 and 111
 ///
-/// Octet strings can only hold from 1 to 255 octets. Zero-length
-/// octet strings are prohibited by the standard.
+/// An octet string holds up to 255 octets. The standard prohibits empty octet strings, but
+/// [`OctetString::new`] can construct one, and the library sends it as given. A received empty
+/// octet string is rejected unless the receiver's `parse_zero_length_strings` option is set.
 ///
 /// The default value is `[0x00]`, corresponding to an empty
 /// C-style string.
@@ -785,7 +784,7 @@ impl OctetString {
     ///
     /// The `value` parameter must have a length <= 255 bytes. Zero-length (empty)
     /// octet strings may be constructed and transmitted, although the standard
-    /// explicitly disallows them and they are not parsed by this library by default.
+    /// disallows them and the library doesn't parse them by default.
     pub fn new(value: &[u8]) -> Result<Self, OctetStringLengthError> {
         let len =
             u8::try_from(value.len()).map_err(|_| OctetStringLengthError { len: value.len() })?;

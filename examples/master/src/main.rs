@@ -225,9 +225,7 @@ fn spawn_master(cli: &CliArgs) -> Result<Master, Box<dyn std::error::Error>> {
             outstation_address,
         } => {
             let client = create_tcp_client(*endpoint);
-            spawn_stream_master(config, *outstation_address, |builder| {
-                builder.tcp_client(client)
-            })
+            spawn_stream_master(config, *outstation_address, Connection::Tcp(client))
         }
         TransportCommand::Udp {
             local_endpoint,
@@ -256,7 +254,7 @@ fn spawn_master(cli: &CliArgs) -> Result<Master, Box<dyn std::error::Error>> {
                 *parity,
                 *flow_control,
             );
-            spawn_stream_master(config, *outstation_address, |builder| builder.serial(port))
+            spawn_stream_master(config, *outstation_address, Connection::Serial(port))
         }
         TransportCommand::TlsCa {
             endpoint,
@@ -268,9 +266,7 @@ fn spawn_master(cli: &CliArgs) -> Result<Master, Box<dyn std::error::Error>> {
         } => {
             let tls = get_tls_authority_config(domain, ca_cert, entity_cert, entity_key)?;
             let client = create_tls_client(*endpoint, tls);
-            spawn_stream_master(config, *outstation_address, |builder| {
-                builder.tcp_client(client)
-            })
+            spawn_stream_master(config, *outstation_address, Connection::Tcp(client))
         }
         TransportCommand::TlsSelfSigned {
             endpoint,
@@ -281,18 +277,22 @@ fn spawn_master(cli: &CliArgs) -> Result<Master, Box<dyn std::error::Error>> {
         } => {
             let tls = get_tls_self_signed_config(peer_cert, entity_cert, entity_key)?;
             let client = create_tls_client(*endpoint, tls);
-            spawn_stream_master(config, *outstation_address, |builder| {
-                builder.tcp_client(client)
-            })
+            spawn_stream_master(config, *outstation_address, Connection::Tcp(client))
         }
     }
 }
 
-// a master on TCP, TLS or serial, which `transport` binds to its connection
+// the connection of a master on TCP, TLS or serial
+enum Connection {
+    Tcp(TcpClient),
+    Serial(SerialPort),
+}
+
+// a master on TCP, TLS or serial
 fn spawn_stream_master(
     config: MasterChannelConfig,
     outstation_address: EndpointAddress,
-    transport: impl FnOnce(MasterBuilder<ExampleApplication>) -> MasterTask<ExampleApplication>,
+    connection: Connection,
 ) -> Result<Master, Box<dyn std::error::Error>> {
     // ANCHOR: association_create
     let (mut builder, channel) = MasterBuilder::new(config);
@@ -305,7 +305,11 @@ fn spawn_stream_master(
     let poll = add_event_poll(&mut association);
     let association = association.into_handle();
     // ANCHOR: spawn_master
-    tokio::spawn(transport(builder).run());
+    let task = match connection {
+        Connection::Tcp(client) => builder.tcp_client(client),
+        Connection::Serial(port) => builder.serial(port),
+    };
+    tokio::spawn(task.run());
     // a master starts disabled: communicate from now on
     channel.enable();
     // ANCHOR_END: spawn_master

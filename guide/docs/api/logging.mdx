@@ -20,7 +20,7 @@ In comparison, the bindings use a rigid logging interface with a single callback
 :::note
 The LogLevel is set to Info by default. This will record Info, Warn, and Error messages. The Debug and Trace levels are generally only useful if debugging an issue with the underlying runtime.
 
-Protocol decoding is always logged at the Info level and is configured separately on a per session basis.
+Protocol decoding is always logged at the Info level and is configured separately for each channel, as [Protocol decoding](#protocol-decoding) describes.
 :::
 
 :::warning
@@ -109,7 +109,10 @@ INFO dnp3-master-tcp-client{endpoint="127.0.0.1:20000"}:task{type=Function(Disab
 
 ## Protocol decoding
 
-Configure protocol decoding per communication channel (TCP socket, serial port, etc.) by setting `DecodeLevel` when creating a master or outstation, or adjust it at runtime. This controls decoding for each layer of the protocol stack:
+Configure protocol decoding per channel (TCP connection, serial port, etc.): set the initial `DecodeLevel` in a master
+channel's configuration or an outstation channel's configuration (the outstation builder in the bindings), and change
+it at any time with the channel's `set_decode_level`. An outstation channel's decode level applies to every outstation
+on it. It controls decoding for each layer of the protocol stack:
 
 * Application-layer headers, object headers, and object values
 * Transport-layer header and payload

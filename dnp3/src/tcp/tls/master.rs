@@ -35,11 +35,17 @@ impl TlsClientConfig {
     /// Create a TLS client configuration that expects a full PKI with an authority, and possibly
     /// intermediate CA certificates.
     ///
-    /// If `server_subject_name` is specified, than the client will verify that the name is present in the
-    /// SAN extension or in the Common Name of the client certificate.
+    /// If `server_subject_name` is specified, then the client checks that the name is present in the
+    /// SAN extension or in the Common Name of the server's certificate.
     ///
     /// If `server_subject_name` is set to None, then no server name validation is performed, and
     /// any authenticated server is allowed.
+    ///
+    /// * `peer_cert_path`: PEM file with the CA certificates that verify the server's chain
+    /// * `local_cert_path`: PEM file with this endpoint's certificate chain
+    /// * `private_key_path`: PEM file with this endpoint's private key
+    /// * `password`: password of an encrypted (PKCS#8) private key, or `None` if it isn't encrypted
+    /// * `min_tls_version`: the lowest TLS version to accept
     pub fn full_pki(
         server_subject_name: Option<String>,
         peer_cert_path: &Path,
@@ -76,7 +82,7 @@ impl TlsClientConfig {
         })
     }
 
-    /// Create a TLS client configuration that expects the client to present a single certificate.
+    /// Create a TLS client configuration that expects the server to present a single certificate.
     ///
     /// In lieu of performing server subject name validation, the client validates:
     ///
@@ -84,6 +90,11 @@ impl TlsClientConfig {
     /// 2) That the certificate is a byte-for-byte match with the one loaded in `peer_cert_path`.
     /// 3) That the certificate's Validity (not before / not after) is currently valid.
     ///
+    /// * `peer_cert_path`: PEM file with the server's one certificate
+    /// * `local_cert_path`: PEM file with this endpoint's one certificate
+    /// * `private_key_path`: PEM file with this endpoint's private key
+    /// * `password`: password of an encrypted (PKCS#8) private key, or `None` if it isn't encrypted
+    /// * `min_tls_version`: the lowest TLS version to accept
     pub fn self_signed(
         peer_cert_path: &Path,
         local_cert_path: &Path,
