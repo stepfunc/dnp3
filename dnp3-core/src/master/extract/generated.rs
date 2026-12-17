@@ -743,7 +743,7 @@ impl<'a, I> PrefixedVariation<'a, I> where I : Index {
     #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn get_header_info(&self) -> HeaderInfo {
         match self {
-            PrefixedVariation::Group0(attr) => HeaderInfo::new(Variation::Group0(attr.variation), I::COUNT_AND_PREFIX_QUALIFIER, false, false),
+            PrefixedVariation::Group0(attr) => HeaderInfo::new(attr.variation(), I::COUNT_AND_PREFIX_QUALIFIER, false, false),
             PrefixedVariation::Group2Var1(_) => HeaderInfo::new(Variation::Group2Var1, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
             PrefixedVariation::Group2Var2(_) => HeaderInfo::new(Variation::Group2Var2, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
             PrefixedVariation::Group2Var3(_) => HeaderInfo::new(Variation::Group2Var3, I::COUNT_AND_PREFIX_QUALIFIER, true, true),

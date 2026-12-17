@@ -223,7 +223,7 @@ impl<'a, I> PrefixedVariation<'a, I> where I : Index {
     #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn variation(&self) -> Variation {
         match self {
-            PrefixedVariation::Group0(attr) => Variation::Group0(attr.variation),
+            PrefixedVariation::Group0(attr) => attr.variation(),
             PrefixedVariation::Group2Var1(_) => Variation::Group2Var1,
             PrefixedVariation::Group2Var2(_) => Variation::Group2Var2,
             PrefixedVariation::Group2Var3(_) => Variation::Group2Var3,

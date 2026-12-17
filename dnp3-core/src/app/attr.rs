@@ -8,7 +8,7 @@ use crate::alloc::string::ToString;
 use crate::app::parse::parser::Width;
 use crate::app::parse::range::Range;
 use crate::app::parse::traits::Index;
-use crate::app::{ObjectParseError, Timestamp};
+use crate::app::{ObjectParseError, Timestamp, Variation};
 #[cfg(test)]
 use crate::master::error::BadEncoding;
 use alloc::string::String;
@@ -1467,7 +1467,7 @@ impl<'a> Attribute<'a> {
 /// each after the index of its set
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct AttrSequence<'a> {
-    pub(crate) variation: u8,
+    variation: u8,
     sets: Sets,
     count: usize,
     bytes: &'a [u8],
@@ -1490,6 +1490,11 @@ pub(crate) struct AttrIterator<'a> {
 }
 
 impl<'a> AttrSequence<'a> {
+    /// The variation of the header's attributes
+    pub(crate) fn variation(&self) -> Variation {
+        Variation::Group0(self.variation)
+    }
+
     pub(crate) fn parse_from_range(
         variation: u8,
         range: Range,

@@ -207,7 +207,7 @@ impl<'a> RangedVariation<'a> {
     pub(crate) fn variation(&self) -> Variation {
         match self {
             RangedVariation::Group0Var254 => Variation::Group0Var254,
-            RangedVariation::Group0(attr) => Variation::Group0(attr.variation),
+            RangedVariation::Group0(attr) => attr.variation(),
             RangedVariation::Group1Var0 => Variation::Group1Var0,
             RangedVariation::Group1Var1(_) => Variation::Group1Var1,
             RangedVariation::Group1Var2(_) => Variation::Group1Var2,

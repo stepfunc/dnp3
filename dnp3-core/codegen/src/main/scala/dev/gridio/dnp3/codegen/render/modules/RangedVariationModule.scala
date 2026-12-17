@@ -86,7 +86,7 @@ object RangedVariationModule extends Module {
 
     def getVariationMatcher(v: Variation): Iterator[String] = v match {
       case AllAttributesRequest => s"RangedVariation::${v.name} => Variation::${v.name},".eol
-      case SpecificAttribute => s"RangedVariation::${v.parent.name}(attr) => Variation::${v.parent.name}(attr.variation),".eol
+      case SpecificAttribute => s"RangedVariation::${v.parent.name}(attr) => attr.variation(),".eol
       case _ : AnyVariation => s"RangedVariation::${v.name} => Variation::${v.name},".eol
       case _ : SizedByVariation => s"RangedVariation::${v.parent.name}VarX(x, _) => Variation::${v.parent.name}(*x),".eol
       case _ => s"RangedVariation::${v.name}(_) => Variation::${v.name},".eol

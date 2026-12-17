@@ -79,7 +79,7 @@ object PrefixedVariationModule extends Module {
 
     def variationMatcher(v: Variation): Iterator[String] = v match {
       case SpecificAttribute =>
-        "PrefixedVariation::Group0(attr) => Variation::Group0(attr.variation),".eol
+        "PrefixedVariation::Group0(attr) => attr.variation(),".eol
       case _ : SizedByVariation =>
         s"PrefixedVariation::${v.parent.name}VarX(x, _) => Variation::${v.parent.name}(*x),".eol
       case _ =>
@@ -115,7 +115,7 @@ object PrefixedVariationModule extends Module {
       val isEvent = v.parent.groupType.isEvent;
       v match {
         case SpecificAttribute => {
-          s"PrefixedVariation::Group0(attr) => HeaderInfo::new(Variation::Group0(attr.variation), I::COUNT_AND_PREFIX_QUALIFIER, false, false),".eol
+          s"PrefixedVariation::Group0(attr) => HeaderInfo::new(attr.variation(), I::COUNT_AND_PREFIX_QUALIFIER, false, false),".eol
         }
         case _ : SizedByVariation =>  {
           s"PrefixedVariation::${v.parent.name}VarX(x, _) =>  HeaderInfo::new(Variation::${v.parent.name}(*x), I::COUNT_AND_PREFIX_QUALIFIER, ${isEvent}, ${v.hasFlags}),".eol
