@@ -234,12 +234,13 @@ impl SetMap {
     pub(crate) fn variations(
         &self,
         set: AttrSet,
-    ) -> Option<impl ExactSizeIterator<Item = AttrItem> + '_> {
+    ) -> Option<(usize, impl Iterator<Item = AttrItem> + '_)> {
         self.sets.get(&set).map(|x| {
-            x.iter().map(|(k, (prop, _))| AttrItem {
+            let items = x.iter().map(|(k, (prop, _))| AttrItem {
                 variation: k.value,
                 properties: *prop,
-            })
+            });
+            (x.len(), items)
         })
     }
 
@@ -288,7 +289,8 @@ mod test {
         // any other set will be NONE
         assert!(map.variations(AttrSet::new(1)).is_none());
 
-        let mut items = map.variations(AttrSet::Default).unwrap();
+        let (count, mut items) = map.variations(AttrSet::Default).unwrap();
+        assert_eq!(count, 2);
 
         assert_eq!(
             items.next().unwrap(),

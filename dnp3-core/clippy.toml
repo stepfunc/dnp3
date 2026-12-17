@@ -85,6 +85,7 @@ disallowed-methods = [
     { path = "core::iter::Iterator::step_by", reason = "panics on a step of 0: step by a NonZero, or filter by position" },
     { path = "core::iter::Iterator::sum", reason = "adds without an overflow check, so it panics on overflow when overflow checks are on: fold with checked_add or saturating_add" },
     { path = "core::iter::Iterator::product", reason = "multiplies without an overflow check, so it panics on overflow when overflow checks are on: fold with checked_mul or saturating_mul" },
+    { path = "core::iter::ExactSizeIterator::len", reason = "its default body asserts its size hint: carry the count, or a witness type" },
     # integers: the logarithms panic on 0 (and on a base below 2), the Euclidean and rounded-up
     # division on a 0 divisor (and on MIN / -1)
     { path = "u8::ilog", reason = "use checked_ilog" },

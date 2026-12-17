@@ -35,13 +35,15 @@ where
     res
 }
 
-/// Write the list of attribute variations of a set (g0v255), whole or not at all
-pub(crate) fn write_attr_list<I: ExactSizeIterator<Item = AttrItem>>(
+/// Write the list of attribute variations of a set (g0v255), whole or not at all. `count` is the
+/// number of `items`.
+pub(crate) fn write_attr_list<I: Iterator<Item = AttrItem>>(
     set: AttrSet,
     cursor: &mut WriteCursor,
+    count: usize,
     items: I,
 ) -> WriteProgress {
-    let Some((len, dt)) = get_list_encoding(items.len()) else {
+    let Some((len, dt)) = get_list_encoding(count) else {
         return WriteProgress::Complete;
     };
     // we're committed to writing now

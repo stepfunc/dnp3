@@ -172,7 +172,7 @@ fn respond(db: &mut Database, buffer: &mut [u8]) {
 #[no_panic::no_panic]
 fn attributes(set: AttrSet, items: &[AttrItem], attr: &OwnedAttribute, buffer: &mut [u8]) {
     let mut cursor = WriteCursor::new(buffer);
-    let list = write_attr_list(set, &mut cursor, items.iter().copied());
+    let list = write_attr_list(set, &mut cursor, items.len(), items.iter().copied());
     let attr = write_attribute::<Quiet>(&mut cursor, attr);
     black_box((
         list == WriteProgress::Complete,
