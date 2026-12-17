@@ -151,12 +151,12 @@ impl AttrHandler {
         self.map.set_count()
     }
 
-    /// The attribute sets a header names, which admission counts: every set, or the one set it
-    /// names
+    /// The attribute sets a header names, which admission counts: every set, or each set of its
+    /// range, defined or not
     pub(crate) fn sets_named(&self, header: AttrHeader) -> usize {
         match header {
             AttrHeader::All(_) => self.set_count(),
-            AttrHeader::Specific(_, _) => 1,
+            AttrHeader::Sets { sets, .. } => sets.count(),
         }
     }
 
@@ -174,13 +174,25 @@ impl AttrHandler {
                 }
                 iin2
             }
-            AttrHeader::Specific(var, set) => match var {
-                254 => self.selection.push(Selected::all(set)),
-                255 => self.selection.push(Selected::single(set, 255)),
-                _ => match self.map.get(set, var) {
-                    Ok(_) => self.selection.push(Selected::single(set, var)),
-                    Err(err) => err.into(),
-                },
+            AttrHeader::Sets { variation, sets } => {
+                let mut iin2 = Iin2::default();
+                for set in sets.sets() {
+                    iin2 |= self.select_in(set, variation);
+                }
+                iin2
+            }
+        }
+    }
+
+    /// Select a variation of one set, which is a parameter error if the set isn't defined
+    fn select_in(&mut self, set: AttrSet, variation: u8) -> Iin2 {
+        match variation {
+            254 | 255 if !self.map.defines(set) => Iin2::PARAMETER_ERROR,
+            254 => self.selection.push(Selected::all(set)),
+            255 => self.selection.push(Selected::single(set, 255)),
+            _ => match self.map.get(set, variation) {
+                Ok(_) => self.selection.push(Selected::single(set, variation)),
+                Err(err) => err.into(),
             },
         }
     }
