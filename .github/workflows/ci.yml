@@ -418,7 +418,7 @@ jobs:
       - name: Test Java
         if: ${{ matrix.test }}
         run: cargo run --bin dnp3-bindings -- --java -r ${{ matrix.target }} -a ./target/${{ matrix.target }}/release
-  # Build bindings on macOS: x86_64-apple-darwin (macOS 10.12+) and aarch64-apple-darwin (macOS 11.0+)
+  # Build bindings on macOS: aarch64-apple-darwin (macOS 11.0+)
   bindings-macos:
     if: github.event_name != 'pull_request'
     # Symbols are not stripped
@@ -428,8 +428,6 @@ jobs:
         include:
           - runner: macos-15
             target: aarch64-apple-darwin
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
@@ -476,14 +474,11 @@ jobs:
       matrix:
         target:
           - x86_64-unknown-linux-gnu # 64-bit Linux (kernel 3.2+, glibc 2.17+)
-          - i686-unknown-linux-gnu # 32-bit Linux (kernel 3.2+, glibc 2.17+)
           - x86_64-unknown-linux-musl # 64-bit Linux with MUSL
           - arm-unknown-linux-gnueabihf # ARMv6 Linux, hardfloat (kernel 3.2+, glibc 2.17+)
           - arm-unknown-linux-musleabihf # ARMv6 Linux with MUSL, hardfloat
           - aarch64-unknown-linux-gnu # ARM64 Linux (kernel 4.1+, glibc 2.17+)
           - aarch64-unknown-linux-musl # ARM64 Linux with MUSL
-          - armv7-unknown-linux-gnueabihf # ARMv7 Linux, hardfloat (kernel 3.2+, glibc 2.17+)
-          - arm-unknown-linux-gnueabi # ARMv6 Linux (kernel 3.2+, glibc 2.17+)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
