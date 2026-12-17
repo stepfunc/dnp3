@@ -40,6 +40,7 @@ impl ReadQualifier {
                 | Variation::Group10Var0
                 | Variation::Group10Var1
                 | Variation::Group10Var2
+                | Variation::Group12Var0
                 | Variation::Group20Var0
                 | Variation::Group20Var1
                 | Variation::Group20Var2
@@ -77,6 +78,7 @@ impl ReadQualifier {
                 | Variation::Group40Var2
                 | Variation::Group40Var3
                 | Variation::Group40Var4
+                | Variation::Group41Var0
                 | Variation::Group80Var1
                 | Variation::Group102Var0
                 | Variation::Group102Var1

@@ -26,7 +26,8 @@ pub(crate) struct Assignment {
 /// A class header starts an assignment set (IEEE 1815-2012 4.4.14). A point header before any
 /// class header assigns its points to no class (TB2021-001), which also removes them from class
 /// 0 and isn't supported: it's an error, IIN2.2. An index list is one assignment of a single
-/// point for each of its indices, in order, repeated ones included.
+/// point for each of its indices, in order, repeated ones included. An output command header
+/// assigns nothing: it's skipped after a class header and an error before one, like a point header.
 pub(crate) struct Assignments<'a> {
     headers: HeaderIterator<'a>,
     selector: Selector,
@@ -74,7 +75,15 @@ impl Iterator for Assignments<'_> {
                         indices: list.iter(),
                     });
                 }
-                (Ok(AssignClassHeader::Points(..) | AssignClassHeader::List(..)), None) => {
+                (Ok(AssignClassHeader::Commands), Some(_)) => {}
+                (
+                    Ok(
+                        AssignClassHeader::Points(..)
+                        | AssignClassHeader::List(..)
+                        | AssignClassHeader::Commands,
+                    ),
+                    None,
+                ) => {
                     warn!(
                         "ASSIGN_CLASS of points to no class, before any class header, isn't supported"
                     );

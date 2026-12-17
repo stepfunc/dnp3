@@ -84,6 +84,9 @@ impl<'a> RangedVariation<'a> {
                 );
                 true
             }
+            RangedVariation::Group12Var0 => {
+                false // extraction not supported
+            }
             RangedVariation::Group20Var0 => {
                 false // extraction not supported
             }
@@ -318,6 +321,9 @@ impl<'a> RangedVariation<'a> {
                     &mut seq.iter().map(|(v,i)| (v.into(), i))
                 );
                 true
+            }
+            RangedVariation::Group41Var0 => {
+                false // extraction not supported
             }
             RangedVariation::Group80Var1(_) => {
                 false // internal indications

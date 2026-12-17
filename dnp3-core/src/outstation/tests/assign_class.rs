@@ -280,6 +280,53 @@ fn a_range_of_octet_strings_is_assigned_with_the_default_parse_options() {
     ]);
 }
 
+/// Output command headers (g12v0, g41v0), all objects or a range, are accepted after a class
+/// header and assign nothing, and the assignments around them still apply in that class. No
+/// output points are installed and the ranges span more indices than any point type has.
+/// Catches a command header rejected, checked against a point type's indices, reported to the
+/// application, ending the request, or starting a new assignment set
+#[test]
+fn output_commands_are_accepted_and_assign_nothing() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.transaction(binary_inputs(4));
+    let request = assign_class(
+        0,
+        &[
+            header::CLASS_2,
+            // g12v0 all objects, g41v0 8-bit 0 to 5
+            &[12, 0, 6],
+            &[41, 0, 0, 0, 5],
+            &binary_range(1, 2),
+            // g12v0 16-bit 0 to 300, g41v0 all objects
+            &[12, 0, 1, 0, 0, 0x2C, 0x01],
+            &[41, 0, 6],
+            &binary_range(3, 3),
+        ],
+    );
+    harness.test_request_response(&request, &empty_response(0, 0));
+    let class_2 = |start, stop| {
+        Event::AssignClass(
+            PointType::BinaryInput,
+            PointIndices::Range(start, stop),
+            Some(EventClass::Class2),
+        )
+    };
+    harness.check_events(&[
+        Event::BeginAssignClass,
+        class_2(1, 2),
+        class_2(3, 3),
+        Event::EndAssignClass,
+    ]);
+
+    // binary input 3 now reports its events in class 2
+    harness.transaction(|db| set_binary(db, 3, true));
+    harness.test_request_response(
+        &read_class_3(1),
+        &solicited(1, false, iin1::RESTART | iin1::CLASS_2, 0),
+    );
+}
+
 /// An index list assigns exactly its points, reported one call per index in its order, repeated
 /// ones included: the points it names report their events in the new class and the others keep
 /// theirs, and a later list to no class turns off the events of a point an earlier list named.
@@ -379,11 +426,21 @@ fn request_errors_are_reported_with_iin2() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
     harness.transaction(binary_inputs(1));
-    let cases: [(&str, &[&[u8]], u8); 5] = [
+    let cases: [(&str, &[&[u8]], u8); 7] = [
         ("no object headers", &[], iin2::PARAMETER_ERROR),
         (
             "points before any class header: no class, which isn't supported",
             &[ALL_BINARY, header::CLASS_1],
+            iin2::PARAMETER_ERROR,
+        ),
+        (
+            "output commands before any class header, like points",
+            &[&[12, 0, 6], header::CLASS_1],
+            iin2::PARAMETER_ERROR,
+        ),
+        (
+            "a range of output commands before any class header",
+            &[&[41, 0, 0, 0, 5], header::CLASS_1],
             iin2::PARAMETER_ERROR,
         ),
         (
