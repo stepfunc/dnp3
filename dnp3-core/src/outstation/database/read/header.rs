@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::var;
+use crate::app::attr::{var, SetRange};
 use crate::app::parse::parser::{HeaderCollection, HeaderIterator, ObjectHeader, ReadQualifier};
 use crate::app::{FunctionCode, Iin, Iin2, QualifierCode, Timestamp, Variation};
 use crate::outstation::database::details::range::static_db::IndexRange;
@@ -61,8 +61,8 @@ pub(crate) enum EventTarget {
 pub(crate) enum AttrHeader {
     /// what an all-objects header reads in every set
     All(InEverySet),
-    /// a variation of the sets that a range names, `first` to `last`
-    Sets { variation: u8, first: u8, last: u8 },
+    /// a variation of the sets that a range names
+    Sets { variation: u8, sets: SetRange },
 }
 
 /// What an all-objects attribute header reads in every set: a READ can ask only for these that
@@ -217,8 +217,7 @@ impl Target for ReadTarget {
             (Self::Attr(variation), ReadQualifier::Range(_, range)) => {
                 Some(ReadHeader::Attr(AttrHeader::Sets {
                     variation,
-                    first: range.get_start().try_into().ok()?,
-                    last: range.get_stop().try_into().ok()?,
+                    sets: SetRange::new(range)?,
                 }))
             }
             // the internal indications are 16 bits

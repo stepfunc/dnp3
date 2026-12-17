@@ -156,7 +156,7 @@ impl AttrHandler {
     pub(crate) fn sets_named(&self, header: AttrHeader) -> usize {
         match header {
             AttrHeader::All(_) => self.set_count(),
-            AttrHeader::Sets { first, last, .. } => (first..=last).len(),
+            AttrHeader::Sets { sets, .. } => sets.count(),
         }
     }
 
@@ -174,14 +174,10 @@ impl AttrHandler {
                 }
                 iin2
             }
-            AttrHeader::Sets {
-                variation,
-                first,
-                last,
-            } => {
+            AttrHeader::Sets { variation, sets } => {
                 let mut iin2 = Iin2::default();
-                for set in first..=last {
-                    iin2 |= self.select_in(AttrSet::new(set), variation);
+                for set in sets.sets() {
+                    iin2 |= self.select_in(set, variation);
                 }
                 iin2
             }
