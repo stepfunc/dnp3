@@ -63,7 +63,7 @@ impl Selector {
         &mut self,
         header: ObjectHeader<'a>,
     ) -> Result<T::Header<'a>, Iin2> {
-        let unsupported = Unsupported::of(&header);
+        let unsupported = Unsupported(header.variation(), header.qualifier());
         let target = T::get(header.variation());
         target.and_then(|x| x.with(header)).ok_or_else(|| {
             self.unsupported.add(unsupported);
@@ -98,52 +98,14 @@ impl Selector {
     }
 }
 
-/// A header that a function doesn't support, as the log describes it
+/// A header that a function doesn't support, as the log describes it: its variation and
+/// qualifier
 #[derive(Copy, Clone)]
-pub(crate) enum Unsupported {
-    /// a variation with a qualifier
-    Header(Variation, QualifierCode),
-    /// an attribute variation with a range that isn't one attribute set, the most an attribute
-    /// header can name with a range
-    AttrRange {
-        variation: Variation,
-        start: u16,
-        stop: u16,
-    },
-}
-
-impl Unsupported {
-    /// How the log describes `header`, if the function doesn't support it
-    fn of(header: &ObjectHeader<'_>) -> Self {
-        match header {
-            ObjectHeader::HeaderOnly(
-                variation @ Variation::Group0(_),
-                ReadQualifier::Range(_, range),
-            ) if AttrSet::from_range(*range).is_err() => Self::AttrRange {
-                variation: *variation,
-                start: range.get_start(),
-                stop: range.get_stop(),
-            },
-            _ => Self::Header(header.variation(), header.qualifier()),
-        }
-    }
-}
+pub(crate) struct Unsupported(Variation, QualifierCode);
 
 impl core::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Header(variation, qualifier) => {
-                write!(f, "{variation} with qualifier {qualifier}")
-            }
-            Self::AttrRange {
-                variation,
-                start,
-                stop,
-            } => write!(
-                f,
-                "{variation} with the range {start} to {stop}, which isn't one attribute set"
-            ),
-        }
+        write!(f, "{} with qualifier {}", self.0, self.1)
     }
 }
 

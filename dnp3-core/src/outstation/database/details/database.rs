@@ -161,7 +161,7 @@ impl Database {
     /// The records `named` names, counting at most `limit` in a range or an index list: the points
     /// of a type or of class 0, the points installed in a range, each index of a list whose point
     /// is installed, as often as it appears, the event buffer's capacity for events, and the
-    /// attribute sets, all of them or one
+    /// attribute sets, all of them or those of a range
     ///
     /// A header that selects nothing, such as one for frozen analogs, names nothing, and the
     /// outstation's internal indications and time are no records.

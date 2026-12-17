@@ -343,21 +343,36 @@ fn a_header_of_every_attribute_set_names_each_set() {
     assert_eq!(read(&mut db, &request(9)), (PE, vec![]));
 }
 
-/// Catches pricing an attribute header that selecting rejects: one naming several sets, or
-/// an all-objects header of a variation other than 254 and 255, which select nothing
+/// Catches pricing a range of attribute sets as fewer records than its sets, such as the sets
+/// defined in it, one, or one less than its size, which admits the READ one set over, or as more,
+/// which rejects the READ that fits
 #[test]
-fn attribute_headers_selection_rejects_name_nothing() {
+fn a_range_of_attribute_sets_names_each_set_of_it() {
     // 510 points and 2 attribute sets allow the minimum of 4096, of which 8 headers of all the
     // points leave 16
     let mut db = binary_inputs(0..510);
     define_sets(&mut db, 2);
+    // g0v254 of sets 0 to `last`, with a 1-byte start and stop
+    let request = |last| [repeat(ALL_BINARY, 8), vec![0, 254, 0, 0, last]].concat();
+
+    let mut headers = vec![ALL_BINARY; 8];
+    headers.push(&[0, 254, 0, 0, 15]);
+    let expected = each_alone(&mut db, &headers);
+    // sets 2 to 15 aren't defined
+    assert_eq!(read(&mut db, &request(15)), (PE, expected));
+    assert_eq!(read(&mut db, &request(16)), (PE, vec![]));
+}
+
+/// Catches pricing an all-objects attribute header of a variation other than 254 and 255, which
+/// selecting rejects and so selects nothing
+#[test]
+fn attribute_headers_selection_rejects_name_nothing() {
+    let mut db = binary_inputs(0..510);
+    define_sets(&mut db, 2);
     let expected = each_alone(&mut db, &[ALL_BINARY; 8]);
-    // (g0v254 of sets 0 to 1, with a 1-byte start and stop, 17 times), (g0v250 of every set, 9
-    // times): more than 16 if each names one set, or both sets
-    for (attributes, count) in [([0, 254, 0, 0, 1].as_slice(), 17), (&[0, 250, 6], 9)] {
-        let request = [repeat(ALL_BINARY, 8), repeat(attributes, count)].concat();
-        assert_eq!(read(&mut db, &request), (PE, expected.clone()));
-    }
+    // g0v250 of every set, 9 times: more than the 16 left if each names both sets
+    let request = [repeat(ALL_BINARY, 8), repeat(&[0, 250, 6], 9)].concat();
+    assert_eq!(read(&mut db, &request), (PE, expected));
 }
 
 /// g1v0, 16-bit start/stop, 0 to 999
