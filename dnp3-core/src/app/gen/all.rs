@@ -48,6 +48,7 @@ impl AllObjectsVariation {
                 | Variation::Group11Var0
                 | Variation::Group11Var1
                 | Variation::Group11Var2
+                | Variation::Group12Var0
                 | Variation::Group13Var0
                 | Variation::Group13Var1
                 | Variation::Group13Var2
@@ -116,6 +117,7 @@ impl AllObjectsVariation {
                 | Variation::Group40Var2
                 | Variation::Group40Var3
                 | Variation::Group40Var4
+                | Variation::Group41Var0
                 | Variation::Group42Var0
                 | Variation::Group42Var1
                 | Variation::Group42Var2

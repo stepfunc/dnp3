@@ -1261,6 +1261,24 @@ mod test {
                 QualifierCode::CountAndPrefix16,
             ),
         );
+        // output commands, which ASSIGN_CLASS accepts only as all objects or a range: g12v0,
+        // one-byte list of 7, and g41v0, two-byte list of 7
+        test_parse_error(
+            &[0x0C, 0x00, 0x17, 0x01, 0x07],
+            FunctionCode::AssignClass,
+            ObjectParseError::InvalidQualifierForVariation(
+                Variation::Group12Var0,
+                QualifierCode::CountAndPrefix8,
+            ),
+        );
+        test_parse_error(
+            &[0x29, 0x00, 0x28, 0x01, 0x00, 0x07, 0x00],
+            FunctionCode::AssignClass,
+            ObjectParseError::InvalidQualifierForVariation(
+                Variation::Group41Var0,
+                QualifierCode::CountAndPrefix16,
+            ),
+        );
     }
 
     #[test]

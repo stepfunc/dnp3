@@ -175,7 +175,10 @@ to its configured values when it restarts.
 | Event classes | `beginAssignClass`, one call per point header (per index of an index list), `endAssignClass` | Rejected unless `supportAssignClass` returns true |
 | Device attributes | One call per attribute written | Rejected unless the callback returns true |
 
-Save each batch in its end callback. A new event class applies only to events created afterwards.
+Save each batch in its end callback. A new event class applies only to events created afterwards. After a class
+header, an ASSIGN_CLASS may also name output commands (g12v0 and g41v0, all of them or a range): the outstation accepts
+them without a per-point call and assigns nothing, since it reports no output command events, and it doesn't check their
+indices.
 
 An attribute write callback is called only for attributes you define as writable. It accepts the value by returning
 true, or rejects it, for example when it's out of range, by returning false. The outstation itself rejects writes to

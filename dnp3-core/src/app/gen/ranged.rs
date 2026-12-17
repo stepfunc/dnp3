@@ -51,6 +51,8 @@ pub(crate) enum RangedVariation<'a> {
     Group10Var1(BitSequence<'a>),
     /// Binary Output - With flags
     Group10Var2(RangedSequence<'a, Group10Var2>),
+    /// Binary Output Command - Any variation
+    Group12Var0,
     /// Counter - Any variation
     Group20Var0,
     /// Counter - 32-bit with flags
@@ -125,6 +127,8 @@ pub(crate) enum RangedVariation<'a> {
     Group40Var3(RangedSequence<'a, Group40Var3>),
     /// Analog Output Status - Double-precision floating point with flags
     Group40Var4(RangedSequence<'a, Group40Var4>),
+    /// Analog Output - Any variation
+    Group41Var0,
     /// Internal Indications - Packed format
     Group80Var1(BitSequence<'a>),
     /// Unsigned Integer - Any variation
@@ -150,6 +154,7 @@ impl<'a> RangedVariation<'a> {
             Variation::Group10Var0 => Ok(RangedVariation::Group10Var0),
             Variation::Group10Var1 => Ok(RangedVariation::Group10Var1(BitSequence::parse(range, cursor)?)),
             Variation::Group10Var2 => Ok(RangedVariation::Group10Var2(RangedSequence::parse(range, cursor)?)),
+            Variation::Group12Var0 => Ok(RangedVariation::Group12Var0),
             Variation::Group20Var0 => Ok(RangedVariation::Group20Var0),
             Variation::Group20Var1 => Ok(RangedVariation::Group20Var1(RangedSequence::parse(range, cursor)?)),
             Variation::Group20Var2 => Ok(RangedVariation::Group20Var2(RangedSequence::parse(range, cursor)?)),
@@ -187,6 +192,7 @@ impl<'a> RangedVariation<'a> {
             Variation::Group40Var2 => Ok(RangedVariation::Group40Var2(RangedSequence::parse(range, cursor)?)),
             Variation::Group40Var3 => Ok(RangedVariation::Group40Var3(RangedSequence::parse(range, cursor)?)),
             Variation::Group40Var4 => Ok(RangedVariation::Group40Var4(RangedSequence::parse(range, cursor)?)),
+            Variation::Group41Var0 => Ok(RangedVariation::Group41Var0),
             Variation::Group80Var1 => Ok(RangedVariation::Group80Var1(BitSequence::parse(range, cursor)?)),
             Variation::Group102Var0 => Ok(RangedVariation::Group102Var0),
             Variation::Group102Var1 => Ok(RangedVariation::Group102Var1(RangedSequence::parse(range, cursor)?)),
@@ -211,6 +217,7 @@ impl<'a> RangedVariation<'a> {
             RangedVariation::Group10Var0 => Variation::Group10Var0,
             RangedVariation::Group10Var1(_) => Variation::Group10Var1,
             RangedVariation::Group10Var2(_) => Variation::Group10Var2,
+            RangedVariation::Group12Var0 => Variation::Group12Var0,
             RangedVariation::Group20Var0 => Variation::Group20Var0,
             RangedVariation::Group20Var1(_) => Variation::Group20Var1,
             RangedVariation::Group20Var2(_) => Variation::Group20Var2,
@@ -248,6 +255,7 @@ impl<'a> RangedVariation<'a> {
             RangedVariation::Group40Var2(_) => Variation::Group40Var2,
             RangedVariation::Group40Var3(_) => Variation::Group40Var3,
             RangedVariation::Group40Var4(_) => Variation::Group40Var4,
+            RangedVariation::Group41Var0 => Variation::Group41Var0,
             RangedVariation::Group80Var1(_) => Variation::Group80Var1,
             RangedVariation::Group102Var0 => Variation::Group102Var0,
             RangedVariation::Group102Var1(_) => Variation::Group102Var1,
@@ -269,6 +277,7 @@ impl<'a> RangedVariation<'a> {
             RangedVariation::Group10Var0 => Ok(()),
             RangedVariation::Group10Var1(seq) => format_indexed_items(f, seq.iter()),
             RangedVariation::Group10Var2(seq) => format_indexed_items(f, seq.iter()),
+            RangedVariation::Group12Var0 => Ok(()),
             RangedVariation::Group20Var0 => Ok(()),
             RangedVariation::Group20Var1(seq) => format_indexed_items(f, seq.iter()),
             RangedVariation::Group20Var2(seq) => format_indexed_items(f, seq.iter()),
@@ -306,6 +315,7 @@ impl<'a> RangedVariation<'a> {
             RangedVariation::Group40Var2(seq) => format_indexed_items(f, seq.iter()),
             RangedVariation::Group40Var3(seq) => format_indexed_items(f, seq.iter()),
             RangedVariation::Group40Var4(seq) => format_indexed_items(f, seq.iter()),
+            RangedVariation::Group41Var0 => Ok(()),
             RangedVariation::Group80Var1(seq) => format_indexed_items(f, seq.iter()),
             RangedVariation::Group102Var0 => Ok(()),
             RangedVariation::Group102Var1(seq) => format_indexed_items(f, seq.iter()),

@@ -346,11 +346,13 @@ impl Target for FreezeTarget {
 }
 
 /// What an ASSIGN_CLASS header of a variation names: the class of the assignment set it starts
-/// (`None` for no events, g60v1), or a type of point (IEEE 1815-2012 Table 4-12)
+/// (`None` for no events, g60v1), a type of point (IEEE 1815-2012 Table 4-12), or output
+/// commands (g12v0, g41v0)
 #[derive(Copy, Clone)]
 pub(crate) enum AssignClassTarget {
     Class(Option<EventClass>),
     Points(PointType),
+    Commands,
 }
 
 /// A header of an ASSIGN_CLASS request
@@ -361,6 +363,9 @@ pub(crate) enum AssignClassHeader<'a> {
     Points(PointType, PointIndices),
     /// the points of a type that the assignment set applies to, by an index list
     List(PointType, IndexList<'a>),
+    /// output commands, which assign nothing: the outstation reports no output command events
+    /// and keeps no list of command points, so their indices aren't checked
+    Commands,
 }
 
 impl Target for AssignClassTarget {
@@ -380,6 +385,7 @@ impl Target for AssignClassTarget {
             Variation::Group30Var0 => Self::Points(PointType::AnalogInput),
             Variation::Group40Var0 => Self::Points(PointType::AnalogOutputStatus),
             Variation::Group110(0) => Self::Points(PointType::OctetString),
+            Variation::Group12Var0 | Variation::Group41Var0 => Self::Commands,
             _ => return None,
         };
         Some(target)
@@ -404,6 +410,9 @@ impl Target for AssignClassTarget {
             }
             (Self::Points(point_type), ObjectHeader::IndexList(_, list)) => {
                 Some(AssignClassHeader::List(point_type, list))
+            }
+            (Self::Commands, ObjectHeader::AllObjects(_) | ObjectHeader::Range(..)) => {
+                Some(AssignClassHeader::Commands)
             }
             _ => None,
         }

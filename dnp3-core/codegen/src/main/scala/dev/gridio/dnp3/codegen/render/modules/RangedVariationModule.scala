@@ -208,6 +208,7 @@ object RangedVariationModule extends Module {
         case _ : DoubleBitField => Some(v)
         case _ : SingleBitField => Some(v)
         case v : AnyVariation if v.parent.groupType.isStatic => Some(v)
+        case v : AnyVariation if v.parent.groupType == GroupType.Command => Some(v)
         case v : FixedSize if v.parent.groupType.isStatic => Some(v)
         case v : SizedByVariation if v.parent.groupType.isStatic => Some(v)
         case v : AnyVariation if v.parent.groupType == GroupType.AnalogInputDeadband => Some(v)

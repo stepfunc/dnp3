@@ -43,6 +43,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
         .push("group11_var0", "Binary Output Event - Any variation")?
         .push("group11_var1", "Binary Output Event - Without time")?
         .push("group11_var2", "Binary Output Event - With time")?
+        .push("group12_var0", "Binary Output Command - Any variation")?
         .push("group12_var1", "Binary Output Command - Control relay output block")?
         .push("group13_var0", "Binary Output Command Event - Any variation")?
         .push("group13_var1", "Binary Output Command Event - Without time")?
@@ -112,6 +113,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
         .push("group40_var2", "Analog Output Status - 16-bit with flags")?
         .push("group40_var3", "Analog Output Status - Single-precision floating point with flags")?
         .push("group40_var4", "Analog Output Status - Double-precision floating point with flags")?
+        .push("group41_var0", "Analog Output - Any variation")?
         .push("group41_var1", "Analog Output - 32-bit")?
         .push("group41_var2", "Analog Output - 16-bit")?
         .push("group41_var3", "Analog Output - Single-precision floating point")?

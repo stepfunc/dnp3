@@ -49,6 +49,7 @@ const ROWS: &[([u8; 2], Option<ReadTarget>)] = &[
     ([11, 1], Some(Event(E::BinaryOutputStatus(Some(EventBinaryOutputStatusVariation::Group11Var1))))),
     ([11, 2], Some(Event(E::BinaryOutputStatus(Some(EventBinaryOutputStatusVariation::Group11Var2))))),
     // binary commands and their events are not read
+    ([12, 0], None),
     ([12, 1], None),
     ([13, 0], None),
     ([13, 1], None),
@@ -134,6 +135,7 @@ const ROWS: &[([u8; 2], Option<ReadTarget>)] = &[
     ([42, 7], Some(Event(E::AnalogOutputStatus(Some(EventAnalogOutputStatusVariation::Group42Var7))))),
     ([42, 8], Some(Event(E::AnalogOutputStatus(Some(EventAnalogOutputStatusVariation::Group42Var8))))),
     // analog commands and their events are not read
+    ([41, 0], None),
     ([41, 1], None),
     ([41, 2], None),
     ([41, 3], None),

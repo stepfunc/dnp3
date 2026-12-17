@@ -169,10 +169,12 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
         // group 111
         Variation::Group111(0) => Event(EventTarget::OctetString),
         // not readable
-        Variation::Group12Var1
+        Variation::Group12Var0
+        | Variation::Group12Var1
         | Variation::Group13Var0
         | Variation::Group13Var1
         | Variation::Group13Var2
+        | Variation::Group41Var0
         | Variation::Group41Var1
         | Variation::Group41Var2
         | Variation::Group41Var3
