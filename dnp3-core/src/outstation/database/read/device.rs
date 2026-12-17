@@ -83,18 +83,24 @@ impl DeviceRequest {
         }
     }
 
-    /// Whether the READ asks for the outstation's time
-    pub(crate) fn time(self) -> bool {
-        self.time
-    }
-
-    /// The objects to write for the request, with `time`, the outstation's time if the request
-    /// asks for it and the application has a clock
-    pub(crate) fn objects(self, time: Option<Timestamp>) -> DeviceObjects {
-        DeviceObjects {
+    /// The objects to write for the request, and their IIN2: `clock` is asked for the time only if
+    /// the request names it, and IIN2.1 reports that it has none
+    pub(crate) fn objects<C: FnOnce() -> Option<Timestamp>>(
+        self,
+        clock: C,
+    ) -> (DeviceObjects, Iin2) {
+        let time = if self.time { clock() } else { None };
+        // TB2017-003a 5.1.3.1.1: without a time source the object is unknown
+        let iin2 = if self.time && time.is_none() {
+            Iin2::OBJECT_UNKNOWN
+        } else {
+            Iin2::default()
+        };
+        let objects = DeviceObjects {
             time,
             iin: self.iin,
-        }
+        };
+        (objects, iin2)
     }
 }
 
@@ -109,9 +115,6 @@ impl DeviceObjects {
         &mut self,
         cursor: &mut WriteCursor,
     ) -> (WriteProgress, Option<IinObjects>) {
-        if self.time.is_none() && self.iin == 0 {
-            return (WriteProgress::Complete, None);
-        }
         let written = cursor.transaction(|cursor| {
             if let Some(time) = self.time {
                 // IEEE 1815-2012 A.23.1.2.3: qualifier 07, quantity 1

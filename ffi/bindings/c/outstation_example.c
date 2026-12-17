@@ -82,7 +82,7 @@ void analog_output_status_transaction(dnp3_database_t *db, void *context);
 void octet_string_transaction(dnp3_database_t *db, void *context);
 void run_transaction(dnp3_outstation_t *outstation, void (*execute)(dnp3_database_t *, void *), void *context);
 dnp3_timestamp_t now(void);
-uint64_t now_ms(void);
+bool now_ms(uint64_t *milliseconds);
 bool read_line(char *line, size_t size);
 void print_usage(void);
 
@@ -552,8 +552,9 @@ dnp3_application_iin_t get_application_iin(void *context)
 
 dnp3_utc_timestamp_t get_current_time(void *context)
 {
-    // the system time, which a READ of the time reports; a device without a clock returns an invalid time
-    return dnp3_utc_timestamp_valid(now_ms());
+    // the system time, which a READ of the time reports, or an invalid time (no clock) if it can't be read
+    uint64_t milliseconds;
+    return now_ms(&milliseconds) ? dnp3_utc_timestamp_valid(milliseconds) : dnp3_utc_timestamp_invalid();
 }
 
 dnp3_write_time_result_t write_absolute_time(uint64_t time, void *context)
@@ -929,15 +930,22 @@ void run_transaction(dnp3_outstation_t *outstation, void (*execute)(dnp3_databas
     dnp3_outstation_transaction(outstation, transaction);
 }
 
-// current time, synchronized
-dnp3_timestamp_t now(void) { return dnp3_timestamp_synchronized_timestamp(now_ms()); }
+// current time, synchronized, or invalid if the clock can't be read
+dnp3_timestamp_t now(void)
+{
+    uint64_t milliseconds;
+    return now_ms(&milliseconds) ? dnp3_timestamp_synchronized_timestamp(milliseconds) : dnp3_timestamp_invalid_timestamp();
+}
 
-// current time in milliseconds since the UNIX epoch
-uint64_t now_ms(void)
+// current time in milliseconds since the UNIX epoch, returns false if the clock can't be read
+bool now_ms(uint64_t *milliseconds)
 {
     struct timespec ts;
-    timespec_get(&ts, TIME_UTC);
-    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+    if (timespec_get(&ts, TIME_UTC) != TIME_UTC) {
+        return false;
+    }
+    *milliseconds = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+    return true;
 }
 
 // read one line without its line ending, returns false at the end of input

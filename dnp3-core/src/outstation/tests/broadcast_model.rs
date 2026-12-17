@@ -184,7 +184,7 @@ impl Header {
     fn bytes(self) -> Vec<u8> {
         match self {
             Self::ClearRestart => vec![80, 1, 0x00, 7, 7, 0x00],
-            Self::Time => [&[50, 1, 0x07, 1], &TIME.to_le_bytes()[..6]].concat(),
+            Self::Time => g50v1(TIME),
             Self::BinaryValue => vec![1, 1, 0x00, 0, 0, 0x00],
             Self::AllCounters => header::ALL_COUNTERS.to_vec(),
             Self::CounterRange(start, stop) => vec![20, 0, 0x00, start, stop],

@@ -59,6 +59,7 @@ TlsServerConfig get_tls_self_signed_config();
 std::unique_ptr<OutstationApplication> create_outstation_application();
 std::unique_ptr<ClientConnectionHandler> create_connection_handler();
 Timestamp now();
+uint64_t now_ms();
 Flags online();
 void print_usage();
 
@@ -469,8 +470,7 @@ public:
     UtcTimestamp get_current_time() override
     {
         // the system time, which a READ of the time reports; a device without a clock returns an invalid time
-        const auto time_since_epoch = std::chrono::system_clock::now().time_since_epoch();
-        return UtcTimestamp::valid(std::chrono::duration_cast<std::chrono::milliseconds>(time_since_epoch).count());
+        return UtcTimestamp::valid(now_ms());
     }
 
     WriteTimeResult write_absolute_time(uint64_t time) override
@@ -725,11 +725,14 @@ std::unique_ptr<ClientConnectionHandler> create_connection_handler()
     return std::make_unique<ExampleConnectionHandler>();
 }
 
+// current time, synchronized
+Timestamp now() { return Timestamp::synchronized_timestamp(now_ms()); }
+
 // current time in milliseconds since the UNIX epoch
-Timestamp now()
+uint64_t now_ms()
 {
     const auto time_since_epoch = std::chrono::system_clock::now().time_since_epoch();
-    return Timestamp::synchronized_timestamp(std::chrono::duration_cast<std::chrono::milliseconds>(time_since_epoch).count());
+    return std::chrono::duration_cast<std::chrono::milliseconds>(time_since_epoch).count();
 }
 
 Flags online()

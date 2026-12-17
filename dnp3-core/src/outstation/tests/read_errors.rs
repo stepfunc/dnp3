@@ -139,16 +139,21 @@ fn reads_of_objects_the_outstation_cannot_report_set_object_unknown() {
 }
 
 /// Catches a READ of the time without a clock rejected whole, answered without the error, or
-/// answered with a time of zero, and an application asked for no time when the READ names it
+/// answered with a time of zero, its IIN objects dropped or reporting other bits than the header,
+/// the IIN2.2 of its other headers lost, and an application asked for no time when the READ
+/// names it
 #[test]
 fn a_read_of_the_time_without_a_clock_is_object_unknown() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
     harness.transaction(add_binary_event);
 
+    let iin_0_to_16: &[u8] = &[80, 1, 0x00, 0, 16];
+    let iin2 = iin2::OBJECT_UNKNOWN | iin2::PARAMETER_ERROR;
+    let objects = [g2v1_events(0..1), g80v1(0, 15, &[iin1::RESTART, iin2])].concat();
     harness.test_request_response(
-        &read(&[header::TIME, header::CLASS_1, header::CLASS_2]),
-        &g2v1_response(0, iin1::RESTART, iin2::OBJECT_UNKNOWN, 0..1),
+        &read(&[header::TIME, iin_0_to_16, header::CLASS_1, header::CLASS_2]),
+        &with_objects(solicited(0, true, iin1::RESTART, iin2), &objects),
     );
     harness.check_events(&[Event::CurrentTime, Event::EnterSolicitedConfirmWait(0)]);
 }

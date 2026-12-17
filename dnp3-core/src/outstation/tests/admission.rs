@@ -13,7 +13,7 @@
 //! and a READ with more headers than the cap in `read_limits.rs`.
 
 use crate::app::measurement::{BinaryInput, Counter};
-use crate::app::FunctionCode;
+use crate::app::{FunctionCode, Timestamp};
 use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::database::{
     Add, BinaryInputConfig, CounterConfig, Database, EventClass, Remove,
@@ -113,25 +113,33 @@ fn a_repeat_of_a_rejected_non_read_gets_the_same_answer() {
     harness.check_no_events();
 }
 
+/// The time the application's clock reads, distinct in each byte
+const CLOCK: u64 = 0x0000_0605_0403_0201;
+
 /// Catches answering the repeat of a rejected READ with the stored rejection: a repeated READ is
-/// answered afresh, so once the database shrinks enough to admit it, it gets the data
+/// answered afresh, so once the database shrinks enough to admit it, it gets the data; and asking
+/// the application for the time a rejected READ names
 #[test]
 fn a_repeat_of_a_rejected_read_is_priced_again() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
+    harness.application_data.lock().unwrap().current_time = Some(Timestamp::new(CLOCK));
     // 1000 binary inputs allow 8000 records, and 9 headers of all of them name 9000; 10 points
     // name 90
     harness.transaction(|db| add_binaries(db, 1000, 0));
 
-    let request = read(&[ALL_BINARY; 9]);
+    let headers = [[ALL_BINARY; 9].as_slice(), &[header::TIME]].concat();
+    let request = read(&headers);
     harness.test_request_response(&request, &empty_response(0, iin2::PARAMETER_ERROR));
+    harness.check_no_events();
     harness.transaction(|db| {
         for index in 10..1000 {
             Remove::<BinaryInput>::remove(db, index);
         }
     });
-    let objects = g1v2_values(0, &[RESTART_FLAG; 10]).repeat(9);
+    let objects = [g50v1(CLOCK), g1v2_values(0, &[RESTART_FLAG; 10]).repeat(9)].concat();
     harness.test_request_response(&request, &with_objects(empty_response(0, 0), &objects));
+    harness.check_events(&[Event::CurrentTime]);
 }
 
 /// Catches pricing a READ retransmitted during the solicited confirm wait, which is resent

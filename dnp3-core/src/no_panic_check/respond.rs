@@ -156,10 +156,11 @@ fn device(
     positions: [usize; 2],
     buffer: &mut [u8],
 ) {
-    let mut device = ReadHeaders::new(headers)
+    let (mut device, iin2) = ReadHeaders::new(headers)
         .finish::<Quiet>()
         .device
-        .objects(time);
+        .objects(|| time);
+    black_box(iin2);
     for position in positions {
         let mut cursor = WriteCursor::new(buffer);
         let objects = match cursor.skip(position) {

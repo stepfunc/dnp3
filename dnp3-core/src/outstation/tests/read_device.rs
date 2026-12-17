@@ -118,29 +118,37 @@ fn the_object_reports_an_overflow_that_one_response_ends() {
     );
 }
 
-/// Catches objects written in request order, ahead of an event that fills the fragment, and bits
-/// taken from the first fragment of the response rather than the one that carries them: only the
-/// first reports the broadcast
+/// Catches objects written in request order, ahead of an event that leaves too little room for
+/// them, the time written on its own in the room it leaves, bits taken from the first fragment of
+/// the response rather than the one that carries them (only the first reports the broadcast), and
+/// the time taken when its object is written rather than when the READ is processed, or asked
+/// again for the later fragment
 #[test]
-fn objects_after_an_event_that_fills_the_fragment_go_in_the_next_with_its_iin() {
+fn objects_after_an_event_that_leaves_too_little_room_go_in_the_next_with_its_iin() {
+    // the event leaves 16 bytes: room for the 10 of the time, but not the 17 of the time and the
+    // IIN bits together
+    let len = LONGEST_IN_MIN - 16;
     let mut outstation = TestOutstation::new(min_fragment_config());
     let mut harness = outstation.begin();
-    harness.add_octet_event(LONGEST_IN_MIN);
+    harness.set_clock(TIME);
+    harness.add_octet_event(len);
     harness.send_broadcast(BroadcastConfirmMode::NotRequired, UNKNOWN_FUNCTION);
 
-    harness.send_and_process(&read(&[ALL_IIN, header::CLASS_1]));
+    harness.send_and_process(&read(&[header::TIME, ALL_IIN, header::CLASS_1]));
     let first = with_objects(
         response_header(FIR_CON, iin1::RESTART | iin1::BROADCAST, 0),
-        &g111_event(0, LONGEST_IN_MIN),
+        &g111_event(0, len),
     );
-    assert_eq!(first.len(), <BufferSize>::MIN);
+    assert_eq!(first.len(), <BufferSize>::MIN - 16);
     harness.expect_response(&first);
-    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
+    harness.check_events(&[Event::CurrentTime, Event::EnterSolicitedConfirmWait(0)]);
+    harness.set_clock(LATER);
     harness.confirm_solicited(0, 0..1, empty_buffer_state());
 
+    let objects = [g50v1(TIME), g80v1(0, 15, &[iin1::RESTART, 0])].concat();
     harness.expect_response(&with_objects(
         response_header(FIN | 1, iin1::RESTART, 0),
-        &g80v1(0, 15, &[iin1::RESTART, 0]),
+        &objects,
     ));
 }
 
@@ -241,57 +249,74 @@ fn a_response_that_times_out_leaves_no_objects_for_the_next_read() {
 }
 
 /// Catches a repeated READ in the confirm wait answered by building or filling the response again,
-/// which would report the IIN as it is now
+/// or by asking the application for the time again, which would report the IIN or the time as
+/// they are now
 #[test]
 fn a_repeated_read_in_the_confirm_wait_gets_the_same_bytes() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
+    harness.set_clock(TIME);
     harness.transaction(|db| add_binaries(db, 1, 1));
 
-    let request = read(&[header::CLASS_1, ALL_IIN]);
-    let objects = [g2v1_events(0..1), g80v1(0, 15, &[iin1::RESTART, 0])].concat();
+    let request = read(&[header::CLASS_1, ALL_IIN, header::TIME]);
+    let objects = [
+        g2v1_events(0..1),
+        g50v1(TIME),
+        g80v1(0, 15, &[iin1::RESTART, 0]),
+    ]
+    .concat();
     let response = with_objects(solicited(0, true, iin1::RESTART, 0), &objects);
     harness.test_request_response(&request, &response);
-    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
+    harness.check_events(&[Event::CurrentTime, Event::EnterSolicitedConfirmWait(0)]);
 
     harness.application_data.lock().unwrap().application_iin = ApplicationIin {
         need_time: true,
         ..ApplicationIin::default()
     };
+    harness.set_clock(LATER);
     harness.test_request_response(&request, &response);
     harness.confirm_solicited(0, 0..1, empty_buffer_state());
 }
 
 /// Catches a deferred READ that drops the objects, or the IIN2.1 of its unsupported header, or
-/// that takes their bits when it's deferred rather than when it's answered
+/// that takes their bits or the time when it's deferred rather than when it's answered
 #[test]
-fn a_deferred_read_reports_the_iin_of_its_response() {
+fn a_deferred_read_reports_the_iin_and_time_of_its_response() {
     let mut outstation =
         TestOutstation::with_database(get_default_unsolicited_config(), default_database());
     let mut harness = outstation.begin_unsolicited();
+    harness.set_clock(TIME);
     harness.transaction(|db| add_binaries(db, 1, 1));
     harness.expect_response(&unsolicited(1, iin1::RESTART, &g2v1_events(0..1)));
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
 
     // deferred until the unsolicited confirm wait ends, here by its timeout
-    harness.send_and_process(&read(&[ALL_IIN, UNSUPPORTED]));
+    harness.send_and_process(&read(&[ALL_IIN, UNSUPPORTED, header::TIME]));
     harness.expect_nothing_sent();
+    harness.check_no_events();
     harness.application_data.lock().unwrap().application_iin = ApplicationIin {
         need_time: true,
         ..ApplicationIin::default()
     };
+    harness.set_clock(LATER);
     harness.advance_to_next_deadline();
-    harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, false)]);
+    harness.check_events(&[
+        Event::UnsolicitedConfirmTimeout(1, false),
+        Event::CurrentTime,
+    ]);
 
     let iin1 = iin1::RESTART | iin1::CLASS_1 | iin1::NEED_TIME;
+    let objects = [g50v1(LATER), g80v1(0, 15, &[iin1, iin2::OBJECT_UNKNOWN])].concat();
     harness.expect_response(&with_objects(
         solicited(0, false, iin1, iin2::OBJECT_UNKNOWN),
-        &g80v1(0, 15, &[iin1, iin2::OBJECT_UNKNOWN]),
+        &objects,
     ));
 }
 
 /// Catches a READ of the time answered without asking the application, with the time in another
-/// qualifier or width than a count of one in one byte, or a 2-byte count of one refused
+/// qualifier or width than a count of one in one byte, a 2-byte count of one refused, the epoch
+/// taken for no clock, and a repeated g50v1 header asking the application again, writing the time
+/// twice, or answered with an error
 #[test]
 fn a_read_of_the_time_with_a_count_of_one_reports_the_application_time() {
     let mut outstation = TestOutstation::new(get_default_config());
@@ -304,9 +329,17 @@ fn a_read_of_the_time_with_a_count_of_one_reports_the_application_time() {
     );
     harness.check_events(&[Event::CurrentTime]);
 
+    harness.set_clock(0);
     harness.test_request_response(
         &app_request(FunctionCode::Read, 1, &[&[50, 1, 0x08, 1, 0]]),
-        &with_objects(empty_response(1, 0), &g50v1(TIME)),
+        &with_objects(empty_response(1, 0), &g50v1(0)),
+    );
+    harness.check_events(&[Event::CurrentTime]);
+
+    harness.set_clock(TIME);
+    harness.test_request_response(
+        &app_request(FunctionCode::Read, 2, &[header::TIME, header::TIME]),
+        &with_objects(empty_response(2, 0), &g50v1(TIME)),
     );
     harness.check_events(&[Event::CurrentTime]);
 }
@@ -324,94 +357,4 @@ fn a_read_of_the_time_with_a_count_of_two_is_a_parameter_error() {
         &empty_response(0, iin2::PARAMETER_ERROR),
     );
     harness.check_no_events();
-}
-
-/// Catches a repeated g50v1 header asking the application again, writing the time twice, or
-/// answered with an error
-#[test]
-fn a_repeated_read_of_the_time_reports_it_once() {
-    let mut outstation = TestOutstation::new(get_default_config());
-    let mut harness = outstation.begin();
-    harness.set_clock(TIME);
-
-    harness.test_request_response(
-        &read(&[header::TIME, header::TIME]),
-        &with_objects(empty_response(0, 0), &g50v1(TIME)),
-    );
-    harness.check_events(&[Event::CurrentTime]);
-}
-
-/// Catches the time taken when its object is written rather than when the READ is processed,
-/// the application asked again for a later fragment, and the time written ahead of an event that
-/// fills the fragment, or apart from the IIN objects
-#[test]
-fn the_time_taken_with_the_read_goes_with_the_iin_after_an_event_that_fills_the_fragment() {
-    let mut outstation = TestOutstation::new(min_fragment_config());
-    let mut harness = outstation.begin();
-    harness.set_clock(TIME);
-    harness.add_octet_event(LONGEST_IN_MIN);
-
-    harness.send_and_process(&read(&[header::TIME, ALL_IIN, header::CLASS_1]));
-    harness.expect_response(&with_objects(
-        response_header(FIR_CON, iin1::RESTART, 0),
-        &g111_event(0, LONGEST_IN_MIN),
-    ));
-    harness.check_events(&[Event::CurrentTime, Event::EnterSolicitedConfirmWait(0)]);
-    harness.set_clock(LATER);
-    harness.confirm_solicited(0, 0..1, empty_buffer_state());
-
-    let objects = [g50v1(TIME), g80v1(0, 15, &[iin1::RESTART, 0])].concat();
-    harness.expect_response(&with_objects(
-        response_header(FIN | 1, iin1::RESTART, 0),
-        &objects,
-    ));
-}
-
-/// Catches a repeated READ in the confirm wait answered by asking the application again or by
-/// building the response again, which would report the time as it is now
-#[test]
-fn a_repeated_read_of_the_time_in_the_confirm_wait_gets_the_same_bytes() {
-    let mut outstation = TestOutstation::new(get_default_config());
-    let mut harness = outstation.begin();
-    harness.set_clock(TIME);
-    harness.transaction(|db| add_binaries(db, 1, 1));
-
-    let request = read(&[header::CLASS_1, header::TIME]);
-    let objects = [g2v1_events(0..1), g50v1(TIME)].concat();
-    let response = with_objects(solicited(0, true, iin1::RESTART, 0), &objects);
-    harness.test_request_response(&request, &response);
-    harness.check_events(&[Event::CurrentTime, Event::EnterSolicitedConfirmWait(0)]);
-
-    harness.set_clock(LATER);
-    harness.test_request_response(&request, &response);
-    harness.confirm_solicited(0, 0..1, empty_buffer_state());
-}
-
-/// Catches a deferred READ that takes the time when it's deferred rather than when it's
-/// answered, or drops it
-#[test]
-fn a_deferred_read_reports_the_time_when_it_is_answered() {
-    let mut outstation =
-        TestOutstation::with_database(get_default_unsolicited_config(), default_database());
-    let mut harness = outstation.begin_unsolicited();
-    harness.set_clock(TIME);
-    harness.transaction(|db| add_binaries(db, 1, 1));
-    harness.expect_response(&unsolicited(1, iin1::RESTART, &g2v1_events(0..1)));
-    harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
-
-    // deferred until the unsolicited confirm wait ends, here by its timeout
-    harness.send_and_process(&read(&[header::TIME]));
-    harness.expect_nothing_sent();
-    harness.check_no_events();
-    harness.set_clock(LATER);
-    harness.advance_to_next_deadline();
-    harness.check_events(&[
-        Event::UnsolicitedConfirmTimeout(1, false),
-        Event::CurrentTime,
-    ]);
-
-    harness.expect_response(&with_objects(
-        solicited(0, false, iin1::RESTART | iin1::CLASS_1, 0),
-        &g50v1(LATER),
-    ));
 }

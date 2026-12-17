@@ -49,7 +49,8 @@ fn objects(ranges: &[(u16, u16)], iin: Iin) -> (Iin2, Vec<u8>) {
         .map(|(start, stop)| iin_header(*start, *stop))
         .collect();
     let (request, iin2) = request(&headers);
-    (iin2, write(request.objects(None), iin))
+    let (objects, _) = request.objects(|| None);
+    (iin2, write(objects, iin))
 }
 
 /// `device` written whole after one other byte of a fragment, which it leaves clear, with its
@@ -153,25 +154,50 @@ fn nothing_is_written_without_a_range() {
     assert_eq!(objects(&[], IIN), (NONE, vec![]));
 }
 
-/// Catches the g80v1 objects written ahead of the time, their fill position taken before the time
-/// was written, which would overwrite it, a time written without a clock (as zero), and a repeated
-/// g50v1 header written twice or answered with an error
-#[test]
-fn the_time_goes_first_and_only_with_a_clock() {
-    let headers = [DeviceHeader::Time, iin_header(0, 7), DeviceHeader::Time];
-    let (asked, iin2) = request(&headers);
-    assert_eq!(iin2, NONE);
-    assert!(asked.time());
+/// Whether READ `headers` ask a clock that gives `clock` (at most once, since it's `FnOnce`), their
+/// IIN2 with the clock's, and their objects, written as [`write`] does
+fn answer(headers: &[DeviceHeader], clock: Option<u64>) -> (bool, Iin2, Vec<u8>) {
+    let (device, iin2) = request(headers);
+    let mut asked = false;
+    let (objects, unknown) = device.objects(|| {
+        asked = true;
+        clock.map(Timestamp::new)
+    });
+    (asked, iin2 | unknown, write(objects, IIN))
+}
 
-    let time = Timestamp::new(TIME);
+/// Catches the clock asked when the READ doesn't name the time, or not asked when it does, a
+/// missing clock answered without IIN2.1 or with the IIN objects dropped, and IIN2.1 with a clock
+#[test]
+fn the_clock_is_asked_only_for_the_time_and_unknown_without_one() {
+    let iin = || g80v1(0, 7, &[0x82]);
     assert_eq!(
-        write(asked.objects(Some(time)), IIN),
-        [g50v1(TIME), g80v1(0, 7, &[0x82])].concat()
+        answer(&[iin_header(0, 7)], Some(TIME)),
+        (false, NONE, iin())
     );
-    assert_eq!(write(asked.objects(None), IIN), g80v1(0, 7, &[0x82]));
     assert_eq!(
-        write(request(&[DeviceHeader::Time]).0.objects(Some(time)), IIN),
-        g50v1(TIME)
+        answer(&[DeviceHeader::Time, iin_header(0, 7)], None),
+        (true, Iin2::OBJECT_UNKNOWN, iin())
+    );
+    assert_eq!(
+        answer(&[DeviceHeader::Time, iin_header(0, 7)], Some(TIME)),
+        (true, NONE, [g50v1(TIME), iin()].concat())
+    );
+}
+
+/// Catches the g80v1 objects written ahead of the time, their fill position taken before the time
+/// was written, which would overwrite it, and a repeated g50v1 header written twice or answered
+/// with an error
+#[test]
+fn the_time_goes_first_and_once() {
+    let headers = [DeviceHeader::Time, iin_header(0, 7), DeviceHeader::Time];
+    assert_eq!(
+        answer(&headers, Some(TIME)),
+        (true, NONE, [g50v1(TIME), g80v1(0, 7, &[0x82])].concat())
+    );
+    assert_eq!(
+        answer(&[DeviceHeader::Time], Some(TIME)),
+        (true, NONE, g50v1(TIME))
     );
 }
 
@@ -180,7 +206,7 @@ fn the_time_goes_first_and_only_with_a_clock() {
 #[test]
 fn the_time_and_the_iin_objects_go_in_the_same_fragment() {
     let (asked, _) = request(&[DeviceHeader::Time, iin_header(0, 7)]);
-    let objects = asked.objects(Some(Timestamp::new(TIME)));
+    let (objects, _) = asked.objects(|| Some(Timestamp::new(TIME)));
     let mut device = objects;
 
     // room for the 10 bytes of the time, but not the 6 of the g80v1 object after it

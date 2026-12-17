@@ -20,7 +20,7 @@ use crate::app::{
 };
 use crate::decode::AppDecodeLevel;
 use crate::outstation::control::select::Selection;
-use crate::outstation::database::read::{DeviceObjects, DeviceRequest, ReadSelection};
+use crate::outstation::database::read::ReadSelection;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::read_log::Tracing;
 use crate::outstation::traits::OutstationApplication;
@@ -273,29 +273,15 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         hash: u64,
         selection: ReadSelection,
     ) -> SolTx {
-        let (device, iin2) = self.device_objects(selection.device);
+        // the clock is read outside the database lock, so the application may take it
+        let (device, iin2) = selection.device.objects(|| self.application.current_time());
+        if iin2.object_unknown() {
+            warn!("READ of the time (g50v1), but the application has no clock");
+        }
         self.state.device = device;
         let tx = self.publish_read_response(sol, to, true, seq, selection.iin2 | iin2);
         self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
         tx
-    }
-
-    /// The outstation's own objects that a READ asks for, with the application's time if it asks
-    /// for the time, read once for the READ, or IIN2.1 if the application has no clock
-    ///
-    /// Called outside the database lock, so the application may take it.
-    fn device_objects(&self, request: DeviceRequest) -> (DeviceObjects, Iin2) {
-        if !request.time() {
-            return (request.objects(None), Iin2::default());
-        }
-        match self.application.current_time() {
-            Some(time) => (request.objects(Some(time)), Iin2::default()),
-            None => {
-                // TB2017-003a 5.1.3.1.1: without a time source the object is unknown
-                warn!("READ of the time (g50v1), but the application has no clock");
-                (request.objects(None), Iin2::OBJECT_UNKNOWN)
-            }
-        }
     }
 
     fn publish_read_response(

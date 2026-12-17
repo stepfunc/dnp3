@@ -47,7 +47,8 @@ impl Cost {
 /// Adds up the cost of a request's headers as the parser validates them
 pub(crate) struct Pricing {
     function: FunctionCode,
-    /// what each header adds to the headers counted: nothing in a READ, which calls nothing
+    /// what each header adds to the headers counted: nothing in a READ, which calls the
+    /// application at most once
     per_header: u32,
     cost: Cost,
 }

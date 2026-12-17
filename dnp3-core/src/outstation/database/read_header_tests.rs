@@ -141,7 +141,7 @@ fn read(objects: &[u8]) -> Outcome {
     handle.with_database(setup);
     handle.with_database(|db| db.reset());
     let ReadSelection { iin2, device } = select_read(&mut handle, &headers, true).unwrap();
-    let mut device = device.objects(device.time().then(|| Timestamp::new(TIME)));
+    let (mut device, _) = device.objects(|| Some(Timestamp::new(TIME)));
     let mut buffer = [0u8; 4096];
     let mut cursor = WriteCursor::new(&mut buffer);
     let info = handle.with_database(|db| db.write_response_headers(&mut cursor, &mut device));
@@ -590,6 +590,7 @@ const EDGES: &[([u8; 2], QualifierCode, &[u8], Expect)] = &[
     ([50, 1], QualifierCode::Range16, &[0, 0, 255, 255], BadQ),
     ([50, 1], QualifierCode::Count8, &[2], R(PE, &[])),
     ([50, 1], QualifierCode::Count16, &[2, 0], R(PE, &[])),
+    ([50, 1], QualifierCode::Count16, &[1, 1], R(PE, &[])),
     ([50, 1], QualifierCode::Count8, &[255], R(PE, &[])),
     ([50, 1], QualifierCode::Count16, &[255, 255], R(PE, &[])),
     ([60, 1], QualifierCode::Range8, &[5, 6], BadQ),
