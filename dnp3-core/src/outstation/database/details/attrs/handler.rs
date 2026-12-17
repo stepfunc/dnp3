@@ -151,12 +151,14 @@ impl AttrHandler {
         self.map.set_count()
     }
 
-    /// The attribute sets a header names, which admission counts: every set, or the one set it
-    /// names
+    /// The attribute sets a header names, which admission counts: every set, or each set of its
+    /// range, defined or not, since each costs a lookup
     pub(crate) fn sets_named(&self, header: AttrHeader) -> usize {
         match header {
             AttrHeader::All(_) => self.set_count(),
-            AttrHeader::Specific(_, _) => 1,
+            AttrHeader::Range { start, stop, .. } => usize::from(stop)
+                .saturating_sub(usize::from(start))
+                .saturating_add(1),
         }
     }
 
@@ -174,13 +176,28 @@ impl AttrHandler {
                 }
                 iin2
             }
-            AttrHeader::Specific(var, set) => match var {
-                254 => self.selection.push(Selected::all(set)),
-                255 => self.selection.push(Selected::single(set, 255)),
-                _ => match self.map.get(set, var) {
-                    Ok(_) => self.selection.push(Selected::single(set, var)),
-                    Err(err) => err.into(),
-                },
+            AttrHeader::Range { var, start, stop } => {
+                let mut iin2 = Iin2::default();
+                for set in (start..=stop).map(AttrSet::new) {
+                    iin2 |= self.select_in_set(var, set);
+                }
+                iin2
+            }
+        }
+    }
+
+    /// Select a variation in one set of a range: a set that isn't defined is skipped with a
+    /// parameter error, as static points past those installed are
+    fn select_in_set(&mut self, var: u8, set: AttrSet) -> Iin2 {
+        if !self.map.contains_set(set) {
+            return Iin2::PARAMETER_ERROR;
+        }
+        match var {
+            254 => self.selection.push(Selected::all(set)),
+            255 => self.selection.push(Selected::single(set, 255)),
+            _ => match self.map.get(set, var) {
+                Ok(_) => self.selection.push(Selected::single(set, var)),
+                Err(err) => err.into(),
             },
         }
     }

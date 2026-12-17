@@ -248,6 +248,10 @@ impl SetMap {
         self.sets.keys().copied()
     }
 
+    pub(crate) fn contains_set(&self, set: AttrSet) -> bool {
+        self.sets.contains_key(&set)
+    }
+
     pub(crate) fn set_count(&self) -> usize {
         self.sets.len()
     }

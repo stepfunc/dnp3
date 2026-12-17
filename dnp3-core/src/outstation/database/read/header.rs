@@ -4,8 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::{var, AttrSet};
+use crate::app::attr::var;
 use crate::app::parse::parser::{HeaderCollection, HeaderIterator, ObjectHeader, ReadQualifier};
+use crate::app::parse::range::Range;
 use crate::app::{FunctionCode, Iin2, QualifierCode, Variation};
 use crate::outstation::database::details::range::static_db::IndexRange;
 use crate::outstation::database::variations::*;
@@ -61,8 +62,20 @@ pub(crate) enum EventTarget {
 pub(crate) enum AttrHeader {
     /// what an all-objects header reads in every set
     All(InEverySet),
-    /// a variation of one set, named by a range of that set alone
-    Specific(u8, AttrSet),
+    /// a variation in each of the sets `start` to `stop`, in order: a range may name several
+    /// sets (IEEE 1815-2012 A.1.43.2.1), and the variation is 254 for every attribute, 255 for
+    /// the list of attribute variations, or one attribute
+    Range { var: u8, start: u8, stop: u8 },
+}
+
+impl AttrHeader {
+    /// A variation over a range of sets, or `None` for a range past set 255: a set is a `u8`, so
+    /// those sets can't exist
+    fn range(var: u8, range: Range) -> Option<Self> {
+        let start = u8::try_from(range.get_start()).ok()?;
+        let stop = u8::try_from(range.get_stop()).ok()?;
+        Some(Self::Range { var, start, stop })
+    }
 }
 
 /// What an all-objects attribute header reads in every set: a READ can ask only for these that
@@ -223,9 +236,9 @@ impl Target for ReadTarget {
             (Self::Attr(var), ReadQualifier::AllObjects) => {
                 InEverySet::get(var).map(|x| ReadHeader::Attr(AttrHeader::All(x)))
             }
-            (Self::Attr(var), ReadQualifier::Range(_, range)) => AttrSet::from_range(range)
-                .ok()
-                .map(|set| ReadHeader::Attr(AttrHeader::Specific(var, set))),
+            (Self::Attr(var), ReadQualifier::Range(_, range)) => {
+                AttrHeader::range(var, range).map(ReadHeader::Attr)
+            }
             // IEEE 1815-2012 Table 12-26: g80v1 is read with a start and stop only
             (Self::Iin, ReadQualifier::Range(_, range)) => {
                 return Some(ReadSelect::Device(DeviceHeader::Iin(range)));

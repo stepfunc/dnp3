@@ -44,6 +44,7 @@ const IIN: Iin = Iin::new(Iin1::new(0xE2), Iin2::new(0x05));
 const NONE: Iin2 = Iin2::new(0);
 const OU: Iin2 = Iin2::OBJECT_UNKNOWN;
 const PE: Iin2 = Iin2::PARAMETER_ERROR;
+const PE_OU: Iin2 = Iin2::new(0x06);
 
 /// What a READ of some object headers does
 #[derive(Debug, PartialEq)]
@@ -459,14 +460,15 @@ fn a_range_with_start_after_stop_is_rejected_for_every_variation() {
 #[rustfmt::skip]
 const EDGES: &[([u8; 2], QualifierCode, &[u8], Expect)] = &[
     ([0, 1], QualifierCode::Range8, &[5, 6], R(PE, &[])),
-    ([0, 1], QualifierCode::Range8, &[1, 6], R(PE, &[])),
-    ([0, 1], QualifierCode::Range8, &[0, 255], R(PE, &[])),
+    // sets 2 to 255 aren't defined, and set 0 has no g0v1
+    ([0, 1], QualifierCode::Range8, &[1, 6], R(PE, &[0, 1, 0, 1, 1, 5, 1, 170])),
+    ([0, 1], QualifierCode::Range8, &[0, 255], R(PE_OU, &[0, 1, 0, 1, 1, 5, 1, 170])),
     ([0, 1], QualifierCode::Range16, &[0, 0, 255, 255], R(PE, &[])),
     ([0, 1], QualifierCode::Count8, &[255], BadQ),
     ([0, 1], QualifierCode::Count16, &[255, 255], BadQ),
     ([0, 254], QualifierCode::Range8, &[5, 6], R(PE, &[])),
-    ([0, 254], QualifierCode::Range8, &[1, 6], R(PE, &[])),
-    ([0, 254], QualifierCode::Range8, &[0, 255], R(PE, &[])),
+    ([0, 254], QualifierCode::Range8, &[1, 6], R(PE, &[0, 1, 0, 1, 1, 5, 1, 170])),
+    ([0, 254], QualifierCode::Range8, &[0, 255], R(PE, &[0, 248, 0, 0, 0, 1, 1, 83, 0, 1, 0, 1, 1, 5, 1, 170])),
     ([0, 254], QualifierCode::Range16, &[0, 0, 255, 255], R(PE, &[])),
     ([0, 254], QualifierCode::Count8, &[255], BadQ),
     ([0, 254], QualifierCode::Count16, &[255, 255], BadQ),

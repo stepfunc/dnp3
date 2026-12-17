@@ -103,8 +103,7 @@ impl Selector {
 pub(crate) enum Unsupported {
     /// a variation with a qualifier
     Header(Variation, QualifierCode),
-    /// an attribute variation with a range that isn't one attribute set, the most an attribute
-    /// header can name with a range
+    /// an attribute variation with a range past set 255, the last attribute set
     AttrRange {
         variation: Variation,
         start: u16,
@@ -119,7 +118,7 @@ impl Unsupported {
             ObjectHeader::HeaderOnly(
                 variation @ Variation::Group0(_),
                 ReadQualifier::Range(_, range),
-            ) if AttrSet::from_range(*range).is_err() => Self::AttrRange {
+            ) if u8::try_from(range.get_stop()).is_err() => Self::AttrRange {
                 variation: *variation,
                 start: range.get_start(),
                 stop: range.get_stop(),
@@ -141,7 +140,7 @@ impl core::fmt::Display for Unsupported {
                 stop,
             } => write!(
                 f,
-                "{variation} with the range {start} to {stop}, which isn't one attribute set"
+                "{variation} with the range {start} to {stop}, past attribute set 255"
             ),
         }
     }

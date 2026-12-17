@@ -326,21 +326,31 @@ fn a_header_of_every_attribute_set_names_each_set() {
     assert_eq!(read(&mut db, &request(9)), (PE, vec![]));
 }
 
-/// Catches pricing an attribute header that selecting rejects: one naming several sets, or
-/// an all-objects header of a variation other than 254 and 255, which select nothing
+/// Catches pricing a ranged attribute header as one set, or as only the sets of its range that
+/// are defined, when each set of the range costs a lookup; and pricing an all-objects header of a
+/// variation other than 254 and 255, which selects nothing, as every set
 #[test]
-fn attribute_headers_selection_rejects_name_nothing() {
+fn attribute_headers_name_each_set_of_their_range() {
     // 510 points and 2 attribute sets allow the minimum of 4096, of which 8 headers of all the
     // points leave 16
     let mut db = binary_inputs(0..510);
     define_sets(&mut db, 2);
+
+    // g0v254 of sets 0 to 3, with a 1-byte start and stop: 4 sets, 2 of them defined, so 4
+    // headers fit in 16 and 5 don't
+    const SETS_0_TO_3: &[u8] = &[0, 254, 0, 0, 3];
+    let request = |count| [repeat(ALL_BINARY, 8), repeat(SETS_0_TO_3, count)].concat();
+    let mut headers = vec![ALL_BINARY; 8];
+    headers.extend([SETS_0_TO_3; 4]);
+    let expected = each_alone(&mut db, &headers);
+    // sets 2 and 3 aren't defined
+    assert_eq!(read(&mut db, &request(4)), (PE, expected));
+    assert_eq!(read(&mut db, &request(5)), (PE, vec![]));
+
+    // g0v250 of every set, 9 times: more than 16 if each names both sets
     let expected = each_alone(&mut db, &[ALL_BINARY; 8]);
-    // (g0v254 of sets 0 to 1, with a 1-byte start and stop, 17 times), (g0v250 of every set, 9
-    // times): more than 16 if each names one set, or both sets
-    for (attributes, count) in [([0, 254, 0, 0, 1].as_slice(), 17), (&[0, 250, 6], 9)] {
-        let request = [repeat(ALL_BINARY, 8), repeat(attributes, count)].concat();
-        assert_eq!(read(&mut db, &request), (PE, expected.clone()));
-    }
+    let request = [repeat(ALL_BINARY, 8), repeat(&[0, 250, 6], 9)].concat();
+    assert_eq!(read(&mut db, &request), (PE, expected));
 }
 
 /// g1v0, 16-bit start/stop, 0 to 999
