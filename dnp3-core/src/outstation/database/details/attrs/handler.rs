@@ -156,9 +156,7 @@ impl AttrHandler {
     pub(crate) fn sets_named(&self, header: AttrHeader) -> usize {
         match header {
             AttrHeader::All(_) => self.set_count(),
-            AttrHeader::Range { start, stop, .. } => usize::from(stop)
-                .saturating_sub(usize::from(start))
-                .saturating_add(1),
+            AttrHeader::Range { start, stop, .. } => (start..=stop).len(),
         }
     }
 
@@ -187,12 +185,11 @@ impl AttrHandler {
     }
 
     /// Select a variation in one set of a range: a set that isn't defined is skipped with a
-    /// parameter error, as static points past those installed are
+    /// parameter error, as static points past those installed are. `SetMap::get` tells a missing
+    /// set from a missing attribute for one attribute; 254 and 255 check the set here
     fn select_in_set(&mut self, var: u8, set: AttrSet) -> Iin2 {
-        if !self.map.contains_set(set) {
-            return Iin2::PARAMETER_ERROR;
-        }
         match var {
+            254 | 255 if !self.map.contains_set(set) => Iin2::PARAMETER_ERROR,
             254 => self.selection.push(Selected::all(set)),
             255 => self.selection.push(Selected::single(set, 255)),
             _ => match self.map.get(set, var) {

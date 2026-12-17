@@ -116,7 +116,7 @@ impl Unsupported {
     fn of(header: &ObjectHeader<'_>) -> Self {
         match header {
             ObjectHeader::HeaderOnly(
-                variation @ Variation::Group0(_),
+                variation @ (Variation::Group0(_) | Variation::Group0Var254),
                 ReadQualifier::Range(_, range),
             ) if u8::try_from(range.get_stop()).is_err() => Self::AttrRange {
                 variation: *variation,

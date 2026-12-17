@@ -148,23 +148,28 @@ fn reads_extended_and_maximum_lists_of_attribute_variations() {
 }
 
 /// The lists of every set, or of a range of sets, continue in the next fragment. Catches a range
-/// of sets whose later sets are lost when the response continues
+/// of sets whose later sets are lost when the response continues, and a range read as every set
 #[test]
 fn attribute_list_that_does_not_fit_is_moved_whole_to_the_next_fragment() {
-    // g0v255 of all sets, and of sets 1 to 2 with a 1-byte start and stop
-    let requests: [(&str, &[u8]); 2] = [
-        ("all sets", READ_ALL_ATTRIBUTE_LISTS),
-        ("sets 1 to 2", &[0xC0, 0x01, 0x00, 0xFF, 0x00, 1, 2]),
+    // g0v255 of all sets, and of sets 1 to 2 with a 1-byte start and stop, which leaves out
+    // set 3, and the lists of the second fragment
+    let set_2 = encode_uint_attr_list(2, 60);
+    let sets_2_and_3 = [set_2.clone(), encode_uint_attr_list(3, 1)].concat();
+    let requests: [(&str, &[u8], Vec<u8>); 2] = [
+        ("all sets", READ_ALL_ATTRIBUTE_LISTS, sets_2_and_3),
+        ("sets 1 to 2", &[0xC0, 0x01, 0x00, 0xFF, 0x00, 1, 2], set_2),
     ];
-    for (case, request) in requests {
+    for (case, request, second) in requests {
         named_case(case, || {
             let mut outstation = TestOutstation::new(min_fragment_config());
             let mut harness = outstation.begin();
 
-            // each list fits in a fragment by itself, but not both together
+            // each long list fits in a fragment by itself, but not both together, and the short
+            // one fits with the second
             harness.transaction(|db| {
                 define_uint_attrs(db, 1, 60);
                 define_uint_attrs(db, 2, 60);
+                define_uint_attrs(db, 3, 1);
             });
 
             harness.send_and_process(request);
@@ -177,7 +182,7 @@ fn attribute_list_that_does_not_fit_is_moved_whole_to_the_next_fragment() {
             harness.confirm_solicited(0, 0..0, empty_buffer_state());
             harness.expect_response(&with_objects(
                 response_header(FIN | 1, iin1::RESTART, 0),
-                &encode_uint_attr_list(2, 60),
+                &second,
             ));
         });
     }
@@ -245,11 +250,10 @@ fn attribute_read_of_all_objects_of_one_variation_sets_parameter_error() {
     define_default_set(&mut harness);
 
     // config version, all objects, then the location in set 0
-    let request = [
-        &[0xC0, 0x01, 0x00, var::CONFIG_VERSION, 0x06][..],
+    let request = read(&[
+        &[0x00, var::CONFIG_VERSION, 0x06],
         &attr_header(0, var::USER_ASSIGNED_LOCATION),
-    ]
-    .concat();
+    ]);
     let location = [
         attr_header(0, var::USER_ASSIGNED_LOCATION).to_vec(),
         attr_value(VSTR, b"old"),
@@ -290,11 +294,6 @@ fn default_set_attrs() -> Vec<u8> {
     .concat()
 }
 
-/// READ of one header, with sequence 0
-fn read_header(header: &[u8]) -> Vec<u8> {
-    [&[0xC0, 0x01][..], header].concat()
-}
-
 /// A range of several sets reads every attribute of each, in set order, at both widths. Catches
 /// a range limited to one set, and the sets read in another order
 #[test]
@@ -315,7 +314,7 @@ fn a_range_of_sets_reads_each_set_in_order() {
 
             let objects = [default_set_attrs(), uint_attr(1, 1), uint_attr(1, 2)].concat();
             harness.test_request_response(
-                &read_header(&header),
+                &read(&[&header]),
                 &with_objects(empty_response(0, 0), &objects),
             );
         });
@@ -333,7 +332,7 @@ fn a_range_of_sets_skips_a_set_that_is_not_defined() {
 
     let objects = [default_set_attrs(), uint_attr(2, 1)].concat();
     harness.test_request_response(
-        &read_header(&attr_range8(var::ALL_ATTRIBUTES_REQUEST, 0, 2)),
+        &read(&[&attr_range8(var::ALL_ATTRIBUTES_REQUEST, 0, 2)]),
         &with_objects(empty_response(0, iin2::PARAMETER_ERROR), &objects),
     );
 }
@@ -351,30 +350,60 @@ fn a_set_that_is_not_defined_sets_parameter_error() {
             let mut harness = outstation.begin();
             define_default_set(&mut harness);
             harness.test_request_response(
-                &read_header(&attr_range8(variation, 5, 5)),
+                &read(&[&attr_range8(variation, 5, 5)]),
                 &empty_response(0, iin2::PARAMETER_ERROR),
             );
         });
     }
 }
 
-/// One attribute over a range of sets is read where it's defined, and a defined set without it
-/// sets OBJECT_UNKNOWN. Catches the missing attribute reported as a missing set, or the header
-/// refused whole
+/// One attribute over every set is read where it's defined, the last set included; a defined set
+/// without it sets OBJECT_UNKNOWN, and the sets that aren't defined PARAMETER_ERROR. Catches the
+/// missing attribute reported as a missing set, the header refused whole, only its first match
+/// read, and the walk stopping before set 255
 #[test]
 fn one_attribute_over_a_range_of_sets_is_read_where_it_is_defined() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
+    // set 0 has no g0v1
     define_default_set(&mut harness);
-    harness.transaction(|db| define_uint_attrs(db, 1, 1));
+    harness.transaction(|db| {
+        define_uint_attrs(db, 1, 1);
+        define_uint_attrs(db, 255, 1);
+    });
 
-    let objects = [
-        attr_header(0, var::CONFIG_VERSION).to_vec(),
-        attr_value(VSTR, b"1.0.0"),
-    ]
-    .concat();
+    let objects = [uint_attr(1, 1), uint_attr(255, 1)].concat();
     harness.test_request_response(
-        &read_header(&attr_range8(var::CONFIG_VERSION, 0, 1)),
+        &read(&[&attr_range8(1, 0, 255)]),
+        &with_objects(
+            empty_response(0, iin2::OBJECT_UNKNOWN | iin2::PARAMETER_ERROR),
+            &objects,
+        ),
+    );
+}
+
+/// One attribute over a range that fills the selection with its first 32 sets still reports a
+/// later defined set without it, and nothing else. Catches PARAMETER_ERROR set when the
+/// selection fills, and the walk stopping at a full selection
+#[test]
+fn a_range_that_fills_the_selection_still_reports_a_later_missing_attribute() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    // g0v1 in sets 1 to 32, and set 33 with g0v2 only
+    harness.transaction(|db| {
+        for set in 1..=32 {
+            define_uint_attrs(db, set, 1);
+        }
+        db.define_attr(
+            AttrProp::default(),
+            OwnedAttribute::new(AttrSet::new(33), 2, OwnedAttrValue::UnsignedInt(2)),
+        )
+        .unwrap();
+    });
+
+    let objects: Vec<u8> = (1..=32).flat_map(|set| uint_attr(set, 1)).collect();
+    harness.test_request_response(
+        &read(&[&attr_range8(1, 1, 33)]),
         &with_objects(empty_response(0, iin2::OBJECT_UNKNOWN), &objects),
     );
 }
@@ -394,7 +423,7 @@ fn a_range_of_more_sets_than_a_read_selects_reads_the_first_ones() {
 
     let objects: Vec<u8> = (1..=32).flat_map(|set| uint_attr(set, 1)).collect();
     harness.test_request_response(
-        &read_header(&attr_range8(var::ALL_ATTRIBUTES_REQUEST, 1, 33)),
+        &read(&[&attr_range8(var::ALL_ATTRIBUTES_REQUEST, 1, 33)]),
         &with_objects(empty_response(0, iin2::PARAMETER_ERROR), &objects),
     );
 }
@@ -409,7 +438,7 @@ fn a_range_past_the_last_set_sets_parameter_error() {
             let mut harness = outstation.begin();
             define_default_set(&mut harness);
             harness.test_request_response(
-                &read_header(&attr_range16(var::ALL_ATTRIBUTES_REQUEST, start, stop)),
+                &read(&[&attr_range16(var::ALL_ATTRIBUTES_REQUEST, start, stop)]),
                 &empty_response(0, iin2::PARAMETER_ERROR),
             );
         });

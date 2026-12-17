@@ -1378,6 +1378,27 @@ mod test {
         }
     }
 
+    /// Output command headers of either group, with all objects or a range of either width, name
+    /// no records, so admission charges them nothing, but each still counts as a header outside a
+    /// READ. Catches a command header priced as the output status points of its type, with one
+    /// qualifier or all, and one left out of the header count
+    #[test]
+    fn assign_class_output_commands_name_no_records() {
+        // g12v0 all objects, g41v0 all objects, g12v0 one-byte range 0 to 3, g41v0 two-byte
+        // range 0 to 0x0203
+        let objects = [
+            12, 0, 0x06, 41, 0, 0x06, 12, 0, 0x00, 0, 3, 41, 0, 0x01, 0, 0, 0x03, 0x02,
+        ];
+        let (headers, cost) = HeaderCollection::parse_request(
+            ParseOptions::default(),
+            FunctionCode::AssignClass,
+            &objects,
+        );
+        assert_eq!(headers.unwrap().iter().count(), 4);
+        assert!(!cost.names_records());
+        assert_eq!(cost.headers(), 4);
+    }
+
     /// Every function but ASSIGN_CLASS, responses included, rejects g12v0 and g41v0 as unknown,
     /// from the group and variation alone, so no handler sees them: a COLD_RESTART or WRITE naming
     /// one is rejected whole, as before. Catches the variation lookup knowing them, which would

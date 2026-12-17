@@ -548,47 +548,6 @@ fn assignments_are_admitted_against_the_work_budget() {
     harness.check_no_events();
 }
 
-/// Output command headers name no records, so they cost nothing against the work budget: nine
-/// headers of a command group, with 1000 points of its output status type installed, are
-/// accepted where nine all-objects headers of the points aren't. Catches a command header
-/// priced as the output status points of its type
-#[test]
-fn output_commands_are_not_charged_against_the_work_budget() {
-    // a command group, and how to install 1000 points of its output status type
-    type Case = (u8, fn(&mut Database));
-    let cases: [Case; 2] = [
-        (12, |db| {
-            for index in 0..1000 {
-                db.add(
-                    index,
-                    Some(EventClass::Class1),
-                    BinaryOutputStatusConfig::default(),
-                );
-            }
-        }),
-        (41, |db| {
-            for index in 0..1000 {
-                db.add(
-                    index,
-                    Some(EventClass::Class1),
-                    AnalogOutputStatusConfig::default(),
-                );
-            }
-        }),
-    ];
-    for (group, add) in cases {
-        named_case(group, || {
-            let mut outstation = TestOutstation::new(get_default_config());
-            let mut harness = outstation.begin();
-            harness.transaction(add);
-
-            let nine = assign_class(0, &[header::CLASS_2, &[group, 0, 0x06].repeat(9)]);
-            harness.test_request_response(&nine, &empty_response(0, 0));
-            harness.check_events(&[Event::BeginAssignClass, Event::EndAssignClass]);
-        });
-    }
-}
-
 #[test]
 fn an_assignment_during_an_unsolicited_confirm_wait_leaves_that_response_alone() {
     let mut outstation = TestOutstation::new(get_default_unsolicited_config());
