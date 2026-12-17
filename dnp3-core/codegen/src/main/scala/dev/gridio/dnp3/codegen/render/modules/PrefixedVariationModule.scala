@@ -36,7 +36,7 @@ object PrefixedVariationModule extends Module {
     def definition(v : Variation) : Iterator[String] = {
       v match {
         case SpecificAttribute => {
-          "Group0(crate::app::attr::Attribute<'a>),".eol
+          "Group0(crate::app::attr::AttrSequence<'a>),".eol
         }
         case _ : SizedByVariation =>{
           "Group111VarX(u8, PrefixedBytesSequence<'a, I>),".eol
@@ -56,7 +56,7 @@ object PrefixedVariationModule extends Module {
 
     def parseMatcher(v: Variation) : Iterator[String] = v match {
       case SpecificAttribute => {
-        s"Variation::Group0(var) => Ok(PrefixedVariation::Group0(crate::app::attr::Attribute::parse_prefixed::<I>(var, count, cursor)?)),".eol
+        s"Variation::Group0(var) => Ok(PrefixedVariation::Group0(crate::app::attr::AttrSequence::parse_prefixed::<I>(var, count, cursor)?)),".eol
       }
       case Group111AnyVar => {
           "Variation::Group111(x) => Ok(PrefixedVariation::Group111VarX(x, PrefixedBytesSequence::parse(options, x, count, cursor)?)),".eol
@@ -79,7 +79,7 @@ object PrefixedVariationModule extends Module {
 
     def variationMatcher(v: Variation): Iterator[String] = v match {
       case SpecificAttribute =>
-        "PrefixedVariation::Group0(attr) => Variation::Group0(attr.variation),".eol
+        "PrefixedVariation::Group0(attr) => attr.variation(),".eol
       case _ : SizedByVariation =>
         s"PrefixedVariation::${v.parent.name}VarX(x, _) => Variation::${v.parent.name}(*x),".eol
       case _ =>
@@ -115,7 +115,7 @@ object PrefixedVariationModule extends Module {
       val isEvent = v.parent.groupType.isEvent;
       v match {
         case SpecificAttribute => {
-          s"PrefixedVariation::Group0(attr) => HeaderInfo::new(Variation::Group0(attr.variation), I::COUNT_AND_PREFIX_QUALIFIER, false, false),".eol
+          s"PrefixedVariation::Group0(attr) => HeaderInfo::new(attr.variation(), I::COUNT_AND_PREFIX_QUALIFIER, false, false),".eol
         }
         case _ : SizedByVariation =>  {
           s"PrefixedVariation::${v.parent.name}VarX(x, _) =>  HeaderInfo::new(Variation::${v.parent.name}(*x), I::COUNT_AND_PREFIX_QUALIFIER, ${isEvent}, ${v.hasFlags}),".eol
@@ -150,8 +150,7 @@ object PrefixedVariationModule extends Module {
         }
         case SpecificAttribute => {
           bracket(s"PrefixedVariation::${v.parent.name}(attr) =>") {
-            "let info = self.get_header_info();".eol ++
-            "crate::master::handle_attribute(info.variation, info.qualifier, attr, handler)".eol
+            "crate::master::handle_attributes(self.get_header_info(), attr, handler)".eol
           }
         }
         case _ if v.parent.groupType == GroupType.AnalogInputDeadband => {

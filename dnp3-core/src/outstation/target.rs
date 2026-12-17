@@ -258,7 +258,9 @@ impl Target for WriteTarget {
     fn with(self, header: ObjectHeader<'_>) -> Option<WriteHeader<'_>> {
         let header = match self {
             Self::Attr => match header {
-                ObjectHeader::Range(_, _, RangedVariation::Group0(attr)) => WriteHeader::Attr(attr),
+                ObjectHeader::Range(_, _, RangedVariation::Group0(attrs)) => {
+                    WriteHeader::Attr(attrs.single()?)
+                }
                 _ => return None,
             },
             Self::Iin => match header {

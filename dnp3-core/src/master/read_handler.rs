@@ -6,7 +6,7 @@
 
 use core::future::{ready, Future};
 
-use crate::app::attr::{AnyAttribute, Attribute};
+use crate::app::attr::{AnyAttribute, AttrSequence};
 use crate::app::measurement::*;
 use crate::app::{QualifierCode, ResponseHeader, Timestamp, Variation};
 use crate::master::{FileAction, FileError, FileReader};
@@ -158,6 +158,9 @@ pub trait ReadHandler {
     }
 
     /// Process a device attribute
+    ///
+    /// A header may carry several attributes: this is called once for each one whose type matches
+    /// its definition, and a mismatched one is skipped.
     fn handle_device_attribute(&mut self, info: HeaderInfo, attr: AnyAttribute) {}
 
     /// Process the outstation's current time (g50v1)
@@ -199,20 +202,21 @@ impl FileReader for NoReader {
     }
 }
 
-/// Returns false for an attribute whose type doesn't match the one its variation defines
-pub(crate) fn handle_attribute<H: ReadHandler + ?Sized>(
-    var: Variation,
-    qualifier: QualifierCode,
-    attr: &Attribute,
+/// Pass each attribute of a header to the handler, except one whose type doesn't match the one
+/// its variation defines. Returns true if any was passed
+pub(crate) fn handle_attributes<H: ReadHandler + ?Sized>(
+    info: HeaderInfo,
+    attrs: &AttrSequence,
     handler: &mut H,
 ) -> bool {
-    match AnyAttribute::try_from(attr) {
-        Ok(attr) => {
-            handler.handle_device_attribute(HeaderInfo::new(var, qualifier, false, false), attr);
-            true
+    let mut handled = false;
+    for attr in attrs.iter() {
+        if let Ok(attr) = AnyAttribute::try_from(&attr) {
+            handler.handle_device_attribute(info, attr);
+            handled = true;
         }
-        Err(_) => false,
     }
+    handled
 }
 
 /// Information about the object header and specific variation

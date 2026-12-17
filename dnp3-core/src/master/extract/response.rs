@@ -326,6 +326,138 @@ mod test {
         );
     }
 
+    fn private_attr(set: u8, variation: u8, value: OwnedAttrValue) -> Value {
+        Value::Attribute(OwnedAttribute::new(AttrSet::new(set), variation, value))
+    }
+
+    fn vstr(s: &str) -> OwnedAttrValue {
+        OwnedAttrValue::VisibleString(s.to_string())
+    }
+
+    /// Catches a header read as its first attribute only (the next header misparses), sets not
+    /// advanced through the range, a prefix read at the wrong width, or a header's last
+    /// attributes not delivered
+    #[test]
+    fn handles_each_attribute_of_a_header_with_every_qualifier() {
+        let (result, recorder) = extract(&[
+            // g0v42, 1-byte start/stop, sets 7 to 9: "A", 0xCAFE, "XYZ"
+            0, 42, 0x00, 7, 9, 1, 1, b'A', 2, 2, 0xFE, 0xCA, 1, 3, b'X', b'Y', b'Z',
+            // g0v42, 2-byte start/stop, sets 254 to 255: "B", 5
+            0, 42, 0x01, 254, 0, 255, 0, 1, 1, b'B', 2, 1, 5,
+            // g0v42, 1-byte count and prefix: set 9 "C", set 3 0xCAFE
+            0, 42, 0x17, 2, 9, 1, 1, b'C', 3, 2, 2, 0xFE, 0xCA,
+            // g0v42, 2-byte count and prefix: set 200 "DE", set 1 7
+            0, 42, 0x28, 2, 0, 200, 0, 1, 2, b'D', b'E', 1, 0, 2, 1, 7,
+            // g1v2, 1-byte start/stop [3, 3]
+            0x01, 0x02, 0x00, 0x03, 0x03, 0x81,
+        ]);
+
+        assert!(result.unwrap().values);
+        let attr = |qualifier, set, value| {
+            let info = HeaderInfo::new(Variation::Group0(42), qualifier, false, false);
+            call(
+                info,
+                Kind::DeviceAttribute,
+                vec![private_attr(set, 42, value)],
+            )
+        };
+        use OwnedAttrValue::UnsignedInt;
+        use QualifierCode::*;
+        assert_eq!(
+            recorder.calls,
+            [
+                attr(Range8, 7, vstr("A")),
+                attr(Range8, 8, UnsignedInt(0xCAFE)),
+                attr(Range8, 9, vstr("XYZ")),
+                attr(Range16, 254, vstr("B")),
+                attr(Range16, 255, UnsignedInt(5)),
+                attr(CountAndPrefix8, 9, vstr("C")),
+                attr(CountAndPrefix8, 3, UnsignedInt(0xCAFE)),
+                attr(CountAndPrefix16, 200, vstr("DE")),
+                attr(CountAndPrefix16, 1, UnsignedInt(7)),
+                call(
+                    HeaderInfo::new(Variation::Group1Var2, Range8, false, true),
+                    Kind::BinaryInput,
+                    vec![binary(true, None, 3)]
+                ),
+            ]
+        );
+    }
+
+    /// Catches attributes parsed only as they are delivered, which would deliver the header
+    /// before the malformed attribute, and the first attribute of its own header
+    #[test]
+    fn a_malformed_second_attribute_rejects_the_response_without_callbacks() {
+        // g1v2, 1-byte start/stop [3, 3]
+        let binary: &[u8] = &[0x01, 0x02, 0x00, 0x03, 0x03, 0x81];
+        // g0v42, an integer then one of length 3, in sets 7 to 8 and after prefixes 7 and 8
+        let range: &[u8] = &[0, 42, 0x00, 7, 8, 2, 1, 42, 2, 3, 1, 2, 3];
+        let prefix: &[u8] = &[0, 42, 0x17, 2, 7, 2, 1, 42, 8, 2, 3, 1, 2, 3];
+        for attrs in [range, prefix] {
+            let (result, recorder) = extract(&[binary, attrs].concat());
+            let err = ObjectParseError::BadAttribute(AttrParseError::BadIntegerLength(3));
+            assert_eq!(result, Err(InvalidResponse::Malformed(err)));
+            assert_eq!(recorder.calls, []);
+        }
+    }
+
+    /// Catches a 2-byte count read as its low byte, which would leave an empty header followed by
+    /// attribute bytes
+    #[test]
+    fn handles_256_attributes_after_a_2_byte_count() {
+        // g0v42, 2-byte count and prefix, count 256: set 1 with each value from 0 to 255
+        let mut objects = vec![0, 42, 0x28, 0x00, 0x01];
+        for value in 0..=255 {
+            objects.extend([1, 0, 2, 1, value]);
+        }
+
+        let expected: Vec<_> = (0..=255)
+            .map(|value| {
+                let attr = private_attr(1, 42, OwnedAttrValue::UnsignedInt(value));
+                (Kind::DeviceAttribute, vec![attr])
+            })
+            .collect();
+        assert_eq!(extract_valid(&objects), expected);
+    }
+
+    /// A prefixed header of no attributes, which only a response may carry, delivers nothing and
+    /// the header after it is delivered. Catches a count of zero rejected or misparsed
+    #[test]
+    fn an_empty_prefixed_attribute_header_delivers_nothing() {
+        let calls = extract_valid(&[
+            // g0v42, 1-byte count and prefix, count 0
+            0, 42, 0x17, 0, //
+            // g1v2, 1-byte start/stop [3, 3]
+            0x01, 0x02, 0x00, 0x03, 0x03, 0x81,
+        ]);
+        assert_eq!(calls, [(Kind::BinaryInput, vec![binary(true, None, 3)])]);
+    }
+
+    /// A default-set attribute of the wrong type is skipped and the others are delivered.
+    /// Catches the header dropped for its first attribute, the loop stopping at the first
+    /// attribute delivered or at the first skipped, and the header counted as delivered by its last
+    /// attribute alone
+    #[test]
+    fn skips_an_attribute_of_the_wrong_type_and_delivers_the_others() {
+        let (result, recorder) = extract(&[
+            // g0v217 (an unsigned integer in the default set), 1-byte count and prefix:
+            // set 0 "B", set 9 "A", set 10 "C", set 0 "D"
+            0, 217, 0x17, 4, 0, 1, 1, b'B', 9, 1, 1, b'A', 10, 1, 1, b'C', 0, 1, 1, b'D',
+        ]);
+
+        assert!(result.unwrap().values);
+        assert_eq!(
+            callbacks(recorder),
+            [
+                (Kind::DeviceAttribute, vec![private_attr(9, 217, vstr("A"))]),
+                (
+                    Kind::DeviceAttribute,
+                    vec![private_attr(10, 217, vstr("C"))]
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn handles_g13v1_and_g13v2() {
         let calls = extract_valid(&[

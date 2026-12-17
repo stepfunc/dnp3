@@ -31,7 +31,7 @@ impl<'a> RangedVariation<'a> {
                 false // extraction not supported
             }
             RangedVariation::Group0(attr) => {
-                crate::master::handle_attribute(self.variation(), qualifier, attr, handler)
+                crate::master::handle_attributes(HeaderInfo::new(self.variation(), qualifier, false, false), attr, handler)
             }
             RangedVariation::Group1Var0 => {
                 false // extraction not supported
@@ -354,8 +354,7 @@ impl<'a, I> PrefixedVariation<'a, I> where I : Index {
     pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, cto: Option<Time>, handler: &mut H) -> bool {
         match self {
             PrefixedVariation::Group0(attr) => {
-                let info = self.get_header_info();
-                crate::master::handle_attribute(info.variation, info.qualifier, attr, handler)
+                crate::master::handle_attributes(self.get_header_info(), attr, handler)
             }
             PrefixedVariation::Group2Var1(seq) => {
                 handler.handle_binary_input(
@@ -744,7 +743,7 @@ impl<'a, I> PrefixedVariation<'a, I> where I : Index {
     #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn get_header_info(&self) -> HeaderInfo {
         match self {
-            PrefixedVariation::Group0(attr) => HeaderInfo::new(Variation::Group0(attr.variation), I::COUNT_AND_PREFIX_QUALIFIER, false, false),
+            PrefixedVariation::Group0(attr) => HeaderInfo::new(attr.variation(), I::COUNT_AND_PREFIX_QUALIFIER, false, false),
             PrefixedVariation::Group2Var1(_) => HeaderInfo::new(Variation::Group2Var1, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
             PrefixedVariation::Group2Var2(_) => HeaderInfo::new(Variation::Group2Var2, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
             PrefixedVariation::Group2Var3(_) => HeaderInfo::new(Variation::Group2Var3, I::COUNT_AND_PREFIX_QUALIFIER, true, true),

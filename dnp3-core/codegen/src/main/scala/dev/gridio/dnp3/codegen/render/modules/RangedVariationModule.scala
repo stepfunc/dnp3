@@ -43,7 +43,7 @@ object RangedVariationModule extends Module {
         case _ : SizedByVariation if v.parent.groupType.isStatic =>  {
           s"${v.parent.name}VarX(u8, RangedBytesSequence<'a>),".eol
         }
-        case SpecificAttribute => s"${v.parent.name}(crate::app::attr::Attribute<'a>),".eol
+        case SpecificAttribute => s"${v.parent.name}(crate::app::attr::AttrSequence<'a>),".eol
         case AllAttributesRequest => nameOnly
       }
     }
@@ -59,7 +59,7 @@ object RangedVariationModule extends Module {
 
     def getNonReadVarDefinition(v: Variation) : String = v match {
       case AllAttributesRequest => ""
-      case SpecificAttribute => "(crate::app::attr::Attribute::parse_from_range(var, range, cursor)?)"
+      case SpecificAttribute => "(crate::app::attr::AttrSequence::parse_from_range(var, range, cursor)?)"
       case _ : AnyVariation => ""
       case _ : FixedSize => "(RangedSequence::parse(range, cursor)?)"
     }
@@ -86,7 +86,7 @@ object RangedVariationModule extends Module {
 
     def getVariationMatcher(v: Variation): Iterator[String] = v match {
       case AllAttributesRequest => s"RangedVariation::${v.name} => Variation::${v.name},".eol
-      case SpecificAttribute => s"RangedVariation::${v.parent.name}(attr) => Variation::${v.parent.name}(attr.variation),".eol
+      case SpecificAttribute => s"RangedVariation::${v.parent.name}(attr) => attr.variation(),".eol
       case _ : AnyVariation => s"RangedVariation::${v.name} => Variation::${v.name},".eol
       case _ : SizedByVariation => s"RangedVariation::${v.parent.name}VarX(x, _) => Variation::${v.parent.name}(*x),".eol
       case _ => s"RangedVariation::${v.name}(_) => Variation::${v.name},".eol
@@ -170,7 +170,7 @@ object RangedVariationModule extends Module {
       v match {
         case AllAttributesRequest => notSupported
         case SpecificAttribute => bracket(s"RangedVariation::${v.parent.name}(attr) =>") {
-          "crate::master::handle_attribute(self.variation(), qualifier, attr, handler)".eol
+          "crate::master::handle_attributes(HeaderInfo::new(self.variation(), qualifier, false, false), attr, handler)".eol
         }
         case _ : AnyVariation => notSupported
         case Group80Var1 => {

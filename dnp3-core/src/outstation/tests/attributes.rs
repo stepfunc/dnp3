@@ -269,6 +269,33 @@ fn attribute_read_of_all_objects_or_of_more_than_one_set_sets_parameter_error() 
     }
 }
 
+/// A WRITE with a header of two attributes is malformed, so the valid header before it isn't
+/// written either. Catches the one-attribute check moved from the parser to the WRITE, which
+/// refuses that header alone, with a range or with a prefix
+#[test]
+fn write_of_two_attributes_in_one_header_is_rejected_whole() {
+    let two_sets: [&[u8]; 2] = [
+        &[0x00, var::USER_ASSIGNED_LOCATION, 0x00, 0x00, 0x01],
+        &[0x00, var::USER_ASSIGNED_LOCATION, 0x17, 0x02, 0x00],
+    ];
+    for header in two_sets {
+        let mut outstation = TestOutstation::new(get_default_config());
+        let mut harness = outstation.begin();
+        define_default_set(&mut harness);
+
+        let mut request = write_attr(0, 0, var::USER_ASSIGNED_LOCATION, VSTR, b"new");
+        request.extend_from_slice(header);
+        request.extend(attr_value(VSTR, b"aaa"));
+        if header[2] == 0x17 {
+            request.push(0x00);
+        }
+        request.extend(attr_value(VSTR, b"bbb"));
+        harness.test_request_response(&request, &empty_response(0, iin2::PARAMETER_ERROR));
+
+        expect_default_set_unchanged(&mut harness, 1);
+    }
+}
+
 /// an attribute with a 1-byte start/stop of `set`: its group, variation, qualifier and range
 fn attr_header(set: u8, variation: u8) -> [u8; 5] {
     [0x00, variation, 0x00, set, set]
