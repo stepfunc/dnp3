@@ -150,8 +150,7 @@ object PrefixedVariationModule extends Module {
         }
         case SpecificAttribute => {
           bracket(s"PrefixedVariation::${v.parent.name}(attr) =>") {
-            "let info = self.get_header_info();".eol ++
-            "crate::master::handle_attributes(info.variation, info.qualifier, attr, handler)".eol
+            "crate::master::handle_attributes(self.get_header_info(), attr, handler)".eol
           }
         }
         case _ if v.parent.groupType == GroupType.AnalogInputDeadband => {

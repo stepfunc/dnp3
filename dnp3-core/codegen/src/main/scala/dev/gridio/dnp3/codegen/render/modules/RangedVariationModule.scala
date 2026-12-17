@@ -170,7 +170,7 @@ object RangedVariationModule extends Module {
       v match {
         case AllAttributesRequest => notSupported
         case SpecificAttribute => bracket(s"RangedVariation::${v.parent.name}(attr) =>") {
-          "crate::master::handle_attributes(self.variation(), qualifier, attr, handler)".eol
+          "crate::master::handle_attributes(HeaderInfo::new(self.variation(), qualifier, false, false), attr, handler)".eol
         }
         case _ : AnyVariation => notSupported
         case Group80Var1 => {

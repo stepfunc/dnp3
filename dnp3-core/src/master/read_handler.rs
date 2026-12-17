@@ -157,7 +157,10 @@ pub trait ReadHandler {
     ) {
     }
 
-    /// Process a device attribute: called once for each attribute, since a header may carry several
+    /// Process a device attribute
+    ///
+    /// A header may carry several attributes: this is called once for each one whose type matches
+    /// its definition, and a mismatched one is skipped.
     fn handle_device_attribute(&mut self, info: HeaderInfo, attr: AnyAttribute) {}
 
     /// Process the outstation's current time (g50v1)
@@ -202,12 +205,10 @@ impl FileReader for NoReader {
 /// Pass each attribute of a header to the handler, except one whose type doesn't match the one
 /// its variation defines. Returns true if any was passed
 pub(crate) fn handle_attributes<H: ReadHandler + ?Sized>(
-    var: Variation,
-    qualifier: QualifierCode,
+    info: HeaderInfo,
     attrs: &AttrSequence,
     handler: &mut H,
 ) -> bool {
-    let info = HeaderInfo::new(var, qualifier, false, false);
     let mut handled = false;
     for attr in attrs.iter() {
         if let Ok(attr) = AnyAttribute::try_from(&attr) {

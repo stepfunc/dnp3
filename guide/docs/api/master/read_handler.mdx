@@ -71,8 +71,8 @@ bit in the control field of the response header that `endFragment` receives: it'
 response.
 :::
 
-The `ReadHandler` also receives [device attributes](./attributes.mdx#receiving-attributes), one callback for each attribute,
-since a header may carry several.
+The `ReadHandler` also receives [device attributes](./attributes.mdx#receiving-attributes). A header may carry several, and
+the `ReadHandler` gets one callback for each one whose type matches its definition (a mismatched one is skipped).
 
 ## Ending a read
 

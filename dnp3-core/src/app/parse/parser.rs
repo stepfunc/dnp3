@@ -1438,9 +1438,7 @@ mod test {
             &values[3..],
         ]
         .concat();
-        let count_not_one = Some(ObjectParseError::BadAttribute(AttrParseError::CountNotOne(
-            2,
-        )));
+        let count_not_one = ObjectParseError::BadAttribute(AttrParseError::CountNotOne(2));
         for input in [&range, &prefix8, &prefix16] {
             for function in [FunctionCode::Response, FunctionCode::UnsolicitedResponse] {
                 let attrs = match parse_objects(function, input).next().unwrap() {
@@ -1451,14 +1449,36 @@ mod test {
                 };
                 assert_eq!(attrs.iter().count(), 2);
             }
-            let err = HeaderCollection::parse(ParseOptions::default(), FunctionCode::Write, input);
-            assert_eq!(err.err(), count_not_one);
+            for function in [
+                FunctionCode::Write,
+                FunctionCode::DirectOperate,
+                FunctionCode::AssignClass,
+            ] {
+                test_parse_error(input, function, count_not_one);
+            }
         }
         // a READ's range is dataless, but its count and prefix is not
         for input in [&prefix8, &prefix16] {
-            let err = HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, input);
-            assert_eq!(err.err(), count_not_one);
+            test_parse_error(input, FunctionCode::Read, count_not_one);
         }
+    }
+
+    /// A request's range is checked for its first set before its count, and its count and prefix
+    /// for the count before the first prefix, as before responses could carry several attributes
+    #[test]
+    fn a_request_checks_a_range_set_before_its_count_and_a_count_before_its_prefixes() {
+        // sets 256 to 257
+        let range: &[u8] = &[
+            0x00, 0xCA, 0x01, 0x00, 0x01, 0x01, 0x01, 0x02, 0x01, 42, 0x02, 0x01, 43,
+        ];
+        let set_not_u8 = ObjectParseError::BadAttribute(AttrParseError::SetIdNotU8(256));
+        test_parse_error(range, FunctionCode::Write, set_not_u8);
+        // count 2, first prefix 256
+        let prefix: &[u8] = &[
+            0x00, 0xCA, 0x28, 0x02, 0x00, 0x00, 0x01, 0x02, 0x01, 42, 0x01, 0x00, 0x02, 0x01, 43,
+        ];
+        let count_not_one = ObjectParseError::BadAttribute(AttrParseError::CountNotOne(2));
+        test_parse_error(prefix, FunctionCode::Write, count_not_one);
     }
 
     /// Catches a range or a prefix whose set past 255 is truncated, or checked only for the
@@ -1472,14 +1492,8 @@ mod test {
             0x00, 0xCA, 0x28, 0x02, 0x00, 0xFF, 0x00, 0x02, 0x01, 42, 0x00, 0x01, 0x02, 0x01, 43,
         ];
         for input in [range, prefix] {
-            let err =
-                HeaderCollection::parse(ParseOptions::default(), FunctionCode::Response, input);
-            assert_eq!(
-                err.err(),
-                Some(ObjectParseError::BadAttribute(AttrParseError::SetIdNotU8(
-                    256
-                )))
-            );
+            let err = ObjectParseError::BadAttribute(AttrParseError::SetIdNotU8(256));
+            test_parse_error(input, FunctionCode::Response, err);
         }
     }
 

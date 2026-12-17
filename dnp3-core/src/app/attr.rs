@@ -1482,10 +1482,10 @@ enum Sets {
     Prefix(Width),
 }
 
+/// The attributes of a sequence, which ends with its bytes
 pub(crate) struct AttrIterator<'a> {
     variation: u8,
     sets: Sets,
-    remaining: usize,
     cursor: ReadCursor<'a>,
 }
 
@@ -1518,7 +1518,6 @@ impl<'a> AttrSequence<'a> {
         let mut attrs = AttrIterator {
             variation,
             sets,
-            remaining: count,
             cursor: *cursor,
         };
         for _ in 0..count {
@@ -1540,7 +1539,6 @@ impl<'a> AttrSequence<'a> {
         AttrIterator {
             variation: self.variation,
             sets: self.sets,
-            remaining: self.count,
             cursor: ReadCursor::new(self.bytes),
         }
     }
@@ -1583,7 +1581,10 @@ impl<'a> Iterator for AttrIterator<'a> {
 
     #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     fn next(&mut self) -> Option<Self::Item> {
-        self.remaining = self.remaining.checked_sub(1)?;
+        // validation left the bytes of exactly the sequence's attributes
+        if self.cursor.is_empty() {
+            return None;
+        }
         self.parse_one().ok()
     }
 }

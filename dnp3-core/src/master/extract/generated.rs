@@ -31,7 +31,7 @@ impl<'a> RangedVariation<'a> {
                 false // extraction not supported
             }
             RangedVariation::Group0(attr) => {
-                crate::master::handle_attributes(self.variation(), qualifier, attr, handler)
+                crate::master::handle_attributes(HeaderInfo::new(self.variation(), qualifier, false, false), attr, handler)
             }
             RangedVariation::Group1Var0 => {
                 false // extraction not supported
@@ -354,8 +354,7 @@ impl<'a, I> PrefixedVariation<'a, I> where I : Index {
     pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, cto: Option<Time>, handler: &mut H) -> bool {
         match self {
             PrefixedVariation::Group0(attr) => {
-                let info = self.get_header_info();
-                crate::master::handle_attributes(info.variation, info.qualifier, attr, handler)
+                crate::master::handle_attributes(self.get_header_info(), attr, handler)
             }
             PrefixedVariation::Group2Var1(seq) => {
                 handler.handle_binary_input(

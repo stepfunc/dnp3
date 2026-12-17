@@ -93,7 +93,7 @@ pub(crate) fn define(
             "read_handler",
             doc("Receives the measurement values from an outstation")
                 .details("The {interface:read_handler} an association is added with receives the responses to its polls, scans and reads, and its unsolicited responses, except the response to a read made with {class:master_channel.read_with_handler()}: all of its callbacks go to the handler of that read.")
-                .details("Methods are always invoked in the following order. {interface:read_handler.begin_fragment()} is called first, followed by the measurement handlers, one for each object header with values (none for an empty fragment) and one for each device attribute, since a header may carry several, and finally {interface:read_handler.end_fragment()} is called."),
+                .details("Methods are always invoked in the following order. {interface:read_handler.begin_fragment()} is called first, followed by the measurement handlers, one for each object header with values (none for an empty fragment), except for device attributes: a header may carry several, and the handler is called once for each one whose type matches its definition (a mismatched one is skipped), and finally {interface:read_handler.end_fragment()} is called."),
         )?
         .begin_callback("begin_fragment", "Called when a valid response fragment is received, but before any measurements are processed")?
         .param(
