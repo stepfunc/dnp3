@@ -45,6 +45,7 @@ use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, QualifierCode, ResponseHeader, Timestamp, Variation as V};
 use crate::master::extract_recorder::{extract, Value};
 use crate::master::HeaderInfo;
+use crate::outstation::database::read::DeviceObjects;
 use crate::outstation::database::*;
 
 /// The largest solicited fragment
@@ -454,7 +455,9 @@ fn write_fragments(spec: &Spec, size: usize, max_fragments: usize) -> Vec<(Heade
     let mut values = Vec::new();
     for _ in 0..max_fragments {
         let mut cursor = WriteCursor::new(&mut buffer);
-        let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
+        let info = handle.with_database(|db| {
+            db.write_response_headers(&mut cursor, &mut DeviceObjects::default())
+        });
 
         // the objects parse, and every relative-time event follows a CTO in the same fragment
         let (result, recorder) = extract(cursor.written());

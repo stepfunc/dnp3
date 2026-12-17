@@ -11,6 +11,7 @@ mod app;
 mod driver;
 mod events;
 mod frame;
+mod iin;
 mod links;
 mod transport;
 
@@ -18,5 +19,6 @@ pub(crate) use app::*;
 pub(crate) use driver::*;
 pub(crate) use events::*;
 pub(crate) use frame::*;
+pub(crate) use iin::*;
 pub(crate) use links::*;
 pub(crate) use transport::*;

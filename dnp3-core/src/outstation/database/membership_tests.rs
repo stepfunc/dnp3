@@ -44,6 +44,7 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::FunctionCode;
 use crate::master::extract_recorder::{extract, Value};
+use crate::outstation::database::read::DeviceObjects;
 use crate::outstation::database::*;
 
 /// Indices of the generated points
@@ -286,7 +287,9 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
     let mut between = spec.between.iter();
     for _ in 0..max_fragments {
         let mut cursor = WriteCursor::new(&mut buffer);
-        let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
+        let info = handle.with_database(|db| {
+            db.write_response_headers(&mut cursor, &mut DeviceObjects::default())
+        });
         let (result, recorder) = extract(cursor.written());
         prop_assert!(result.is_ok(), "the fragment doesn't parse");
 

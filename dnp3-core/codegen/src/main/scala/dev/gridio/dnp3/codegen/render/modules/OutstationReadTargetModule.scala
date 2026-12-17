@@ -13,11 +13,12 @@ import dev.gridio.dnp3.codegen.render.given_Conversion_String_RenderString
 
 /**
  * What the outstation selects when a READ names each variation: the static points or events of a
- * family, a class, or a set of device attributes
+ * family, a class, a set of device attributes, or its own internal indications
  */
 object OutstationReadTargetModule extends Module {
 
-  private case class Arm(pattern: String, target: String)
+  /** the arm of `variation`, which a variation sized by its own value covers for every size */
+  private case class Arm(variation: Variation, pattern: String, target: String)
 
   override def lines(implicit indent: Indentation): Iterator[String] = {
     "use crate::app::Variation;".eol ++
@@ -56,35 +57,43 @@ object OutstationReadTargetModule extends Module {
   // in the order rustfmt sorts them
   private def uses: List[String] = {
     val enums = OutstationEnum.all.map(e => s"${e.name}::*")
-    ("ReadTarget::{Attr, Class0, Event, Static}" :: enums).sorted
+    ("ReadTarget::{Attr, Class0, Event, Iin, Static}" :: enums).sorted
   }
 
   private def familyArms(family: OutstationFamily, g: ObjectGroup, isEvent: Boolean): List[Arm] = {
     val target = if (isEvent) "Event(EventTarget" else "Static(StaticTarget"
     family.scope match {
       case RustScope.UnitStructs => g.variations match {
-        case List(_: SizedByVariation) => List(Arm(s"Variation::${g.name}(0)", s"$target::${family.readTarget})"))
+        case List(v: SizedByVariation) => List(Arm(v, s"Variation::${g.name}(0)", s"$target::${family.readTarget})"))
         case _ => throw new Exception(s"${g.name} has variations other than one sized by variation")
       }
       case RustScope.Public | RustScope.Crate => g.variations.map {
-        case v: AnyVariation => Arm(s"Variation::${v.name}", s"$target::${family.readTarget}(None))")
+        case v: AnyVariation => Arm(v, s"Variation::${v.name}", s"$target::${family.readTarget}(None))")
         case v: SizedByVariation => throw new Exception(s"${v.name} is sized by variation in a family with enums")
-        case v => Arm(s"Variation::${v.name}", s"$target::${family.readTarget}(Some(${v.name})))")
+        case v => Arm(v, s"Variation::${v.name}", s"$target::${family.readTarget}(Some(${v.name})))")
       }
     }
   }
 
   private def attributeArms(g: ObjectGroup): List[Arm] = g.variations.map {
-    case SpecificAttribute => Arm(s"Variation::${g.name}(var)", "Attr(var)")
-    case v => Arm(s"Variation::${v.name}", s"Attr(${v.variation})")
+    case SpecificAttribute => Arm(SpecificAttribute, s"Variation::${g.name}(var)", "Attr(var)")
+    case v => Arm(v, s"Variation::${v.name}", s"Attr(${v.variation})")
   }
 
   // class 0 selects the static points, and classes 1 to 3 the events of that class
   private def classArms(g: ObjectGroup): List[Arm] = g.variations.map { v =>
     v.variation.value match {
-      case 1 => Arm(s"Variation::${v.name}", "Class0")
-      case n @ (2 | 3 | 4) => Arm(s"Variation::${v.name}", s"Event(EventTarget::Class(EventClass::Class${n - 1}))")
+      case 1 => Arm(v, s"Variation::${v.name}", "Class0")
+      case n @ (2 | 3 | 4) => Arm(v, s"Variation::${v.name}", s"Event(EventTarget::Class(EventClass::Class${n - 1}))")
       case _ => throw new Exception(s"${v.name} is not a class")
+    }
+  }
+
+  // the packed internal indications are read; no other variation of the group exists
+  private def iinArms(g: ObjectGroup): List[Arm] = g.variations.map { v =>
+    v.variation.value match {
+      case 1 => Arm(v, s"Variation::${v.name}", "Iin")
+      case _ => throw new Exception(s"${v.name} is not the packed internal indications")
     }
   }
 
@@ -94,6 +103,7 @@ object OutstationReadTargetModule extends Module {
     val rules = g.groupType match {
       case GroupType.DeviceAttributes => List(attributeArms(g))
       case GroupType.ClassData => List(classArms(g))
+      case GroupType.InternalIndications => List(iinArms(g))
       case _ => Nil
     }
     (static ++ event ++ rules) match {
@@ -107,11 +117,11 @@ object OutstationReadTargetModule extends Module {
 
   // every variation without a target, and the sizes of the sized-by-variation groups other than 0
   private def notReadable: List[String] = ObjectGroup.all.flatMap { g =>
-    val handled = arms(g).nonEmpty
+    val handled = arms(g).map(_.variation).toSet
     g.variations.flatMap {
       case _: SizedByVariation => List(s"Variation::${g.name}(_)")
-      case SpecificAttribute if !handled => List(s"Variation::${g.name}(_)")
-      case v if !handled => List(s"Variation::${v.name}")
+      case SpecificAttribute if !handled.contains(SpecificAttribute) => List(s"Variation::${g.name}(_)")
+      case v if !handled.contains(v) => List(s"Variation::${v.name}")
       case _ => Nil
     }
   }

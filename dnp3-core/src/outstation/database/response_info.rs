@@ -5,12 +5,15 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::EventClasses;
+use crate::outstation::database::read::IinObjects;
 
 pub(crate) struct ResponseInfo {
     /// true if the written response contains events
     pub(crate) has_events: bool,
     /// true if all selected data has been written (FIN == 1)
     pub(crate) complete: bool,
+    /// the g80v1 objects the fragment carries, if any, to fill from its header's IIN
+    pub(crate) iin: Option<IinObjects>,
 }
 
 pub(crate) struct EventsInfo {

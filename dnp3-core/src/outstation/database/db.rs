@@ -12,7 +12,7 @@ use crate::outstation::database::details::budget::OverBudget;
 use crate::outstation::database::details::range::static_db::{
     Deadband, FlagsDetector, OctetStringDetector, PointConfig,
 };
-use crate::outstation::database::read::ReadHeaders;
+use crate::outstation::database::read::{DeviceObjects, ReadHeaders, ReadSelection};
 use crate::outstation::read_log::{ReadLog, Tracing};
 
 use crate::app::attr::{AttrProp, OwnedAttribute};
@@ -90,8 +90,14 @@ impl Database {
             .select_read::<Tracing>(headers.map(|(header, _read_with)| header))
     }
 
-    pub(crate) fn write_response_headers(&mut self, cursor: &mut WriteCursor) -> ResponseInfo {
-        self.inner.write_response_headers::<Tracing>(cursor)
+    /// Write the next fragment of a READ response: its events, then the outstation's own objects
+    /// in `device` that no fragment has carried, then its static data and attributes
+    pub(crate) fn write_response_headers(
+        &mut self,
+        cursor: &mut WriteCursor,
+        device: &mut DeviceObjects,
+    ) -> ResponseInfo {
+        self.inner.write_response_headers::<Tracing>(cursor, device)
     }
 
     /// Select the unsolicited events of `classes` and write them, returning how many it wrote and
@@ -148,7 +154,8 @@ impl Database {
 
 /// Admit a READ's headers against the budget of `db`, counting the records they name if any
 /// does, and select them, in one access, returning the IIN2 bits of the headers it can't select
-/// and of those READ doesn't support, or why it wasn't admitted, in which case nothing is selected
+/// and of those READ doesn't support, and the outstation's own objects it asks for, or why it
+/// wasn't admitted, in which case nothing is selected
 ///
 /// Only admission and the selection hold the database lock: the rest of the headers are drained,
 /// and the unsupported ones logged, after it's released.
@@ -156,7 +163,7 @@ pub(crate) fn select_read<D: DatabaseAccess>(
     db: &mut D,
     headers: &HeaderCollection,
     names_records: bool,
-) -> Result<Iin2, OverBudget> {
+) -> Result<ReadSelection, OverBudget> {
     let mut read = ReadHeaders::new(headers);
     let selected = db.with_database(|db| {
         if names_records {
@@ -164,7 +171,11 @@ pub(crate) fn select_read<D: DatabaseAccess>(
         }
         Ok(db.select(&mut read))
     })?;
-    Ok(selected | read.finish::<Tracing>())
+    let selection = read.finish::<Tracing>();
+    Ok(ReadSelection {
+        iin2: selected | selection.iin2,
+        ..selection
+    })
 }
 
 /// Access to an outstation's database from a callback, a transaction, or user code

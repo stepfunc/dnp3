@@ -24,9 +24,6 @@ use crate::outstation::tests::harness::*;
 use crate::outstation::{ClassCount, PointType};
 use crate::util::test_support::named_case;
 
-/// the longest octet string event a fragment of the smallest buffer holds
-const LONGEST_IN_MIN: usize = <BufferSize>::MIN - 4 - 7;
-
 /// an outstation with unsolicited responses supported, its solicited and unsolicited fragments
 /// `solicited` and `unsolicited` bytes, and room for `class_1` class 1 events
 fn outstation(solicited: usize, unsolicited: usize, class_1: u16) -> TestOutstation {
@@ -43,34 +40,6 @@ fn held(config: OutstationConfig, class_1: u16) -> TestOutstation {
         without_keep_alive(config),
         DatabaseConfig::new(EventBufferConfig::all_classes(5).max_class_1(class_1)),
     )
-}
-
-/// the bytes of octet string `index` when it's `len` bytes long
-fn octets(index: u16, len: usize) -> Vec<u8> {
-    vec![0xA0 | index.to_le_bytes()[0]; len]
-}
-
-/// class 1 octet string `index`, updated to `len` bytes, which makes an event, and what the update
-/// did to the event buffer
-fn add_octet_event(db: &mut Database, index: u16, len: usize) -> UpdateInfo {
-    db.add(
-        index,
-        Some(EventClass::Class1),
-        OctetStringConfig::default(),
-    );
-    db.update(
-        index,
-        &OctetString::new(&octets(index, len)).unwrap(),
-        UpdateOptions::default(),
-    )
-}
-
-/// the g111 header and event of octet string `index`, `len` bytes long
-fn g111_event(index: u16, len: usize) -> Vec<u8> {
-    let mut bytes = vec![111, u8::try_from(len).unwrap(), 0x28, 1, 0];
-    bytes.extend(index.to_le_bytes());
-    bytes.extend(octets(index, len));
-    bytes
 }
 
 /// a buffer with `octet_strings` and `binaries` class 1 events of those types

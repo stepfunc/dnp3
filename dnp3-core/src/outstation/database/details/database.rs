@@ -9,7 +9,7 @@ use crate::app::Iin2;
 use crate::outstation::database::details::event::buffer::{EventBuffer, InsertError};
 use crate::outstation::database::details::family::{Family, UpdatableFlags};
 use crate::outstation::database::details::range::static_db::{PointConfig, StaticDatabase};
-use crate::outstation::database::read::{EventTarget, ReadHeader};
+use crate::outstation::database::read::{DeviceObjects, EventTarget, ReadHeader};
 use crate::outstation::database::{
     ClassZeroConfig, EventBufferConfig, ResponseInfo, UpdateFlagsType, UpdateInfo, UpdateOptions,
 };
@@ -358,20 +358,31 @@ impl Database {
         }
     }
 
-    /// write events, then static data, then attributes, each only once the part before it is
-    /// complete
+    /// write events, then the outstation's own objects in `device`, then static data, then
+    /// attributes, each only once the part before it is complete
+    ///
+    /// The outstation's objects are static, so they follow the events (IEEE 1815-2012 4.4.2.1,
+    /// Rule 5).
     pub(crate) fn write_response_headers<L: ReadLog>(
         &mut self,
         cursor: &mut WriteCursor,
+        device: &mut DeviceObjects,
     ) -> ResponseInfo {
+        let mut iin = None;
         let (num_events, progress) = self.write_events::<L>(cursor);
         let progress = progress
+            .then(|| {
+                let (progress, written) = device.write(cursor);
+                iin = written;
+                progress
+            })
             .then(|| self.static_db.write(cursor))
             .then(|| self.attrs.write::<L>(cursor));
 
         ResponseInfo {
             has_events: num_events > 0,
             complete: progress == WriteProgress::Complete,
+            iin,
         }
     }
 

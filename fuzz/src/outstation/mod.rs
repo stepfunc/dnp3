@@ -15,7 +15,8 @@
 //! its own part of the case says.
 //!
 //! The operations are well-formed requests with fuzzed fields, requests of known functions with
-//! the next sequence, exact repeats, the objects of the last request with another function (as an
+//! the next sequence, among their headers ranges of IIN bits (g80v1) mostly within the 16 that
+//! exist, at both widths, exact repeats, the objects of the last request with another function (as an
 //! OPERATE follows its SELECT), confirms of the last responses or near them, raw bytes, link
 //! frames of any control field and addresses that may carry a request, single segments with a
 //! fuzzed transport header, the last frames again with one corrupted, time passing from deadline
@@ -99,6 +100,11 @@
 //!   aside, and for analog inputs while the application refuses WRITEs of dead-bands); and a
 //!   confirm leaves in each class no fewer events than can be sent and no more than are
 //!   outstanding;
+//! - a response built now to a READ of g80v1 ranges alone, whose sequence no other READ and no
+//!   other request that may be answered has, is one fragment holding a g80v1 object with a
+//!   one-byte start and stop for each run of consecutive indices the READ names that exist, in
+//!   ascending order, carrying the bits of its own header's IIN, and its IIN2.2 is set if and
+//!   only if the READ names an index past 15, with IIN2.0 and IIN2.1 clear;
 //! - a response of events holds only common times of occurrence (CTOs) and event headers, with
 //!   the qualifiers the standard allows for them, in the sizes of their variations; a CTO has a
 //!   count of one, and an event with relative time follows one. A response of events is an

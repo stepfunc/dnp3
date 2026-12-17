@@ -12,11 +12,11 @@
 //! event: binary inputs, double-bit binary inputs and binary output status in class 1, counters
 //! and frozen counters in class 2, analog inputs, analog output status and octet strings in
 //! class 3. It also holds two attributes, the device serial number in set 0 and an octet string
-//! in set 1.
+//! in set 1. The IIN that g80v1 objects report is [`IIN`].
 //!
-//! The expected bytes are decimal. In response object headers, qualifier 1 is a 16-bit start and
-//! stop, 7 an 8-bit count, 23 (0x17) an 8-bit count with 8-bit indices and 40 (0x28) a 16-bit
-//! count with 16-bit indices
+//! The expected bytes are decimal. In response object headers, qualifier 0 is an 8-bit start and
+//! stop, 1 a 16-bit start and stop, 7 an 8-bit count, 23 (0x17) an 8-bit count with 8-bit indices
+//! and 40 (0x28) a 16-bit count with 16-bit indices
 
 use scursor::{ReadCursor, WriteCursor};
 
@@ -26,13 +26,17 @@ use crate::app::attr::*;
 use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
-use crate::app::{FunctionCode, Iin2, ObjectParseError, QualifierCode, Variation};
+use crate::app::{FunctionCode, Iin, Iin1, Iin2, ObjectParseError, QualifierCode, Variation};
+use crate::outstation::database::read::{DeviceObjects, ReadSelection};
 use crate::outstation::database::*;
 
 use ObjectParseError as E;
 
 /// 48-bit time, distinct in each byte
 const TIME: u64 = 0x0000_0605_0403_0201;
+
+/// what g80v1 objects report: IIN1 0xE2 (indices 1, 5, 6 and 7) and IIN2 0x05 (8 and 10)
+const IIN: Iin = Iin::new(Iin1::new(0xE2), Iin2::new(0x05));
 
 const NONE: Iin2 = Iin2::new(0);
 const OU: Iin2 = Iin2::OBJECT_UNKNOWN;
@@ -133,12 +137,17 @@ fn read(objects: &[u8]) -> Outcome {
     );
     handle.with_database(setup);
     handle.with_database(|db| db.reset());
-    let iin2 = select_read(&mut handle, &headers, true).unwrap();
+    let ReadSelection { iin2, mut device } = select_read(&mut handle, &headers, true).unwrap();
     let mut buffer = [0u8; 4096];
     let mut cursor = WriteCursor::new(&mut buffer);
-    let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
+    let info = handle.with_database(|db| db.write_response_headers(&mut cursor, &mut device));
     assert!(info.complete);
-    Outcome::Read(iin2, cursor.written().to_vec())
+    let len = cursor.position();
+    let objects = buffer.get_mut(..len).unwrap();
+    if let Some(iin) = info.iin {
+        iin.fill(objects, IIN).unwrap();
+    }
+    Outcome::Read(iin2, objects.to_vec())
 }
 
 #[test]
@@ -151,21 +160,29 @@ fn new_read_discards_attributes_left_by_an_unfinished_response() {
     handle.with_database(setup);
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &[0, 254, 6]).unwrap();
-    assert_eq!(select_read(&mut handle, &headers, true), Ok(NONE));
+    assert_eq!(
+        select_read(&mut handle, &headers, true).map(|x| x.iin2),
+        Ok(NONE)
+    );
 
     // Only the serial-number attribute fits; the private-set attribute remains selected.
     let mut buffer = [0; 8];
     let mut cursor = WriteCursor::new(&mut buffer);
-    let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
+    let info = handle
+        .with_database(|db| db.write_response_headers(&mut cursor, &mut DeviceObjects::default()));
     assert!(!info.complete);
     assert!(!info.has_events);
     assert_eq!(cursor.written(), [0, 248, 0, 0, 0, 1, 1, b'S']);
 
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &[]).unwrap();
-    assert_eq!(select_read(&mut handle, &headers, true), Ok(NONE));
+    assert_eq!(
+        select_read(&mut handle, &headers, true).map(|x| x.iin2),
+        Ok(NONE)
+    );
     let mut cursor = WriteCursor::new(&mut buffer);
-    let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
+    let info = handle
+        .with_database(|db| db.write_response_headers(&mut cursor, &mut DeviceObjects::default()));
     assert!(info.complete);
     assert!(!info.has_events);
     assert!(cursor.written().is_empty());
@@ -381,7 +398,7 @@ const ROWS: &[Row] = &[
     row([70, 6], BadQ, BadQ, BadQ, BadQ, BadQ, Bad(E::InsufficientBytes)),
     row([70, 7], BadQ, BadQ, BadQ, BadQ, BadQ, Bad(E::InsufficientBytes)),
     row([70, 8], BadQ, BadQ, BadQ, BadQ, BadQ, R(OU, &[])),
-    row([80, 1], R(OU, &[]), R(OU, &[]), BadQ, BadQ, BadQ, BadQ),
+    row([80, 1], R(PE, &[]), R(NONE, &[80, 1, 0, 1, 1, 1]), BadQ, BadQ, BadQ, BadQ),
     row([102, 0], R(OU, &[]), R(OU, &[]), BadQ, BadQ, BadQ, BadQ),
     row([102, 1], R(OU, &[]), R(OU, &[]), BadQ, BadQ, BadQ, BadQ),
     row([110, 0], R(NONE, &[110, 1, 1, 0, 0, 1, 0, 9, 9]), R(NONE, &[110, 1, 1, 1, 0, 1, 0, 9]), BadQ, BadQ, BadQ, BadQ),
@@ -593,10 +610,13 @@ const EDGES: &[([u8; 2], QualifierCode, &[u8], Expect)] = &[
     ([60, 4], QualifierCode::Range16, &[0, 0, 255, 255], BadQ),
     ([60, 4], QualifierCode::Count8, &[255], R(NONE, &[32, 1, 40, 1, 0, 0, 0, 1, 7, 0, 0, 0, 42, 1, 40, 1, 0, 0, 0, 1, 8, 0, 0, 0, 111, 1, 40, 1, 0, 0, 0, 9, 32, 1, 40, 1, 0, 1, 0, 1, 7, 0, 0, 0, 42, 1, 40, 1, 0, 1, 0, 1, 8, 0, 0, 0, 111, 1, 40, 1, 0, 1, 0, 9])),
     ([60, 4], QualifierCode::Count16, &[255, 255], R(NONE, &[32, 1, 40, 1, 0, 0, 0, 1, 7, 0, 0, 0, 42, 1, 40, 1, 0, 0, 0, 1, 8, 0, 0, 0, 111, 1, 40, 1, 0, 0, 0, 9, 32, 1, 40, 1, 0, 1, 0, 1, 7, 0, 0, 0, 42, 1, 40, 1, 0, 1, 0, 1, 8, 0, 0, 0, 111, 1, 40, 1, 0, 1, 0, 9])),
-    ([80, 1], QualifierCode::Range8, &[5, 6], R(OU, &[])),
-    ([80, 1], QualifierCode::Range8, &[1, 6], R(OU, &[])),
-    ([80, 1], QualifierCode::Range8, &[0, 255], R(OU, &[])),
-    ([80, 1], QualifierCode::Range16, &[0, 0, 255, 255], R(OU, &[])),
+    ([80, 1], QualifierCode::Range8, &[5, 6], R(NONE, &[80, 1, 0, 5, 6, 0b11])),
+    ([80, 1], QualifierCode::Range8, &[1, 6], R(NONE, &[80, 1, 0, 1, 6, 0b11_0001])),
+    ([80, 1], QualifierCode::Range8, &[0, 255], R(PE, &[80, 1, 0, 0, 15, 0xE2, 0x05])),
+    ([80, 1], QualifierCode::Range16, &[0, 0, 255, 255], R(PE, &[80, 1, 0, 0, 15, 0xE2, 0x05])),
+    ([80, 1], QualifierCode::Range8, &[15, 16], R(PE, &[80, 1, 0, 15, 15, 0])),
+    ([80, 1], QualifierCode::Range8, &[16, 16], R(PE, &[])),
+    ([80, 1], QualifierCode::Range16, &[0, 1, 255, 255], R(PE, &[])),
     ([80, 1], QualifierCode::Count8, &[255], BadQ),
     ([80, 1], QualifierCode::Count16, &[255, 255], BadQ),
     ([102, 0], QualifierCode::Range8, &[5, 6], R(OU, &[])),

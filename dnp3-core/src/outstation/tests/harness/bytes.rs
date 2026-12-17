@@ -8,7 +8,7 @@
 
 use core::ops::Range;
 
-use crate::app::FunctionCode;
+use crate::app::{BufferSize, FunctionCode};
 
 /// CONFIRM of a solicited response
 pub(crate) const fn confirm(seq: u8) -> [u8; 2] {
@@ -273,10 +273,34 @@ pub(crate) fn g1v2_values(start: u16, flags: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// g80v1, IIN bits `start` to `stop` with an 8-bit start and stop, packed in `bits`
+pub(crate) fn g80v1(start: u8, stop: u8, bits: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![80, 1, 0x00, start, stop];
+    bytes.extend_from_slice(bits);
+    bytes
+}
+
 /// g52v2, the processing delay in a DELAY_MEASURE response, in milliseconds
 pub(crate) const fn g52v2(delay: u16) -> [u8; 6] {
     let [low, high] = delay.to_le_bytes();
     [0x34, 0x02, 0x07, 0x01, low, high]
+}
+
+/// the longest octet string event a fragment of the smallest buffer holds, after the response
+/// header and its own 7 bytes of header and index
+pub(crate) const LONGEST_IN_MIN: usize = <BufferSize>::MIN - 4 - 7;
+
+/// the bytes of octet string `index` when it's `len` bytes long
+pub(crate) fn octets(index: u16, len: usize) -> Vec<u8> {
+    vec![0xA0 | index.to_le_bytes()[0]; len]
+}
+
+/// the g111 header and event of octet string `index`, `len` bytes long
+pub(crate) fn g111_event(index: u16, len: usize) -> Vec<u8> {
+    let mut bytes = vec![111, u8::try_from(len).unwrap(), 0x28, 1, 0];
+    bytes.extend(index.to_le_bytes());
+    bytes.extend(octets(index, len));
+    bytes
 }
 
 /// a visible string attribute in the default set

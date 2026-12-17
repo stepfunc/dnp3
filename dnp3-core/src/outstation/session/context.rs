@@ -12,6 +12,7 @@ use crate::app::BufferSize;
 use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::outstation::config::{OutstationConfig, UnsolicitedHold};
+use crate::outstation::database::read::DeviceObjects;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::FragmentAddr;
@@ -80,9 +81,11 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         self.state.reset();
     }
 
-    /// Re-arm the events and selections the session left in the database
+    /// Re-arm the events and selections the session left in the database, and drop the
+    /// outstation's own objects that a READ response was still to carry
     pub(super) fn reset_database(&mut self) {
         self.db.with_database(|db| db.reset());
+        self.state.device = DeviceObjects::default();
     }
 
     pub(super) fn required_master_address(&self) -> Option<EndpointAddress> {

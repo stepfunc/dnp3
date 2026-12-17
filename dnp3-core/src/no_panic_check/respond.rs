@@ -23,11 +23,14 @@
 //!   prices them: the rule mapping each header to the records it names, under the
 //!   request's function, the budget scaled to the database, and each event header charged the
 //!   buffer's capacity. Then, if it's admitted, `ReadHeaders` (the mapping of each header to what
-//!   it selects, and the error and summary for the ones READ doesn't support), the reset, and
-//!   event selection by class and by type with any count, with its IIN2 bits, dispatched as
-//!   `Database::select_read` does
+//!   it selects, the IIN indices its g80v1 headers gather, and the error and summary for the ones
+//!   READ doesn't support), the reset, and event selection by class and by type with any count,
+//!   with its IIN2 bits, dispatched as `Database::select_read` does
 //! - [`budget`]: `WorkBudget` with any sizes, charged any sequence of counts to either pool, each
 //!   count stopped at the pool's limit as a range's count is
+//! - [`device`]: the outstation's own objects that any parsed READ asks for, written into a
+//!   buffer of any size whole or not at all, twice, as a fragment and its continuation would,
+//!   and the g80v1 runs filled with any IIN
 //! - [`respond`]: the event writers for solicited responses, every variation, with and without
 //!   CTO, the removal of an event that can't fit before any other is written, the progress that
 //!   decides whether a fragment continues, and the overflow the response reports
@@ -75,7 +78,7 @@ use crate::app::parse::cost::{names, Named};
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
 use crate::app::EventClasses;
-use crate::app::{Iin2, QualifierCode, Sequence, Variation};
+use crate::app::{Iin, Iin1, Iin2, QualifierCode, Sequence, Variation};
 use crate::driver::PhysAddr;
 use crate::link::header::Destination;
 use crate::link::EndpointAddress;
@@ -88,7 +91,7 @@ use crate::outstation::database::details::range::static_db::{
     write_dead_bands, write_points, IndexRange, VariationRange,
 };
 use crate::outstation::database::details::WriteProgress;
-use crate::outstation::database::read::{ReadHeader, ReadHeaders};
+use crate::outstation::database::read::{ReadHeader, ReadHeaders, ReadSelection};
 use crate::outstation::database::*;
 use crate::outstation::read_log::ReadLog;
 use crate::outstation::session::deferred::DeferredRead;
@@ -124,7 +127,7 @@ impl ReadLog for Quiet {
 }
 
 #[no_panic::no_panic]
-fn select(db: &mut Database, headers: &HeaderCollection) -> Option<Iin2> {
+fn select(db: &mut Database, headers: &HeaderCollection) -> Option<ReadSelection> {
     let mut budget = db.inner.work_budget();
     for header in headers.iter() {
         if let Some(Named::Read(ReadHeader::Event(target, _))) = names(headers.function(), header) {
@@ -141,7 +144,25 @@ fn select(db: &mut Database, headers: &HeaderCollection) -> Option<Iin2> {
             iin2 |= db.inner.select_events(target, limit);
         }
     }
-    Some(iin2 | headers.finish::<Quiet>())
+    let selection = headers.finish::<Quiet>();
+    Some(ReadSelection {
+        iin2: iin2 | selection.iin2,
+        ..selection
+    })
+}
+
+#[no_panic::no_panic]
+fn device(headers: &HeaderCollection, iin: Iin, buffer: &mut [u8]) {
+    let mut device = ReadHeaders::new(headers).finish::<Quiet>().device;
+    for _ in 0..2 {
+        let mut cursor = WriteCursor::new(buffer);
+        let (progress, objects) = device.write(&mut cursor);
+        black_box(progress == WriteProgress::Complete);
+        black_box(cursor.written());
+        if let Some(objects) = objects {
+            black_box(objects.fill(buffer, iin).is_ok());
+        }
+    }
 }
 
 #[no_panic::no_panic]
@@ -692,7 +713,7 @@ fn responses(source: &mut Source) {
     let mut deferred = DeferredRead::new(source.u16());
     let ops = source.len();
     for _ in 0..ops {
-        match source.u8() % 13 {
+        match source.u8() % 14 {
             0 => add(&mut db, source),
             1 => update(&mut db, source),
             2 => {
@@ -743,6 +764,15 @@ fn responses(source: &mut Source) {
             // a confirm of the events written so far, as between continuation fragments
             10 => confirm(&mut db),
             11 => discard(&mut db, event_classes(source)),
+            12 => {
+                let request = source.bytes();
+                if let Ok(fragment) = ParsedFragment::parse(parse_options(source), &request) {
+                    if let Ok(headers) = fragment.objects {
+                        let iin = Iin::new(Iin1::new(source.u8()), Iin2::new(source.u8()));
+                        device(&headers, iin, &mut source.buffer());
+                    }
+                }
+            }
             _ => {
                 let (static_records, event_capacity) = (source.len(), source.len());
                 let charges = source.many(|source| (source.bool(), source.len()));

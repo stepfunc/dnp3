@@ -47,6 +47,7 @@ use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2, QualifierCode, Timestamp, Variation as V};
 use crate::master::extract_recorder::{extract, Value};
 use crate::master::HeaderInfo;
+use crate::outstation::database::read::DeviceObjects;
 use crate::outstation::database::*;
 
 /// The most points of a family in a case
@@ -143,7 +144,7 @@ fn write_and_extract(points: &Points, (variation, event): Read) -> Vec<(HeaderIn
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request).unwrap();
     assert_eq!(
-        select_read(&mut handle, &headers, true),
+        select_read(&mut handle, &headers, true).map(|x| x.iin2),
         Ok(Iin2::default())
     );
 
@@ -151,7 +152,9 @@ fn write_and_extract(points: &Points, (variation, event): Read) -> Vec<(HeaderIn
     let mut cursor = WriteCursor::new(&mut buffer);
     assert!(
         handle
-            .with_database(|db| db.write_response_headers(&mut cursor))
+            .with_database(
+                |db| db.write_response_headers(&mut cursor, &mut DeviceObjects::default())
+            )
             .complete
     );
 

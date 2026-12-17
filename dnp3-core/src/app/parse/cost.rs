@@ -18,7 +18,7 @@
 use crate::app::parse::index_list::IndexList;
 use crate::app::parse::parser::ObjectHeader;
 use crate::app::FunctionCode;
-use crate::outstation::database::read::{ReadHeader, ReadTarget};
+use crate::outstation::database::read::{ReadHeader, ReadSelect, ReadTarget};
 use crate::outstation::target::{AssignClassHeader, AssignClassTarget, FreezeTarget, Target};
 use crate::outstation::{PointIndices, PointType};
 
@@ -89,14 +89,19 @@ pub(crate) enum Named<'a> {
 /// The records a header of a request with `function` names, if any
 ///
 /// A header of a READ, including prefixed and free-format ones, which don't parse as READ headers,
-/// names what READ selects for it, if anything. Outside a READ, a header names records only if
+/// names what READ selects for it in the database, if anything: a header of the outstation's own
+/// objects, such as its IIN bits, names no records. Outside a READ, a header names records only if
 /// it's an all-objects or dataless range header of a point type the function acts on: counters
 /// for the freezes, and the point types of an ASSIGN_CLASS, including a `g110v0` range, which
 /// names octet strings and is never values, and an ASSIGN_CLASS index list. Class headers name no
 /// records.
 pub(crate) fn names(function: FunctionCode, header: ObjectHeader<'_>) -> Option<Named<'_>> {
     match function {
-        FunctionCode::Read => target::<ReadTarget>(header).map(Named::Read),
+        FunctionCode::Read => match target::<ReadTarget>(header)? {
+            ReadSelect::Records(header) => Some(Named::Read(header)),
+            // the outstation reports these from its own state
+            ReadSelect::Device(_) => None,
+        },
         FunctionCode::ImmediateFreeze
         | FunctionCode::ImmediateFreezeNoResponse
         | FunctionCode::FreezeClear

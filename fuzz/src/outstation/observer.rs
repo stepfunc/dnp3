@@ -14,8 +14,8 @@ use super::assembly::Delivery;
 use super::case::{KnownFunction, STATIONS};
 use super::links::Owed;
 use crate::wire::{
-    iin1, iin2, reads_only_events, walk_events, Control, Frame, Iin, Reassembly, Response, CONFIRM,
-    NO_RESPONSE, READ, RESPONSE_HEADER_LENGTH,
+    iin1, iin2, iin_objects, reads_only_events, reads_only_iin, walk_events, Control, Frame, Iin,
+    IinRead, Reassembly, Response, CONFIRM, NO_RESPONSE, READ, RESPONSE_HEADER_LENGTH,
 };
 
 /// The IIN1 bit of each class of events
@@ -68,8 +68,15 @@ struct StationView {
     /// the control field of its last solicited and its last unsolicited response
     last: [Option<Control>; 2],
     /// the sequences, a bit for each, of the READs it was sent in the session that may ask for
-    /// more than events, which it may answer later, as it does a deferred READ
+    /// more than events, and aren't among `iin_reads`, which it may answer later, as it does a
+    /// deferred READ
     static_reads: u16,
+    /// the sequences, a bit for each, of the READs of events only it was sent in the session
+    event_reads: u16,
+    /// the sequences, a bit for each, of the READs of g80v1 ranges only it was sent in the
+    /// session, each with one READ, which `iin_read` holds at its sequence
+    iin_reads: u16,
+    iin_read: [IinRead; 16],
     /// the sequences, a bit for each, of the requests other than READs the current run may
     /// deliver it, which may be answered with objects, as a SELECT is
     other_requests: u16,
@@ -122,6 +129,8 @@ impl Observer {
         for view in &mut self.stations {
             view.resendable = [Vec::new(), Vec::new()];
             view.static_reads = 0;
+            view.event_reads = 0;
+            view.iin_reads = 0;
             view.anything_sent = false;
             view.events_only = false;
         }
@@ -165,8 +174,11 @@ impl Observer {
         let view = &mut self.stations[station];
         let seqs = seq.map_or(u16::MAX, |seq| 1 << seq);
         match *function {
-            Some(READ) if objects.is_some_and(reads_only_events) => {}
-            Some(READ) => view.static_reads |= seqs,
+            Some(READ) if objects.is_some_and(reads_only_events) => view.event_reads |= seqs,
+            Some(READ) => match (seq, objects.and_then(reads_only_iin)) {
+                (Some(seq), Some(read)) => view.read_iin(seq, read),
+                _ => view.static_reads |= seqs,
+            },
             Some(function) if function == CONFIRM || NO_RESPONSE.contains(&function) => {}
             Some(function) if KnownFunction::is_known(function) => view.other_requests |= seqs,
             Some(_) => {
@@ -321,6 +333,9 @@ impl Observer {
             view.check_retries(&fragment, has_objects, self.max_retries);
         }
         let fresh = !view.resendable[kind].contains(&fragment);
+        if let Some(read) = view.answers_iin_read(control, fresh) {
+            check_iin_read(&fragment, control, iin, read);
+        }
         let events_only = control.uns || view.answers_events_only(control, fresh);
         view.events_in_last[kind] =
             events_only.then(|| view.check_events(&fragment[RESPONSE_HEADER_LENGTH..], fresh));
@@ -401,6 +416,33 @@ impl Observer {
     }
 }
 
+/// ORACLE: a response built now to a READ of g80v1 ranges only is one fragment, which carries
+/// the bits the READ names that exist, in the IIN of its own header, as a g80v1 object for each
+/// run of consecutive indices, in ascending order, and has IIN2.2 if and only if the READ names
+/// bits that don't exist; nothing else in it is unknown or unsupported
+fn check_iin_read(fragment: &[u8], control: Control, iin: Iin, read: IinRead) {
+    assert!(
+        control.fir && control.fin,
+        "a response to a READ of IIN bits in several fragments"
+    );
+    assert_eq!(
+        fragment[RESPONSE_HEADER_LENGTH..],
+        iin_objects(read.indices, iin),
+        "the objects of a response to a READ of IIN bits {read:?}"
+    );
+    let errors = iin2::NO_FUNC_CODE_SUPPORT | iin2::OBJECT_UNKNOWN | iin2::PARAMETER_ERROR;
+    let expected = if read.past_end {
+        iin2::PARAMETER_ERROR
+    } else {
+        0
+    };
+    assert_eq!(
+        iin.iin2 & errors,
+        expected,
+        "the error bits of a response to a READ of IIN bits {read:?}"
+    );
+}
+
 /// ORACLE: a solicited fragment that isn't the last asks for a confirm, and one built now
 /// without FIR continues the last solicited fragment with the next sequence; an unsolicited
 /// response built now has the sequence after the last unsolicited one
@@ -441,6 +483,9 @@ impl StationView {
             resendable: [Vec::new(), Vec::new()],
             last: [None; 2],
             static_reads: 0,
+            event_reads: 0,
+            iin_reads: 0,
+            iin_read: [IinRead::default(); 16],
             other_requests: 0,
             unknown_requests: 0,
             anything_sent: false,
@@ -479,10 +524,35 @@ impl StationView {
     /// is sent again, carries what the series does
     fn answers_events_only(&mut self, control: Control, fresh: bool) -> bool {
         if fresh && control.fir {
-            let others = self.static_reads | self.other_requests;
+            let others = self.static_reads | self.iin_reads | self.other_requests;
             self.events_only = others >> control.seq & 1 == 0;
         }
         self.events_only
+    }
+
+    /// Note a READ of g80v1 ranges only with `seq`, which one READ of other ranges, or of more
+    /// than IIN bits, with the same sequence leaves unknown
+    fn read_iin(&mut self, seq: u8, read: IinRead) {
+        let bit = 1 << seq;
+        let index = usize::from(seq);
+        if self.iin_reads & bit != 0 && self.iin_read[index] != read {
+            self.static_reads |= bit;
+        }
+        self.iin_reads |= bit;
+        self.iin_read[index] = read;
+    }
+
+    /// The READ of g80v1 ranges only that a solicited response answers, if the harness knows: a
+    /// response built now whose first fragment has a sequence that no READ of more, no READ of
+    /// events and no other request that may be answered has
+    fn answers_iin_read(&self, control: Control, fresh: bool) -> Option<IinRead> {
+        let others = self.static_reads | self.event_reads | self.other_requests;
+        let answers = fresh
+            && !control.uns
+            && control.fir
+            && self.iin_reads >> control.seq & 1 != 0
+            && others >> control.seq & 1 == 0;
+        answers.then(|| self.iin_read[usize::from(control.seq)])
     }
 
     /// Walk the `objects` of a response of events, returning how many it carries. ORACLE: in a

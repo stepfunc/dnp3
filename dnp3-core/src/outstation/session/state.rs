@@ -13,6 +13,7 @@ use crate::app::{Iin1, ObjectParseError, Period, RequestHeader, ResponseHeader, 
 use crate::link::header::BroadcastConfirmMode;
 use crate::link::EndpointAddress;
 use crate::outstation::control::select::Selection;
+use crate::outstation::database::read::DeviceObjects;
 use crate::transport::{FragmentAddr, FragmentInfo};
 use crate::util::clock::MonotonicTime;
 
@@ -331,6 +332,9 @@ pub(super) struct SessionState {
     pub(super) unsolicited: UnsolicitedState,
     pub(super) unsolicited_seq: Sequence,
     pub(super) deferred_read: DeferredRead,
+    /// the outstation's own objects that the READ being answered asks for and that no fragment
+    /// of its response has carried yet
+    pub(super) device: DeviceObjects,
     pub(super) last_recorded_time: Option<MonotonicTime>,
     pub(super) broadcast: BroadcastIin,
 }
@@ -345,6 +349,7 @@ impl SessionState {
             unsolicited: UnsolicitedState::new(unsolicited),
             unsolicited_seq: Sequence::default(),
             deferred_read: DeferredRead::new(max_read_headers),
+            device: DeviceObjects::default(),
             last_recorded_time: None,
             broadcast: BroadcastIin::default(),
         }

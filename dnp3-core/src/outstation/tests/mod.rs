@@ -37,6 +37,8 @@ mod non_read_headers;
 mod octet_strings;
 /// reading g34
 mod read_dead_band;
+/// READs of the outstation's internal indications (g80v1)
+mod read_device;
 /// error IIN for reads of points that aren't installed
 mod read_errors;
 /// fragment boundaries between events, static data and attributes in READ and unsolicited responses

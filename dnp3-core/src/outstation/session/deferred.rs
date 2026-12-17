@@ -7,7 +7,7 @@
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::Sequence;
 use crate::app::{Iin2, QualifierCode, Variation};
-use crate::outstation::database::read::{ReadHeader, ReadHeaders};
+use crate::outstation::database::read::{ReadHeader, ReadHeaders, ReadSelection};
 use crate::outstation::database::Database;
 use crate::outstation::read_log::{ReadLog, Tracing};
 use crate::transport::FragmentInfo;
@@ -19,21 +19,19 @@ pub(super) struct DeferredInfo {
     pub(super) hash: u64,
     pub(super) seq: Sequence,
     pub(super) info: FragmentInfo,
-    pub(super) iin2: Iin2,
+    /// what the READ selected outside the database, which its headers don't hold in the queue
+    pub(super) selection: ReadSelection,
 }
 
 impl DeferredInfo {
-    fn new(hash: u64, seq: Sequence, info: FragmentInfo, iin2: Iin2) -> Self {
-        DeferredInfo {
-            hash,
-            seq,
-            info,
-            iin2,
+    fn merge(self, iin2: Iin2) -> Self {
+        Self {
+            selection: ReadSelection {
+                iin2: self.selection.iin2 | iin2,
+                ..self.selection
+            },
+            ..self
         }
-    }
-
-    fn merge(&self, iin2: Iin2) -> Self {
-        Self::new(self.hash, self.seq, self.info, self.iin2 | iin2)
     }
 }
 
@@ -79,12 +77,20 @@ impl DeferredRead {
             }
         }
 
-        iin2 |= headers.finish::<L>();
+        let selection = headers.finish::<L>();
         if let Some((header, count)) = over_capacity.first() {
             L::deferred_capacity(self.headers.max(), header, count);
         }
 
-        self.info = Some(DeferredInfo::new(hash, seq, info, iin2));
+        self.info = Some(DeferredInfo {
+            hash,
+            seq,
+            info,
+            selection: ReadSelection {
+                iin2: iin2 | selection.iin2,
+                ..selection
+            },
+        });
     }
 
     pub(super) fn select(&mut self, db: &mut Database) -> Option<DeferredInfo> {

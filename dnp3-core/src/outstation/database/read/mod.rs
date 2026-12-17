@@ -4,8 +4,12 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+pub(crate) use device::*;
 pub(crate) use header::*;
 
+mod device;
+#[cfg(test)]
+mod device_tests;
 mod header;
 mod target;
 #[cfg(test)]

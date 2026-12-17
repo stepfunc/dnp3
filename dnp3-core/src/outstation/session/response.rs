@@ -13,6 +13,7 @@ use super::phase::SolTx;
 use super::state::ResponseKind;
 use crate::app::*;
 use crate::outstation::config::OutstationConfig;
+use crate::outstation::database::read::IinObjects;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::FragmentAddr;
@@ -102,6 +103,12 @@ impl<'a> Prepared<'a> {
 
     pub(super) fn header_mut(&mut self) -> &mut ResponseHeader {
         &mut self.header
+    }
+
+    /// The bytes of the response, header included, to fill objects that report the header
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        let len = self.slot.len;
+        self.slot.bytes.get_mut(..len).unwrap_or_default()
     }
 
     /// Publish the response in its slot and return the bytes to send
@@ -195,6 +202,25 @@ impl ResponseSlot {
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) fn publish_solicited(&mut self, to: FragmentAddr, response: Prepared<'_>) -> SolTx {
         let header = self.publish(response, ResponseKind::Solicited);
+        SolTx::new(to, header)
+    }
+
+    /// Publish a fragment of a READ response, whose g80v1 objects `iin`, if it has any, report
+    /// the IIN of its header, which is final only here
+    pub(super) fn publish_read(
+        &mut self,
+        to: FragmentAddr,
+        mut response: Prepared<'_>,
+        iin: Option<IinObjects>,
+    ) -> SolTx {
+        self.finish_header(response.header_mut(), ResponseKind::Solicited);
+        let header = response.header();
+        if let Some(objects) = iin {
+            if let Err(err) = objects.fill(response.bytes_mut(), header.iin) {
+                error!("unable to fill the IIN objects of a READ response: {err:?}");
+            }
+        }
+        response.publish();
         SolTx::new(to, header)
     }
 

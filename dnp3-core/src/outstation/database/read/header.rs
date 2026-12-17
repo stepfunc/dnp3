@@ -13,7 +13,7 @@ use crate::outstation::database::EventClass;
 use crate::outstation::read_log::ReadLog;
 use crate::outstation::target::{Selector, Target};
 
-use super::target;
+use super::{target, DeviceHeader, DeviceObjects};
 
 /// The static points of one type that a READ selects, in the variation it asks for, if any
 #[derive(Copy, Clone)]
@@ -100,6 +100,14 @@ pub(crate) enum ReadHeader {
     Attr(AttrHeader),
 }
 
+/// What a header in a READ request selects: records of the database, or the outstation's own
+/// objects, which it reports from its own state
+#[derive(Copy, Clone)]
+pub(crate) enum ReadSelect {
+    Records(ReadHeader),
+    Device(DeviceHeader),
+}
+
 /// What a READ of a variation selects, whatever its qualifier
 #[derive(Copy, Clone)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
@@ -108,24 +116,29 @@ pub(crate) enum ReadTarget {
     Static(StaticTarget),
     Event(EventTarget),
     Attr(u8),
+    /// the outstation's IIN bits (g80v1)
+    Iin,
 }
 
-impl ReadHeader {
-    /// What a header in a READ request selects, or the error for one that READ doesn't support
-    fn parse(header: ObjectHeader, selector: &mut Selector) -> Result<ReadHeader, Iin2> {
-        selector.select::<ReadTarget>(header)
-    }
+/// What a READ selected outside the database: the error IIN2 bits of its headers, and the
+/// outstation's own objects it asks for
+#[derive(Copy, Clone, Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(crate) struct ReadSelection {
+    pub(crate) iin2: Iin2,
+    pub(crate) device: DeviceObjects,
 }
 
-/// What each header of a READ request that READ supports selects, in request order, with the
+/// What each header of a READ request selects in the database, in request order, with the
 /// variation and qualifier it was read with
 ///
-/// The headers that READ doesn't support are skipped. [`ReadHeaders::finish`] gives their error
-/// and logs them once for the request.
+/// The headers that READ doesn't support are skipped, and those of the outstation's own objects
+/// are gathered. [`ReadHeaders::finish`] gives both, and logs the unsupported headers once for
+/// the request.
 pub(crate) struct ReadHeaders<'a> {
     headers: HeaderIterator<'a>,
     selector: Selector,
-    unsupported: Iin2,
+    selection: ReadSelection,
 }
 
 impl<'a> ReadHeaders<'a> {
@@ -133,18 +146,19 @@ impl<'a> ReadHeaders<'a> {
         Self {
             headers: headers.iter(),
             selector: Selector::new(FunctionCode::Read),
-            unsupported: Iin2::default(),
+            selection: ReadSelection::default(),
         }
     }
 
-    /// The error IIN2 bits of every header in the request that READ doesn't support, which this
-    /// logs
-    pub(crate) fn finish<L: ReadLog>(mut self) -> Iin2 {
+    /// The error IIN2 bits of every header in the request that READ doesn't support, or that asks
+    /// for objects of the outstation that don't exist, which this logs, and the outstation's own
+    /// objects the request asks for
+    pub(crate) fn finish<L: ReadLog>(mut self) -> ReadSelection {
         self.by_ref().for_each(drop);
         if let Some((header, count)) = self.selector.unsupported() {
             L::unsupported_headers(header, count);
         }
-        self.unsupported
+        self.selection
     }
 }
 
@@ -154,9 +168,12 @@ impl Iterator for ReadHeaders<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         for header in self.headers.by_ref() {
             let read_with = (header.variation(), header.qualifier());
-            match ReadHeader::parse(header, &mut self.selector) {
-                Ok(read) => return Some((read, read_with)),
-                Err(err) => self.unsupported |= err,
+            match self.selector.select::<ReadTarget>(header) {
+                Ok(ReadSelect::Records(read)) => return Some((read, read_with)),
+                Ok(ReadSelect::Device(device)) => {
+                    self.selection.iin2 |= self.selection.device.add(device);
+                }
+                Err(err) => self.selection.iin2 |= err,
             }
         }
         None
@@ -164,9 +181,9 @@ impl Iterator for ReadHeaders<'_> {
 }
 
 impl Target for ReadTarget {
-    type Header<'a> = ReadHeader;
+    type Header<'a> = ReadSelect;
 
-    fn with(self, header: ObjectHeader<'_>) -> Option<ReadHeader> {
+    fn with(self, header: ObjectHeader<'_>) -> Option<ReadSelect> {
         let qualifier = match header {
             ObjectHeader::HeaderOnly(_, qualifier) => qualifier,
             ObjectHeader::AllObjects(_)
@@ -177,7 +194,7 @@ impl Target for ReadTarget {
             | ObjectHeader::FreeFormat(_)
             | ObjectHeader::IndexList(..) => return None,
         };
-        match (self, qualifier) {
+        let records = match (self, qualifier) {
             (Self::Class0, ReadQualifier::AllObjects) => Some(ReadHeader::Class0),
             (Self::Static(target), ReadQualifier::AllObjects) => {
                 Some(ReadHeader::Static(target, None))
@@ -197,11 +214,17 @@ impl Target for ReadTarget {
             (Self::Attr(var), ReadQualifier::Range(_, range)) => AttrSet::from_range(range)
                 .ok()
                 .map(|set| ReadHeader::Attr(AttrHeader::Specific(var, set))),
+            // IEEE 1815-2012 Table 12-26: g80v1 is read with a start and stop only
+            (Self::Iin, ReadQualifier::Range(_, range)) => {
+                return Some(ReadSelect::Device(DeviceHeader::Iin(range)));
+            }
             (Self::Class0, ReadQualifier::Range(_, _) | ReadQualifier::Count(_, _))
             | (Self::Static(_), ReadQualifier::Count(_, _))
             | (Self::Event(_), ReadQualifier::Range(_, _))
-            | (Self::Attr(_), ReadQualifier::Count(_, _)) => None,
-        }
+            | (Self::Attr(_), ReadQualifier::Count(_, _))
+            | (Self::Iin, ReadQualifier::AllObjects | ReadQualifier::Count(_, _)) => None,
+        };
+        records.map(ReadSelect::Records)
     }
 
     fn get(variation: Variation) -> Option<Self> {

@@ -108,6 +108,20 @@ fn unreadable_octet_string_ends_read_without_confirm() {
     );
 }
 
+/// Catches the answer to a READ that can't make progress reporting IIN2.2 alone, dropping the
+/// IIN2.1 of the request's unsupported header
+#[test]
+fn unreadable_octet_string_keeps_the_errors_of_the_other_headers() {
+    let mut outstation = outstation_with_buffer(<BufferSize>::MIN);
+    let mut harness = outstation.begin();
+    harness.transaction(add_oversize_octet_string);
+
+    harness.test_request_response(
+        &read(&[&[13, 1, 0x06], ALL_STATIC_OCTET_STRINGS]),
+        &empty_response(0, iin2::OBJECT_UNKNOWN | iin2::PARAMETER_ERROR),
+    );
+}
+
 #[test]
 fn unreadable_octet_string_ends_later_fragment_without_confirm() {
     let mut outstation = outstation_with_buffer(<BufferSize>::MIN);

@@ -9,17 +9,17 @@
 use core::num::NonZeroU16;
 use core::time::Duration;
 
-use crate::app::measurement::{BinaryInput, Flags, Time};
+use crate::app::measurement::{BinaryInput, Flags, OctetString, Time};
 use crate::app::Period;
 use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::outstation::config::{
     ChannelConfig, OutstationConfig, OutstationTransport, UnsolicitedHold,
 };
 use crate::outstation::database::{
-    Add, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass, Update,
-    UpdateOptions,
+    Add, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass,
+    OctetStringConfig, Update, UpdateInfo, UpdateOptions,
 };
-use crate::outstation::tests::harness::{ChannelOfOne, Event, Remaining, TestOutstation};
+use crate::outstation::tests::harness::{octets, ChannelOfOne, Event, Remaining, TestOutstation};
 use crate::outstation::{ClassCount, PointIndices, PointType};
 
 /// The library's default configuration of the harness outstation
@@ -114,6 +114,21 @@ pub(crate) fn add_binaries(db: &mut Database, count: u16, events: u16) {
     for index in 0..events {
         set_binary(db, index, true);
     }
+}
+
+/// class 1 octet string `index`, updated to `len` bytes, which makes an event, and what the update
+/// did to the event buffer
+pub(crate) fn add_octet_event(db: &mut Database, index: u16, len: usize) -> UpdateInfo {
+    db.add(
+        index,
+        Some(EventClass::Class1),
+        OctetStringConfig::default(),
+    );
+    db.update(
+        index,
+        &OctetString::new(&octets(index, len)).unwrap(),
+        UpdateOptions::default(),
+    )
 }
 
 /// the callbacks of an accepted ASSIGN_CLASS that assigns every binary input to `class`

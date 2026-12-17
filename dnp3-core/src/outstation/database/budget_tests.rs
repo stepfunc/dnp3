@@ -25,6 +25,7 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2};
 use crate::outstation::database::details::budget::{OverBudget, Pool};
+use crate::outstation::database::read::{DeviceObjects, ReadSelection};
 use crate::outstation::database::*;
 
 const NONE: Iin2 = Iin2::new(0);
@@ -113,12 +114,13 @@ fn parse(function: FunctionCode, objects: &[u8]) -> HeaderCollection<'_> {
 /// fragment, or give the IIN2.2 and no objects of a READ that isn't admitted
 fn read(handle: &mut Database, objects: &[u8]) -> (Iin2, Vec<u8>) {
     let headers = parse(FunctionCode::Read, objects);
-    let Ok(iin2) = select_read(handle, &headers, true) else {
+    let Ok(ReadSelection { iin2, .. }) = select_read(handle, &headers, true) else {
         return (PE, vec![]);
     };
     let mut buffer = vec![0u8; 1 << 20];
     let mut cursor = WriteCursor::new(&mut buffer);
-    let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
+    let info = handle
+        .with_database(|db| db.write_response_headers(&mut cursor, &mut DeviceObjects::default()));
     assert!(info.complete);
     (iin2, cursor.written().to_vec())
 }

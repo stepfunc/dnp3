@@ -20,6 +20,7 @@ use crate::app::{
 };
 use crate::decode::AppDecodeLevel;
 use crate::outstation::control::select::Selection;
+use crate::outstation::database::read::ReadSelection;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::read_log::Tracing;
 use crate::outstation::traits::OutstationApplication;
@@ -188,10 +189,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         hash: u64,
         objects: Priced<'_>,
     ) -> Answer {
-        let Ok(iin2) = self.select_read(objects) else {
+        let Ok(selection) = self.select_read(objects) else {
             return Answer::Rejected(self.reject(sol, to, header, hash, Iin2::PARAMETER_ERROR));
         };
-        Answer::Respond(self.respond_to_read(sol, to, header.control.seq, hash, iin2))
+        Answer::Respond(self.respond_to_read(sol, to, header.control.seq, hash, selection))
     }
 
     /// Reject a request with nothing in it run (over budget, or objects that don't parse), and
@@ -255,21 +256,25 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             deferred.info.addr,
             deferred.seq,
             deferred.hash,
-            deferred.iin2,
+            deferred.selection,
         ))
     }
 
     /// Publish the first fragment of the response to the selected READ `seq`, which becomes the
     /// last valid request
+    ///
+    /// The outstation's own objects that the READ asks for replace any that an earlier response
+    /// was still to carry.
     fn respond_to_read(
         &mut self,
         sol: &mut ResponseSlot,
         to: FragmentAddr,
         seq: Sequence,
         hash: u64,
-        iin2: Iin2,
+        selection: ReadSelection,
     ) -> SolTx {
-        let tx = self.publish_read_response(sol, to, true, seq, iin2);
+        self.state.device = selection.device;
+        let tx = self.publish_read_response(sol, to, true, seq, selection.iin2);
         self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
         tx
     }
@@ -282,34 +287,40 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         seq: Sequence,
         iin2: Iin2,
     ) -> SolTx {
+        let device = &mut self.state.device;
         let (result, staged) = sol.build(|cursor| {
             Ok(self
                 .db
-                .with_database(|db| db.write_response_headers(cursor)))
+                .with_database(|db| db.write_response_headers(cursor, device)))
         });
-        let header = match result {
+        let (header, iin) = match result {
             // an event can't stall here, since one that can't fit an empty fragment is dropped,
-            // but a static value or an attribute that big can
+            // and neither can the outstation's own objects, which always fit one, but a static
+            // value or an attribute that big can
             Ok(info) if !info.complete && !staged.has_objects() => {
                 error!("unable to make progress writing a READ response");
                 self.reset_database();
-                ResponseHeader::new(
+                let header = ResponseHeader::new(
                     ControlField::response(seq, fir, true, false),
                     ResponseFunction::Response,
-                    Iin::default() | Iin2::PARAMETER_ERROR,
-                )
+                    Iin::default() | iin2 | Iin2::PARAMETER_ERROR,
+                );
+                (header, None)
             }
-            Ok(info) => ResponseHeader::new(
-                ControlField::response(seq, fir, info.complete, info.need_confirm()),
-                ResponseFunction::Response,
-                Iin::default() | iin2,
-            ),
+            Ok(info) => {
+                let header = ResponseHeader::new(
+                    ControlField::response(seq, fir, info.complete, info.need_confirm()),
+                    ResponseFunction::Response,
+                    Iin::default() | iin2,
+                );
+                (header, info.iin)
+            }
             Err(err) => {
                 error!("unable to write a READ response: {err:?}");
-                ResponseHeader::parameter_error(seq)
+                (ResponseHeader::parameter_error(seq), None)
             }
         };
-        self.publish_solicited(to, staged.with_header(header))
+        self.publish_read(to, staged.with_header(header), iin)
     }
 }
 

@@ -468,6 +468,13 @@ pub(crate) enum Header {
     TimeAndInterval(u64, u32),
     /// the restart IIN bit (g80v1, index 7)
     ClearRestart(bool),
+    /// a range of IIN bits (g80v1) to read, from the smaller to the larger of the two, each
+    /// modulo 20, so that most are bits that exist, with a two-byte start and stop if `wide`
+    ReadIin {
+        a: u8,
+        b: u8,
+        wide: bool,
+    },
     /// a 16-bit analog input dead-band (g34v1)
     DeadBand(u8, u16),
     /// a device attribute (group 0) to read
@@ -620,6 +627,17 @@ impl Header {
             }
             Self::ClearRestart(value) => {
                 out.extend_from_slice(&[80, 1, 0x00, 7, 7, u8::from(*value)]);
+            }
+            Self::ReadIin { a, b, wide } => {
+                let (a, b) = (a % 20, b % 20);
+                let (start, stop) = (a.min(b), a.max(b));
+                if *wide {
+                    out.extend_from_slice(&[80, 1, 0x01]);
+                    out.extend_from_slice(&u16::from(start).to_le_bytes());
+                    out.extend_from_slice(&u16::from(stop).to_le_bytes());
+                } else {
+                    out.extend_from_slice(&[80, 1, 0x00, start, stop]);
+                }
             }
             Self::DeadBand(index, value) => {
                 out.extend_from_slice(&[34, 1, 0x17, 1, *index]);

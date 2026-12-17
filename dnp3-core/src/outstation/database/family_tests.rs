@@ -24,6 +24,7 @@ use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2};
+use crate::outstation::database::read::DeviceObjects;
 use crate::outstation::database::*;
 use crate::outstation::{BufferState, ClassCount, PointType};
 
@@ -65,10 +66,11 @@ fn read(handle: &mut Database, objects: &[u8]) -> (Iin2, Vec<u8>) {
     )
     .unwrap();
     handle.with_database(|db| db.reset());
-    let iin2 = select_read(handle, &headers, true).unwrap();
+    let iin2 = select_read(handle, &headers, true).unwrap().iin2;
     let mut buffer = [0u8; 4096];
     let mut cursor = WriteCursor::new(&mut buffer);
-    let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
+    let info = handle
+        .with_database(|db| db.write_response_headers(&mut cursor, &mut DeviceObjects::default()));
     assert!(info.complete);
     (iin2, cursor.written().to_vec())
 }
@@ -1818,12 +1820,17 @@ fn read_fragments(handle: &mut Database, objects: &[u8], size: usize) -> Vec<(Ve
     )
     .unwrap();
     handle.with_database(|db| db.reset());
-    assert_eq!(select_read(handle, &headers, true), Ok(NONE));
+    assert_eq!(
+        select_read(handle, &headers, true).map(|x| x.iin2),
+        Ok(NONE)
+    );
     let mut fragments = Vec::new();
     let mut buffer = vec![0u8; size];
     loop {
         let mut cursor = WriteCursor::new(&mut buffer);
-        let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
+        let info = handle.with_database(|db| {
+            db.write_response_headers(&mut cursor, &mut DeviceObjects::default())
+        });
         let written = cursor.written().to_vec();
         let stuck = written.is_empty();
         fragments.push((written, info.complete));
@@ -2189,7 +2196,7 @@ fn select(handle: &mut Database, objects: &[u8]) -> Iin2 {
     )
     .unwrap();
     handle.with_database(|db| db.reset());
-    select_read(handle, &headers, true).unwrap()
+    select_read(handle, &headers, true).unwrap().iin2
 }
 
 /// write the next fragment of the selection into `size` bytes, returning whether it completed
@@ -2197,7 +2204,8 @@ fn select(handle: &mut Database, objects: &[u8]) -> Iin2 {
 fn fragment(handle: &mut Database, size: usize) -> (bool, Vec<u8>) {
     let mut buffer = vec![0u8; size];
     let mut cursor = WriteCursor::new(&mut buffer);
-    let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
+    let info = handle
+        .with_database(|db| db.write_response_headers(&mut cursor, &mut DeviceObjects::default()));
     (info.complete, cursor.written().to_vec())
 }
 

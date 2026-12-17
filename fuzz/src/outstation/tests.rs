@@ -6,7 +6,7 @@
 
 use arbitrary::{Arbitrary, Unstructured};
 
-use super::case::{Case, Op, MASTER, STATIONS};
+use super::case::{Case, Header, KnownFunction, Op, Station, To, MASTER, STATIONS};
 use super::harness::run;
 use crate::wire::{encode_frame, DIR, PRM};
 
@@ -26,5 +26,35 @@ fn a_run_of_many_frames_owing_replies_read_a_byte_at_a_time_waits_within_its_bud
     let mut case = Case::arbitrary(&mut Unstructured::new(&[])).expect("a case");
     case.channel.read_chunk = 1;
     case.ops = vec![Op::Bytes(bytes)];
+    run(&case);
+}
+
+/// A READ of IIN bits whose ranges overlap, one past the last bit, at both widths, answered by
+/// a correct outstation: catches an oracle that expects other objects or error bits than the
+/// standard's, which would fail every run that reaches it
+#[test]
+fn a_read_of_iin_bits_passes_the_oracle() {
+    let mut case = Case::arbitrary(&mut Unstructured::new(&[])).expect("a case");
+    case.ops = vec![Op::Known {
+        to: To::Station(Station::First),
+        function: KnownFunction::Read,
+        headers: vec![
+            Header::ReadIin {
+                a: 9,
+                b: 2,
+                wide: false,
+            },
+            Header::ReadIin {
+                a: 7,
+                b: 18,
+                wide: true,
+            },
+            Header::ReadIin {
+                a: 0,
+                b: 0,
+                wide: false,
+            },
+        ],
+    }];
     run(&case);
 }

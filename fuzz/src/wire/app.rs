@@ -121,6 +121,9 @@ pub(crate) mod iin1 {
 
 /// The bits of the second IIN octet
 pub(crate) mod iin2 {
+    pub(crate) const NO_FUNC_CODE_SUPPORT: u8 = 0x01;
+    pub(crate) const OBJECT_UNKNOWN: u8 = 0x02;
+    pub(crate) const PARAMETER_ERROR: u8 = 0x04;
     pub(crate) const EVENT_BUFFER_OVERFLOW: u8 = 0x08;
     pub(crate) const CONFIG_CORRUPT: u8 = 0x20;
     /// the two bits the standard reserves
