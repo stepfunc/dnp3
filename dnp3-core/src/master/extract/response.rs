@@ -40,6 +40,8 @@ pub(crate) fn extract_measurements_inner(
         match extract_header(&header, cto, handler) {
             Extracted::Handled => delivered.add(&header),
             Extracted::Cto(x) => cto = x,
+            // parsed, not delivered: the response header carries the internal indications
+            Extracted::Ignored if header.variation() == Variation::Group80Var1 => {}
             Extracted::Ignored => ignored.add((header.variation(), header.qualifier())),
         }
     }
