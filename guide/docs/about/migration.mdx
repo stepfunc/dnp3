@@ -109,4 +109,5 @@ The .NET bindings target .NET 8, and the Java bindings Java 17. Earlier runtimes
 
 In Rust, timeouts and delays take a `Period`, callbacks that could wait return a future (write them as `async fn`),
 errors are opaque types whose `kind()` you match instead of their variants, and the `serialization` and `unstable`
-features are gone.
+features are gone. The `tls` feature uses aws-lc-rs for cryptography in place of ring, and the `tls-aws-lc` feature is
+gone.
