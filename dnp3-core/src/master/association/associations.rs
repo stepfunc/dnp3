@@ -692,10 +692,8 @@ fn add_poll_at<A: MasterApplication, S: Completions>(
     PollId::from_raw_parts(association.address.link, serial)
 }
 
-/// The associations and polls added before [`Master::stream`](crate::master::Master::stream) or
-/// [`Master::udp`](crate::master::Master::udp) builds a master
-///
-/// Each timer starts at the time its add was given, as it does for an add to a running master.
+/// The associations and polls to build a master with, by
+/// [`Master::stream`](crate::master::Master::stream) or [`Master::udp`](crate::master::Master::udp)
 pub struct MasterSetup<A: MasterApplication, S: Completions>(AssociationMap<A, S>);
 
 /// An association added to a [`MasterSetup`], to add polls to
@@ -711,11 +709,12 @@ impl<A: MasterApplication, S: Completions> MasterSetup<A, S> {
         Self(AssociationMap::new())
     }
 
-    /// Add an association with the outstation at `address`, whose application is `app` and whose
-    /// keep-alive timer starts at `now`. Its requests, and the confirms of their responses, go to
-    /// `destination`: the outstation's socket address on an unconnected UDP socket, and
-    /// [`PhysAddr::NONE`] on a stream or a connected socket, which have one peer. Fails if the
-    /// setup already has an association with `address`.
+    /// Add an association with the outstation at `address`, returning it to add polls to
+    ///
+    /// `app` is its application, and its keep-alive timer starts at `now`. `destination` is where
+    /// its requests go: the outstation's socket address on an unconnected UDP socket, or
+    /// [`PhysAddr::NONE`] on a stream or a connected socket. Fails if there is already an
+    /// association with `address`.
     pub fn add_association(
         &mut self,
         address: EndpointAddress,
@@ -745,8 +744,9 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for MasterSetup<A, S
 }
 
 impl<A: MasterApplication, S: Completions> AssociationSetup<'_, A, S> {
-    /// Add a poll that reads `request` every `period`, first one period after `now`, returning its
-    /// id. A poll whose request can't be formatted is disabled the first time it runs.
+    /// Add a poll that reads `request`, waiting `period` before each run, the first counted from
+    /// `now`, and return its id. A poll whose request can't be formatted is disabled the first
+    /// time it runs.
     pub fn add_poll(&mut self, request: ReadRequest, period: Period, now: MonotonicTime) -> PollId {
         add_poll_at(
             self.association,

@@ -143,7 +143,7 @@ pub enum AttrSet {
     /// The default attribute set defined by DNP3.org
     #[default]
     Default,
-    /// A privately defined attribute set, whose number isn't 0, the number of the default set
+    /// A privately defined attribute set, numbered 1 to 255
     Private(NonZeroU8),
 }
 
@@ -180,7 +180,7 @@ impl AttrSet {
     }
 }
 
-/// Enum that represent default or private set attributes
+/// An attribute the default set defines, or any other attribute
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum AnyAttribute<'a> {
     /// Either an attribute from a private set or an unknown attribute in the default set
@@ -1307,9 +1307,7 @@ impl<'a> AttrValue<'a> {
     }
 }
 
-/// Attribute value and the set to which it belongs, parsed from the underlying buffer.
-///
-/// This type is zero-allocation and variable sized content is borrowed from the underlying buffer.
+/// Attribute value and the set to which it belongs, borrowed from the buffer it was parsed from
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Attribute<'a> {
     /// Set to which the attribute belongs

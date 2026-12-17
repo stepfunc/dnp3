@@ -21,17 +21,12 @@ impl std::fmt::Debug for ServerHandle {
 }
 
 impl ServerHandle {
-    /// Returns the local address to which this server is bound.
-    ///
-    /// This can be useful, for example, when binding to port 0 to figure out which port was actually bound.
+    /// The local address the server is bound to, which gives the port of a server bound to port 0
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.addr
     }
 
     /// Stop accepting connections and shut down the server
-    ///
-    /// The server stops when its accept loop next observes the request. Calling it again, or
-    /// after the server has stopped, does nothing. Dropping the handle has the same effect.
     pub fn shutdown(&self) {
         self.signal.shutdown();
     }

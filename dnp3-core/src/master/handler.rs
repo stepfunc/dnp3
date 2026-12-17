@@ -55,9 +55,8 @@ impl MasterConfig {
 
     /// Parse empty octet strings encoded as g110v0 or g111v0 (default: false)
     ///
-    /// The specification doesn't permit this encoding for values, but some legacy devices report or
-    /// write empty strings with it. Leave this off unless a device needs it: a g110v0 range carries
-    /// no value bytes, so a header of a few bytes names up to 65,536 empty values.
+    /// Some legacy devices send empty strings this way, which the specification doesn't permit.
+    /// Leave it off unless a device needs it.
     #[must_use]
     pub fn parse_zero_length_strings(self, value: bool) -> Self {
         Self {
@@ -87,8 +86,7 @@ pub enum TaskType {
     AutoEventScan,
     /// Command request
     ///
-    /// For `DIRECT_OPERATE_NO_ACK` (function code 0x06), success only means that the request
-    /// was written to the transport, since the outstation never responds.
+    /// For `DIRECT_OPERATE_NO_ACK`, success means only that the request was written.
     Command,
     /// Clear `RESTART` IIN bit
     ClearRestartBit,
@@ -107,14 +105,7 @@ pub enum TaskType {
     GenericEmptyResponse(FunctionCode),
     /// Read a file or directory from the outstation
     ///
-    /// The task fails when a response from the outstation ends the transfer: an unsuccessful OPEN
-    /// or READ status, an authentication key of 0, an unexpected object variation, or an
-    /// unexpected block number. When the master ends the transfer itself, because the
-    /// [`FileReader`] aborted it or the file exceeded the configured maximum size, that doesn't by
-    /// itself fail the task.
-    ///
-    /// Success therefore doesn't mean that the transfer succeeded. The [`FileReader`] is the source
-    /// of truth for the transfer.
+    /// Task success doesn't mean the transfer succeeded.
     FileRead,
     /// Send username/password and get back an auth key
     FileAuth,
@@ -152,17 +143,13 @@ pub enum TaskType {
 /// }
 /// ```
 ///
-/// [`NoReader`]: crate::master::NoReader
-///
-/// Its synchronous methods, like those of [`ReadHandler`], must return promptly: the master's fair
-/// turns between associations, and the times it sends to outstations, assume they don't block.
-///
-/// # Diagnostics
+/// Its synchronous methods must return promptly, and must not wait for another request on the
+/// same master.
 ///
 /// The `on_` methods report the progress of the association's tasks, for statistics or health
-/// monitoring. The master doesn't rely on them. They run synchronously, and can run while the
-/// master is shutting down, so they must not wait for another unfinished request on the same
-/// channel.
+/// monitoring. The master doesn't rely on them.
+///
+/// [`NoReader`]: crate::master::NoReader
 #[expect(
     unused_variables,
     reason = "the default implementations ignore their arguments"
@@ -183,19 +170,12 @@ pub trait MasterApplication: ReadHandler {
     }
 
     /// Called when a new task is started, with the sequence number of its first request
-    ///
-    /// A task whose first request can't be built, such as one too large for the transmit buffer,
-    /// sends nothing, and the next request has the same sequence number. Once built, a request
-    /// keeps its sequence number even if the session ends before it's written.
     fn on_task_start(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {}
 
-    /// Called when a task successfully completes
+    /// Called when a task successfully completes, with the sequence number of its last response
+    /// fragment, or of its request if no response is expected
     ///
-    /// `seq` is that of the response that completed it: the last fragment's, for a response to a
-    /// READ in several fragments.
-    ///
-    /// For [`TaskType::FileRead`], this doesn't mean that the transfer succeeded. See its
-    /// documentation.
+    /// For [`TaskType::FileRead`], this doesn't mean that the transfer succeeded.
     fn on_task_success(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {}
 
     /// Called when a task fails
@@ -204,9 +184,7 @@ pub trait MasterApplication: ReadHandler {
     /// Called when an unsolicited response is processed, or when it duplicates the last one
     /// processed (`is_duplicate`)
     ///
-    /// For a response that isn't a duplicate, it's called after the response's measurements. An
-    /// unsolicited response that the master discards without confirming, because it's invalid or
-    /// arrives before the startup procedure completes, isn't reported.
+    /// For a response that isn't a duplicate, it's called after the response's measurements.
     fn on_unsolicited_response(&mut self, is_duplicate: bool, seq: Sequence) {}
 }
 

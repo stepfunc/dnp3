@@ -11,9 +11,11 @@ use alloc::boxed::Box;
 
 use crate::master::error::TaskError;
 
-/// Where the result of one request goes. Completing consumes it, so a result is reported at most
-/// once. What dropping it without completing reports is up to each family, such as a closed
-/// channel for a family of channels
+/// Where the result of one request goes
+///
+/// Completing consumes the sink, so a result is reported at most once. A sink can also be dropped
+/// without being completed: what its waiter sees then is up to the family, such as a closed
+/// channel.
 pub trait Complete<T> {
     /// Report the request's result
     fn complete(self, value: T);

@@ -8,10 +8,10 @@ use crate::app::measurement::*;
 
 use super::EventClass;
 
-/// Controls how events are processed when updating values in the database
+/// Whether an update produces an event
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum EventMode {
-    /// Detect events in a type dependent fashion. This is the default mode that should be used.
+    /// Produce an event when the point detects a change, such as one past its deadband
     Detect,
     /// Produce an event whether the value has changed or not
     Force,
@@ -31,7 +31,8 @@ pub struct UpdateOptions {
 }
 
 impl UpdateOptions {
-    /// fully specify custom UpdateOptions
+    /// Options that update the static value if `update_static`, producing events as `event_mode`
+    /// says
     pub const fn new(update_static: bool, event_mode: EventMode) -> Self {
         Self {
             update_static,
@@ -39,8 +40,7 @@ impl UpdateOptions {
         }
     }
 
-    /// options that will only update the static value in the database, but produce no events
-    /// useful for setting a first value in the outstation during database initialization
+    /// Update the static value without producing an event, as when setting a point's first value
     pub fn no_event() -> Self {
         Self {
             update_static: true,
@@ -63,30 +63,23 @@ impl Default for UpdateOptions {
     }
 }
 
-/// Trait for adding a type to the database by index/class/configuration
+/// Adding a point to the database
 ///
-/// Setting class to None means that the value will not produce events (static only).
-/// The value is initialized to the default of 0.0/false with flags == RESTART.
+/// A point whose class is `None` produces no events. Every point starts with its type's default
+/// value and, if it has flags, RESTART.
 pub trait Add<T> {
-    /// Add a measurement to the database
+    /// Add a point at `index` with `config`
     ///
     /// Returns false, leaving the database unchanged, if a point of this type already exists
     /// at the index
-    ///
-    /// A point added after a READ selected its range isn't part of that response, even if the
-    /// response has fragments still to send. A later READ that selects the point reports it.
     fn add(&mut self, index: u16, class: Option<EventClass>, config: T) -> bool;
 }
 
-/// Trait for removing a type from the database
+/// Removing a point from the database
 pub trait Remove<T> {
-    /// Remove a type by index, returning true if the value existed and false otherwise
+    /// Remove the point at `index`, returning whether it existed
     ///
-    /// This removes the static value and configuration only. Events already buffered are
-    /// still reported.
-    ///
-    /// A point removed while a READ response that selected it is being sent is left out of the
-    /// static objects not yet written into a fragment.
+    /// Events already buffered are still reported.
     fn remove(&mut self, index: u16) -> bool;
 }
 
@@ -109,7 +102,7 @@ pub enum UpdateInfo {
     },
 }
 
-/// Trait for updating an existing value in the database
+/// Updating the value of a point
 pub trait Update<T> {
     /// Update the value at `index`, modifying static and event data as `options` say, and return
     /// what happened, which is [`UpdateInfo::NoPoint`] if the point doesn't exist
@@ -136,7 +129,7 @@ pub enum UpdateFlagsType {
     AnalogOutputStatus,
 }
 
-/// Trait for updating flags on a point without changing the current value of the point
+/// Updating the flags of a point without changing its value
 pub trait UpdateFlags {
     /// Update the flags for the specified point without changing the value
     ///
@@ -151,8 +144,8 @@ pub trait UpdateFlags {
     ) -> UpdateInfo;
 }
 
-/// Trait for getting the current value in the database
+/// Reading the current value of a point
 pub trait Get<T> {
-    /// retrieve the current value off the database.
+    /// The current value of the point at `index`, if it exists
     fn get(&self, index: u16) -> Option<T>;
 }

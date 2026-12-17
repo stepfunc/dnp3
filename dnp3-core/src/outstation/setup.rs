@@ -14,9 +14,8 @@ use crate::outstation::{OutstationApplication, OutstationConfig};
 /// The outstations of a channel, collected before its [`Outstation`](crate::outstation::Outstation)
 /// exists, in the order they were added
 ///
-/// The order matters: the first outstation added sends the channel's keep-alive, the first that
-/// enables the self address answers it, and broadcasts and timers go to the outstations in this
-/// order.
+/// The order matters: the first outstation added sends the channel's keep-alive, and broadcasts
+/// go to the outstations in this order.
 pub struct OutstationSetup<A: OutstationApplication, D: DatabaseAccess>(Vec<StationSetup<A, D>>);
 
 /// An outstation added to an [`OutstationSetup`]
@@ -32,10 +31,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationSetup<A, D> {
         Self(Vec::new())
     }
 
-    /// Just the outstation `config` describes, with its `database` and `application`: the setup
-    /// of a channel of one outstation
+    /// A setup of one outstation, which `config` describes, with its `database` and `application`
     ///
-    /// [`Self::add_outstation`] can still add more, after this one.
+    /// [`Self::add_outstation`] can still add more.
     pub fn single(config: OutstationConfig, database: D, application: A) -> Self {
         Self(vec![StationSetup {
             config,

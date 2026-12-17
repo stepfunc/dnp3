@@ -13,16 +13,16 @@ use crate::app::parse::traits::FixedSizeVariation;
 /// Control code field used within g12v1
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ControlCode {
-    /// This field is used in conjunction with the `op_type` field to specify a control operation
+    /// Trip/close code, which with `op_type` specifies the operation
     pub tcc: TripCloseCode,
-    /// Support for this field is optional. When the clear bit is set, the device shall remove pending control commands for that
-    /// index and stop any control operation that is in progress for that index. The indexed point shall go to the state that it
-    /// would have if the command were allowed to complete normally.
+    /// Remove pending commands for the point and stop any operation in progress. Outstations
+    /// need not support it.
     pub clear: bool,
-    /// This field is obsolete. Masters shall always set this bit to 0. Outstations that receive a
-    /// g12v1 object with this bit set shall reply with `CommandStatus::NotSupported`
+    /// Obsolete: a master leaves it false, and an outstation application should answer
+    /// [`CommandStatus::NotSupported`](crate::app::control::CommandStatus::NotSupported) when it's
+    /// set
     pub queue: bool,
-    /// This field is used in conjunction with the `tcc` field to specify a control operation
+    /// Operation type, which with `tcc` specifies the operation
     pub op_type: OpType,
 }
 
@@ -42,17 +42,12 @@ impl ControlCode {
         }
     }
 
-    /// Create a `ControlCode` from an `OpType` only.
-    ///
-    /// `tcc` is set to Nul
-    /// `clear` is set to false
+    /// Create a `ControlCode` from an `OpType`, with `tcc` set to `Nul` and `clear` to false
     pub fn from_op_type(value: OpType) -> Self {
         Self::new(TripCloseCode::Nul, value, false)
     }
 
-    /// Create a `ControlCode` from a `TripCloseCode` and an `OpType`
-    ///
-    /// `clear` is set to false
+    /// Create a `ControlCode` from a `TripCloseCode` and an `OpType`, with `clear` set to false
     pub fn from_tcc_and_op_type(tcc: TripCloseCode, op_type: OpType) -> Self {
         Self::new(tcc, op_type, false)
     }

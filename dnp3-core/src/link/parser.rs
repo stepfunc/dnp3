@@ -72,8 +72,7 @@ pub(crate) fn parse_header_bytes(
 /// The validated link header a connection to a master server sends first, whose addresses
 /// identify the outstation
 ///
-/// A session takes it when it begins, and it can't be copied: one connection's first header can't
-/// start another's session.
+/// Pass it to the session that the connection begins, which processes the header first.
 #[derive(Debug)]
 #[expect(
     missing_copy_implementations,
@@ -84,24 +83,22 @@ pub struct LinkIdentity {
 }
 
 impl LinkIdentity {
-    /// The identity in `bytes`, a link header with both start octets, a length that covers the
-    /// header's fields and a header CRC that matches. Whether its direction, function and
-    /// addresses are ones the session accepts, and the data that follows, are for the session to
-    /// check.
+    /// The identity in the link header `bytes`, if its framing and CRC are valid. The session
+    /// checks the rest.
     #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub fn from_header(bytes: &[u8; constant::LINK_HEADER_LENGTH]) -> Result<Self, LinkFault> {
         parse_header_bytes(*bytes)?;
         Ok(Self { header: *bytes })
     }
 
-    /// The source address in the header, as it carries it
+    /// The source address in the header
     #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub fn source(&self) -> u16 {
         let [_, _, _, _, _, _, src_0, src_1, _, _] = self.header;
         u16::from_le_bytes([src_0, src_1])
     }
 
-    /// The destination address in the header, as it carries it
+    /// The destination address in the header
     #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub fn destination(&self) -> u16 {
         let [_, _, _, _, dest_0, dest_1, _, _, _, _] = self.header;

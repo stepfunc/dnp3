@@ -8,8 +8,7 @@ use core::time::Duration;
 
 use crate::app::Period;
 
-/// Parameterizes the minimum and maximum delays between retries
-/// for a retry strategy based on exponential backoff
+/// The minimum and maximum delays between retries, which back off exponentially
 ///
 /// The default is a minimum of 1 second and a maximum of 10 seconds.
 #[derive(Copy, Clone, Debug)]
@@ -19,12 +18,7 @@ pub struct RetryStrategy {
 }
 
 impl RetryStrategy {
-    /// construct a `RetryStrategy`
-    ///
-    /// `min_delay` - the minimum amount of time for the retry
-    /// `max_delay` - the maximum amount of time for the retry
-    ///
-    /// If `min_delay` is greater than `max_delay`, the two are swapped.
+    /// The strategy from `min_delay` to `max_delay`, swapping them if `min_delay` is larger
     pub fn new(min_delay: Period, max_delay: Period) -> Self {
         let (min_delay, max_delay) = (Duration::from(min_delay), Duration::from(max_delay));
         let (min_delay, max_delay) = if min_delay <= max_delay {

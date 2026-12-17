@@ -25,10 +25,8 @@ pub enum TimeSyncProcedure {
     NonLan,
     /// Master will directly WRITE g50v1 (absolute time) without delay measurement
     ///
-    /// **WARNING**: This is a non-conformant workaround for outstations that do not support
-    /// the DELAY_MEASURE function code. This method does NOT account for network latency
-    /// and may result in inaccurate time synchronization. Use only when the outstation
-    /// does not support standard time synchronization procedures.
+    /// A non-conformant workaround for outstations that don't support `DELAY_MEASURE`. It ignores
+    /// network latency, so the time it sets can be off.
     DirectWriteAbsTime,
 }
 

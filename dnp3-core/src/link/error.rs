@@ -44,8 +44,6 @@ pub(crate) enum ParseError {
 
 /// A link-layer failure that ends a session: a malformed frame with
 /// [`LinkErrorMode::Close`](crate::link::LinkErrorMode::Close), or a bug in the library
-///
-/// Opaque, so that new causes are additive.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct LinkFault {
     kind: ParseError,

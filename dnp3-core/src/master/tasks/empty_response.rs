@@ -13,8 +13,8 @@ use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::{Request, TaskType};
 
-/// A function code whose response carries no objects: a request that expects an empty response
-/// is sent with one
+/// The function code of a request that expects an empty response, for
+/// [`Session::expect_empty_response`](crate::master::Session::expect_empty_response)
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EmptyResponseFunction {
@@ -64,9 +64,8 @@ impl EmptyResponseFunction {
     }
 }
 
-/// The function code, if its response is empty, or the error a request that expects an empty
-/// response fails with when sent with another, which is the error of a request that can't be
-/// encoded
+/// Fails with a [`TaskErrorKind::BadEncoding`](crate::master::TaskErrorKind::BadEncoding) error
+/// for a function code whose response isn't empty
 impl TryFrom<FunctionCode> for EmptyResponseFunction {
     type Error = TaskError;
 

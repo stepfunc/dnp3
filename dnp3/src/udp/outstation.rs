@@ -25,10 +25,7 @@ pub struct OutstationUdpConfig {
 impl OutstationUdpConfig {
     /// A socket bound to `local`, for the master at `remote`
     ///
-    /// With [`UdpSocketMode::OneToOne`], the default, the outstation reads from and answers only
-    /// `remote`, matching its address and port. With [`UdpSocketMode::OneToMany`], it answers each
-    /// request at its source address and port, and sends unsolicited responses and link status
-    /// requests to `remote`.
+    /// How the outstation uses `remote` depends on the [`UdpSocketMode`].
     pub fn new(local: SocketAddr, remote: SocketAddr) -> Self {
         Self {
             local,

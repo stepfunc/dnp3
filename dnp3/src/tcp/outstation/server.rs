@@ -146,9 +146,7 @@ impl Server {
 
     /// Accept TLS connections instead of plain TCP
     ///
-    /// The server runs the handshake of each connection a channel's filter matches in a task of
-    /// its own, so a peer that stalls its handshake doesn't hold up the others. It closes a
-    /// handshake that takes longer than 5 seconds, and runs at most
+    /// The server closes a handshake that takes longer than 5 seconds, and runs at most
     /// [`max_handshakes`](Self::max_handshakes) at once.
     #[cfg(feature = "tls")]
     #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
@@ -158,29 +156,24 @@ impl Server {
 
     /// Set how many TLS handshakes the server runs at once (default: 16)
     ///
-    /// When the limit is reached, the server keeps accepting connections, and closes each new
-    /// one that needs a handshake until a handshake finishes; the master retries. Connections
-    /// that no channel's filter matches are closed as usual. The limit applies to this server
-    /// alone, across its channels, so peers that stall their handshakes can still refuse
-    /// legitimate masters while they hold every place: on an untrusted network, give each
-    /// channel a restrictive [`AddressFilter`].
+    /// When the limit is reached, the server closes each new connection that needs a handshake
+    /// until one finishes, and the master retries. Peers that stall their handshakes can hold
+    /// every place, so on an untrusted network give each channel a restrictive [`AddressFilter`].
     #[cfg(feature = "tls")]
     #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
     pub fn max_handshakes(&mut self, max: NonZeroUsize) {
         self.router.handshakes = TaskPool::new(max, MAX_HANDSHAKES_SETTING);
     }
 
-    /// Add an outstation channel, of one or more outstations, that serves the connections `filter`
-    /// matches, and return the task that runs it
+    /// Add an outstation channel that serves the connections `filter` matches, and return the task
+    /// that runs it
     ///
-    /// Fails if `filter` overlaps the filter of a channel already added, consuming `builder`. The
-    /// server routes each connection by its filter alone, so the addresses of the outstations
-    /// need only be unique on their own channel. The channel starts disabled, and closes the
-    /// connections it's handed until [`OutstationChannel::enable`] is called; `listener` hears
-    /// when it gains and loses a connection.
+    /// Fails, consuming `builder`, if `filter` overlaps the filter of a channel already added. The
+    /// channel starts disabled, and closes the connections it's handed until
+    /// [`OutstationChannel::enable`] is called; `listener` hears when it gains and loses a
+    /// connection.
     ///
-    /// The server closes a connection that no filter matches before any other work, such as a
-    /// TLS handshake. On an untrusted network, prefer a filter naming the masters' addresses to
+    /// On an untrusted network, prefer a filter naming the masters' addresses to
     /// [`AddressFilter::Any`].
     pub fn add_channel<A: OutstationApplication>(
         &mut self,
@@ -222,8 +215,6 @@ impl Server {
     /// Bind the server, returning its handle and the task that accepts connections
     ///
     /// Shutting the handle down, or dropping it, stops the server and shuts down its outstations.
-    /// The accept loop shuts them down when it sees the request, so until then they still accept
-    /// calls.
     pub async fn bind(self) -> std::io::Result<(ServerHandle, ServerTask)> {
         let listener = self.tcp.bind().await?;
         let addr = listener.local_addr().ok();

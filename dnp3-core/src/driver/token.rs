@@ -45,11 +45,9 @@ pub(crate) trait CoreOps: Sized {
 
 /// A DNP3 master or outstation, borrowed by the I/O tokens
 ///
-/// In [`Action<'_, C>`](Action) and the other tokens, `C` is the
+/// `C` in [`Action<'_, C>`](Action) and the other tokens is the
 /// [`Master`](crate::master::Master) or [`Outstation`](crate::outstation::Outstation) whose session
-/// you polled. Each of the tokens' operations takes the token that allows it, so your I/O code
-/// performs them only in the order the core hands out the tokens. The trait is sealed: only this
-/// crate's two cores implement it. Use it as the bound of I/O helpers shared by both.
+/// you polled. The trait is sealed. Use it as the bound of I/O helpers shared by both roles.
 #[expect(
     private_bounds,
     reason = "the private supertrait seals Core and gives the tokens the raw I/O operations"
@@ -59,13 +57,10 @@ pub trait Core: CoreOps {}
 /// What a core's `poll` returns: the one thing for your I/O code to do before it polls again
 #[must_use]
 pub enum Action<'a, C: Core> {
-    /// Write the bytes `tx` offers, then call [`Transmit::written`]: a link-layer reply the core
-    /// owes, or the next frame of what the core initiates.
+    /// Write the bytes `tx` offers, then call [`Transmit::written`].
     ///
-    /// Race the write only against a request to stop. A write cut short leaves part of a frame
-    /// on the wire, so end the connection after one. Anything else waits for the write, or is
-    /// handled without cancelling it. How long a write may take is left to your I/O code: the
-    /// core's timers wait for it.
+    /// Race the write only against a request to stop, and end the connection after a write cut
+    /// short.
     #[non_exhaustive]
     Transmit {
         /// the bytes to write
@@ -73,28 +68,22 @@ pub enum Action<'a, C: Core> {
     },
     /// A fragment or link-layer message is ready: run the future its `handle` returns to
     /// completion, and never race it.
-    ///
-    /// The future runs the application's callbacks, and dropping it partway cuts them off: a
-    /// master drops the task in progress without reporting it. A request to stop waits until
-    /// the future finishes.
     #[non_exhaustive]
     Input {
         /// the input for the core
         input: Input<'a, C>,
     },
     /// Nothing to write or handle now: read into the space `read` lends until bytes arrive, the
-    /// deadline passes if there is one, or something outside the core needs it, and call
-    /// [`Read::received`] with what was read, if anything.
+    /// deadline passes, or your application needs the core, and call [`Read::received`] with
+    /// what was read.
     ///
-    /// This is the one action to race freely: against bytes, the deadline, a request to queue,
-    /// a request to stop or a changed database. Dropping the read loses nothing.
+    /// This is the one action to race freely. Dropping the read loses nothing.
     #[non_exhaustive]
     Wait {
         /// the read to make
         read: Read<'a, C>,
-        /// when to poll again if nothing else happens first. It can be due already, as early as
-        /// the time the core was polled at: the core then has more to do once it's given the
-        /// time again, so poll again at once
+        /// when to poll again if nothing else happens first. If it's due already, poll again at
+        /// once
         deadline: Option<MonotonicTime>,
     },
     /// A malformed frame ends the session
@@ -175,15 +164,10 @@ impl<'a, C: Core> Action<'a, C> {
     }
 }
 
-/// Borrow token for the next bytes to write: a link-layer reply, or the next frame of a
-/// transmission.
+/// Borrow token for the next bytes to write
 ///
-/// Holding it borrows the core, statically preventing input or another `poll` while a write is
-/// underway. Call [`Self::written`] once the write completes. Dropping it without calling
-/// [`Self::written`] changes nothing, so the next `poll` offers the same bytes again, with one
-/// exception: removing the master's association a transmission is for drops it, so the next poll
-/// offers what comes next instead. Finish writing bytes already partly written, or end the
-/// stream, before removing their association.
+/// Call [`Self::written`] once the write completes. Dropping the token leaves the transmission
+/// pending.
 #[must_use]
 pub struct Transmit<'a, C> {
     core: &'a mut C,
@@ -191,16 +175,14 @@ pub struct Transmit<'a, C> {
 }
 
 impl<'a, C: Core> Transmit<'a, C> {
-    /// The next bytes to write, and where to: the same on every call until [`Self::written`]. A
-    /// link-layer reply goes to where the frame it answers came from.
+    /// The next bytes to write, and where to: the same on every call until [`Self::written`]
     pub fn chunk(&self) -> Chunk<'_> {
         self.core.stack().bytes(&self.offer)
     }
 
-    /// All of the bytes were written at `now`: the token for the next frame of the same
-    /// transmission, or `None` after its last frame, when the core commits it, and after a
-    /// link-layer reply, which starts no timer. An I/O loop that goes back to `poll` after each
-    /// write can drop the token, which changes nothing: the next poll offers the same bytes.
+    /// All of the bytes were written at `now`. Returns the token for the next frame of the same
+    /// transmission, or `None` if there is none. Dropping the returned token and polling is
+    /// fine: the next poll offers the same frame.
     pub fn written(self, now: Now) -> Option<Self> {
         match poll(commit(self, now)?, now) {
             Action::Transmit { tx, .. } => Some(tx),
@@ -236,11 +218,9 @@ pub(crate) fn commit<C: CoreOps>(tx: Transmit<'_, C>, now: Now) -> Option<&'_ mu
     }
 }
 
-/// Borrow token for a fragment or link-layer message that is ready for the core. Each core
-/// handles its own.
+/// Borrow token for a fragment or link-layer message that is ready for the core
 ///
-/// Dropping it leaves the input ready: the next `poll` hands it over again, before any timer
-/// runs.
+/// Dropping it leaves the input ready: the next `poll` hands it over again.
 #[must_use]
 pub struct Input<'a, C>(&'a mut C);
 
@@ -263,9 +243,8 @@ impl<C: Core> Read<'_, C> {
         self.0.parts().0.receiver().space()
     }
 
-    /// `count` bytes from `source` were read into [`Self::space`], which the next `poll`
-    /// processes. Reading nothing changes nothing, and a count larger than the space is logged and
-    /// ignored, which correct I/O code can't cause, so it doesn't end the session.
+    /// `count` bytes from `source` were read into [`Self::space`]; the next `poll` processes
+    /// them. `source` is [`PhysAddr::NONE`] except on an unconnected UDP socket.
     pub fn received(self, count: usize, source: PhysAddr) {
         let (stack, span) = self.0.parts();
         if let Err(err) = stack.receiver().received(count, source) {

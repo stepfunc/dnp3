@@ -446,7 +446,7 @@ pub struct RequestHeader {
     pub function: FunctionCode,
 }
 
-/// Only 2 function codes allowed in responses
+/// The function code of a response
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ResponseFunction {
     /// (solicited) response (0x81)

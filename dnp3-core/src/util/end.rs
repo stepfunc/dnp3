@@ -9,12 +9,7 @@
 use crate::link::error::LinkFault;
 
 /// Why a master's communication session ended, which your I/O code passes to
-/// [`Session::end`](crate::master::Session::end) when the connection ends
-///
-/// For a connection that closed, either [`Disconnected`](Self::Disconnected) or
-/// [`Io`](Self::Io) is fine: both fail the master's tasks with an error of the kind
-/// [`TaskErrorKind::NoConnection`](crate::master::TaskErrorKind::NoConnection), and `Io` keeps
-/// the error's kind.
+/// [`Session::end`](crate::master::Session::end)
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EndReason {
@@ -22,9 +17,7 @@ pub enum EndReason {
     Disconnected,
     /// Communication was disabled
     Disabled,
-    /// Communication was shut down, or the I/O loop was cancelled: what a dropped
-    /// [`Session`](crate::master::Session) reports, after which the master can still begin
-    /// another session
+    /// Communication was shut down. A dropped [`Session`](crate::master::Session) reports this
     Shutdown,
     /// The link layer failed
     Link(LinkFault),
@@ -49,8 +42,8 @@ impl core::error::Error for EndReason {}
 
 /// An I/O failure of the underlying channel
 ///
-/// Opaque, so that new causes are additive. Without the `std` feature, nothing can create one: I/O
-/// code reports a lost connection as [`EndReason::Disconnected`].
+/// Built from a `std::io::ErrorKind` with the `std` feature. Without it, report a lost connection
+/// as [`EndReason::Disconnected`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct IoFault(IoRepr);
 

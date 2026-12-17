@@ -15,12 +15,9 @@ use crate::master::error::TaskErrorDetail;
 use crate::master::request::PollRequest;
 use crate::util::clock::MonotonicTime;
 
-/// The id of a poll: its association, and the serial the master gives the poll when it's added
+/// The id the master gives a poll when it's added
 ///
-/// Serials come from one sequence for the whole master, so an id doesn't name a poll of another
-/// association, or a poll added after its association was removed and added again. The sequence
-/// wraps after 2^64 polls. An id belongs to the master that gave it: each master has its own
-/// sequence, so another master's poll can have the same id.
+/// It names one poll of that master only: another master's poll can have the same id.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct PollId {
     address: EndpointAddress,
@@ -28,9 +25,7 @@ pub struct PollId {
 }
 
 impl PollId {
-    /// The id of the poll of the association with `address` whose serial is `serial`, parts of an
-    /// id a master gave, to use with that master only. It checks that the id names one of its
-    /// polls when it's used.
+    /// Rebuild an id from the parts [`Self::address`] and [`Self::serial`] returned
     pub const fn from_raw_parts(address: EndpointAddress, serial: u64) -> Self {
         Self { address, serial }
     }

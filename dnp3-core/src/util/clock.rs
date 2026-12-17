@@ -8,7 +8,7 @@ use core::time::Duration;
 
 use crate::app::Timestamp;
 
-/// Monotonic, runtime-independent point in time measured from a clock's epoch.
+/// A point in time on a clock that never goes backwards, measured from an epoch you choose
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MonotonicTime(Duration);
 
@@ -18,7 +18,7 @@ impl MonotonicTime {
         Self(elapsed)
     }
 
-    /// The time elapsed since the clock's epoch, so your I/O code can sleep against the same epoch
+    /// The time elapsed since the clock's epoch
     pub const fn to_elapsed(self) -> Duration {
         self.0
     }
@@ -39,8 +39,9 @@ impl MonotonicTime {
     }
 }
 
-/// A clock read once for an operation: its monotonic time, and its wall time, which a master's
-/// time sync uses
+/// One reading of the clock: the monotonic time, and the wall time if there is one
+///
+/// Only a master uses the wall time, to synchronize an outstation's clock.
 #[derive(Copy, Clone, Debug)]
 pub struct Now {
     pub(crate) monotonic: MonotonicTime,
@@ -48,8 +49,7 @@ pub struct Now {
 }
 
 impl Now {
-    /// The time `monotonic` on your I/O code's monotonic clock, and `wall` on its wall clock, if it
-    /// has one
+    /// The time `monotonic` on the monotonic clock, and `wall` on the wall clock, if there is one
     pub const fn new(monotonic: MonotonicTime, wall: Option<Timestamp>) -> Self {
         Self { monotonic, wall }
     }

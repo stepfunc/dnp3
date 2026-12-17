@@ -6,13 +6,12 @@
 
 use crate::link::header::AnyAddress;
 
-/// Represents a validated 16-bit endpoint address for a master or an outstation
-/// Certain special addresses are not allowed by the standard to be used
-/// as endpoint addresses.
+/// The 16-bit link address of a master or an outstation, which can't be one of the special
+/// addresses `0xFFF0` to `0xFFFF`
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord)]
 pub struct EndpointAddress(u16);
 
-/// The specified address is special and may not be used as an EndpointAddress
+/// The address is one of the special addresses an [`EndpointAddress`] can't be
 #[derive(Debug, Copy, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("special address ({address}) may not be used as a master or outstation address")]
 pub struct SpecialAddressError {
@@ -27,12 +26,12 @@ impl SpecialAddressError {
 }
 
 impl EndpointAddress {
-    /// try to construct an EndpointAddress from a raw u16
+    /// The address `value`, unless it's a special address
     pub fn try_new(value: u16) -> Result<Self, SpecialAddressError> {
         value.try_into()
     }
 
-    /// get the raw u16 value of the address
+    /// The address as a `u16`
     pub fn raw_value(&self) -> u16 {
         self.0
     }

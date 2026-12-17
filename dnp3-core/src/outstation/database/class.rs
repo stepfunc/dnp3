@@ -7,10 +7,10 @@
 /// Event class (1/2/3) assignment
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum EventClass {
-    /// Class 1 data per the protocol specification
+    /// Class 1
     Class1,
-    /// Class 2 data per the protocol specification
+    /// Class 2
     Class2,
-    /// Class 3 data per the protocol specification
+    /// Class 3
     Class3,
 }
