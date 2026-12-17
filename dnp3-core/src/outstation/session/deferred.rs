@@ -7,7 +7,7 @@
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::Sequence;
 use crate::app::{Iin2, QualifierCode, Variation};
-use crate::outstation::database::read::{DeviceValues, ReadHeader, ReadHeaders};
+use crate::outstation::database::read::{DeviceObjects, DeviceValues, ReadHeader, ReadHeaders};
 use crate::outstation::database::Database;
 use crate::outstation::read_log::{ReadLog, Tracing};
 use crate::transport::FragmentInfo;
@@ -87,11 +87,9 @@ impl DeferredRead {
         self.info = Some(DeferredInfo::new(hash, seq, info, iin2));
     }
 
-    /// Whether the READ asks for the outstation's time (g50v1)
-    pub(super) fn reads_time(&self) -> bool {
-        self.headers
-            .iter()
-            .any(|header| matches!(header, ReadHeader::Time))
+    /// Which of the outstation's internal indications and time the READ names
+    pub(super) fn names(&self) -> DeviceObjects {
+        DeviceObjects::named(self.headers.iter().copied())
     }
 
     /// Select the READ, if one is deferred, with its internal indications and time reporting
@@ -101,16 +99,12 @@ impl DeferredRead {
         db: &mut Database,
         device: DeviceValues,
     ) -> Option<DeferredInfo> {
-        match self.info {
-            None => None,
-            Some(x) => {
-                let iin2 = db
-                    .inner
-                    .select_read::<Tracing>(self.headers.iter().copied(), device);
-                self.clear();
-                Some(x.merge(iin2))
-            }
-        }
+        let info = self.info?;
+        let iin2 = db
+            .inner
+            .select_read::<Tracing>(self.headers.iter().copied(), device);
+        self.clear();
+        Some(info.merge(iin2))
     }
 }
 

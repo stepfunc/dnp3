@@ -9,7 +9,6 @@
 
 use crate::app::control::CommandStatus;
 use crate::app::{BufferSize, FunctionCode};
-use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::header::ALL_COUNTERS;
 use crate::outstation::tests::harness::*;
@@ -29,13 +28,6 @@ fn select_that_does_not_fit(seq: u8) -> Vec<u8> {
 
 fn set_processing_delay(harness: &CoreHarness, delay: u16) {
     harness.application_data.lock().unwrap().processing_delay = delay;
-}
-
-/// minimum solicited fragments and room for the events of a two-fragment READ
-fn min_fragment_config() -> OutstationConfig {
-    let mut config = get_default_config();
-    config.solicited_buffer_size = BufferSize::min();
-    config
 }
 
 /// room for the events of a two-fragment READ

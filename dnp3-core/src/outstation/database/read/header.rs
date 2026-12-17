@@ -104,10 +104,33 @@ pub(crate) enum ReadHeader {
     Time,
 }
 
+/// Which of the outstation's internal indications (g80v1) and time (g50v1) a READ names, which
+/// are the only values the session takes for it
+#[derive(Copy, Clone, Default)]
+pub(crate) struct DeviceObjects {
+    pub(crate) iin: bool,
+    pub(crate) time: bool,
+}
+
+impl DeviceObjects {
+    /// What the `headers` of a READ name
+    pub(crate) fn named<I: Iterator<Item = ReadHeader>>(headers: I) -> Self {
+        headers.fold(Self::default(), |named, header| match header {
+            ReadHeader::Iin(_) => Self { iin: true, ..named },
+            ReadHeader::Time => Self {
+                time: true,
+                ..named
+            },
+            _ => named,
+        })
+    }
+}
+
 /// What a READ of the outstation's internal indications (g80v1) and time (g50v1) reports, taken
 /// once when the READ is selected
 #[derive(Copy, Clone, Default)]
 pub(crate) struct DeviceValues {
+    /// the session's bits, if the READ names the internal indications
     pub(crate) iin: Iin,
     /// `None` without a clock, or when the READ doesn't ask for the time
     pub(crate) time: Option<Timestamp>,

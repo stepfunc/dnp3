@@ -30,8 +30,8 @@ so keep them quick. Each callback covers one job:
 
 ## IIN bits
 
-The outstation calls `getApplicationIin()` (Rust: `application_iin`) for every response and merges your bits with the ones it manages itself. You
-control four:
+The outstation calls `getApplicationIin()` (Rust: `application_iin`) for every response, and once more for a READ of its
+IIN (g80v1), and merges your bits with the ones it manages itself. You control four:
 
 * `needTime`: the outstation needs time synchronization
 * `localControl`: some output points are in local mode
@@ -51,9 +51,11 @@ An outstation that gets its time from another source, such as NTP or IRIG-B, usu
 source is unavailable. One that doesn't support time synchronization at all returns `NOT_SUPPORTED`.
 
 A master can also read the outstation's time. The outstation calls `getCurrentTime()` (Rust: `current_time`) once for
-each READ that asks for it, and the response reports what it returns. Return your clock's time even when it needs
-synchronizing: `needTime` is how the master learns that. If your device has no clock, keep the default, an invalid time
-(Rust: `None`), and the outstation answers that it doesn't know the object (IIN2.1).
+each READ that asks for it, when it selects what the READ asks for, or, for a READ held while it waits for an unsolicited
+confirm, when the wait ends. Each time object the READ asks for reports what it returns, except one past the READ's
+selection limit, which isn't reported. Return your clock's time even when it needs synchronizing: `needTime` is how the
+master learns that. If your device has no clock, keep the default, an invalid time (Rust: `None`), and the outstation
+answers that it doesn't know the object (IIN2.1).
 
 The example outstations report the system time, ask for the time when they start, and clear the request when the master
 writes it:

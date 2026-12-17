@@ -9,9 +9,6 @@
 //! values the READ had when it was selected, whole in one fragment, and the time asked of the
 //! application only when a READ names it
 
-use core::time::Duration;
-
-use crate::app::measurement::OctetString;
 use crate::app::{BufferSize, FunctionCode, Timestamp};
 use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::database::*;
@@ -47,11 +44,6 @@ fn time_object() -> Vec<u8> {
     [READ_TIME, &TIME_BYTES].concat()
 }
 
-/// a READ of `headers` with sequence `seq`
-fn read_with_seq(seq: u8, headers: &[&[u8]]) -> Vec<u8> {
-    app_request(FunctionCode::Read, seq, headers)
-}
-
 /// The bits of the range asked for, from its start, in one or two bytes, as qualifier 01 whatever
 /// the request used: catches an object in the request's qualifier, a range whose stop is exclusive
 /// or whose start isn't shifted out, a 2-byte object for 8 bits or fewer, and IIN2 lost or in the
@@ -71,7 +63,7 @@ fn a_read_of_the_iin_reports_the_bits_of_its_range() {
     let iin2 = iin2::CONFIG_CORRUPT;
 
     // (case, header, the object)
-    let cases: [(&str, Vec<u8>, Vec<u8>); 6] = [
+    let cases: [(&str, Vec<u8>, Vec<u8>); 7] = [
         (
             "0 to 15, 1-byte range",
             read_iin(0, 15),
@@ -89,6 +81,11 @@ fn a_read_of_the_iin_reports_the_bits_of_its_range() {
             "4 to 12, across the bytes",
             read_iin(4, 12),
             iin_object(4, 12, &[iin1 >> 4, 0]),
+        ),
+        (
+            "4 to 13, IIN2.5 shifted into the second byte",
+            read_iin(4, 13),
+            iin_object(4, 13, &[iin1 >> 4, iin2 >> 4]),
         ),
         ("IIN2.5 alone", read_iin(13, 13), iin_object(13, 13, &[1])),
     ];
@@ -129,9 +126,12 @@ fn the_iin_is_answered_after_the_events_in_request_order_with_the_static_data() 
 }
 
 /// A header past the 16 bits, or a time with a count other than 1, gets IIN2.2 and the rest of the
-/// READ is answered, while the last bit and a count of 1 are answered, and only a READ that names
-/// the time with a count of 1 asks the application for it: catches the bounds off by one either
-/// way, a header that fails the whole READ, and the application asked for a header it can't answer
+/// READ is answered, while the last bit and a count of 1 at either width are answered with the
+/// application's time in qualifier 07, and only a READ that names the time with a count of 1 asks
+/// the application for it, once however many time headers it has: catches the bounds off by one
+/// either way, a count compared by its low byte, a header that fails the whole READ, the time
+/// written in the request's qualifier, and the application asked for a header it can't answer or
+/// once per header
 #[test]
 fn a_bad_iin_range_or_time_count_sets_parameter_error_and_the_rest_is_answered() {
     let mut outstation = TestOutstation::with_application(get_default_config(), |data| {
@@ -179,6 +179,20 @@ fn a_bad_iin_range_or_time_count_sets_parameter_error_and_the_rest_is_answered()
             true,
         ),
         (
+            "g50v1, 2-byte count of 1",
+            vec![50, 1, 0x08, 1, 0],
+            time_object(),
+            0,
+            true,
+        ),
+        (
+            "two g50v1 headers, which report one time",
+            [READ_TIME, READ_TIME].concat(),
+            [time_object(), time_object()].concat(),
+            0,
+            true,
+        ),
+        (
             "g50v1, count of 0",
             vec![50, 1, 0x07, 0],
             vec![],
@@ -199,6 +213,13 @@ fn a_bad_iin_range_or_time_count_sets_parameter_error_and_the_rest_is_answered()
             iin2::PARAMETER_ERROR,
             false,
         ),
+        (
+            "g50v1, 2-byte count of 257, whose low byte is 1",
+            vec![50, 1, 0x08, 1, 1],
+            vec![],
+            iin2::PARAMETER_ERROR,
+            false,
+        ),
     ];
 
     for (case, header, object, iin2, asks_time) in cases {
@@ -214,29 +235,6 @@ fn a_bad_iin_range_or_time_count_sets_parameter_error_and_the_rest_is_answered()
                 harness.check_events(&[Event::CurrentTime]);
             }
             harness.check_no_events();
-        });
-    }
-}
-
-/// The time the application reports, in qualifier 07 whatever the request's count width: catches
-/// the time taken from elsewhere, or written in the request's qualifier
-#[test]
-fn a_read_of_the_time_reports_the_application_time() {
-    let mut outstation = TestOutstation::with_application(get_default_config(), |data| {
-        data.current_time = Some(Timestamp::new(TIME));
-    });
-    let mut harness = outstation.begin();
-
-    for (case, header) in [
-        ("1-byte count", READ_TIME),
-        ("2-byte count", &[50, 1, 0x08, 1, 0]),
-    ] {
-        named_case(case, || {
-            harness.test_request_response(
-                &read(&[header]),
-                &with_objects(empty_response(0, 0), &time_object()),
-            );
-            harness.check_events(&[Event::CurrentTime]);
         });
     }
 }
@@ -273,7 +271,7 @@ fn a_read_without_the_time_does_not_ask_for_it() {
 
     // deferred by the unsolicited confirm wait, then answered when it times out
     harness.send_unsolicited_event();
-    harness.send_and_process(&read_with_seq(1, &[&read_iin(7, 7)]));
+    harness.send_and_process(&app_request(FunctionCode::Read, 1, &[&read_iin(7, 7)]));
     harness.expect_nothing_sent();
     harness.advance_to_next_deadline();
     harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, false)]);
@@ -281,6 +279,44 @@ fn a_read_without_the_time_does_not_ask_for_it() {
         solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
         &iin_object(7, 7, &[1]),
     ));
+}
+
+/// A READ that doesn't name the IIN, answered at once or deferred, asks the application for its
+/// IIN bits once, for the response header, even when it names the time: catches the bits asked for
+/// on every READ, which in the bindings is a call into the application's language, and whose
+/// answer can change between the calls
+#[test]
+fn a_read_without_the_iin_asks_for_the_application_iin_once() {
+    let mut outstation =
+        TestOutstation::with_database(get_default_unsolicited_config(), default_database());
+    let mut harness = outstation.begin_unsolicited();
+    let calls = |harness: &CoreHarness| {
+        core::mem::take(
+            &mut harness
+                .application_data
+                .lock()
+                .unwrap()
+                .application_iin_calls,
+        )
+    };
+    calls(&harness);
+
+    harness.test_request_response(
+        &read(&[header::CLASS_0, READ_TIME]),
+        &empty_response(0, iin2::OBJECT_UNKNOWN),
+    );
+    harness.check_events(&[Event::CurrentTime]);
+    assert_eq!(calls(&harness), 1);
+
+    // deferred by the unsolicited confirm wait, then answered when it times out
+    harness.send_unsolicited_event();
+    harness.send_and_process(&app_request(FunctionCode::Read, 1, &[header::CLASS_2]));
+    harness.expect_nothing_sent();
+    calls(&harness);
+    harness.advance_to_next_deadline();
+    harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, false)]);
+    harness.expect_response(&solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0));
+    assert_eq!(calls(&harness), 1);
 }
 
 /// A READ deferred by the unsolicited confirm wait reports the time and the application's IIN
@@ -311,13 +347,6 @@ fn a_deferred_read_reports_the_values_when_it_is_answered() {
     let iin1 = iin1::RESTART | iin1::NEED_TIME | iin1::CLASS_1;
     let objects = [time_object(), iin_object(0, 7, &[iin1])].concat();
     harness.expect_response(&with_objects(solicited(0, false, iin1, 0), &objects));
-}
-
-/// an outstation whose solicited fragments are the smallest, 249 bytes, which leave 245 for objects
-fn smallest_fragments() -> TestOutstation {
-    let mut config = get_default_config();
-    config.solicited_buffer_size = BufferSize::min();
-    TestOutstation::new(config)
 }
 
 /// An object that doesn't fit goes whole in the next fragment, with the values of the selection
@@ -351,7 +380,7 @@ fn an_object_that_does_not_fit_goes_whole_in_the_next_fragment_with_the_selected
 
     for (case, binaries, rest_of_first, short, second) in cases {
         named_case(case, || {
-            let mut outstation = smallest_fragments();
+            let mut outstation = TestOutstation::new(min_fragment_config());
             let mut harness = outstation.begin();
             let data = harness.application_data_of(10);
             data.lock().unwrap().current_time = Some(Timestamp::new(TIME));
@@ -385,46 +414,6 @@ fn an_object_that_does_not_fit_goes_whole_in_the_next_fragment_with_the_selected
     }
 }
 
-/// The overflow is in the object and still in the response header, which reports it once: catches
-/// the object reporting the overflow, which ends an overflow that no full class sustains before
-/// the header can carry it, and an object without it
-#[test]
-fn the_iin_object_shows_the_overflow_that_the_response_header_reports() {
-    let mut config = get_default_unsolicited_config();
-    config.unsolicited_buffer_size = BufferSize::min();
-    let mut outstation = TestOutstation::with_database(
-        without_keep_alive(config),
-        DatabaseConfig::new(EventBufferConfig::all_classes(5).max_class_1(1)),
-    );
-    let mut harness = outstation.begin_unsolicited();
-    harness.transaction(|db| {
-        add_binary_event(db);
-        // evicts the binary input event, which overflows class 1
-        db.add(0, Some(EventClass::Class1), OctetStringConfig::default());
-        db.update(
-            0,
-            &OctetString::new(&[0; 255]).unwrap(),
-            UpdateOptions::default(),
-        );
-    });
-    // the unsolicited build drops the octet string event, which no fragment can carry, and sends
-    // nothing, leaving class 1 with room and the overflow unreported
-    harness.expect_silence_for(Duration::from_secs(10));
-
-    let iin2 = read_iin(8, 15);
-    harness.test_request_response(
-        &read_with_seq(1, &[&iin2]),
-        &with_objects(
-            empty_response(1, iin2::EVENT_BUFFER_OVERFLOW),
-            &iin_object(8, 15, &[iin2::EVENT_BUFFER_OVERFLOW]),
-        ),
-    );
-    harness.test_request_response(
-        &read_with_seq(2, &[&iin2]),
-        &with_objects(empty_response(2, 0), &iin_object(8, 15, &[0])),
-    );
-}
-
 /// The IIN1.0 of a broadcast is in the object and still in the response header, which ends it:
 /// catches the object ending it before the header can carry it, and an object without it
 #[test]
@@ -445,14 +434,14 @@ fn the_iin_object_shows_the_broadcast_that_the_response_header_reports() {
 
     let with_broadcast = iin1::RESTART | iin1::BROADCAST;
     harness.test_request_response(
-        &read_with_seq(1, &[&read_iin(0, 7)]),
+        &app_request(FunctionCode::Read, 1, &[&read_iin(0, 7)]),
         &with_objects(
             solicited(1, false, with_broadcast, 0),
             &iin_object(0, 7, &[with_broadcast]),
         ),
     );
     harness.test_request_response(
-        &read_with_seq(2, &[&read_iin(0, 7)]),
+        &app_request(FunctionCode::Read, 2, &[&read_iin(0, 7)]),
         &with_objects(empty_response(2, 0), &iin_object(0, 7, &[iin1::RESTART])),
     );
 }

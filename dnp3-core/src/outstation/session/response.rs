@@ -13,7 +13,7 @@ use super::phase::SolTx;
 use super::state::ResponseKind;
 use crate::app::*;
 use crate::outstation::config::OutstationConfig;
-use crate::outstation::database::read::DeviceValues;
+use crate::outstation::database::read::{DeviceObjects, DeviceValues};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::FragmentAddr;
@@ -236,12 +236,17 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
     /// What a READ's internal indications (g80v1) and time (g50v1) report, as far as the session
     /// knows them, before the database adds the events' bits: the restart bit, the application's
-    /// bits and a broadcast's IIN1.0, which this doesn't report, and the application's time if
-    /// `reads_time`, since only a READ of the time asks the application for it
-    pub(super) fn device_values(&self, reads_time: bool) -> DeviceValues {
+    /// bits and a broadcast's IIN1.0, which this doesn't report, and the application's time. Only
+    /// what the READ `named` is asked of the application, since in the bindings each is a call
+    /// into the application's language.
+    pub(super) fn device_values(&self, named: DeviceObjects) -> DeviceValues {
         DeviceValues {
-            iin: self.own_iin() | self.state.broadcast.iin(),
-            time: if reads_time {
+            iin: if named.iin {
+                self.own_iin() | self.state.broadcast.iin()
+            } else {
+                Iin::default()
+            },
+            time: if named.time {
                 self.application.current_time()
             } else {
                 None

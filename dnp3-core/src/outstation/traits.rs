@@ -239,10 +239,15 @@ pub trait OutstationApplication {
     /// The outstation's current time, which a READ of the time and date object (g50v1) reports,
     /// or `None` if it has no clock, which answers that READ with IIN2.1 (object unknown)
     ///
-    /// Called once for each READ that asks for the time, when it's processed. Return the time even
-    /// when it isn't synchronized: the object has no quality, and IIN1.4
-    /// ([`ApplicationIin::need_time`]) tells the master the clock needs setting. The default
-    /// returns `None`.
+    /// Called once for a READ that asks for the time, when the READ is selected, which for one held
+    /// while the outstation waits for an unsolicited confirm is when the wait ends. For a READ
+    /// answered at once it's called before the READ is checked against the outstation's work
+    /// limits, so it can be called for a READ that's then rejected. Each time header of the READ
+    /// reports that time, except one past the selection limit
+    /// ([`DatabaseConfig::max_read_selection`](crate::outstation::database::DatabaseConfig::max_read_selection)),
+    /// which isn't reported. Return the time even when it isn't synchronized: the object has no
+    /// quality, and IIN1.4 ([`ApplicationIin::need_time`]) tells the master the clock needs
+    /// setting. The default returns `None`.
     fn current_time(&self) -> Option<Timestamp> {
         None
     }

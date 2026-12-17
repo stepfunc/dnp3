@@ -148,9 +148,10 @@ impl DatabaseConfig {
     /// The most static selections a READ request may make (default and minimum:
     /// [`DatabaseConfig::DEFAULT_MAX_READ_SELECTION`]); a smaller value is raised to the minimum
     ///
-    /// Each static header that selects points counts once, and so does each class 0 type that has
-    /// points and each header of the internal indications (g80v1) or the time (g50v1). Selections
-    /// past the limit are ignored, and the response sets IIN2.2 (PARAMETER_ERROR).
+    /// Each static selection a READ makes counts once: a static header that selects points, a
+    /// class 0 type that has points, a header of the internal indications (g80v1), and a header of
+    /// the time (g50v1) when the application supplies one. Selections past the limit are ignored,
+    /// and the response sets IIN2.2 (PARAMETER_ERROR).
     #[must_use]
     pub fn max_read_selection(self, value: u16) -> Self {
         Self {

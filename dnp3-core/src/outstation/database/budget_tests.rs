@@ -192,6 +192,24 @@ fn a_range_one_point_over_what_remains_is_rejected() {
     assert_eq!(read(&mut db, &request(192)), (PE, vec![]));
 }
 
+/// Catches the internal indications (g80v1) or the time (g50v1) charged a record: after headers
+/// that spend the whole static budget, they're still admitted and answered, the time with IIN2.1
+/// since the selection has no time
+#[test]
+fn iin_and_time_headers_name_no_records() {
+    let mut db = binary_inputs(0..1000);
+    let request = [
+        repeat(ALL_BINARY, 8),
+        vec![80, 1, 0, 0, 7],
+        vec![50, 1, 7, 1],
+    ]
+    .concat();
+    let mut expected = each_alone(&mut db, &[ALL_BINARY; 8]);
+    // the internal indications of the default device values
+    expected.extend([80, 1, 1, 0, 0, 7, 0, 0]);
+    assert_eq!(read(&mut db, &request), (OU, expected));
+}
+
 #[test]
 fn class_0_counts_against_the_static_budget() {
     let mut db = binary_inputs(0..1000);
