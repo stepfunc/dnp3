@@ -281,10 +281,11 @@ fn a_range_of_octet_strings_is_assigned_with_the_default_parse_options() {
 }
 
 /// Output command headers (g12v0, g41v0), all objects or a range, are accepted after a class
-/// header and assign nothing, and the assignments around them still apply in that class. No
-/// output points are installed and the ranges span more indices than any point type has.
-/// Catches a command header rejected, checked against a point type's indices, reported to the
-/// application, ending the request, or starting a new assignment set
+/// header, g60v1 (no class) included, and assign nothing, and the assignments around them still
+/// apply in that set's class. No output points are installed and the ranges span more indices
+/// than any point type has. Catches a command header rejected, rejected after g60v1 only, checked
+/// against a point type's indices, reported to the application, ending the request, or starting
+/// a new assignment set
 #[test]
 fn output_commands_are_accepted_and_assign_nothing() {
     let mut outstation = TestOutstation::new(get_default_config());
@@ -298,6 +299,7 @@ fn output_commands_are_accepted_and_assign_nothing() {
             &[12, 0, 6],
             &[41, 0, 0, 0, 5],
             &binary_range(1, 2),
+            header::CLASS_0,
             // g12v0 16-bit 0 to 300, g41v0 all objects
             &[12, 0, 1, 0, 0, 0x2C, 0x01],
             &[41, 0, 6],
@@ -315,12 +317,12 @@ fn output_commands_are_accepted_and_assign_nothing() {
     harness.check_events(&[
         Event::BeginAssignClass,
         class_2(1, 2),
-        class_2(3, 3),
+        Event::AssignClass(PointType::BinaryInput, PointIndices::Range(3, 3), None),
         Event::EndAssignClass,
     ]);
 
-    // binary input 3 now reports its events in class 2
-    harness.transaction(|db| set_binary(db, 3, true));
+    // binary input 1 now reports its events in class 2
+    harness.transaction(|db| set_binary(db, 1, true));
     harness.test_request_response(
         &read_class_3(1),
         &solicited(1, false, iin1::RESTART | iin1::CLASS_2, 0),
