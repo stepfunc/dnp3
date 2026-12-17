@@ -32,7 +32,7 @@ pub(crate) enum RangedVariation<'a> {
     /// Device Attributes - All attributes request
     Group0Var254,
     /// Device Attributes - Specific attribute (variations 1 to 253 and 255)
-    Group0(crate::app::attr::Attribute<'a>),
+    Group0(crate::app::attr::AttrSequence<'a>),
     /// Binary Input - Any variation
     Group1Var0,
     /// Binary Input - Packed format
@@ -144,7 +144,7 @@ impl<'a> RangedVariation<'a> {
     pub(crate) fn parse_non_read(v: Variation, qualifier: QualifierCode, range: Range, options: ParseOptions, cursor: &mut ReadCursor<'a>) -> Result<RangedVariation<'a>, ObjectParseError> {
         match v {
             Variation::Group0Var254 => Ok(RangedVariation::Group0Var254),
-            Variation::Group0(var) => Ok(RangedVariation::Group0(crate::app::attr::Attribute::parse_from_range(var, range, cursor)?)),
+            Variation::Group0(var) => Ok(RangedVariation::Group0(crate::app::attr::AttrSequence::parse_from_range(var, range, cursor)?)),
             Variation::Group1Var0 => Ok(RangedVariation::Group1Var0),
             Variation::Group1Var1 => Ok(RangedVariation::Group1Var1(BitSequence::parse(range, cursor)?)),
             Variation::Group1Var2 => Ok(RangedVariation::Group1Var2(RangedSequence::parse(range, cursor)?)),

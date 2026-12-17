@@ -31,7 +31,7 @@ use scursor::ReadCursor;
 #[derive(Debug)]
 pub(crate) enum PrefixedVariation<'a, I> where I : Index {
     /// Device Attributes - Specific attribute (variations 1 to 253 and 255)
-    Group0(crate::app::attr::Attribute<'a>),
+    Group0(crate::app::attr::AttrSequence<'a>),
     /// Binary Input Event - Without time
     Group2Var1(CountSequence<'a, Prefix<I, Group2Var1>>),
     /// Binary Input Event - With absolute time
@@ -156,7 +156,7 @@ impl<'a, I> PrefixedVariation<'a, I> where I : Index {
     #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn parse(v: Variation, count: u16, options: ParseOptions, cursor: &mut ReadCursor<'a>) -> Result<PrefixedVariation<'a, I>, ObjectParseError> {
         match v {
-            Variation::Group0(var) => Ok(PrefixedVariation::Group0(crate::app::attr::Attribute::parse_prefixed::<I>(var, count, cursor)?)),
+            Variation::Group0(var) => Ok(PrefixedVariation::Group0(crate::app::attr::AttrSequence::parse_prefixed::<I>(var, count, cursor)?)),
             Variation::Group2Var1 => Ok(PrefixedVariation::Group2Var1(CountSequence::parse(count, cursor)?)),
             Variation::Group2Var2 => Ok(PrefixedVariation::Group2Var2(CountSequence::parse(count, cursor)?)),
             Variation::Group2Var3 => Ok(PrefixedVariation::Group2Var3(CountSequence::parse(count, cursor)?)),

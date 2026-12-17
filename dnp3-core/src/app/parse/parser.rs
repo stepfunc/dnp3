@@ -8,6 +8,7 @@ use core::fmt::{Debug, Formatter};
 
 use xxhash_rust::xxh64::xxh64;
 
+use crate::app::attr::{AttrParseError, AttrSet};
 use crate::app::gen::all::AllObjectsVariation;
 use crate::app::gen::count::CountVariation;
 use crate::app::gen::prefixed::PrefixedVariation;
@@ -257,7 +258,7 @@ impl Width {
         }
     }
 
-    fn read(self, cursor: &mut ReadCursor) -> Result<u16, ReadError> {
+    pub(crate) fn read(self, cursor: &mut ReadCursor) -> Result<u16, ReadError> {
         match self {
             Width::One => Ok(cursor.read_u8()?.into()),
             Width::Two => cursor.read_u16_le(),
@@ -700,6 +701,9 @@ impl<'a> ObjectParser<'a> {
                 ReadQualifier::Range(width, range),
             ));
         }
+        if self.names_one_attribute_per_header(v) {
+            AttrSet::from_range(range)?;
+        }
         let data = RangedVariation::parse_non_read(
             v,
             width.range_qualifier(),
@@ -735,9 +739,19 @@ impl<'a> ObjectParser<'a> {
             let indices = CountSequence::parse(count.widen_to_u16(), &mut self.cursor)?;
             return Ok(ObjectHeader::IndexList(v, list(indices)));
         }
-        let data =
-            PrefixedVariation::<I>::parse(v, count.widen_to_u16(), self.options, &mut self.cursor)?;
+        let n = count.widen_to_u16();
+        if self.names_one_attribute_per_header(v) && n != 1 {
+            return Err(AttrParseError::CountNotOne(n.into()).into());
+        }
+        let data = PrefixedVariation::<I>::parse(v, n, self.options, &mut self.cursor)?;
         Ok(make(count, data))
+    }
+
+    /// A response may carry several attributes in a header of device attributes (IEEE 1815-2012
+    /// 4.2.2.7.3.3), a request one
+    fn names_one_attribute_per_header(&self, v: Variation) -> bool {
+        matches!(v, Variation::Group0(_))
+            && ResponseFunction::from_function(self.function).is_none()
     }
 
     fn parse_free_format_u16(
@@ -1369,22 +1383,22 @@ mod test {
         assert!(headers.next().is_none());
 
         assert_eq!(first.variation(), Variation::Group0(0xCA));
-        let set = match first {
-            ObjectHeader::Range(Width::One, range, RangedVariation::Group0(set))
+        let attrs = match first {
+            ObjectHeader::Range(Width::One, range, RangedVariation::Group0(attrs))
                 if range == Range::from(0x07, 0x07).unwrap() =>
             {
-                set
+                attrs
             }
             _ => panic!("unexpected header"),
         };
 
         assert_eq!(
-            set,
-            Attribute {
+            attrs.single(),
+            Some(Attribute {
                 set: AttrSet::new(0x07),
                 variation: 0xCA,
                 value: AttrValue::UnsignedInt(42)
-            }
+            })
         );
     }
 
@@ -1404,17 +1418,69 @@ mod test {
         ));
     }
 
+    /// A header of two attributes parses in either response and fails in a request. Catches the
+    /// check applied to responses too, or missing from requests or from either qualifier
     #[test]
-    fn range_parsing_fails_for_specific_attribute_with_count_equal_two() {
-        let input: &[u8] = &[0x00, 0xCA, 0x00, 0x07, 0x08, 0x02, 0x01, 42];
-        let err =
-            HeaderCollection::parse(ParseOptions::default(), FunctionCode::Response, input).err();
-        assert_eq!(
-            err,
-            Some(ObjectParseError::BadAttribute(AttrParseError::CountNotOne(
-                2
-            )))
-        );
+    fn only_a_response_may_carry_several_attributes_in_a_header() {
+        let values: &[u8] = &[0x02, 0x01, 42, 0x02, 0x01, 43];
+        let range = [&[0x00, 0xCA, 0x00, 0x07, 0x08], values].concat();
+        let prefix8 = [
+            &[0x00, 0xCA, 0x17, 0x02, 0x07],
+            &values[..3],
+            &[0x08],
+            &values[3..],
+        ]
+        .concat();
+        let prefix16 = [
+            &[0x00, 0xCA, 0x28, 0x02, 0x00, 0x07, 0x00],
+            &values[..3],
+            &[0x08, 0x00],
+            &values[3..],
+        ]
+        .concat();
+        let count_not_one = Some(ObjectParseError::BadAttribute(AttrParseError::CountNotOne(
+            2,
+        )));
+        for input in [&range, &prefix8, &prefix16] {
+            for function in [FunctionCode::Response, FunctionCode::UnsolicitedResponse] {
+                let attrs = match parse_objects(function, input).next().unwrap() {
+                    ObjectHeader::Range(_, _, RangedVariation::Group0(attrs))
+                    | ObjectHeader::CountAndPrefix8(_, PrefixedVariation::Group0(attrs)) => attrs,
+                    ObjectHeader::CountAndPrefix16(_, PrefixedVariation::Group0(attrs)) => attrs,
+                    _ => panic!("unexpected header"),
+                };
+                assert_eq!(attrs.iter().count(), 2);
+            }
+            let err = HeaderCollection::parse(ParseOptions::default(), FunctionCode::Write, input);
+            assert_eq!(err.err(), count_not_one);
+        }
+        // a READ's range is dataless, but its count and prefix is not
+        for input in [&prefix8, &prefix16] {
+            let err = HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, input);
+            assert_eq!(err.err(), count_not_one);
+        }
+    }
+
+    /// Catches a range or a prefix whose set past 255 is truncated, or checked only for the
+    /// first set
+    #[test]
+    fn a_response_rejects_a_second_attribute_in_set_256() {
+        let range: &[u8] = &[
+            0x00, 0xCA, 0x01, 0xFF, 0x00, 0x00, 0x01, 0x02, 0x01, 42, 0x02, 0x01, 43,
+        ];
+        let prefix: &[u8] = &[
+            0x00, 0xCA, 0x28, 0x02, 0x00, 0xFF, 0x00, 0x02, 0x01, 42, 0x00, 0x01, 0x02, 0x01, 43,
+        ];
+        for input in [range, prefix] {
+            let err =
+                HeaderCollection::parse(ParseOptions::default(), FunctionCode::Response, input);
+            assert_eq!(
+                err.err(),
+                Some(ObjectParseError::BadAttribute(AttrParseError::SetIdNotU8(
+                    256
+                )))
+            );
+        }
     }
 
     #[test]
@@ -1424,17 +1490,17 @@ mod test {
             let mut headers = parse_objects(function, input);
             let first = headers.next().unwrap();
             assert!(headers.next().is_none());
-            let attr = match first {
-                ObjectHeader::Range(Width::Two, _, RangedVariation::Group0(attr)) => attr,
+            let attrs = match first {
+                ObjectHeader::Range(Width::Two, _, RangedVariation::Group0(attrs)) => attrs,
                 _ => panic!("unexpected header"),
             };
             assert_eq!(
-                attr,
-                Attribute {
+                attrs.single(),
+                Some(Attribute {
                     set: AttrSet::new(0xFF),
                     variation: 0xCA,
                     value: AttrValue::UnsignedInt(42)
-                }
+                })
             );
         }
     }

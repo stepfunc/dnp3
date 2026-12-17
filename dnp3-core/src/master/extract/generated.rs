@@ -31,7 +31,7 @@ impl<'a> RangedVariation<'a> {
                 false // extraction not supported
             }
             RangedVariation::Group0(attr) => {
-                crate::master::handle_attribute(self.variation(), qualifier, attr, handler)
+                crate::master::handle_attributes(self.variation(), qualifier, attr, handler)
             }
             RangedVariation::Group1Var0 => {
                 false // extraction not supported
@@ -355,7 +355,7 @@ impl<'a, I> PrefixedVariation<'a, I> where I : Index {
         match self {
             PrefixedVariation::Group0(attr) => {
                 let info = self.get_header_info();
-                crate::master::handle_attribute(info.variation, info.qualifier, attr, handler)
+                crate::master::handle_attributes(info.variation, info.qualifier, attr, handler)
             }
             PrefixedVariation::Group2Var1(seq) => {
                 handler.handle_binary_input(

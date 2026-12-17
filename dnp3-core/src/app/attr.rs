@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::alloc::string::ToString;
+use crate::app::parse::parser::Width;
 use crate::app::parse::range::Range;
 use crate::app::parse::traits::Index;
 use crate::app::{ObjectParseError, Timestamp};
@@ -1460,44 +1461,130 @@ impl<'a> Attribute<'a> {
         }
         self.value.format(f)
     }
+}
 
-    pub(crate) fn parse_prefixed<I>(
-        variation: u8,
-        count: u16,
-        cursor: &mut ReadCursor<'a>,
-    ) -> Result<Self, ObjectParseError>
-    where
-        I: Index,
-    {
-        if count != 1 {
-            return Err(ObjectParseError::BadAttribute(AttrParseError::CountNotOne(
-                count.into(),
-            )));
-        }
-        let index = I::read(cursor)?.widen_to_u16();
-        let set: u8 = index
-            .try_into()
-            .map_err(|_| AttrParseError::SetIdNotU8(index))?;
-        let value = AttrValue::parse(cursor)?;
-        Ok(Self {
-            set: AttrSet::new(set),
-            variation,
-            value,
-        })
-    }
+/// The attributes of one header, all of one variation: one for each set of the header's range, or
+/// each after the index of its set
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct AttrSequence<'a> {
+    pub(crate) variation: u8,
+    sets: Sets,
+    count: usize,
+    bytes: &'a [u8],
+}
 
+/// How a header names the set of each attribute
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Sets {
+    /// by a range, of which this is the next set
+    Range(u16),
+    /// by an index of this width before each attribute
+    Prefix(Width),
+}
+
+pub(crate) struct AttrIterator<'a> {
+    variation: u8,
+    sets: Sets,
+    remaining: usize,
+    cursor: ReadCursor<'a>,
+}
+
+impl<'a> AttrSequence<'a> {
     pub(crate) fn parse_from_range(
         variation: u8,
         range: Range,
         cursor: &mut ReadCursor<'a>,
-    ) -> Result<Self, AttrParseError> {
-        let set = AttrSet::from_range(range)?;
-        let value = AttrValue::parse(cursor)?;
-        Ok(Self {
-            set,
+    ) -> Result<Self, ObjectParseError> {
+        let sets = Sets::Range(range.get_start());
+        Self::parse(variation, sets, range.get_count(), cursor)
+    }
+
+    pub(crate) fn parse_prefixed<I: Index>(
+        variation: u8,
+        count: u16,
+        cursor: &mut ReadCursor<'a>,
+    ) -> Result<Self, ObjectParseError> {
+        Self::parse(variation, Sets::Prefix(I::WIDTH), count.into(), cursor)
+    }
+
+    /// Parse every attribute, so that a malformed one fails the header and iterating the
+    /// sequence, which parses the same bytes again, can't fail
+    fn parse(
+        variation: u8,
+        sets: Sets,
+        count: usize,
+        cursor: &mut ReadCursor<'a>,
+    ) -> Result<Self, ObjectParseError> {
+        let mut attrs = AttrIterator {
             variation,
+            sets,
+            remaining: count,
+            cursor: *cursor,
+        };
+        for _ in 0..count {
+            attrs.parse_one()?;
+        }
+        let len = cursor
+            .remaining()
+            .checked_sub(attrs.cursor.remaining())
+            .ok_or(ObjectParseError::InsufficientBytes)?;
+        Ok(Self {
+            variation,
+            sets,
+            count,
+            bytes: cursor.read_bytes(len)?,
+        })
+    }
+
+    pub(crate) fn iter(&self) -> AttrIterator<'a> {
+        AttrIterator {
+            variation: self.variation,
+            sets: self.sets,
+            remaining: self.count,
+            cursor: ReadCursor::new(self.bytes),
+        }
+    }
+
+    /// The attribute of a header that holds exactly one
+    pub(crate) fn single(&self) -> Option<Attribute<'a>> {
+        if self.count != 1 {
+            return None;
+        }
+        self.iter().next()
+    }
+
+    pub(crate) fn format(&self, f: &mut Formatter) -> core::fmt::Result {
+        self.iter().try_for_each(|attr| attr.format(f))
+    }
+}
+
+impl<'a> AttrIterator<'a> {
+    fn parse_one(&mut self) -> Result<Attribute<'a>, ObjectParseError> {
+        let set = match &mut self.sets {
+            Sets::Range(next) => {
+                let set = *next;
+                *next = next.saturating_add(1);
+                set
+            }
+            Sets::Prefix(width) => width.read(&mut self.cursor)?,
+        };
+        let set = u8::try_from(set).map_err(|_| AttrParseError::SetIdNotU8(set))?;
+        let value = AttrValue::parse(&mut self.cursor)?;
+        Ok(Attribute {
+            set: AttrSet::new(set),
+            variation: self.variation,
             value,
         })
+    }
+}
+
+impl<'a> Iterator for AttrIterator<'a> {
+    type Item = Attribute<'a>;
+
+    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.remaining = self.remaining.checked_sub(1)?;
+        self.parse_one().ok()
     }
 }
 
@@ -2355,10 +2442,9 @@ mod test {
         fn parse_one(function: FunctionCode, bytes: &[u8]) -> Option<OwnedAttribute> {
             let headers = HeaderCollection::parse(ParseOptions::default(), function, bytes).ok()?;
             match headers.get_only_header().ok()? {
-                ObjectHeader::Range(Width::One, range, RangedVariation::Group0(attr))
-                    if range.get_start() == u16::from(attr.set.value())
-                        && range.get_count() == 1 =>
-                {
+                ObjectHeader::Range(Width::One, range, RangedVariation::Group0(attrs)) => {
+                    let attr = attrs.single()?;
+                    (range.get_start() == u16::from(attr.set.value())).then_some(())?;
                     attr.to_owned()
                 }
                 _ => None,

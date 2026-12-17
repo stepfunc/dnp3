@@ -43,7 +43,7 @@ object RangedVariationModule extends Module {
         case _ : SizedByVariation if v.parent.groupType.isStatic =>  {
           s"${v.parent.name}VarX(u8, RangedBytesSequence<'a>),".eol
         }
-        case SpecificAttribute => s"${v.parent.name}(crate::app::attr::Attribute<'a>),".eol
+        case SpecificAttribute => s"${v.parent.name}(crate::app::attr::AttrSequence<'a>),".eol
         case AllAttributesRequest => nameOnly
       }
     }
@@ -59,7 +59,7 @@ object RangedVariationModule extends Module {
 
     def getNonReadVarDefinition(v: Variation) : String = v match {
       case AllAttributesRequest => ""
-      case SpecificAttribute => "(crate::app::attr::Attribute::parse_from_range(var, range, cursor)?)"
+      case SpecificAttribute => "(crate::app::attr::AttrSequence::parse_from_range(var, range, cursor)?)"
       case _ : AnyVariation => ""
       case _ : FixedSize => "(RangedSequence::parse(range, cursor)?)"
     }
@@ -170,7 +170,7 @@ object RangedVariationModule extends Module {
       v match {
         case AllAttributesRequest => notSupported
         case SpecificAttribute => bracket(s"RangedVariation::${v.parent.name}(attr) =>") {
-          "crate::master::handle_attribute(self.variation(), qualifier, attr, handler)".eol
+          "crate::master::handle_attributes(self.variation(), qualifier, attr, handler)".eol
         }
         case _ : AnyVariation => notSupported
         case Group80Var1 => {
