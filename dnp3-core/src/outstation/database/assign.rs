@@ -77,14 +77,9 @@ impl Iterator for Assignments<'_> {
                     });
                 }
                 (Ok(AssignClassHeader::Commands), Some(_)) => {}
-                (
-                    Ok(
-                        AssignClassHeader::Points(..)
-                        | AssignClassHeader::List(..)
-                        | AssignClassHeader::Commands,
-                    ),
-                    None,
-                ) => {
+                // a point or command header before any class header, since the class header's arm
+                // comes first
+                (Ok(_), None) => {
                     warn!(
                         "ASSIGN_CLASS to no class, a header before any class header, isn't supported"
                     );

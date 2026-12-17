@@ -790,20 +790,18 @@ impl Variation {
     /// Any variation of the output command groups (g12v0, g41v0) is recognized only in
     /// ASSIGN_CLASS (IEEE 1815-2012 Table 4-12), so every other function, and a response, still
     /// rejects it as unknown before any handler sees it.
-    pub(crate) fn parse(
+    fn parse(
         function: FunctionCode,
         cursor: &mut ReadCursor,
     ) -> Result<Variation, ObjectParseError> {
         let group = cursor.read_u8()?;
         let var = cursor.read_u8()?;
-        let assign_class_only = match (function, group, var) {
-            (FunctionCode::AssignClass, 12, 0) => Some(Variation::Group12Var0),
-            (FunctionCode::AssignClass, 41, 0) => Some(Variation::Group41Var0),
-            _ => None,
-        };
-        match assign_class_only.or_else(|| Self::lookup(group, var)) {
-            Some(gv) => Ok(gv),
-            None => Err(ObjectParseError::UnknownGroupVariation(group, var)),
+        match (function, group, var) {
+            (FunctionCode::AssignClass, 12, 0) => Ok(Variation::Group12Var0),
+            (FunctionCode::AssignClass, 41, 0) => Ok(Variation::Group41Var0),
+            _ => {
+                Self::lookup(group, var).ok_or(ObjectParseError::UnknownGroupVariation(group, var))
+            }
         }
     }
 }
@@ -1324,11 +1322,27 @@ mod test {
     }
 
     /// An ASSIGN_CLASS output command header with a count or an index list, or a reversed range,
-    /// fails the request. Catches the header accepted with any qualifier, its count or list taken
-    /// as indices of points, and a range built without its check
+    /// fails the request, and so do the commands themselves (g12v1, g41v1) with all objects.
+    /// Catches the header accepted with any qualifier, its count or list taken as indices of
+    /// points, a range built without its check, and every variation of a command group taken as
+    /// its any-variation
     #[test]
     fn assign_class_output_commands_take_only_all_objects_or_a_range() {
-        let cases: [(&[u8], ObjectParseError); 5] = [
+        let cases: [(&[u8], ObjectParseError); 7] = [
+            (
+                &[12, 1, 0x06],
+                ObjectParseError::InvalidQualifierForVariation(
+                    Variation::Group12Var1,
+                    QualifierCode::AllObjects,
+                ),
+            ),
+            (
+                &[41, 1, 0x06],
+                ObjectParseError::InvalidQualifierForVariation(
+                    Variation::Group41Var1,
+                    QualifierCode::AllObjects,
+                ),
+            ),
             (
                 &[12, 0, 0x17, 1, 7],
                 ObjectParseError::InvalidQualifierForVariation(
@@ -1364,21 +1378,15 @@ mod test {
         }
     }
 
-    /// Every function but ASSIGN_CLASS, and a response, rejects g12v0 and g41v0 as unknown, from
-    /// the group and variation alone, so no handler sees them: a COLD_RESTART or WRITE naming one
-    /// is rejected whole, as before. Catches the variation lookup knowing them, which would let
-    /// those requests run, and the qualifier read first
+    /// Every function but ASSIGN_CLASS, responses included, rejects g12v0 and g41v0 as unknown,
+    /// from the group and variation alone, so no handler sees them: a COLD_RESTART or WRITE naming
+    /// one is rejected whole, as before. Catches the variation lookup knowing them, which would
+    /// let those requests run, another function recognizing them, and the qualifier read first
     #[test]
     fn output_command_any_variations_are_unknown_outside_assign_class() {
-        let functions = [
-            FunctionCode::Read,
-            FunctionCode::Write,
-            FunctionCode::Select,
-            FunctionCode::ColdRestart,
-            FunctionCode::ImmediateFreeze,
-            FunctionCode::EnableUnsolicited,
-            FunctionCode::Response,
-        ];
+        let functions = (0..=u8::MAX)
+            .filter_map(|x| FunctionCode::try_from(x).ok())
+            .filter(|function| *function != FunctionCode::AssignClass);
         let headers: [(&[u8], ObjectParseError); 3] = [
             (
                 &[12, 0, 0x06],

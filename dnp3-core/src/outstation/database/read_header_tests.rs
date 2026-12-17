@@ -19,7 +19,7 @@
 //! stop, 1 a 16-bit start and stop, 7 an 8-bit count, 23 (0x17) an 8-bit count with 8-bit indices
 //! and 40 (0x28) a 16-bit count with 16-bit indices
 
-use scursor::{ReadCursor, WriteCursor};
+use scursor::WriteCursor;
 
 use crate::outstation::database::DatabaseConfig;
 
@@ -193,7 +193,7 @@ fn new_read_discards_attributes_left_by_an_unfinished_response() {
 }
 
 fn variation(group: u8, var: u8) -> Variation {
-    Variation::parse(FunctionCode::Read, &mut ReadCursor::new(&[group, var])).unwrap()
+    Variation::lookup(group, var).unwrap()
 }
 
 fn header(gv: [u8; 2], qualifier: QualifierCode, rest: &[u8]) -> Vec<u8> {

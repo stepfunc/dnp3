@@ -235,13 +235,13 @@ impl ReadHeader {
         }
     }
 
-    /// The variation must name an object: `Group0(0)` writes g0v0, which names none
+    /// The variation must name an object: `Group0(0)` writes g0v0, which names none. Every
+    /// other variant names one, including those only some functions accept (g12v0 and g41v0,
+    /// which only ASSIGN_CLASS does)
     pub(super) fn validate(self) -> Result<(), BadEncoding> {
-        let variation = self.variation();
-        let (group, var) = variation.to_group_and_var();
-        match Variation::lookup(group, var) {
-            Some(_) => Ok(()),
-            None => Err(BadEncoding::UndefinedVariation(variation)),
+        match self.variation() {
+            Variation::Group0(0) => Err(BadEncoding::UndefinedVariation(Variation::Group0(0))),
+            _ => Ok(()),
         }
     }
 

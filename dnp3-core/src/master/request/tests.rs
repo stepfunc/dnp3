@@ -196,6 +196,46 @@ fn read_of_group0_var0_leaves_the_cursor_untouched() {
     }
 }
 
+/// The master writes the any-variations of the output command groups, which only an
+/// ASSIGN_CLASS accepts, with all objects and ranges, and the outstation parses that request back
+/// as written. Catches the master refusing them as undefined, and either one written as another
+/// group or variation
+#[test]
+fn output_command_any_variations_are_written_as_g12v0_and_g41v0() {
+    let request = Request::new()
+        .add_all_objects(Variation::Group60Var3)
+        .add_all_objects(Variation::Group12Var0)
+        .add_all_objects(Variation::Group41Var0)
+        .add_one_byte_range(Variation::Group41Var0, 0, 3)
+        .add_two_byte_range(Variation::Group12Var0, 1, 0x0203);
+    let mut buffer = [0u8; 64];
+    let mut cursor = WriteCursor::new(&mut buffer);
+    request.write(&mut HeaderWriter::new(&mut cursor)).unwrap();
+    let written = cursor.written();
+    assert_eq!(
+        written,
+        [
+            60, 3, 0x06, 12, 0, 0x06, 41, 0, 0x06, 41, 0, 0x00, 0, 3, 12, 0, 0x01, 1, 0, 0x03,
+            0x02,
+        ]
+    );
+
+    let headers =
+        HeaderCollection::parse(ParseOptions::default(), FunctionCode::AssignClass, written)
+            .unwrap();
+    let variations: Vec<Variation> = headers.iter().map(|header| header.variation()).collect();
+    assert_eq!(
+        variations,
+        [
+            Variation::Group60Var3,
+            Variation::Group12Var0,
+            Variation::Group41Var0,
+            Variation::Group41Var0,
+            Variation::Group12Var0,
+        ]
+    );
+}
+
 mod round_trip {
     //! READ requests and `Request` headers as the master writes them, against oracles
     //! that share no code with it: a hand encoding of each header (`model_request`,
@@ -400,7 +440,8 @@ mod round_trip {
         }
     }
 
-    /// what the outstation should parse from the header alone
+    /// what the outstation should parse from the header alone: a READ knows the variations
+    /// `Variation::lookup` does, so g12v0 and g41v0, which the master writes, are unknown
     fn expected(header: &ModelHeader) -> Result<ModelHeader, ObjectParseError> {
         let ((group, var), qualifier) = *header;
         match Variation::lookup(group, var) {
@@ -425,11 +466,14 @@ mod round_trip {
         ]
     }
 
-    /// a variation a READ accepts with this kind of qualifier, less often one it doesn't, and
-    /// rarely g0v0, which names no object, so the master can't write it
+    /// a variation a READ accepts with this kind of qualifier, less often one it doesn't, such
+    /// as g12v0 and g41v0, which the master writes and only an ASSIGN_CLASS accepts, and rarely
+    /// g0v0, which names no object, so the master can't write it
     fn variation(kind: ReadKind) -> impl Strategy<Value = Variation> {
-        let (accepted, rejected): (Vec<Variation>, Vec<Variation>) =
+        let (accepted, mut rejected): (Vec<Variation>, Vec<Variation>) =
             Variation::all().partition(|v| read_accepts(kind, *v));
+        // `Variation::all` gives what `Variation::lookup` knows, which excludes these two
+        rejected.extend([Variation::Group12Var0, Variation::Group41Var0]);
         prop_oneof![
             12 => one_of(accepted),
             4 => one_of(rejected),

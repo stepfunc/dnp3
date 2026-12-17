@@ -60,7 +60,7 @@ pub(crate) enum BadEncoding {
     /// Control code whose fields encode to a byte that parses back to a different control code
     #[error("Control code does not encode to the same value: {0}")]
     ControlCode(ControlCode),
-    /// Variation that names no object, such as group 0 variation 0, which a READ can't request
+    /// Variation that names no object, group 0 variation 0, which no request can name
     #[error("{0} is not a defined object variation")]
     UndefinedVariation(Variation),
     /// Function code whose response isn't empty, sent by a request that expects an empty one
