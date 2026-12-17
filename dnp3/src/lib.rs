@@ -4,9 +4,16 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-// the links of the crate docs below, to the examples and guide of the release the docs are built
-// from
+// The README's links suit crates.io. In rustdoc these definitions come first, so they take the
+// place of the README's: the items in these docs, the dnp3-core this crate uses, and the examples
+// and guide of the release the docs are built from
 #![doc = concat!(
+    "[`MasterBuilder`]: master::MasterBuilder\n",
+    "[`UdpMasterBuilder`]: master::UdpMasterBuilder\n",
+    "[`tcp::MasterServer`]: tcp::MasterServer\n",
+    "[`OutstationBuilder`]: outstation::OutstationBuilder\n",
+    "[`tcp::Server`]: tcp::Server\n",
+    "[dnp3-core]: dnp3_core\n",
     "[examples]: https://github.com/stepfunc/dnp3/tree/",
     env!("CARGO_PKG_VERSION"),
     "/examples\n",
@@ -15,21 +22,6 @@
     "/guide/\n\n",
 )]
 #![doc = include_str!("../README.md")]
-//!
-//! # Where to start
-//!
-//! - A master: [`MasterBuilder`](master::MasterBuilder) builds one on a TCP or TLS client or a
-//!   serial port, and [`UdpMasterBuilder`](master::UdpMasterBuilder) one on UDP.
-//!   [`tcp::MasterServer`] accepts the connections of outstations that connect to their master.
-//! - An outstation: [`OutstationBuilder`](outstation::OutstationBuilder) builds a channel of one
-//!   or more outstations on a TCP or TLS client, a serial port or UDP. [`tcp::Server`] accepts the
-//!   connections of masters, over TCP or TLS, and routes each to a channel.
-//! - The [examples] are a master, an outstation and a master server for every transport, and the
-//!   [guide] explains the library's concepts and configuration.
-//!
-//! The types of [`app`], [`master`] and [`outstation`] that do no I/O are shared with
-//! [`dnp3-core`](https://docs.rs/dnp3-core), the `no_std` sans-I/O core that this crate runs on
-//! Tokio. Use it directly to run a master or outstation on a runtime or an I/O loop of your own.
 // docs.rs builds the documentation with `docsrs` set, so it shows which items need a feature
 #![cfg_attr(docsrs, feature(doc_cfg))]
 // the items of dnp3-core that need its `std` feature are always here, since `dnp3` enables it
