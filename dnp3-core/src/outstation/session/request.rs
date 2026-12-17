@@ -243,12 +243,15 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
     /// If a deferred READ is pending, select it and publish its first response fragment into `sol`.
     pub(super) fn stage_deferred_read(&mut self, sol: &mut ResponseSlot) -> Option<SolTx> {
-        let deferred_read = &mut self.state.deferred_read;
         // checked before locking: an idle poll with nothing deferred must not take the lock
-        if !deferred_read.is_set() {
+        if !self.state.deferred_read.is_set() {
             return None;
         }
-        let deferred = self.db.with_database(|db| deferred_read.select(db))?;
+        let device = self.device_values(self.state.deferred_read.reads_time());
+        let deferred_read = &mut self.state.deferred_read;
+        let deferred = self
+            .db
+            .with_database(|db| deferred_read.select(db, device))?;
         info!("handling deferred READ request");
         Some(self.respond_to_read(
             sol,

@@ -12,7 +12,7 @@ use crate::outstation::database::details::budget::OverBudget;
 use crate::outstation::database::details::range::static_db::{
     Deadband, FlagsDetector, OctetStringDetector, PointConfig,
 };
-use crate::outstation::database::read::ReadHeaders;
+use crate::outstation::database::read::{DeviceValues, ReadHeaders};
 use crate::outstation::read_log::{ReadLog, Tracing};
 
 use crate::app::attr::{AttrProp, OwnedAttribute};
@@ -83,13 +83,6 @@ impl Database {
         }
     }
 
-    /// Select what the supported headers of a READ ask for, returning the IIN2 bits of those it
-    /// can't select. [`ReadHeaders::finish`] gives the bits of the unsupported ones.
-    pub(crate) fn select(&mut self, headers: &mut ReadHeaders<'_>) -> Iin2 {
-        self.inner
-            .select_read::<Tracing>(headers.map(|(header, _read_with)| header))
-    }
-
     pub(crate) fn write_response_headers(&mut self, cursor: &mut WriteCursor) -> ResponseInfo {
         self.inner.write_response_headers::<Tracing>(cursor)
     }
@@ -150,19 +143,22 @@ impl Database {
 /// does, and select them, in one access, returning the IIN2 bits of the headers it can't select
 /// and of those READ doesn't support, or why it wasn't admitted, in which case nothing is selected
 ///
-/// Only admission and the selection hold the database lock: the rest of the headers are drained,
-/// and the unsupported ones logged, after it's released.
+/// The internal indications and time it selects report `device`. Only admission and the
+/// selection hold the database lock: the rest of the headers are drained, and the unsupported
+/// ones logged, after it's released.
 pub(crate) fn select_read<D: DatabaseAccess>(
     db: &mut D,
     headers: &HeaderCollection,
     names_records: bool,
+    device: DeviceValues,
 ) -> Result<Iin2, OverBudget> {
     let mut read = ReadHeaders::new(headers);
     let selected = db.with_database(|db| {
         if names_records {
             db.inner.admit(headers)?;
         }
-        Ok(db.select(&mut read))
+        let supported = read.by_ref().map(|(header, _read_with)| header);
+        Ok(db.inner.select_read::<Tracing>(supported, device))
     })?;
     Ok(selected | read.finish::<Tracing>())
 }

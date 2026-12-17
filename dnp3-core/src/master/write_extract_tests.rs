@@ -39,6 +39,7 @@ use core::fmt::Debug;
 use proptest::prelude::*;
 use scursor::WriteCursor;
 
+use crate::outstation::database::read::DeviceValues;
 use crate::outstation::database::DatabaseConfig;
 
 use crate::app::measurement::*;
@@ -143,7 +144,7 @@ fn write_and_extract(points: &Points, (variation, event): Read) -> Vec<(HeaderIn
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request).unwrap();
     assert_eq!(
-        select_read(&mut handle, &headers, true),
+        select_read(&mut handle, &headers, true, DeviceValues::default()),
         Ok(Iin2::default())
     );
 

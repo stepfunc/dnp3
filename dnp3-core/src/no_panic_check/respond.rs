@@ -47,6 +47,8 @@
 //!   range, which the input ranges already include
 //! - [`attributes`]: `write_attr_list` (g0v255) for any set and list, and `write_attribute` for
 //!   any attribute, each written whole or rolled back
+//! - [`device`]: `write_iin` (g80v1) for any range and internal indications, and `write_time`
+//!   (g50v1) for any time or none, each written whole or rolled back
 //! - [`defer`]: `DeferredRead::set`, which stores what a READ selects while the outstation waits
 //!   for a confirm, and logs the headers that don't fit
 //!
@@ -75,7 +77,7 @@ use crate::app::parse::cost::{names, Named};
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
 use crate::app::EventClasses;
-use crate::app::{Iin2, QualifierCode, Sequence, Variation};
+use crate::app::{Iin, Iin1, Iin2, QualifierCode, Sequence, Timestamp, Variation};
 use crate::driver::PhysAddr;
 use crate::link::header::Destination;
 use crate::link::EndpointAddress;
@@ -85,7 +87,7 @@ use crate::outstation::database::details::event::buffer::Event;
 use crate::outstation::database::details::event::log::UnsendableEvent;
 use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::range::static_db::{
-    write_dead_bands, write_points, IndexRange, VariationRange,
+    write_dead_bands, write_iin, write_points, write_time, IndexRange, VariationRange,
 };
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::read::{ReadHeader, ReadHeaders};
@@ -176,6 +178,14 @@ fn attributes(set: AttrSet, items: &[AttrItem], attr: &OwnedAttribute, buffer: &
         list == WriteProgress::Complete,
         attr == WriteProgress::Complete,
     ));
+    black_box(cursor.written());
+}
+
+#[no_panic::no_panic]
+fn device(range: IndexRange, iin: Iin, time: Option<Timestamp>, buffer: &mut [u8]) {
+    let mut cursor = WriteCursor::new(buffer);
+    black_box(write_iin(&mut cursor, range, iin).is_ok());
+    black_box(write_time(&mut cursor, time).is_ok());
     black_box(cursor.written());
 }
 
@@ -692,7 +702,7 @@ fn responses(source: &mut Source) {
     let mut deferred = DeferredRead::new(source.u16());
     let ops = source.len();
     for _ in 0..ops {
-        match source.u8() % 13 {
+        match source.u8() % 14 {
             0 => add(&mut db, source),
             1 => update(&mut db, source),
             2 => {
@@ -743,6 +753,14 @@ fn responses(source: &mut Source) {
             // a confirm of the events written so far, as between continuation fragments
             10 => confirm(&mut db),
             11 => discard(&mut db, event_classes(source)),
+            12 => {
+                let range = IndexRange::new(source.u16(), source.u16());
+                let iin = Iin::new(Iin1::new(source.u8()), Iin2::new(source.u8()));
+                let time = source.bool().then(|| Timestamp::new(source.u64()));
+                if let Some(range) = range {
+                    device(range, iin, time, &mut source.buffer());
+                }
+            }
             _ => {
                 let (static_records, event_capacity) = (source.len(), source.len());
                 let charges = source.many(|source| (source.bool(), source.len()));

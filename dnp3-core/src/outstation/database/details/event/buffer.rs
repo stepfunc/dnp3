@@ -391,6 +391,11 @@ impl EventBuffer {
         self.events.reset();
     }
 
+    /// whether the buffer has overflowed, without reporting it
+    pub(crate) fn is_overflown(&self) -> bool {
+        self.is_overflown
+    }
+
     /// whether the buffer has overflowed, for a response that reports it: an overflow that no
     /// full class sustains, which only a dropped event leaves, ends once reported
     pub(crate) fn report_overflow(&mut self) -> bool {

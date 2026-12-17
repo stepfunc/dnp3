@@ -49,6 +49,8 @@ pub(crate) struct ApplicationData {
     pub(crate) request_error: Option<RequestError>,
     /// the IIN bits the application reports for every response
     pub(crate) application_iin: ApplicationIin,
+    /// the time the application reports, `None` for no clock
+    pub(crate) current_time: Option<Timestamp>,
     /// whether the application accepts the value of an attribute WRITE
     pub(crate) accept_attr_writes: bool,
     /// answer attribute WRITEs from a future that isn't ready when first polled
@@ -69,6 +71,7 @@ impl ApplicationData {
             restart_delay: None,
             request_error: None,
             application_iin: ApplicationIin::default(),
+            current_time: None,
             accept_attr_writes: true,
             defer_attr_writes: false,
             support_assign_class: true,
@@ -157,6 +160,11 @@ impl OutstationApplication for MockOutstationApplication {
 
     fn application_iin(&self) -> ApplicationIin {
         self.data().application_iin
+    }
+
+    fn current_time(&self) -> Option<Timestamp> {
+        self.events.send(Event::CurrentTime);
+        self.data().current_time
     }
 
     async fn write_absolute_time(&mut self, time: Timestamp) -> Result<(), RequestError> {

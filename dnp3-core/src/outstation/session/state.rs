@@ -275,6 +275,14 @@ impl BroadcastIin {
         });
     }
 
+    /// IIN1.0 if a broadcast is pending, without reporting it
+    pub(super) fn iin(&self) -> Iin1 {
+        match self.0 {
+            Some(_) => Iin1::BROADCAST,
+            None => Iin1::default(),
+        }
+    }
+
     /// Report the broadcast in a response: IIN1.0, and in a solicited response, CON if the
     /// broadcast requires a confirm.
     pub(super) fn report(&mut self, header: &mut ResponseHeader, kind: ResponseKind) {

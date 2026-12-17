@@ -17,6 +17,7 @@
 
 use scursor::WriteCursor;
 
+use crate::outstation::database::read::DeviceValues;
 use crate::outstation::database::DatabaseConfig;
 
 use crate::app::attr::{AttrProp, AttrSet, OwnedAttrValue, OwnedAttribute};
@@ -113,7 +114,7 @@ fn parse(function: FunctionCode, objects: &[u8]) -> HeaderCollection<'_> {
 /// fragment, or give the IIN2.2 and no objects of a READ that isn't admitted
 fn read(handle: &mut Database, objects: &[u8]) -> (Iin2, Vec<u8>) {
     let headers = parse(FunctionCode::Read, objects);
-    let Ok(iin2) = select_read(handle, &headers, true) else {
+    let Ok(iin2) = select_read(handle, &headers, true, DeviceValues::default()) else {
         return (PE, vec![]);
     };
     let mut buffer = vec![0u8; 1 << 20];

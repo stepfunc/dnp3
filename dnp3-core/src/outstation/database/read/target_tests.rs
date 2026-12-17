@@ -18,7 +18,7 @@ use crate::outstation::target::Target;
 
 use super::{EventTarget as E, ReadTarget, StaticTarget as S};
 
-use ReadTarget::{Attr, Class0, Event, Static};
+use ReadTarget::{Attr, Class0, Event, Iin, Static, Time};
 
 /// The groups whose variations are sized or numbered by the request, sampled below
 const DYNAMIC_GROUPS: [u8; 3] = [0, 110, 111];
@@ -149,8 +149,8 @@ const ROWS: &[([u8; 2], Option<ReadTarget>)] = &[
     ([43, 6], None),
     ([43, 7], None),
     ([43, 8], None),
-    // time and delay objects are not read
-    ([50, 1], None),
+    // the outstation's time is read; the other time and delay objects are not
+    ([50, 1], Some(Time)),
     ([50, 2], None),
     ([50, 3], None),
     ([50, 4], None),
@@ -163,7 +163,7 @@ const ROWS: &[([u8; 2], Option<ReadTarget>)] = &[
     ([60, 2], Some(Event(E::Class(EventClass::Class1)))),
     ([60, 3], Some(Event(E::Class(EventClass::Class2)))),
     ([60, 4], Some(Event(E::Class(EventClass::Class3)))),
-    // file transfer, internal indications and unsigned integers are not read
+    // the internal indications are read; file transfer and unsigned integers are not
     ([70, 2], None),
     ([70, 3], None),
     ([70, 4], None),
@@ -171,7 +171,7 @@ const ROWS: &[([u8; 2], Option<ReadTarget>)] = &[
     ([70, 6], None),
     ([70, 7], None),
     ([70, 8], None),
-    ([80, 1], None),
+    ([80, 1], Some(Iin)),
     ([102, 0], None),
     ([102, 1], None),
 ];

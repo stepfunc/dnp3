@@ -23,6 +23,7 @@ use crate::app::parse::cost::Cost;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::Iin2;
 use crate::outstation::database::details::budget::OverBudget;
+use crate::outstation::database::read::{ReadHeader, ReadHeaders};
 use crate::outstation::database::{select_read, DatabaseAccess};
 use crate::outstation::traits::OutstationApplication;
 
@@ -80,7 +81,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// so only the records they name are checked.
     pub(super) fn select_read(&mut self, request: Priced<'_>) -> Result<Iin2, OverBudget> {
         let Priced { headers, cost } = request;
-        select_read(&mut self.db, &headers, cost.names_records())
+        let reads_time =
+            ReadHeaders::new(&headers).any(|(header, _)| matches!(header, ReadHeader::Time));
+        let device = self.device_values(reads_time);
+        select_read(&mut self.db, &headers, cost.names_records(), device)
             .inspect_err(|over| over.log(headers.function()))
     }
 }

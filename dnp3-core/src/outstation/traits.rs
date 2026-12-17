@@ -182,7 +182,7 @@ impl TypeCount {
 ///
 /// # Application decisions
 ///
-/// [`Self::processing_delay_ms`], [`Self::application_iin`],
+/// [`Self::processing_delay_ms`], [`Self::application_iin`], [`Self::current_time`],
 /// [`Self::write_absolute_time`], [`Self::cold_restart`], [`Self::warm_restart`] and
 /// [`Self::freeze_counter`].
 ///
@@ -234,6 +234,17 @@ pub trait OutstationApplication {
     /// Returns the application-controlled IIN bits
     fn application_iin(&self) -> ApplicationIin {
         ApplicationIin::default()
+    }
+
+    /// The outstation's current time, which a READ of the time and date object (g50v1) reports,
+    /// or `None` if it has no clock, which answers that READ with IIN2.1 (object unknown)
+    ///
+    /// Called once for each READ that asks for the time, when it's processed. Return the time even
+    /// when it isn't synchronized: the object has no quality, and IIN1.4
+    /// ([`ApplicationIin::need_time`]) tells the master the clock needs setting. The default
+    /// returns `None`.
+    fn current_time(&self) -> Option<Timestamp> {
+        None
     }
 
     /// Set the device's clock to the time the master writes to synchronize it
@@ -747,6 +758,7 @@ mod tests {
                 Err(RequestError::NotSupported)
             );
             assert_eq!(app.application_iin(), ApplicationIin::default());
+            assert_eq!(app.current_time(), None);
             assert_eq!(app.cold_restart().await, None);
             assert_eq!(app.warm_restart().await, None);
             assert_eq!(
