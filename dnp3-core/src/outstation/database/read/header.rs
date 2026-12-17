@@ -129,6 +129,16 @@ pub(crate) struct ReadSelection {
     pub(crate) device: DeviceObjects,
 }
 
+impl ReadSelection {
+    /// The selection with the error bits `iin2` added
+    pub(crate) fn with_iin2(self, iin2: Iin2) -> Self {
+        Self {
+            iin2: self.iin2 | iin2,
+            ..self
+        }
+    }
+}
+
 /// What each header of a READ request selects in the database, in request order, with the
 /// variation and qualifier it was read with
 ///

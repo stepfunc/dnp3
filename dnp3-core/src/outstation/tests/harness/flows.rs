@@ -10,7 +10,7 @@ use core::num::NonZeroU16;
 use core::time::Duration;
 
 use crate::app::measurement::{BinaryInput, Flags, OctetString, Time};
-use crate::app::Period;
+use crate::app::{BufferSize, Period};
 use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::outstation::config::{
     ChannelConfig, OutstationConfig, OutstationTransport, UnsolicitedHold,
@@ -35,6 +35,13 @@ pub(crate) fn get_default_config() -> OutstationConfig {
 /// The harness configuration with unsolicited responses on
 pub(crate) fn get_default_unsolicited_config() -> OutstationConfig {
     get_default_config().support_unsolicited(true)
+}
+
+/// The harness configuration with solicited fragments of the smallest size
+pub(crate) fn min_fragment_config() -> OutstationConfig {
+    let mut config = get_default_config();
+    config.solicited_buffer_size = BufferSize::min();
+    config
 }
 
 /// The database of the harness unless a test gives its own

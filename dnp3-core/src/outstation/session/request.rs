@@ -293,31 +293,28 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 .db
                 .with_database(|db| db.write_response_headers(cursor, device)))
         });
-        let (header, iin) = match result {
+        let iin = result.as_ref().ok().and_then(|info| info.iin);
+        let header = match result {
             // an event can't stall here, since one that can't fit an empty fragment is dropped,
             // and neither can the outstation's own objects, which always fit one, but a static
             // value or an attribute that big can
             Ok(info) if !info.complete && !staged.has_objects() => {
                 error!("unable to make progress writing a READ response");
                 self.reset_database();
-                let header = ResponseHeader::new(
+                ResponseHeader::new(
                     ControlField::response(seq, fir, true, false),
                     ResponseFunction::Response,
                     Iin::default() | iin2 | Iin2::PARAMETER_ERROR,
-                );
-                (header, None)
+                )
             }
-            Ok(info) => {
-                let header = ResponseHeader::new(
-                    ControlField::response(seq, fir, info.complete, info.need_confirm()),
-                    ResponseFunction::Response,
-                    Iin::default() | iin2,
-                );
-                (header, info.iin)
-            }
+            Ok(info) => ResponseHeader::new(
+                ControlField::response(seq, fir, info.complete, info.need_confirm()),
+                ResponseFunction::Response,
+                Iin::default() | iin2,
+            ),
             Err(err) => {
                 error!("unable to write a READ response: {err:?}");
-                (ResponseHeader::parameter_error(seq), None)
+                ResponseHeader::parameter_error(seq)
             }
         };
         self.publish_read(to, staged.with_header(header), iin)

@@ -73,10 +73,9 @@ struct StationView {
     static_reads: u16,
     /// the sequences, a bit for each, of the READs of events only it was sent in the session
     event_reads: u16,
-    /// the sequences, a bit for each, of the READs of g80v1 ranges only it was sent in the
-    /// session, each with one READ, which `iin_read` holds at its sequence
-    iin_reads: u16,
-    iin_read: [IinRead; 16],
+    /// the READs of g80v1 ranges only it was sent in the session, at their sequence, each with
+    /// one READ
+    iin_reads: [Option<IinRead>; 16],
     /// the sequences, a bit for each, of the requests other than READs the current run may
     /// deliver it, which may be answered with objects, as a SELECT is
     other_requests: u16,
@@ -130,7 +129,7 @@ impl Observer {
             view.resendable = [Vec::new(), Vec::new()];
             view.static_reads = 0;
             view.event_reads = 0;
-            view.iin_reads = 0;
+            view.iin_reads = [None; 16];
             view.anything_sent = false;
             view.events_only = false;
         }
@@ -484,8 +483,7 @@ impl StationView {
             last: [None; 2],
             static_reads: 0,
             event_reads: 0,
-            iin_reads: 0,
-            iin_read: [IinRead::default(); 16],
+            iin_reads: [None; 16],
             other_requests: 0,
             unknown_requests: 0,
             anything_sent: false,
@@ -524,8 +522,9 @@ impl StationView {
     /// is sent again, carries what the series does
     fn answers_events_only(&mut self, control: Control, fresh: bool) -> bool {
         if fresh && control.fir {
-            let others = self.static_reads | self.iin_reads | self.other_requests;
-            self.events_only = others >> control.seq & 1 == 0;
+            let others = self.static_reads | self.other_requests;
+            self.events_only = others >> control.seq & 1 == 0
+                && self.iin_reads[usize::from(control.seq)].is_none();
         }
         self.events_only
     }
@@ -533,13 +532,10 @@ impl StationView {
     /// Note a READ of g80v1 ranges only with `seq`, which one READ of other ranges, or of more
     /// than IIN bits, with the same sequence leaves unknown
     fn read_iin(&mut self, seq: u8, read: IinRead) {
-        let bit = 1 << seq;
-        let index = usize::from(seq);
-        if self.iin_reads & bit != 0 && self.iin_read[index] != read {
-            self.static_reads |= bit;
+        let earlier = self.iin_reads[usize::from(seq)].replace(read);
+        if earlier.is_some_and(|earlier| earlier != read) {
+            self.static_reads |= 1 << seq;
         }
-        self.iin_reads |= bit;
-        self.iin_read[index] = read;
     }
 
     /// The READ of g80v1 ranges only that a solicited response answers, if the harness knows: a
@@ -547,12 +543,8 @@ impl StationView {
     /// events and no other request that may be answered has
     fn answers_iin_read(&self, control: Control, fresh: bool) -> Option<IinRead> {
         let others = self.static_reads | self.event_reads | self.other_requests;
-        let answers = fresh
-            && !control.uns
-            && control.fir
-            && self.iin_reads >> control.seq & 1 != 0
-            && others >> control.seq & 1 == 0;
-        answers.then(|| self.iin_read[usize::from(control.seq)])
+        let answers = fresh && !control.uns && control.fir && others >> control.seq & 1 == 0;
+        self.iin_reads[usize::from(control.seq)].filter(|_| answers)
     }
 
     /// Walk the `objects` of a response of events, returning how many it carries. ORACLE: in a

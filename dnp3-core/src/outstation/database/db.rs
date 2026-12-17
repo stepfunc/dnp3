@@ -171,11 +171,7 @@ pub(crate) fn select_read<D: DatabaseAccess>(
         }
         Ok(db.select(&mut read))
     })?;
-    let selection = read.finish::<Tracing>();
-    Ok(ReadSelection {
-        iin2: selected | selection.iin2,
-        ..selection
-    })
+    Ok(read.finish::<Tracing>().with_iin2(selected))
 }
 
 /// Access to an outstation's database from a callback, a transaction, or user code

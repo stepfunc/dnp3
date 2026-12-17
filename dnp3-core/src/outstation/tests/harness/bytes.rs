@@ -28,6 +28,10 @@ pub(crate) const fn delay_measure(seq: u8) -> [u8; 2] {
     [0xC0 | seq, 0x17]
 }
 
+/// a request with a function code the outstation doesn't know, answered with IIN2.0, which a
+/// broadcast of reports only with IIN1.0 in the next response
+pub(crate) const UNKNOWN_FUNCTION: &[u8] = &[0xC0, 0x70];
+
 /// READ class 0
 pub(crate) const fn read_class_0(seq: u8) -> [u8; 5] {
     [0xC0 | seq, 0x01, 60, 1, 0x06]

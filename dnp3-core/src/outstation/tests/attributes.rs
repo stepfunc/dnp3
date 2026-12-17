@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::attr::*;
-use crate::app::{BufferSize, Timestamp};
+use crate::app::Timestamp;
 use crate::outstation::database::Database;
 use crate::outstation::tests::harness::*;
 use crate::util::test_support::named_case;
@@ -149,9 +149,7 @@ fn reads_extended_and_maximum_lists_of_attribute_variations() {
 
 #[test]
 fn attribute_list_that_does_not_fit_is_moved_whole_to_the_next_fragment() {
-    let mut config = get_default_config();
-    config.solicited_buffer_size = BufferSize::min();
-    let mut outstation = TestOutstation::new(config);
+    let mut outstation = TestOutstation::new(min_fragment_config());
     let mut harness = outstation.begin();
 
     // each list fits in a fragment by itself, but not both together

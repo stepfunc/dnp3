@@ -26,10 +26,7 @@ pub(super) struct DeferredInfo {
 impl DeferredInfo {
     fn merge(self, iin2: Iin2) -> Self {
         Self {
-            selection: ReadSelection {
-                iin2: self.selection.iin2 | iin2,
-                ..self.selection
-            },
+            selection: self.selection.with_iin2(iin2),
             ..self
         }
     }
@@ -86,10 +83,7 @@ impl DeferredRead {
             hash,
             seq,
             info,
-            selection: ReadSelection {
-                iin2: iin2 | selection.iin2,
-                ..selection
-            },
+            selection: selection.with_iin2(iin2),
         });
     }
 

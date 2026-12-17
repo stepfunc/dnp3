@@ -28,9 +28,10 @@
 //!   with its IIN2 bits, dispatched as `Database::select_read` does
 //! - [`budget`]: `WorkBudget` with any sizes, charged any sequence of counts to either pool, each
 //!   count stopped at the pool's limit as a range's count is
-//! - [`device`]: the outstation's own objects that any parsed READ asks for, written into a
-//!   buffer of any size whole or not at all, twice, as a fragment and its continuation would,
-//!   and the g80v1 runs filled with any IIN
+//! - [`device`]: the outstation's own objects that any parsed READ asks for, written whole or not
+//!   at all from any position of a fragment of any size, then what a fragment that didn't fit them
+//!   left, from any position of the next one, as a continuation would, and each g80v1 run filled
+//!   with any IIN where it was written
 //! - [`respond`]: the event writers for solicited responses, every variation, with and without
 //!   CTO, the removal of an event that can't fit before any other is written, the progress that
 //!   decides whether a fragment continues, and the overflow the response reports
@@ -144,20 +145,25 @@ fn select(db: &mut Database, headers: &HeaderCollection) -> Option<ReadSelection
             iin2 |= db.inner.select_events(target, limit);
         }
     }
-    let selection = headers.finish::<Quiet>();
-    Some(ReadSelection {
-        iin2: iin2 | selection.iin2,
-        ..selection
-    })
+    Some(headers.finish::<Quiet>().with_iin2(iin2))
 }
 
 #[no_panic::no_panic]
-fn device(headers: &HeaderCollection, iin: Iin, buffer: &mut [u8]) {
+fn device(headers: &HeaderCollection, iin: Iin, positions: [usize; 2], buffer: &mut [u8]) {
     let mut device = ReadHeaders::new(headers).finish::<Quiet>().device;
-    for _ in 0..2 {
+    for position in positions {
         let mut cursor = WriteCursor::new(buffer);
-        let (progress, objects) = device.write(&mut cursor);
-        black_box(progress == WriteProgress::Complete);
+        let objects = match cursor.skip(position) {
+            Ok(()) => {
+                let (progress, objects) = device.write(&mut cursor);
+                black_box(progress == WriteProgress::Complete);
+                objects
+            }
+            Err(err) => {
+                black_box(err);
+                None
+            }
+        };
         black_box(cursor.written());
         if let Some(objects) = objects {
             black_box(objects.fill(buffer, iin).is_ok());
@@ -769,7 +775,8 @@ fn responses(source: &mut Source) {
                 if let Ok(fragment) = ParsedFragment::parse(parse_options(source), &request) {
                     if let Ok(headers) = fragment.objects {
                         let iin = Iin::new(Iin1::new(source.u8()), Iin2::new(source.u8()));
-                        device(&headers, iin, &mut source.buffer());
+                        let positions = [source.len(), source.len()];
+                        device(&headers, iin, positions, &mut source.buffer());
                     }
                 }
             }

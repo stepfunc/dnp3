@@ -10,7 +10,6 @@
 
 use crate::app::{BufferSize, FunctionCode};
 use crate::link::header::BroadcastConfirmMode;
-use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::*;
 use crate::outstation::ApplicationIin;
@@ -21,17 +20,6 @@ const ALL_IIN: &[u8] = &[80, 1, 0x00, 0, 15];
 /// g13v1, which a READ can't name, all objects
 const UNSUPPORTED: &[u8] = &[13, 1, 0x06];
 
-/// a request with a function code the outstation doesn't know, which a broadcast of reports only
-/// with IIN1.0 in the next response
-const UNKNOWN_FUNCTION: &[u8] = &[0xC0, 0x70];
-
-/// the default configuration with solicited fragments of the smallest size
-fn min_fragment_config() -> OutstationConfig {
-    let mut config = get_default_config();
-    config.solicited_buffer_size = BufferSize::min();
-    config
-}
-
 impl CoreHarness<'_> {
     /// Buffer the event of class 1 octet string 0, `len` bytes long
     fn add_octet_event(&mut self, len: usize) {
@@ -41,8 +29,9 @@ impl CoreHarness<'_> {
     }
 }
 
-/// Catches an object that reports the application's IIN alone, without the restart bit or the
-/// IIN2 of the request's other headers, or one left as written, with every bit clear
+/// Catches an object that reports the application's IIN alone, without the restart bit, the
+/// broadcast bit or the IIN2 of the request's other headers, or one left as written, with every
+/// bit clear
 #[test]
 fn the_object_reports_the_iin_of_its_response_header() {
     let mut outstation = TestOutstation::with_application(get_default_config(), |data| {
@@ -54,8 +43,9 @@ fn the_object_reports_the_iin_of_its_response_header() {
         };
     });
     let mut harness = outstation.begin();
+    harness.send_broadcast(BroadcastConfirmMode::NotRequired, UNKNOWN_FUNCTION);
 
-    let iin1 = iin1::RESTART | iin1::NEED_TIME | iin1::DEVICE_TROUBLE;
+    let iin1 = iin1::BROADCAST | iin1::RESTART | iin1::NEED_TIME | iin1::DEVICE_TROUBLE;
     let iin2 = iin2::OBJECT_UNKNOWN | iin2::CONFIG_CORRUPT;
     harness.test_request_response(
         &read(&[ALL_IIN, UNSUPPORTED]),

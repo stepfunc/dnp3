@@ -60,8 +60,6 @@ const DIRECT_OPERATE_NO_ACK_OF_A_CONTROL_AND_A_BINARY_INPUT: &[u8] = &[
 const ASSIGN_CLASS_2_TO_ALL_BINARY_INPUTS: &[u8] = &[0xC0, 0x16, 60, 3, 0x06, 1, 0, 0x06];
 
 /// a function code the outstation doesn't know, with sequence 0
-const UNKNOWN_FUNCTION: &[u8] = &[0xC0, 0x70];
-
 const CASES: &[Case] = &[
     Case {
         name: "WRITE of the absolute time",
