@@ -35,13 +35,14 @@ Each platform's folder in `lib` is named after its Rust target, which is also th
 | Windows x86 (Windows 10+) | `i686-pc-windows-msvc` |
 | Linux x64 (kernel 3.2+, glibc 2.17+) | `x86_64-unknown-linux-gnu` |
 | Linux x64 (musl) | `x86_64-unknown-linux-musl` |
-| Linux x86 (kernel 3.2+, glibc 2.17+) | `i686-unknown-linux-gnu` |
 | Linux AArch64 (kernel 4.1+, glibc 2.17+) | `aarch64-unknown-linux-gnu` |
 | Linux AArch64 (musl) | `aarch64-unknown-linux-musl` |
-| Linux ARMv7hf (kernel 3.2+, glibc 2.17+) | `armv7-unknown-linux-gnueabihf` |
 | Linux ARMv6hf (kernel 3.2+, glibc 2.17+) | `arm-unknown-linux-gnueabihf` |
 | Linux ARMv6hf (musl) | `arm-unknown-linux-musleabihf` |
-| Linux ARMv6 soft float (kernel 3.2+, glibc 2.17+) | `arm-unknown-linux-gnueabi` |
+
+:::warning
+The Windows x86 library is included but is not officially supported.
+:::
 
 :::tip
 The CMake script is just a recipe for how you might integrate the library. You don't have to use it. Assuming that
