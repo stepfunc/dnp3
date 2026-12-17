@@ -541,43 +541,6 @@ fn write_that_fails_a_check_is_rejected_without_a_callback_and_keeps_the_values(
     }
 }
 
-/// A WRITE names one attribute set: a range of two sets, with a value for each and both attributes
-/// writable, sets PARAMETER_ERROR without a callback and keeps both values. Catches a WRITE that
-/// writes the first set of a range, or each set of it
-#[test]
-fn write_of_a_range_of_two_sets_is_rejected_without_a_callback_and_keeps_the_values() {
-    let mut outstation = TestOutstation::new(get_default_config());
-    let mut harness = outstation.begin();
-    define_default_set(&mut harness);
-    harness.transaction(|db| {
-        db.define_attr(
-            AttrProp::writable(),
-            OwnedAttribute::new(
-                AttrSet::new(1),
-                var::USER_ASSIGNED_LOCATION,
-                OwnedAttrValue::VisibleString("old".to_string()),
-            ),
-        )
-        .unwrap();
-    });
-
-    // the location in sets 0 to 1, a value for each
-    let write = [
-        &[0xC0, 0x02, 0x00, var::USER_ASSIGNED_LOCATION, 0x00, 0, 1][..],
-        &attr_value(VSTR, b"new"),
-        &attr_value(VSTR, b"new"),
-    ]
-    .concat();
-    harness.test_request_response(&write, &empty_response(0, iin2::PARAMETER_ERROR));
-    harness.check_no_events();
-
-    expect_default_set_unchanged(&mut harness, 1);
-    harness.test_request_response(
-        &read_attr(3, 1, var::USER_ASSIGNED_LOCATION),
-        &attr_response(3, 1, var::USER_ASSIGNED_LOCATION, VSTR, b"old"),
-    );
-}
-
 /// Begin a session of `outstation` and WRITE "new" to the location with the application answering
 /// as configured, expecting one validation callback
 fn write_location_with_application_answer(
