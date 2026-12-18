@@ -528,20 +528,42 @@ fn a_repeated_request_is_answered_again_without_being_applied_again() {
     );
 }
 
+/// An ASSIGN_CLASS is admitted with 16,384 units of work and rejected with one more, its class
+/// marker costing what a header of all points does: a marker and 15 headers of all binary inputs
+/// fit, and a range of one point more doesn't. Catches an off-by-one at the budget, a class marker
+/// or an ASSIGN_CLASS that isn't priced, and a rejected request that assigns any point, with the
+/// callbacks or silently in the database, which the class of the next event would show
 #[test]
-fn assignments_are_admitted_against_the_work_budget() {
-    // 1000 points allow 8000 records, and each all objects header names the 1000: 8 fit, 9 don't
+fn assignments_are_admitted_up_to_the_work_budget() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
-    harness.transaction(binary_inputs(1000));
+    harness.transaction(binary_inputs(1));
 
-    let eight = assign_class(0, &[header::CLASS_2, &ALL_BINARY.repeat(8)]);
-    harness.test_request_response(&eight, &empty_response(0, 0));
-    assert_eq!(harness.drain_events().len(), 10);
+    let at_budget = assign_class(0, &[header::CLASS_2, &ALL_BINARY.repeat(15)]);
+    harness.test_request_response(&at_budget, &empty_response(0, 0));
+    let assigned = Event::AssignClass(
+        PointType::BinaryInput,
+        PointIndices::All,
+        Some(EventClass::Class2),
+    );
+    let mut events = vec![Event::BeginAssignClass];
+    events.extend(vec![assigned; 15]);
+    events.push(Event::EndAssignClass);
+    harness.check_events(&events);
 
-    let nine = assign_class(1, &[header::CLASS_1, &ALL_BINARY.repeat(9)]);
-    harness.test_request_response(&nine, &empty_response(1, iin2::PARAMETER_ERROR));
+    let over = assign_class(
+        1,
+        &[header::CLASS_1, &ALL_BINARY.repeat(15), &binary_range(0, 0)],
+    );
+    harness.test_request_response(&over, &empty_response(1, iin2::PARAMETER_ERROR));
     harness.check_no_events();
+
+    // binary input 0 is still in class 2
+    harness.transaction(|db| set_binary(db, 0, true));
+    harness.test_request_response(
+        &read_class_3(2),
+        &solicited(2, false, iin1::RESTART | iin1::CLASS_2, 0),
+    );
 }
 
 #[test]

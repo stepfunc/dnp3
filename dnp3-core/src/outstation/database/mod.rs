@@ -16,8 +16,6 @@ pub use variations::*;
 /// the assignments of an ASSIGN_CLASS request
 pub(crate) mod assign;
 mod attr_error;
-#[cfg(test)]
-mod budget_tests;
 mod class;
 mod config;
 mod database_config;

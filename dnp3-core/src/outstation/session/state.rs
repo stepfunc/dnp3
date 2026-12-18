@@ -6,8 +6,8 @@
 
 //! State shared by the outstation protocol state machine.
 
-use super::admission::Priced;
 use super::deferred::DeferredRead;
+use crate::app::parse::parser::HeaderCollection;
 use crate::app::EventClasses;
 use crate::app::{Iin1, ObjectParseError, Period, RequestHeader, ResponseHeader, Sequence};
 use crate::link::header::BroadcastConfirmMode;
@@ -368,20 +368,20 @@ impl SessionState {
 
 /// A request, classified against the last valid request.
 ///
-/// The headers of a request are priced, and only admission gives access to them.
+/// The headers of a request reach a handler or a selection only through admission.
 #[derive(Copy, Clone)]
 pub(super) enum FragmentType<'a> {
     MalformedRequest(u64, ObjectParseError),
-    NewRead(u64, Priced<'a>),
-    RepeatRead(u64, Priced<'a>),
+    NewRead(u64, HeaderCollection<'a>),
+    RepeatRead(u64, HeaderCollection<'a>),
     NewNonRead {
         hash: u64,
-        objects: Priced<'a>,
+        objects: HeaderCollection<'a>,
         selection: Selection,
     },
     /// A repeat of a request other than a READ, answered from the stored response.
     Resend,
-    Broadcast(Result<Priced<'a>, ObjectParseError>),
+    Broadcast(Result<HeaderCollection<'a>, ObjectParseError>),
 }
 
 /// A fragment from the master, after filtering and classification.

@@ -11,9 +11,11 @@
 //! - reports the `BroadcastAction` the decision table gives. A request is rejected with broadcasts
 //!   disabled by configuration, object headers that don't parse, a function it doesn't process in
 //!   a broadcast or that its configuration doesn't support (ENABLE and DISABLE_UNSOLICITED without
-//!   unsolicited support, ASSIGN_CLASS without the application's support), or over the work budget
-//!   (more object headers than `max_non_read_headers`, or more static records than the budget
-//!   allows). Otherwise it reports what a direct copy of the request would be told by its IIN2:
+//!   unsolicited support, ASSIGN_CLASS without the application's support), or over budget (more
+//!   object headers than `max_non_read_headers`, or, for an ASSIGN_CLASS, a freeze or a READ, more
+//!   work than 16,384: 1,024 for each header of all objects or with a count, class markers and
+//!   freeze schedules among them, a range's width up to 1,024, 4 per index of a list and nothing
+//!   for the rest). Otherwise it reports what a direct copy of the request would be told by its IIN2:
 //!   refused for IIN2.1 or IIN2.2, processed for none. A single rejection gets its exact action.
 //!   When several apply, no protocol rule or documented contract says which one wins, so any of
 //!   them is accepted;
@@ -71,28 +73,31 @@
 //! answers show the retries left and the IIN1.0 before and after its confirm. The setup varies
 //! whether broadcasts are processed, unsolicited support, the application's ASSIGN_CLASS support,
 //! the event's class, the unsolicited retries (0, 1, 2 or unlimited) and `max_non_read_headers` (1
-//! to 3, or 17 to 19 around the headers of an ASSIGN_CLASS at the work budget). Broadcasts are
-//! mostly of the functions processed in a broadcast, each with headers a direct copy accepts or
-//! refuses, and a header count that's often the maximum or one either side of it, RECORD_CURRENT_TIME
-//! and DIRECT_OPERATE_NR included; an ASSIGN_CLASS often names one record less than the work budget
-//! allows, as many or one more (256 binary inputs, 256 records in an all-objects header, against
-//! the minimum allowance of 4096). Some are of functions processed only when sent directly, the
-//! freezes with a response among them with the headers they take, some of codes the outstation
-//! doesn't know, and some have a last object header cut short, which overlaps with the other
-//! rejections. A broadcast fits one frame, the only one the transport accepts, so the default
-//! maximum of 128 headers is out of reach.
+//! to 3, or 15 to 19 around the headers of requests at the work budget, so either limit can reject
+//! a request the other admits, most often 17 to 19, where the work limit alone rejects one).
+//! Broadcasts are mostly of the functions processed in a broadcast, each with headers a direct copy
+//! accepts or refuses, and a header count that's often the maximum or one either side of it,
+//! RECORD_CURRENT_TIME and DIRECT_OPERATE_NR included; an ASSIGN_CLASS often asks for one less than
+//! the work budget, as much or one more (a class marker, headers of all binary inputs and ranges of
+//! them), and a freeze, with or without a schedule, often for as much as the budget or one more, or
+//! as much as the budget and a header of counter events, which a freeze refuses. Some are of
+//! functions processed only when sent directly, the freezes with a response among them with the
+//! headers they take, some of codes the outstation doesn't know, and some have a last object header
+//! cut short, which overlaps with the other rejections. A broadcast fits one frame, the only one
+//! the transport accepts, so the default maximum of 128 headers is out of reach.
 //!
-//! Not modelled: invalid request fragments and CONFIRMs to a broadcast address, broadcasts on a
-//! channel of several outstations, events after the first, the class of later events an
-//! ASSIGN_CLASS sets, and the time a RECORD_CURRENT_TIME records (`broadcast.rs` pins those);
-//! freeze schedules other than one and the application's freeze and control errors (the function
-//! tests in `freeze.rs` and `controls.rs` pin those); direct requests other than READ and the
-//! ENABLE_UNSOLICITED of the event's class that starts some cases, so no solicited response asks
-//! for a confirm during the unsolicited confirm wait (`session_model.rs` covers that).
+//! Not modelled: index lists, and ranges wide enough to reach the cap of 1,024 on a range's work
+//! (the unit tests of admission pin both); invalid request fragments and CONFIRMs to a broadcast
+//! address, broadcasts on a channel of several outstations, events after the first, the class of
+//! later events an ASSIGN_CLASS sets, and the time a RECORD_CURRENT_TIME records (`broadcast.rs`
+//! pins those); freeze schedules other than one and the application's freeze and control errors
+//! (the function tests in `freeze.rs` and `controls.rs` pin those); direct requests other than READ
+//! and the ENABLE_UNSOLICITED of the event's class that starts some cases, so no solicited response
+//! asks for a confirm during the unsolicited confirm wait (`session_model.rs` covers that).
 
 #![expect(
     clippy::arithmetic_side_effects,
-    reason = "the model adds durations, sequence numbers modulo 16 and record counts"
+    reason = "the model adds durations, sequence numbers modulo 16 and work"
 )]
 
 use core::time::Duration;
@@ -118,9 +123,10 @@ const QUIET: Duration = Duration::from_secs(20);
 const BINARIES: usize = 256;
 /// counters 0 to 15, in no class
 const COUNTERS: usize = 16;
-/// The static records one request may name: the minimum, since 8 per installed point and attribute
-/// set is less for this database
-const RECORD_ALLOWANCE: usize = 4096;
+/// the work of a header of all objects or with a count, and the most of a range
+const WIDE: usize = 1024;
+/// the most work one request may ask for
+const WORK_BUDGET: usize = 16 * WIDE;
 /// the most application bytes a single transport segment carries, which a broadcast must fit
 const MAX_BROADCAST_BYTES: usize = 249;
 /// the time a g50v1 header writes
@@ -202,15 +208,21 @@ impl Header {
         }
     }
 
-    /// The static records the header names in a request of `function`. Only an ASSIGN_CLASS can
-    /// name more than the budget allows here: a freeze names at most the 16 counters a header
-    fn records(self, function: FunctionCode) -> usize {
+    /// The work the header asks for in a request whose function does work, by its shape alone:
+    /// a range its width, which is never more than 256 here
+    fn work(self) -> usize {
         match self {
-            Self::AllBinary if function == FunctionCode::AssignClass => BINARIES,
-            Self::BinaryRange(start, stop) if function == FunctionCode::AssignClass => {
+            Self::ClearRestart | Self::BinaryValue => 1,
+            Self::CounterRange(start, stop) | Self::BinaryRange(start, stop) => {
                 usize::from(stop - start) + 1
             }
-            _ => 0,
+            Self::Time
+            | Self::AllCounters
+            | Self::AllCounterEvents
+            | Self::FreezeTime
+            | Self::Class(_)
+            | Self::AllBinary => WIDE,
+            Self::Control => 0,
         }
     }
 }
@@ -567,11 +579,22 @@ impl Model {
             // a READ's headers don't count toward the maximum
             let headers = function != FunctionCode::Read
                 && request.headers.len() > usize::from(self.setup.max_headers);
-            let records = request
+            let does_work = matches!(
+                function,
+                FunctionCode::Read
+                    | FunctionCode::AssignClass
+                    | FunctionCode::ImmediateFreeze
+                    | FunctionCode::ImmediateFreezeNoResponse
+                    | FunctionCode::FreezeClear
+                    | FunctionCode::FreezeClearNoResponse
+                    | FunctionCode::FreezeAtTime
+                    | FunctionCode::FreezeAtTimeNoResponse
+            );
+            let work = request
                 .headers
                 .iter()
-                .fold(0, |total, header| total + header.records(function));
-            if headers || records > RECORD_ALLOWANCE {
+                .fold(0, |total, header| total + header.work());
+            if headers || (does_work && work > WORK_BUDGET) {
                 rejections.push(BroadcastAction::OverBudget);
             }
         }
@@ -1192,7 +1215,8 @@ fn setup() -> impl Strategy<Value = Setup> {
         prop::bool::weighted(0.85),
         prop::bool::weighted(0.8),
         1..=3u8,
-        prop_oneof![1 => 1..=3u16, 3 => 17..=19u16],
+        // mostly where the work limit alone rejects a request at the budget
+        prop_oneof![1 => 1..=3u16, 1 => 15..=16u16, 3 => 17..=19u16],
         // mostly with retries left, which a broadcast in the wait could change
         prop_oneof![
             1 => Just(Some(0)),
@@ -1250,16 +1274,30 @@ fn counter_header() -> impl Strategy<Value = Header> + Clone {
     ]
 }
 
-/// An ASSIGN_CLASS whose class header is followed by points naming `records` of the work
-/// budget's static records, all objects headers and a range for what's left
-fn assign_records(class: u8, records: usize) -> Vec<Header> {
-    let mut headers = vec![Header::Class(class)];
-    headers.extend(vec![Header::AllBinary; records / BINARIES]);
-    let left = records % BINARIES;
-    if left > 0 {
-        headers.push(Header::BinaryRange(0, u8::try_from(left - 1).unwrap()));
+/// `first`, then headers of `all` and ranges from 0 no wider than `widest`, which `range` makes,
+/// that ask for `work` in all
+fn with_work(
+    first: Header,
+    all: Header,
+    range: fn(u8, u8) -> Header,
+    widest: usize,
+    work: usize,
+) -> Vec<Header> {
+    let mut left = work - first.work();
+    let mut headers = vec![first];
+    headers.extend(vec![all; left / WIDE]);
+    left %= WIDE;
+    while left > 0 {
+        let width = left.min(widest);
+        headers.push(range(0, u8::try_from(width - 1).unwrap()));
+        left -= width;
     }
     headers
+}
+
+/// the work budget, or one more
+fn at_or_over_budget() -> impl Strategy<Value = usize> {
+    prop_oneof![Just(WORK_BUDGET), Just(WORK_BUDGET + 1)]
 }
 
 fn assign_class_headers(max: u16) -> BoxedStrategy<Vec<Header>> {
@@ -1268,18 +1306,20 @@ fn assign_class_headers(max: u16) -> BoxedStrategy<Vec<Header>> {
         range(BINARIES).prop_map(|(start, stop)| Header::BinaryRange(start, stop)),
         (0..=3u8).prop_map(Header::Class),
     ];
-    let records = prop_oneof![
-        1 => Just(RECORD_ALLOWANCE - 1),
-        2 => Just(RECORD_ALLOWANCE),
-        3 => Just(RECORD_ALLOWANCE + 1),
+    let work = prop_oneof![
+        1 => Just(WORK_BUDGET - 1),
+        4 => at_or_over_budget(),
     ];
     prop_oneof![
         // a class, then assignments
         2 => ((0..=3u8), headers_of(item.clone(), max)).prop_map(|(class, rest)| {
             [vec![Header::Class(class)], rest].concat()
         }),
-        // one record less than the budget allows, as many, or one more
-        5 => ((0..=3u8), records).prop_map(|(class, records)| assign_records(class, records)),
+        // a class marker, which costs what any header of all objects does, then assignments of one
+        // less than the budget allows, as much, or one more
+        5 => ((0..=3u8), work).prop_map(|(class, work)| {
+            with_work(Header::Class(class), Header::AllBinary, Header::BinaryRange, BINARIES, work)
+        }),
         // perhaps no class first, or no headers
         1 => prop::collection::vec(item, 0..=2),
     ]
@@ -1327,10 +1367,33 @@ fn supported(setup: Setup) -> BoxedStrategy<(FunctionCode, Vec<Header>)> {
             max,
         )
     };
-    let freeze_at_time = headers_of(
-        prop_oneof![Just(Header::FreezeTime), Just(Header::AllCounters)],
-        max,
-    );
+    let freeze_at_time = prop_oneof![
+        1 => headers_of(
+            prop_oneof![Just(Header::FreezeTime), Just(Header::AllCounters)],
+            max,
+        ),
+        // a schedule, which costs what a header of all counters does, then as much as the budget
+        // or one more
+        2 => at_or_over_budget().prop_map(|work| {
+            with_work(Header::FreezeTime, Header::AllCounters, Header::CounterRange, COUNTERS, work)
+        }),
+    ];
+    // as much as the budget or one more, or the budget and a header of counter events, which
+    // can't be frozen but costs its shape
+    let freeze_at_budget = || {
+        prop_oneof![
+            2 => at_or_over_budget().prop_map(|work| {
+                with_work(
+                    Header::AllCounters,
+                    Header::AllCounters,
+                    Header::CounterRange,
+                    COUNTERS,
+                    work,
+                )
+            }),
+            1 => Just([vec![Header::AllCounters; 16], vec![Header::AllCounterEvents]].concat()),
+        ]
+    };
     let controls = prop_oneof![
         2 => prop::collection::vec(
             prop_oneof![4 => Just(Header::Control), 1 => Just(Header::BinaryValue)],
@@ -1344,7 +1407,9 @@ fn supported(setup: Setup) -> BoxedStrategy<(FunctionCode, Vec<Header>)> {
         2 => controls.prop_map(|h| (FunctionCode::DirectOperateNoResponse, h)),
         1 => freeze().prop_map(|h| (FunctionCode::ImmediateFreezeNoResponse, h)),
         1 => freeze().prop_map(|h| (FunctionCode::FreezeClearNoResponse, h)),
-        1 => freeze_at_time.prop_map(|h| (FunctionCode::FreezeAtTimeNoResponse, h)),
+        1 => freeze_at_budget().prop_map(|h| (FunctionCode::ImmediateFreezeNoResponse, h)),
+        1 => freeze_at_budget().prop_map(|h| (FunctionCode::FreezeClearNoResponse, h)),
+        2 => freeze_at_time.prop_map(|h| (FunctionCode::FreezeAtTimeNoResponse, h)),
         1 => few_or_too_many(Header::Class(1), max)
             .prop_map(|h| (FunctionCode::RecordCurrentTime, h)),
         2 => unsolicited_headers(setup).prop_map(|h| (FunctionCode::EnableUnsolicited, h)),

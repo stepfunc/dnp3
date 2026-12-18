@@ -5,39 +5,35 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! Admission of whole requests: one with more object headers outside a READ than
-//! `max_non_read_headers`, or naming more records than the work budget allows, is rejected before
+//! `max_non_read_headers`, or asking for more work than one request may, is rejected before
 //! anything in it runs. A function that responds answers it with IIN2.2, and a function without a
 //! response and a broadcast stay silent. A repeat of a request other than a READ gets the same
-//! answer, and a repeated READ is priced again, as any repeated READ is answered afresh. A READ
-//! resent in the solicited confirm wait is never priced again. What a header names, and the budget, are pinned in `database/budget_tests.rs`,
-//! and a READ with more headers than the cap in `read_limits.rs`.
+//! answer, and a repeated READ is admitted again, as any repeated READ is answered afresh. A READ
+//! resent in the solicited confirm wait is never run again. The work of each header is pinned with
+//! admission, the work budget of a READ in `read_limits.rs`, of an ASSIGN_CLASS in
+//! `assign_class.rs` and of a freeze in `freeze.rs`, and a READ with more headers than the cap in
+//! `read_limits.rs`.
 
-use crate::app::measurement::{BinaryInput, Counter};
 use crate::app::FunctionCode;
 use crate::link::header::BroadcastConfirmMode;
-use crate::outstation::database::{
-    Add, BinaryInputConfig, CounterConfig, Database, EventClass, Remove,
-};
 use crate::outstation::tests::harness::header::{ALL_BINARY, ALL_COUNTERS};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::{FreezeType, PointIndices};
 use crate::util::test_support::named_case;
 
-/// a request of `function` with sequence `seq` that freezes all counters `count` times
+/// g20v0, 8-bit start/stop, 0 to 0: the least work a header of points asks for
+const COUNTER_0: &[u8] = &[20, 0, 0x00, 0, 0];
+
+/// a request of `function` with sequence `seq` that freezes counter 0 `count` times
+fn freezes_of_counter_0(function: FunctionCode, seq: u8, count: usize) -> Vec<u8> {
+    app_request(function, seq, &vec![COUNTER_0; count])
+}
+
+/// a request of `function` with sequence `seq` that freezes all counters `count` times, 1,024
+/// units of work each
 fn freezes(function: FunctionCode, seq: u8, count: usize) -> Vec<u8> {
     app_request(function, seq, &vec![ALL_COUNTERS; count])
-}
-
-/// the callbacks of `count` immediate freezes of all counters
-fn frozen(count: usize) -> Vec<Event> {
-    vec![Event::Freeze(PointIndices::All, FreezeType::ImmediateFreeze); count]
-}
-
-fn add_counters(db: &mut Database, count: u16) {
-    for index in 0..count {
-        db.add(index, None, CounterConfig::default());
-    }
 }
 
 /// Catches an off-by-one in the cap, a cap that doesn't follow the setting, and a request over
@@ -59,13 +55,14 @@ fn a_request_with_more_headers_than_the_maximum_is_rejected() {
             let mut harness = outstation.begin();
 
             harness.test_request_response(
-                &freezes(FunctionCode::ImmediateFreeze, 0, fits),
+                &freezes_of_counter_0(FunctionCode::ImmediateFreeze, 0, fits),
                 &empty_response(0, 0),
             );
-            harness.check_events(&frozen(fits));
+            let frozen = Event::Freeze(PointIndices::Range(0, 0), FreezeType::ImmediateFreeze);
+            harness.check_events(&vec![frozen; fits]);
 
             harness.test_request_response(
-                &freezes(FunctionCode::ImmediateFreeze, 1, fits + 1),
+                &freezes_of_counter_0(FunctionCode::ImmediateFreeze, 1, fits + 1),
                 &empty_response(1, iin2::PARAMETER_ERROR),
             );
             harness.check_no_events();
@@ -82,7 +79,7 @@ fn a_request_without_a_response_over_the_maximum_is_silent() {
     let mut harness = outstation.begin();
     harness.test_request_response(&record_current_time(0), &empty_response(0, 0));
 
-    let rejected = freezes(FunctionCode::ImmediateFreezeNoResponse, 1, 129);
+    let rejected = freezes_of_counter_0(FunctionCode::ImmediateFreezeNoResponse, 1, 129);
     for _ in 0..2 {
         harness.send_and_process(&rejected);
         harness.expect_nothing_sent();
@@ -90,63 +87,51 @@ fn a_request_without_a_response_over_the_maximum_is_silent() {
     }
 }
 
-/// Catches pricing or running the repeat of a rejected request other than a READ again, which,
-/// once the database shrinks enough to admit it, runs the freezes, and a rejected request that
-/// doesn't become the last request
+/// Catches admitting or running the repeat of a rejected request other than a READ again, which
+/// a fresh rejection would show with the class 1 event added since in its IIN, and a rejected
+/// request that doesn't become the last request
 #[test]
 fn a_repeat_of_a_rejected_non_read_gets_the_same_answer() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
-    // 1000 counters allow 8000 records, and 9 freezes of all of them name 9000; once 600 are
-    // removed, the 3600 they name would fit the minimum of 4096
-    harness.transaction(|db| add_counters(db, 1000));
 
-    let request = freezes(FunctionCode::ImmediateFreeze, 0, 9);
+    let request = freezes(FunctionCode::ImmediateFreeze, 0, 17);
     let rejected = empty_response(0, iin2::PARAMETER_ERROR);
     harness.test_request_response(&request, &rejected);
-    harness.transaction(|db| {
-        for index in 400..1000 {
-            Remove::<Counter>::remove(db, index);
-        }
-    });
+    harness.transaction(add_binary_event);
     harness.test_request_response(&request, &rejected);
     harness.check_no_events();
 }
 
 /// Catches answering the repeat of a rejected READ with the stored rejection: a repeated READ is
-/// answered afresh, so once the database shrinks enough to admit it, it gets the data
+/// answered afresh, so its rejection reports the class 1 event added since
 #[test]
-fn a_repeat_of_a_rejected_read_is_priced_again() {
+fn a_repeat_of_a_rejected_read_is_answered_afresh() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
-    // 1000 binary inputs allow 8000 records, and 9 headers of all of them name 9000; 10 points
-    // name 90
-    harness.transaction(|db| add_binaries(db, 1000, 0));
 
-    let request = read(&[ALL_BINARY; 9]);
+    let request = read(&[ALL_BINARY; 17]);
     harness.test_request_response(&request, &empty_response(0, iin2::PARAMETER_ERROR));
-    harness.transaction(|db| {
-        for index in 10..1000 {
-            Remove::<BinaryInput>::remove(db, index);
-        }
-    });
-    let objects = g1v2_values(0, &[RESTART_FLAG; 10]).repeat(9);
-    harness.test_request_response(&request, &with_objects(empty_response(0, 0), &objects));
+    harness.transaction(add_binary_event);
+    harness.test_request_response(
+        &request,
+        &solicited(
+            0,
+            false,
+            iin1::RESTART | iin1::CLASS_1,
+            iin2::PARAMETER_ERROR,
+        ),
+    );
 }
 
-/// Catches pricing a READ retransmitted during the solicited confirm wait, which is resent
-/// without being selected again: priced against a database that has grown since, it would be
-/// rejected as a new request
+/// Catches running a READ retransmitted during the solicited confirm wait again, which is resent
+/// as it was sent: selected again, its first fragment would report the value and the event of the
+/// binary input updated since
 #[test]
-fn a_read_resent_in_the_solicited_confirm_wait_is_not_priced_again() {
+fn a_read_resent_in_the_solicited_confirm_wait_is_not_run_again() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
-    // 800 binary inputs and 100 counters allow 7200 records, which 9 headers of all the binary
-    // inputs name exactly; one more binary input puts them over
-    harness.transaction(|db| {
-        add_binaries(db, 800, 0);
-        add_counters(db, 100);
-    });
+    harness.transaction(|db| add_binaries(db, 800, 0));
 
     // the response takes several fragments, so the first awaits its confirm
     let request = read(&[ALL_BINARY; 9]);
@@ -154,9 +139,7 @@ fn a_read_resent_in_the_solicited_confirm_wait_is_not_priced_again() {
     let first = harness.next_response();
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
 
-    harness.transaction(|db| {
-        db.add(800, Some(EventClass::Class1), BinaryInputConfig::default());
-    });
+    harness.transaction(|db| set_binary(db, 0, true));
     harness.test_request_response(&request, &first);
     harness.check_no_events();
 }
@@ -188,11 +171,9 @@ fn a_broadcast_over_budget_is_ignored() {
             let mut outstation =
                 TestOutstation::new(get_default_config().process_broadcast(process));
             let mut harness = outstation.begin();
-            // a broadcast is one segment, too short for more headers than the maximum, so it
-            // names more records than the budget: 9000 counters, where 1000 allow 8000
-            harness.transaction(|db| add_counters(db, 1000));
-
-            harness.send_broadcast(BroadcastConfirmMode::NotRequired, &freezes(function, 0, 9));
+            // a broadcast is one segment, too short for more headers than the maximum, so it asks
+            // for more work than the budget: 17 freezes of all counters
+            harness.send_broadcast(BroadcastConfirmMode::NotRequired, &freezes(function, 0, 17));
             harness.expect_nothing_sent();
             harness.check_events(&[Event::BroadcastReceived(function, action)]);
         });

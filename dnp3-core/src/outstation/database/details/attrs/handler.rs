@@ -146,20 +146,6 @@ impl AttrHandler {
         self.selection.clear();
     }
 
-    /// the number of attribute sets defined
-    pub(crate) fn set_count(&self) -> usize {
-        self.map.set_count()
-    }
-
-    /// The attribute sets a header names, which admission counts: every set, or each set of its
-    /// range, defined or not
-    pub(crate) fn sets_named(&self, header: AttrHeader) -> usize {
-        match header {
-            AttrHeader::All(_) => self.set_count(),
-            AttrHeader::Sets { sets, .. } => sets.count(),
-        }
-    }
-
     /// Select the attributes a header asks for
     pub(crate) fn select(&mut self, header: AttrHeader) -> Iin2 {
         match header {

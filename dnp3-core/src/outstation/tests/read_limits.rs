@@ -7,13 +7,8 @@
 //! The limits on what one READ selects, on a READ answered at once and on one the unsolicited
 //! confirm wait defers: the header limit, the static selections of a class 0 header, the attribute
 //! selections and the work budget. Past a limit the outstation answers what it selected with
-//! PARAMETER_ERROR, and past the work budget it answers nothing else. A deferred READ that selects
-//! nothing is still answered, with its error
-
-#![expect(
-    clippy::arithmetic_side_effects,
-    reason = "tests compute expected counts and fragment sizes"
-)]
+//! PARAMETER_ERROR, and past the work budget, 16 headers of all objects, it answers nothing else.
+//! A deferred READ that selects nothing is still answered, with its error
 
 use crate::app::attr::*;
 use crate::app::measurement::*;
@@ -116,11 +111,13 @@ fn read_header_limit_is_the_configured_value_but_not_below_the_default() {
     }
 }
 
+/// Catches a class 0 header that takes one static selection, rather than one for each type
+/// installed, which fits the READ one selection over
 #[test]
 fn class_0_read_uses_a_static_selection_per_installed_type() {
-    // two installed types, so 32 class 0 headers use all 64 static selections
-    for (count, iin2) in [(32, 0), (33, iin2::PARAMETER_ERROR)] {
-        named_case(count, || {
+    // two installed types, so class 0 takes 2 of the 64 static selections
+    for (ranges, iin2) in [(62, 0), (63, iin2::PARAMETER_ERROR)] {
+        named_case(ranges, || {
             let mut outstation = TestOutstation::new(get_default_config());
             let mut harness = outstation.begin();
             harness.transaction(|db| {
@@ -128,7 +125,9 @@ fn class_0_read_uses_a_static_selection_per_installed_type() {
                 db.add(0, Some(EventClass::Class1), CounterConfig::default());
             });
 
-            harness.send_and_process(&read_request(header::CLASS_0, count));
+            let mut headers = vec![READ_BINARY_0; ranges];
+            headers.push(header::CLASS_0);
+            harness.send_and_process(&read(&headers));
             let response = harness.next_response();
             assert_eq!(response[..4], empty_response(0, iin2));
         });
@@ -143,9 +142,9 @@ const READ_DEAD_BANDS: &[u8] = &[34, 1, 0x06];
 /// passing over a full selection without the error
 #[test]
 fn dead_band_read_past_a_full_selection_is_a_parameter_error() {
-    // two installed types, so 32 class 0 headers use all 64 static selections
-    for (class_0, iin2) in [(31, 0), (32, iin2::PARAMETER_ERROR)] {
-        named_case(class_0, || {
+    // the ranges take 63 or all 64 static selections
+    for (ranges, iin2) in [(63, 0), (64, iin2::PARAMETER_ERROR)] {
+        named_case(ranges, || {
             let mut outstation = TestOutstation::new(get_default_config());
             let mut harness = outstation.begin();
             harness.transaction(|db| {
@@ -153,7 +152,7 @@ fn dead_band_read_past_a_full_selection_is_a_parameter_error() {
                 db.add(0, Some(EventClass::Class1), AnalogInputConfig::default());
             });
 
-            let mut headers = vec![header::CLASS_0; class_0];
+            let mut headers = vec![READ_BINARY_0; ranges];
             headers.push(READ_DEAD_BANDS);
             harness.send_and_process(&read(&headers));
             let response = harness.next_response();
@@ -162,23 +161,123 @@ fn dead_band_read_past_a_full_selection_is_a_parameter_error() {
     }
 }
 
+/// An event class header past the selections the static headers fill reports its events without
+/// an error. Catches an event class header that takes a static selection, which would get
+/// PARAMETER_ERROR, and event selection skipped once the static selections are full
 #[test]
-fn read_of_event_classes_past_the_header_limit_has_no_error() {
+fn read_of_an_event_class_past_the_header_limit_has_no_error() {
     let max = default_max();
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
+    harness.transaction(add_binary_event);
 
+    let mut headers = vec![READ_BINARY_0; max];
+    headers.push(header::CLASS_1);
+    let objects = [g2v1_events(0..1), BINARY_0_VALUE.repeat(max)].concat();
     harness.test_request_response(
-        &read_request(header::CLASS_1, max + 1),
-        &empty_response(0, 0),
+        &read(&headers),
+        &with_objects(solicited(0, true, iin1::RESTART, 0), &objects),
     );
+    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
 }
 
-/// `count` binary inputs from index `start`, with no events
-fn add_binary_inputs_from(db: &mut Database, start: u16, count: u16) {
-    for index in start..start + count {
-        db.add(index, None, BinaryInputConfig::default());
+/// A READ is answered with 16,384 units of work and rejected whole with one more, with nothing but
+/// PARAMETER_ERROR. A header READ doesn't support costs its shape, and isn't reported in a
+/// rejection. Catches an off-by-one at the budget, a READ that isn't priced, an unsupported header
+/// priced as nothing, and a rejection that reports what it selected or the unsupported header
+#[test]
+fn read_is_answered_up_to_the_work_budget() {
+    // g13v1, all objects: binary output command events, which READ doesn't support
+    const COMMAND_EVENTS: &[u8] = &[13, 1, 0x06];
+    // (case, the headers at the budget, the IIN2 and the objects they're answered with)
+    let cases = [
+        (
+            "binary inputs",
+            vec![header::ALL_BINARY; 16],
+            0,
+            BINARY_0_VALUE.repeat(16),
+        ),
+        (
+            "with unsupported headers",
+            [vec![header::ALL_BINARY], vec![COMMAND_EVENTS; 15]].concat(),
+            iin2::OBJECT_UNKNOWN,
+            BINARY_0_VALUE.to_vec(),
+        ),
+    ];
+    for (case, at_budget, iin2, objects) in cases {
+        named_case(case, || {
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
+            harness.transaction(add_binary_0);
+
+            harness.test_request_response(
+                &read(&at_budget),
+                &with_objects(solicited(0, false, iin1::RESTART, iin2), &objects),
+            );
+            let over = [at_budget.as_slice(), &[READ_BINARY_0]].concat();
+            harness.test_request_response(&read(&over), &empty_response(0, iin2::PARAMETER_ERROR));
+        });
     }
+}
+
+/// A READ's headers past the selection limit are priced too, all of them: 64 single-point ranges
+/// fill the selections, and 64 headers of all objects after them ask for 65,600 units of work in
+/// all. Catches pricing only the headers that are selected, and work added up in 16 bits, which
+/// would wrap to 64
+#[test]
+fn read_past_the_selection_limit_is_priced_whole() {
+    let max = default_max();
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.transaction(add_binary_0);
+
+    let mut headers = vec![READ_BINARY_0; max];
+    headers.extend(vec![header::ALL_BINARY; max]);
+    harness.test_request_response(&read(&headers), &empty_response(0, iin2::PARAMETER_ERROR));
+}
+
+/// The READ of certification procedure 8.20.2 ("Multiple Object Types"): one header of all objects
+/// for each point type with events, then each with static values, is admitted, exactly at the
+/// work budget, and answered with no IIN2 bit when every type is installed. Catches a budget
+/// smaller than 16 headers of all objects
+#[test]
+fn certification_multiple_object_types_read_is_answered_within_the_budget() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.transaction(|db| {
+        db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+        db.add(
+            0,
+            Some(EventClass::Class1),
+            DoubleBitBinaryInputConfig::default(),
+        );
+        db.add(
+            0,
+            Some(EventClass::Class1),
+            BinaryOutputStatusConfig::default(),
+        );
+        db.add(0, Some(EventClass::Class1), CounterConfig::default());
+        db.add(0, Some(EventClass::Class1), FrozenCounterConfig::default());
+        db.add(0, Some(EventClass::Class1), AnalogInputConfig::default());
+        db.add(
+            0,
+            Some(EventClass::Class1),
+            AnalogOutputStatusConfig::default(),
+        );
+        db.add(0, Some(EventClass::Class1), OctetStringConfig::default());
+    });
+
+    let events = [2, 4, 11, 22, 23, 32, 42, 111];
+    let values = [1, 3, 10, 20, 21, 30, 40, 110];
+    let headers: Vec<[u8; 3]> = events
+        .iter()
+        .chain(values.iter())
+        .map(|group| [*group, 0, 0x06])
+        .collect();
+    let headers: Vec<&[u8]> = headers.iter().map(|header| header.as_slice()).collect();
+    harness.send_and_process(&read(&headers));
+    let response = harness.next_response();
+    assert_eq!(response[..4], empty_response(0, 0));
 }
 
 /// Confirm the null unsolicited response, enable unsolicited responses, and leave a binary input
@@ -211,64 +310,87 @@ const PENDING: u8 = iin1::RESTART | iin1::CLASS_1;
 #[test]
 fn deferred_read_is_held_to_the_header_limit() {
     let max = default_max();
-    // (case, the configured header limit, the header the READ repeats, how many times, and the
+    // (case, the configured header limit, how many times the READ repeats binary input 0, and the
     // response)
     let cases = [
         (
             "at the default",
             None,
-            READ_BINARY_0,
             max,
             binary_0_response(PENDING, 0, max),
         ),
         (
             "at a configured 100",
             Some(100),
-            READ_BINARY_0,
             100,
             binary_0_response(PENDING, 0, 100),
         ),
         (
             "past a configured 100",
             Some(100),
-            READ_BINARY_0,
             101,
             binary_0_response(PENDING, iin2::PARAMETER_ERROR, 100),
         ),
         (
             "at the default, configured below it",
             Some(10),
-            READ_BINARY_0,
             max,
             binary_0_response(PENDING, 0, max),
         ),
         (
             "past the default, configured below it",
             Some(10),
-            READ_BINARY_0,
             max + 1,
             binary_0_response(PENDING, iin2::PARAMETER_ERROR, max),
         ),
-        (
-            "class 1 at the default",
-            None,
-            header::CLASS_1,
-            max,
-            g2v1_response(0, iin1::RESTART, 0, 0..1),
-        ),
-        (
-            "class 1 past the default, since the limit counts event class headers",
-            None,
-            header::CLASS_1,
-            max + 1,
-            g2v1_response(0, iin1::RESTART, iin2::PARAMETER_ERROR, 0..1),
-        ),
     ];
 
-    for (case, limit, header, count, response) in cases {
+    for (case, limit, count, response) in cases {
         named_case(case, || {
-            check_deferred_read(limit, &read_request(header, count), &response);
+            check_deferred_read(limit, &read_request(READ_BINARY_0, count), &response);
         });
+    }
+}
+
+/// A deferred READ's header limit counts an event class header, before the ranges or after them:
+/// catches the event class header left out of the count, which answers every range after it, and
+/// an event class header past the limit selected anyway, or dropped without the error, which
+/// would report the pending event or clear IIN2.2
+#[test]
+fn deferred_read_counts_an_event_class_header_toward_the_header_limit() {
+    let max = default_max();
+    let class_1_then = |ranges| {
+        let mut headers = vec![header::CLASS_1];
+        headers.extend(vec![READ_BINARY_0; ranges]);
+        read(&headers)
+    };
+    let events_and = |ranges, iin2| {
+        let objects = [g2v1_events(0..1), BINARY_0_VALUE.repeat(ranges)].concat();
+        with_objects(solicited(0, true, iin1::RESTART, iin2), &objects)
+    };
+    let mut ranges_then_class_1 = vec![READ_BINARY_0; max];
+    ranges_then_class_1.push(header::CLASS_1);
+    // (case, the request and the response)
+    let cases = [
+        (
+            "class 1 first, at the default",
+            class_1_then(max - 1),
+            events_and(max - 1, 0),
+        ),
+        (
+            "class 1 first, past the default",
+            class_1_then(max),
+            events_and(max - 1, iin2::PARAMETER_ERROR),
+        ),
+        (
+            "class 1 past the default, after the ranges",
+            read(&ranges_then_class_1),
+            // the event stays pending
+            binary_0_response(PENDING, iin2::PARAMETER_ERROR, max),
+        ),
+    ];
+    for (case, request, response) in cases {
+        named_case(case, || check_deferred_read(None, &request, &response));
     }
 }
 
@@ -325,13 +447,12 @@ fn read_over_budget_in_the_unsolicited_confirm_wait_is_answered_at_once() {
     let mut outstation = TestOutstation::new(get_default_unsolicited_config());
     let mut harness = outstation.begin_unsolicited();
     let unsolicited = harness.send_unsolicited_event();
-    // 1001 binary inputs allow 8008 records: 9 g1v0 headers name 9009
-    harness.transaction(|db| add_binary_inputs_from(db, 1, 1000));
 
     harness.send_and_process(&read_class_0(0));
     harness.expect_nothing_sent();
+    // 17 headers of all objects ask for 17,408 units of work
     harness.test_request_response(
-        &read_request(&[0x01, 0x00, 0x06], 9),
+        &read_request(header::ALL_BINARY, 17),
         &solicited(0, false, iin1::RESTART, iin2::PARAMETER_ERROR),
     );
 

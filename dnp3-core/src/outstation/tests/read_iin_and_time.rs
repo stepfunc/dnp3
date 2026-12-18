@@ -281,6 +281,35 @@ fn a_read_without_the_time_does_not_ask_for_it() {
     ));
 }
 
+/// the calls for the application's IIN bits since the last time this was called
+fn application_iin_calls(harness: &CoreHarness) -> usize {
+    core::mem::take(
+        &mut harness
+            .application_data
+            .lock()
+            .unwrap()
+            .application_iin_calls,
+    )
+}
+
+/// A READ over the work budget is rejected before the outstation reads anything for it: catches the
+/// time, or the IIN bits, asked of the application before admission, which would ask for the time,
+/// and ask for the bits twice, once for the READ and once for the rejection
+#[test]
+fn a_read_over_budget_asks_for_neither_the_time_nor_the_iin_it_names() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    application_iin_calls(&harness);
+
+    // 16 headers of class 0, the IIN bit 7 and a count of one time ask for 17,409 units of work
+    let mut headers = vec![header::CLASS_0; 16];
+    let iin = read_iin(7, 7);
+    headers.extend([iin.as_slice(), READ_TIME]);
+    harness.test_request_response(&read(&headers), &empty_response(0, iin2::PARAMETER_ERROR));
+    harness.check_no_events();
+    assert_eq!(application_iin_calls(&harness), 1);
+}
+
 /// A READ that doesn't name the IIN, answered at once or deferred, asks the application for its
 /// IIN bits once, for the response header, even when it names the time: catches the bits asked for
 /// on every READ, which in the bindings is a call into the application's language, and whose
@@ -290,33 +319,24 @@ fn a_read_without_the_iin_asks_for_the_application_iin_once() {
     let mut outstation =
         TestOutstation::with_database(get_default_unsolicited_config(), default_database());
     let mut harness = outstation.begin_unsolicited();
-    let calls = |harness: &CoreHarness| {
-        core::mem::take(
-            &mut harness
-                .application_data
-                .lock()
-                .unwrap()
-                .application_iin_calls,
-        )
-    };
-    calls(&harness);
+    application_iin_calls(&harness);
 
     harness.test_request_response(
         &read(&[header::CLASS_0, READ_TIME]),
         &empty_response(0, iin2::OBJECT_UNKNOWN),
     );
     harness.check_events(&[Event::CurrentTime]);
-    assert_eq!(calls(&harness), 1);
+    assert_eq!(application_iin_calls(&harness), 1);
 
     // deferred by the unsolicited confirm wait, then answered when it times out
     harness.send_unsolicited_event();
     harness.send_and_process(&app_request(FunctionCode::Read, 1, &[header::CLASS_2]));
     harness.expect_nothing_sent();
-    calls(&harness);
+    application_iin_calls(&harness);
     harness.advance_to_next_deadline();
     harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, false)]);
     harness.expect_response(&solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0));
-    assert_eq!(calls(&harness), 1);
+    assert_eq!(application_iin_calls(&harness), 1);
 }
 
 /// A READ deferred by the unsolicited confirm wait reports the time and the application's IIN

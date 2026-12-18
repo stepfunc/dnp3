@@ -8,19 +8,20 @@ use core::future::Future;
 
 use xxhash_rust::xxh64::xxh64;
 
-use super::admission::{Admitted, Priced};
+use super::admission::Admitted;
 use super::context::SessionContext;
 use super::phase::{Answer, SolTx};
 use super::response::ResponseSlot;
 use super::state::{FragmentType, Intake, KeepAlive, LastValidRequest, Received, SessionState};
-use crate::app::parse::parser::{parse_fragment, Request};
+use crate::app::parse::parser::{parse_fragment, HeaderCollection, Request};
 use crate::app::{
     ControlField, FunctionCode, HeaderParseError, Iin, Iin2, ObjectParseError, RequestHeader,
     ResponseFunction, ResponseHeader, Sequence,
 };
 use crate::decode::AppDecodeLevel;
 use crate::outstation::control::select::Selection;
-use crate::outstation::database::DatabaseAccess;
+use crate::outstation::database::read::ReadHeaders;
+use crate::outstation::database::{select_read, DatabaseAccess};
 use crate::outstation::read_log::Tracing;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::{Fragment, FragmentAddr, FragmentInfo};
@@ -163,9 +164,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 return Answer::Rejected(self.reject(sol, received.info.addr, header, hash, iin2));
             };
             let last = LastValidRequest::new(seq, hash);
-            let result = self
-                .handle_non_read(sol, header.function, last, selection, objects.headers())
-                .await;
+            let result = self.handle_non_read(sol, last, selection, objects).await;
             self.state.last_valid_request = Some(last);
             match result {
                 Some(response) => {
@@ -179,18 +178,22 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }
     }
 
-    /// Answer a READ with the first fragment of its response, or reject it over budget
+    /// Answer a READ with the first fragment of its response, or reject it over budget. The values
+    /// it reports from the application are read only once it's admitted.
     fn accept_read(
         &mut self,
         sol: &mut ResponseSlot,
         to: FragmentAddr,
         header: RequestHeader,
         hash: u64,
-        objects: Priced<'_>,
+        objects: HeaderCollection<'_>,
     ) -> Answer {
-        let Ok(iin2) = self.select_read(objects) else {
+        let Ok(objects) = self.admit(objects) else {
             return Answer::Rejected(self.reject(sol, to, header, hash, Iin2::PARAMETER_ERROR));
         };
+        let headers = objects.headers();
+        let device = self.device_values(ReadHeaders::new(&headers).map(|(header, _)| header));
+        let iin2 = select_read(&mut self.db, &headers, device);
         Answer::Respond(self.respond_to_read(sol, to, header.control.seq, hash, iin2))
     }
 
@@ -331,13 +334,13 @@ impl SessionState {
         if let Some(mode) = info.destination.broadcast() {
             self.selection = Selection::None;
             self.broadcast.received(mode);
-            return Some(FragmentType::Broadcast(request.objects.map(Priced::new)));
+            return Some(FragmentType::Broadcast(request.objects));
         }
 
         let this_hash = xxh64(request.raw_fragment, 0);
 
         let object_headers = match request.objects {
-            Ok(x) => Priced::new(x),
+            Ok(x) => x,
             Err(err) => {
                 warn!(
                     "{:?} rejected: its objects don't parse: {err}",

@@ -239,10 +239,9 @@ pub trait OutstationApplication {
     /// The outstation's current time, which a READ of the time and date object (g50v1) reports,
     /// or `None` if it has no clock, which answers that READ with IIN2.1 (object unknown)
     ///
-    /// Called once for a READ that asks for the time, when the READ is selected, which for one held
-    /// while the outstation waits for an unsolicited confirm is when the wait ends. For a READ
-    /// answered at once it's called before the READ is checked against the outstation's work
-    /// limits, so it can be called for a READ that's then rejected. Each time header of the READ
+    /// Called once for a READ that asks for the time and is admitted, when the READ is selected,
+    /// which for one held while the outstation waits for an unsolicited confirm is when the wait
+    /// ends. A READ rejected for the work it asks for never calls it. Each time header of the READ
     /// reports that time, except one past the selection limit
     /// ([`DatabaseConfig::max_read_selection`](crate::outstation::database::DatabaseConfig::max_read_selection)),
     /// which isn't reported. Return the time even when it isn't synchronized: the object has no
@@ -666,7 +665,8 @@ pub enum BroadcastAction {
     BadObjectHeaders,
     /// Ignored because the function isn't supported in a broadcast
     UnsupportedFunction(FunctionCode),
-    /// Ignored because the request exceeded the outstation's work budget
+    /// Ignored because the request has more object headers, or asks for more work, than the
+    /// outstation accepts in one request
     OverBudget,
     /// The outstation refused all or part of the request, and the parts it accepted ran. A
     /// DIRECT_OPERATE_NR or ASSIGN_CLASS is refused whole

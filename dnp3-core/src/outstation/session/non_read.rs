@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use super::admission::Admitted;
 use super::context::SessionContext;
 use super::response::{Prepared, ResponseSlot};
 use super::state::{ControlRequest, LastValidRequest, UnsolicitedState};
@@ -23,16 +24,19 @@ use crate::outstation::traits::OutstationApplication;
 use crate::outstation::traits::{FreezeType, RestartDelay};
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
+    /// Run an admitted request other than a READ, returning its response, or none for a function
+    /// that's never answered
     pub(super) async fn handle_non_read<'a>(
         &mut self,
         sol: &'a mut ResponseSlot,
-        function: FunctionCode,
         request: LastValidRequest,
         selection: Selection,
-        object_headers: HeaderCollection<'_>,
+        objects: Admitted<'_>,
     ) -> Option<Prepared<'a>> {
         let LastValidRequest { seq, request_hash } = request;
-        let extra_iin2 = get_iin2(function, object_headers);
+        let object_headers = objects.headers();
+        let function = object_headers.function();
+        let extra_iin2 = get_iin2(object_headers);
 
         let mut response = match function {
             // These functions don't process objects.
@@ -70,7 +74,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 return None;
             }
             _ => {
-                let header = self.handle_header_only(function, seq, object_headers).await;
+                let header = self.handle_header_only(seq, object_headers).await;
                 // the freezes that aren't answered
                 if function.is_no_response() {
                     return None;
@@ -87,10 +91,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// freeze that's never answered runs the same way.
     pub(super) async fn handle_header_only(
         &mut self,
-        function: FunctionCode,
         seq: Sequence,
         object_headers: HeaderCollection<'_>,
     ) -> ResponseHeader {
+        let function = object_headers.function();
         match function {
             FunctionCode::Write => self.handle_write(seq, object_headers).await,
             FunctionCode::RecordCurrentTime => self.handle_record_current_time(seq),
@@ -286,7 +290,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 }
 
 /// PARAMETER_ERROR if a request of a function that takes no objects has object headers
-pub(super) fn get_iin2(function: FunctionCode, object_headers: HeaderCollection) -> Iin2 {
+pub(super) fn get_iin2(object_headers: HeaderCollection) -> Iin2 {
+    let function = object_headers.function();
     if function.objects_allowed() {
         return Iin2::default();
     }

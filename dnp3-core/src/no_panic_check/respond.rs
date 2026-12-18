@@ -19,15 +19,12 @@
 //!
 //! Checked, and what each covers:
 //!
-//! - [`select`]: admission of the event headers of any parsed request, as `Database::admit`
-//!   prices them: the rule mapping each header to the records it names, under the
-//!   request's function, the budget scaled to the database, and each event header charged the
-//!   buffer's capacity. Then, if it's admitted, `ReadHeaders` (the mapping of each header to what
-//!   it selects, and the error and summary for the ones READ doesn't support), the reset, and
-//!   event selection by class and by type with any count, with its IIN2 bits, dispatched as
+//! - [`select`]: admission's `check` of any parsed request against any maximum of headers
+//!   outside a READ: the count of those headers and the work of each header by its shape, with
+//!   saturating sums. Then, whatever the check decided, `ReadHeaders` (the mapping of each header
+//!   to what it selects, and the error and summary for the ones READ doesn't support), the reset,
+//!   and event selection by class and by type with any count, with its IIN2 bits, dispatched as
 //!   `Database::select_read` does
-//! - [`budget`]: `WorkBudget` with any sizes, charged any sequence of counts to either pool, each
-//!   count stopped at the pool's limit as a range's count is
 //! - [`respond`]: the event writers for solicited responses, every variation, with and without
 //!   CTO, the removal of an event that can't fit before any other is written, the progress that
 //!   decides whether a fragment continues, and the overflow the response reports
@@ -58,10 +55,8 @@
 //! depending on inlining, so a proof can't rest on it; see #846. That leaves out static
 //! selection (class 0 and static headers, including snapshot copying, class 0 configuration and
 //! the push of each selected range), `StaticDatabase::write`'s walk and its loop over the
-//! selected ranges, attribute selection and the attribute writer's loop over the selection, and
-//! the count of the points installed in a range or named by an index list that admission makes. Also not checked:
-//! `Database::admit`, `select_read`, `write_response_headers` and `DeferredRead::select` as
-//! wholes, since they reach those maps, and `Database::update`, which finds the point in its map
+//! selected ranges, and attribute selection and the attribute writer's loop over the selection.
+//! Also not checked: `select_read`, `write_response_headers` and `DeferredRead::select` as wholes, since they reach those maps, and `Database::update`, which finds the point in its map
 //! before inserting the event; allocating an octet string event's bytes; the database mutex and
 //! its notification; the session's assembly of READ responses and its logging; clocks; the
 //! application, information and control callbacks; the transport and I/O; and the `Tracing`
@@ -73,7 +68,6 @@ use scursor::WriteCursor;
 
 use crate::app::attr::{AttrItem, AttrProp, AttrSet, BadAttribute, OwnedAttribute};
 use crate::app::measurement::*;
-use crate::app::parse::cost::{names, Named};
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
 use crate::app::EventClasses;
@@ -82,7 +76,6 @@ use crate::driver::PhysAddr;
 use crate::link::header::Destination;
 use crate::link::EndpointAddress;
 use crate::outstation::database::details::attrs::{write_attr_list, write_attribute};
-use crate::outstation::database::details::budget::{Pool, WorkBudget};
 use crate::outstation::database::details::event::buffer::Event;
 use crate::outstation::database::details::event::log::UnsendableEvent;
 use crate::outstation::database::details::family::Family;
@@ -93,6 +86,7 @@ use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::read::{ReadHeader, ReadHeaders};
 use crate::outstation::database::*;
 use crate::outstation::read_log::ReadLog;
+use crate::outstation::session::admission;
 use crate::outstation::session::deferred::DeferredRead;
 use crate::outstation::target::Unsupported;
 use crate::transport::{FragmentAddr, FragmentInfo};
@@ -126,14 +120,9 @@ impl ReadLog for Quiet {
 }
 
 #[no_panic::no_panic]
-fn select(db: &mut Database, headers: &HeaderCollection) -> Option<Iin2> {
-    let mut budget = db.inner.work_budget();
-    for header in headers.iter() {
-        if let Some(Named::Read(ReadHeader::Event(target, _))) = names(headers.function(), header) {
-            let records = db.inner.event_records(target);
-            budget.charge(Pool::Event, records).ok()?;
-        }
-    }
+fn select(db: &mut Database, headers: &HeaderCollection, max_non_read_headers: u16) -> Iin2 {
+    // selection doesn't depend on the check, so it's covered whatever the check decides
+    black_box(admission::check(headers, max_non_read_headers).err());
 
     db.inner.reset();
     let mut headers = ReadHeaders::new(headers);
@@ -143,21 +132,7 @@ fn select(db: &mut Database, headers: &HeaderCollection) -> Option<Iin2> {
             iin2 |= db.inner.select_events(target, limit);
         }
     }
-    Some(iin2 | headers.finish::<Quiet>())
-}
-
-#[no_panic::no_panic]
-fn budget(static_records: usize, event_capacity: usize, charges: &[(bool, usize)]) {
-    let mut budget = WorkBudget::new(static_records, event_capacity);
-    for (is_static, records) in charges {
-        let pool = if *is_static {
-            Pool::Static
-        } else {
-            Pool::Event
-        };
-        let counted = (*records).min(budget.limit(pool));
-        black_box(budget.charge(pool, counted).err());
-    }
+    iin2 | headers.finish::<Quiet>()
 }
 
 #[no_panic::no_panic]
@@ -702,7 +677,7 @@ fn responses(source: &mut Source) {
     let mut deferred = DeferredRead::new(source.u16());
     let ops = source.len();
     for _ in 0..ops {
-        match source.u8() % 14 {
+        match source.u8() % 13 {
             0 => add(&mut db, source),
             1 => update(&mut db, source),
             2 => {
@@ -722,7 +697,7 @@ fn responses(source: &mut Source) {
                 let request = source.bytes();
                 if let Ok(fragment) = ParsedFragment::parse(parse_options(source), &request) {
                     if let Ok(headers) = fragment.objects {
-                        black_box(select(&mut db, &headers));
+                        black_box(select(&mut db, &headers, source.u16()));
                     }
                 }
             }
@@ -753,18 +728,13 @@ fn responses(source: &mut Source) {
             // a confirm of the events written so far, as between continuation fragments
             10 => confirm(&mut db),
             11 => discard(&mut db, event_classes(source)),
-            12 => {
+            _ => {
                 let range = IndexRange::new(source.u16(), source.u16());
                 let iin = Iin::new(Iin1::new(source.u8()), Iin2::new(source.u8()));
                 let time = source.bool().then(|| Timestamp::new(source.u64()));
                 if let Some(range) = range {
                     device(range, iin, time, &mut source.buffer());
                 }
-            }
-            _ => {
-                let (static_records, event_capacity) = (source.len(), source.len());
-                let charges = source.many(|source| (source.bool(), source.len()));
-                budget(static_records, event_capacity, &charges);
             }
         }
     }
