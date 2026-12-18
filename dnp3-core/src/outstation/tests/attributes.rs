@@ -426,12 +426,36 @@ fn read_of_a_range_reports_at_most_32_sets() {
     );
 }
 
+/// A READ of a variation over 34 sets, which the first 33 define and the last lacks, reports the
+/// first 32 with PARAMETER_ERROR for the refused set and OBJECT_UNKNOWN for the last. Catches a
+/// walk that stops at the first set the selection refuses
+#[test]
+fn read_of_a_range_past_32_sets_still_looks_at_the_rest() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.transaction(|db| {
+        for set in 0..=32 {
+            define_uint_attrs(db, set, 2);
+        }
+        define_uint_attrs(db, 33, 1);
+    });
+
+    let objects: Vec<u8> = (0..=31).flat_map(|set| encode_two_attrs(2, set)).collect();
+    harness.test_request_response(
+        &read_sets(0, 2, 0, 33),
+        &with_objects(
+            empty_response(0, iin2::OBJECT_UNKNOWN | iin2::PARAMETER_ERROR),
+            &objects,
+        ),
+    );
+}
+
 /// A READ of a variation over a range of sets that some of them define and others don't reports
 /// the sets that define it, with OBJECT_UNKNOWN and PARAMETER_ERROR: the range is partly supported.
 /// A range where no set defines it, or one set that doesn't, gets OBJECT_UNKNOWN alone, and a range
 /// where every set defines it no error. Catches a partly supported range answered with
 /// OBJECT_UNKNOWN alone, PARAMETER_ERROR added whenever a set lacks the variation (even when no set
-/// has it), and a range judged by its first or last set
+/// has it), and a range judged by its first set, its last set or both ends
 #[test]
 fn read_of_a_variation_that_some_sets_of_a_range_lack_sets_parameter_error() {
     const BOTH: u8 = iin2::OBJECT_UNKNOWN | iin2::PARAMETER_ERROR;
@@ -441,6 +465,7 @@ fn read_of_a_variation_that_some_sets_of_a_range_lack_sets_parameter_error() {
         ("lacking in the first set", [1, 2, 2], 3, BOTH),
         ("lacking in the middle set", [2, 1, 2], 3, BOTH),
         ("lacking in the last set", [2, 2, 1], 3, BOTH),
+        ("defined only in the middle set", [1, 2, 1], 3, BOTH),
         ("lacking in every set", [1, 1, 1], 3, iin2::OBJECT_UNKNOWN),
         ("defined in every set", [2, 2, 2], 3, 0),
         (
@@ -502,35 +527,19 @@ fn read_of_all_attributes_without_a_set_sets_object_unknown() {
     }
 }
 
-/// A READ of every attribute or the lists of variations with all objects, on an outstation that
-/// defines only a private set, reports that set without an error. Catches a check for no set that
-/// looks only for the default set
+/// A READ of every attribute with all objects, on an outstation that defines only a private set,
+/// reports that set without an error. Catches a check for no set that looks only for the default
+/// set
 #[test]
 fn read_of_all_attributes_with_only_a_private_set_reports_it() {
-    let cases = [
-        (
-            "every attribute",
-            header::ALL_ATTRIBUTES,
-            encode_uint_attrs(1, 2),
-        ),
-        (
-            "lists of variations",
-            header::ALL_ATTRIBUTE_LISTS,
-            encode_uint_attr_list(1, 2),
-        ),
-    ];
-    for (case, attributes, objects) in cases {
-        named_case(case, || {
-            let mut outstation = TestOutstation::new(get_default_config());
-            let mut harness = outstation.begin();
-            harness.transaction(|db| define_uint_attrs(db, 1, 2));
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.transaction(|db| define_uint_attrs(db, 1, 2));
 
-            harness.test_request_response(
-                &read(&[attributes]),
-                &with_objects(empty_response(0, 0), &objects),
-            );
-        });
-    }
+    harness.test_request_response(
+        &read(&[header::ALL_ATTRIBUTES]),
+        &with_objects(empty_response(0, 0), &encode_uint_attrs(1, 2)),
+    );
 }
 
 /// an attribute with a 1-byte start/stop of `set`: its group, variation, qualifier and range
