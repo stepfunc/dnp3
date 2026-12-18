@@ -6,7 +6,7 @@
 
 use crate::app::attr::*;
 use crate::app::{BufferSize, Timestamp};
-use crate::outstation::database::Database;
+use crate::outstation::database::{Add, BinaryInputConfig, Database};
 use crate::outstation::tests::harness::*;
 use crate::util::test_support::named_case;
 
@@ -54,9 +54,6 @@ fn attribute_values_of_255_bytes_are_defined_and_read_back() {
 
     harness.test_request_response(&read(&[header::ALL_ATTRIBUTES]), &response);
 }
-
-// read g0v255 (list of attribute variations) for all sets with qualifier 0x06
-const READ_ALL_ATTRIBUTE_LISTS: &[u8] = &[0xC0, 0x01, 0x00, 0xFF, 0x06];
 
 /// define `count` unsigned integer attributes, variations 1..=count, in `set`
 fn define_uint_attrs(db: &mut Database, set: u8, count: u8) {
@@ -126,7 +123,7 @@ fn reads_list_of_attribute_variations() {
         0x01,
     ];
 
-    harness.test_request_response(READ_ALL_ATTRIBUTE_LISTS, &response);
+    harness.test_request_response(&read(&[header::ALL_ATTRIBUTE_LISTS]), &response);
 }
 
 #[test]
@@ -140,7 +137,7 @@ fn reads_extended_and_maximum_lists_of_attribute_variations() {
             harness.transaction(|db| define_uint_attrs(db, 1, count));
 
             harness.test_request_response(
-                READ_ALL_ATTRIBUTE_LISTS,
+                &read(&[header::ALL_ATTRIBUTE_LISTS]),
                 &with_objects(empty_response(0, 0), &encode_uint_attr_list(1, count)),
             );
         });
@@ -160,7 +157,7 @@ fn attribute_list_that_does_not_fit_is_moved_whole_to_the_next_fragment() {
         define_uint_attrs(db, 2, 60);
     });
 
-    harness.send_and_process(READ_ALL_ATTRIBUTE_LISTS);
+    harness.send_and_process(&read(&[header::ALL_ATTRIBUTE_LISTS]));
     harness.expect_response(&with_objects(
         response_header(FIR_CON, iin1::RESTART, 0),
         &encode_uint_attr_list(1, 60),
@@ -427,6 +424,113 @@ fn read_of_a_range_reports_at_most_32_sets() {
         &read_sets(1, 1, 0, 31),
         &with_objects(empty_response(1, 0), &objects(31)),
     );
+}
+
+/// A READ of a variation over a range of sets that some of them define and others don't reports
+/// the sets that define it, with OBJECT_UNKNOWN and PARAMETER_ERROR: the range is partly supported.
+/// A range where no set defines it, or one set that doesn't, gets OBJECT_UNKNOWN alone, and a range
+/// where every set defines it no error. Catches a partly supported range answered with
+/// OBJECT_UNKNOWN alone, PARAMETER_ERROR added whenever a set lacks the variation (even when no set
+/// has it), and a range judged by its first or last set
+#[test]
+fn read_of_a_variation_that_some_sets_of_a_range_lack_sets_parameter_error() {
+    const BOTH: u8 = iin2::OBJECT_UNKNOWN | iin2::PARAMETER_ERROR;
+    // (case, the attributes of sets 1 to 3, the last set read from 1, the IIN2 of the response);
+    // a set of 1 attribute lacks variation 2
+    let cases = [
+        ("lacking in the first set", [1, 2, 2], 3, BOTH),
+        ("lacking in the middle set", [2, 1, 2], 3, BOTH),
+        ("lacking in the last set", [2, 2, 1], 3, BOTH),
+        ("lacking in every set", [1, 1, 1], 3, iin2::OBJECT_UNKNOWN),
+        ("defined in every set", [2, 2, 2], 3, 0),
+        (
+            "lacking in the one set read",
+            [1, 2, 2],
+            1,
+            iin2::OBJECT_UNKNOWN,
+        ),
+    ];
+    for (case, counts, last, iin2) in cases {
+        named_case(case, || {
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
+            harness.transaction(|db| {
+                for (set, count) in (1..).zip(counts) {
+                    define_uint_attrs(db, set, count);
+                }
+            });
+
+            let objects: Vec<u8> = (1..=last)
+                .zip(counts)
+                .filter(|&(_, count)| count == 2)
+                .flat_map(|(set, _)| encode_two_attrs(2, set))
+                .collect();
+            harness.test_request_response(
+                &read_sets(0, 2, 1, last),
+                &with_objects(empty_response(0, iin2), &objects),
+            );
+        });
+    }
+}
+
+/// A READ of every attribute or the lists of variations with all objects, on an outstation that
+/// defines no attribute set, sets OBJECT_UNKNOWN like a READ of any other object it has none of,
+/// and the header after it is still answered. Catches the READ answered with no objects and no
+/// error, and a READ that stops at the header
+#[test]
+fn read_of_all_attributes_without_a_set_sets_object_unknown() {
+    let cases = [
+        ("every attribute", header::ALL_ATTRIBUTES),
+        ("lists of variations", header::ALL_ATTRIBUTE_LISTS),
+    ];
+    for (case, attributes) in cases {
+        named_case(case, || {
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
+            harness.transaction(|db| {
+                db.add(0, None, BinaryInputConfig::default());
+            });
+
+            harness.test_request_response(
+                &read(&[attributes, header::ALL_BINARY]),
+                &with_objects(
+                    empty_response(0, iin2::OBJECT_UNKNOWN),
+                    &g1v2_values(0, &[RESTART_FLAG]),
+                ),
+            );
+        });
+    }
+}
+
+/// A READ of every attribute or the lists of variations with all objects, on an outstation that
+/// defines only a private set, reports that set without an error. Catches a check for no set that
+/// looks only for the default set
+#[test]
+fn read_of_all_attributes_with_only_a_private_set_reports_it() {
+    let cases = [
+        (
+            "every attribute",
+            header::ALL_ATTRIBUTES,
+            encode_uint_attrs(1, 2),
+        ),
+        (
+            "lists of variations",
+            header::ALL_ATTRIBUTE_LISTS,
+            encode_uint_attr_list(1, 2),
+        ),
+    ];
+    for (case, attributes, objects) in cases {
+        named_case(case, || {
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
+            harness.transaction(|db| define_uint_attrs(db, 1, 2));
+
+            harness.test_request_response(
+                &read(&[attributes]),
+                &with_objects(empty_response(0, 0), &objects),
+            );
+        });
+    }
 }
 
 /// an attribute with a 1-byte start/stop of `set`: its group, variation, qualifier and range
