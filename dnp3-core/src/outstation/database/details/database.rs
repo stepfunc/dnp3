@@ -19,14 +19,12 @@ use crate::app::measurement::{
     AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, Counter,
     DoubleBitBinaryInput, Flags, FrozenCounter, OctetString, Time,
 };
-use crate::app::parse::cost::{names, Named};
 use crate::app::parse::parser::HeaderCollection;
 use crate::outstation::database::assign::Assignments;
 use crate::outstation::database::details::attrs::map::SetMap;
-use crate::outstation::database::details::budget::{OverBudget, Pool, WorkBudget};
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::read_log::ReadLog;
-use crate::outstation::{BufferState, ClassCount, PointIndices};
+use crate::outstation::{BufferState, ClassCount};
 use scursor::WriteCursor;
 
 pub(crate) struct Database {
@@ -114,95 +112,6 @@ impl Database {
         });
         self.attrs.log_refused::<L>();
         iin2
-    }
-
-    /// Admit the headers of a request whose records fit the budget of one request, scaled to the
-    /// points, attribute sets and event capacity
-    ///
-    /// Each header that names records is counted against its pool, a range counting the points
-    /// installed in it, but no more than one past what remains, so that one over is seen
-    pub(crate) fn admit(&self, headers: &HeaderCollection) -> Result<(), OverBudget> {
-        let function = headers.function();
-        let mut budget = self.work_budget();
-        for header in headers.iter() {
-            if let Some(named) = names(function, header) {
-                let pool = Self::pool(named);
-                budget.charge(pool, self.count(named, budget.limit(pool)))?;
-            }
-        }
-        Ok(())
-    }
-
-    /// The budget of a request, scaled to the points, attribute sets and event capacity
-    pub(crate) fn work_budget(&self) -> WorkBudget {
-        let static_records = self
-            .static_db
-            .point_count()
-            .saturating_add(self.attrs.set_count());
-        WorkBudget::new(static_records, self.event_buffer.capacity())
-    }
-
-    /// The pool the records `named` count against
-    fn pool(named: Named) -> Pool {
-        match named {
-            Named::Read(ReadHeader::Event(..)) => Pool::Event,
-            Named::Read(
-                ReadHeader::Class0
-                | ReadHeader::Static(..)
-                | ReadHeader::Attr(_)
-                | ReadHeader::Iin(_)
-                | ReadHeader::Time,
-            )
-            | Named::Points(..)
-            | Named::PointList(..) => Pool::Static,
-        }
-    }
-
-    /// The records `named` names, counting at most `limit` in a range or an index list: the points
-    /// of a type or of class 0, the points installed in a range, each index of a list whose point
-    /// is installed, as often as it appears, the event buffer's capacity for events, and the
-    /// attribute sets, all of them or those of a range
-    ///
-    /// A header that selects nothing, such as one for frozen analogs, names nothing, and the
-    /// outstation's internal indications and time are no records.
-    fn count(&self, named: Named, limit: usize) -> usize {
-        match named {
-            Named::Read(ReadHeader::Iin(_) | ReadHeader::Time) => 0,
-            Named::Read(ReadHeader::Class0) => self.static_db.class_zero_points(),
-            Named::Read(ReadHeader::Static(target, range)) => {
-                self.static_db.count(target, range, limit)
-            }
-            Named::Read(ReadHeader::Event(target, _)) => self.event_records(target),
-            Named::Read(ReadHeader::Attr(header)) => self.attrs.sets_named(header),
-            Named::Points(point_type, indices) => {
-                self.static_db.count_points(point_type, indices, limit)
-            }
-            Named::PointList(point_type, list) => list
-                .iter()
-                .filter(|index| {
-                    let point = PointIndices::Range(*index, *index);
-                    self.static_db.count_points(point_type, point, 1) > 0
-                })
-                .take(limit)
-                .count(),
-        }
-    }
-
-    /// The event records a READ header of `target` names: the buffer's capacity, since one header
-    /// can walk all of it whatever its count, or nothing for frozen analogs, which aren't stored
-    pub(crate) fn event_records(&self, target: EventTarget) -> usize {
-        match target {
-            EventTarget::FrozenAnalog(_) => 0,
-            EventTarget::Class(_)
-            | EventTarget::Binary(_)
-            | EventTarget::DoubleBitBinary(_)
-            | EventTarget::BinaryOutputStatus(_)
-            | EventTarget::Counter(_)
-            | EventTarget::FrozenCounter(_)
-            | EventTarget::Analog(_)
-            | EventTarget::AnalogOutputStatus(_)
-            | EventTarget::OctetString => self.event_buffer.capacity(),
-        }
     }
 
     /// Apply an ASSIGN_CLASS request: check every assignment against the installed points first,

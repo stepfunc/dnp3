@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use super::admission::Admitted;
 use super::context::SessionContext;
 use super::response::{Prepared, ResponseSlot};
 use super::state::{ControlRequest, LastValidRequest, UnsolicitedState};
@@ -23,15 +24,18 @@ use crate::outstation::traits::OutstationApplication;
 use crate::outstation::traits::{FreezeType, RestartDelay};
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
+    /// Run an admitted request other than a READ, returning its response, or none for a function
+    /// that's never answered
     pub(super) async fn handle_non_read<'a>(
         &mut self,
         sol: &'a mut ResponseSlot,
-        function: FunctionCode,
         request: LastValidRequest,
         selection: Selection,
-        object_headers: HeaderCollection<'_>,
+        objects: Admitted<'_>,
     ) -> Option<Prepared<'a>> {
         let LastValidRequest { seq, request_hash } = request;
+        let object_headers = objects.headers();
+        let function = object_headers.function();
         let extra_iin2 = get_iin2(function, object_headers);
 
         let mut response = match function {

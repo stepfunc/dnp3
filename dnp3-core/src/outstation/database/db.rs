@@ -8,7 +8,6 @@ use crate::app::measurement::*;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::EventClasses;
 use crate::app::Iin2;
-use crate::outstation::database::details::budget::OverBudget;
 use crate::outstation::database::details::range::static_db::{
     Deadband, FlagsDetector, OctetStringDetector, PointConfig,
 };
@@ -139,28 +138,23 @@ impl Database {
     }
 }
 
-/// Admit a READ's headers against the budget of `db`, counting the records they name if any
-/// does, and select them, in one access, returning the IIN2 bits of the headers it can't select
-/// and of those READ doesn't support, or why it wasn't admitted, in which case nothing is selected
+/// Select an admitted READ's headers in one access to `db`, returning the IIN2 bits of the
+/// headers it can't select and of those READ doesn't support
 ///
-/// The internal indications and time it selects report `device`. Only admission and the
-/// selection hold the database lock: the rest of the headers are drained, and the unsupported
-/// ones logged, after it's released.
+/// The internal indications and time it selects report `device`. Only the selection holds the
+/// database lock: the rest of the headers are drained, and the unsupported ones logged, after
+/// it's released.
 pub(crate) fn select_read<D: DatabaseAccess>(
     db: &mut D,
     headers: &HeaderCollection,
-    names_records: bool,
     device: DeviceValues,
-) -> Result<Iin2, OverBudget> {
+) -> Iin2 {
     let mut read = ReadHeaders::new(headers);
     let selected = db.with_database(|db| {
-        if names_records {
-            db.inner.admit(headers)?;
-        }
         let supported = read.by_ref().map(|(header, _read_with)| header);
-        Ok(db.inner.select_read::<Tracing>(supported, device))
-    })?;
-    Ok(selected | read.finish::<Tracing>())
+        db.inner.select_read::<Tracing>(supported, device)
+    });
+    selected | read.finish::<Tracing>()
 }
 
 /// Access to an outstation's database from a callback, a transaction, or user code

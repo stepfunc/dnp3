@@ -186,8 +186,6 @@ impl AttrSet {
 pub(crate) struct SetRange {
     first: u8,
     last: u8,
-    /// the number of sets, as the range computed it
-    count: usize,
 }
 
 impl SetRange {
@@ -196,13 +194,7 @@ impl SetRange {
         Some(Self {
             first: range.get_start().try_into().ok()?,
             last: range.get_stop().try_into().ok()?,
-            count: range.get_count(),
         })
-    }
-
-    /// How many sets it names, 1 to 256
-    pub(crate) fn count(self) -> usize {
-        self.count
     }
 
     /// The sets it names, in order

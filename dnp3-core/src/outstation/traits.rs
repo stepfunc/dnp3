@@ -666,7 +666,8 @@ pub enum BroadcastAction {
     BadObjectHeaders,
     /// Ignored because the function isn't supported in a broadcast
     UnsupportedFunction(FunctionCode),
-    /// Ignored because the request exceeded the outstation's work budget
+    /// Ignored because the request has more object headers, or asks for more work, than the
+    /// outstation accepts in one request
     OverBudget,
     /// The outstation refused all or part of the request, and the parts it accepted ran. A
     /// DIRECT_OPERATE_NR or ASSIGN_CLASS is refused whole

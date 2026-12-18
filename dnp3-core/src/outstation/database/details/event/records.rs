@@ -113,11 +113,6 @@ impl Events {
         self.config.max(class)
     }
 
-    /// the number of records the list holds, the sum of the class maxima
-    pub(super) fn capacity(&self) -> usize {
-        self.config.capacity()
-    }
-
     /// true if the class holds its maximum, which a class with no room never does
     pub(super) fn is_full(&self, class: EventClass) -> bool {
         let max = self.max(class);

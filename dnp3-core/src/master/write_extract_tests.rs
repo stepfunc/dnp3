@@ -144,8 +144,8 @@ fn write_and_extract(points: &Points, (variation, event): Read) -> Vec<(HeaderIn
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request).unwrap();
     assert_eq!(
-        select_read(&mut handle, &headers, true, DeviceValues::default()),
-        Ok(Iin2::default())
+        select_read(&mut handle, &headers, DeviceValues::default()),
+        Iin2::default()
     );
 
     let mut buffer = vec![0; 8192];

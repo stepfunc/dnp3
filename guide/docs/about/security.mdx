@@ -177,9 +177,9 @@ The targets are in the repository's `fuzz` directory, so you can run them yourse
 ## Bounded resources
 
 The buffers that receive DNP3 data are allocated once, at fixed sizes, when a channel is created, and each of its
-connections reuses them. Before the outstation processes any of a request, it prices it: the object headers of a
-request other than a READ (`max_non_read_headers`), and the points, events and attributes its headers name, against
-budgets scaled to its database. It accepts a control request only if the echo of its controls fits a response. A
+connections reuses them. Before the outstation processes any of a request, it checks the object headers of a request
+other than a READ (`max_non_read_headers`), and the work its headers ask for against a fixed allowance per request, the
+same whatever the size of its database. It accepts a control request only if the echo of its controls fits a response. A
 request over any of these is refused whole instead of consuming the CPU: answered with an error, or ignored if it gets
 no response. The READ selection limit of the database configuration (`max_read_selection`, 64 headers by default) caps
 the memory a READ's selections take.

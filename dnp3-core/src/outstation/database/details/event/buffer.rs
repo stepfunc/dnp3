@@ -279,11 +279,6 @@ impl EventBuffer {
         self.events.has_events(T::POINT_TYPE)
     }
 
-    /// the number of events the buffer can hold, in every class
-    pub(crate) fn capacity(&self) -> usize {
-        self.events.capacity()
-    }
-
     /// select events of the classes, returning how many it selected
     pub(crate) fn select_by_class(&mut self, classes: EventClasses, limit: Option<usize>) -> usize {
         // nothing to select, so an unsolicited check or a class READ doesn't walk the other

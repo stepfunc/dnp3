@@ -6,7 +6,6 @@
 
 use core::future::Future;
 
-use super::admission::Priced;
 use super::context::SessionContext;
 use super::response::Slots;
 use super::state::{
@@ -14,6 +13,7 @@ use super::state::{
     ResponseSeries, SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
 };
 use super::station::StationSpan;
+use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2, RequestHeader, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
@@ -765,7 +765,7 @@ impl Active {
         ctx: &mut SessionContext<A, D>,
         received: Received<'_>,
         hash: u64,
-        objects: Priced<'_>,
+        objects: HeaderCollection<'_>,
     ) -> Self {
         let (to, header) = (received.info.addr, received.header);
         match ctx.admit(objects) {
