@@ -55,7 +55,7 @@ object OutstationReadTargetModule extends Module {
 
   // in the order rustfmt sorts them
   private def uses: List[String] = {
-    val enums = OutstationEnum.all.map(e => s"${e.name}::*")
+    val enums = OutstationEnum.all.filter(_.family.stored).map(e => s"${e.name}::*")
     ("ReadTarget::{Attr, Class0, Event, Iin, Static, Time}" :: enums).sorted
   }
 
@@ -95,9 +95,12 @@ object OutstationReadTargetModule extends Module {
     case v @ Group50Var1 => Arm(s"Variation::${v.name}", "Time")
   }
 
+  // a family the outstation doesn't store has no targets, so a READ of it is not readable
+  private def stored: List[OutstationFamily] = OutstationFamily.all.filter(_.stored)
+
   private def arms(g: ObjectGroup): List[Arm] = {
-    val static = OutstationFamily.all.filter(_.staticGroup == g).map(f => familyArms(f, g, isEvent = false))
-    val event = OutstationFamily.all.filter(_.eventGroup.contains(g)).map(f => familyArms(f, g, isEvent = true))
+    val static = stored.filter(_.staticGroup == g).map(f => familyArms(f, g, isEvent = false))
+    val event = stored.filter(_.eventGroup.contains(g)).map(f => familyArms(f, g, isEvent = true))
     val rules = g.groupType match {
       case GroupType.DeviceAttributes => List(attributeArms(g))
       case GroupType.ClassData => List(classArms(g))

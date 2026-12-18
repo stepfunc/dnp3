@@ -614,8 +614,6 @@ impl StaticDatabase {
                 self.select_by_type::<AnalogOutputStatus>(variation, range)
             }
             StaticTarget::OctetString => self.select_by_type::<OctetString>(None, range),
-            // we know what it is, but don't support it
-            StaticTarget::FrozenAnalog(_) => Iin2::OBJECT_UNKNOWN,
             StaticTarget::AnalogInputDeadBand(var) => {
                 if self.analog.is_empty() {
                     return Iin2::OBJECT_UNKNOWN;
@@ -1721,10 +1719,6 @@ mod tests {
                 StaticTarget::AnalogInputDeadBand(None),
                 Some(IndexRange::new(0, 0).unwrap())
             ),
-            Iin2::OBJECT_UNKNOWN
-        );
-        assert_eq!(
-            db.select(StaticTarget::FrozenAnalog(None), None),
             Iin2::OBJECT_UNKNOWN
         );
 
