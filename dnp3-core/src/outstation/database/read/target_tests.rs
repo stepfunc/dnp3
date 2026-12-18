@@ -7,9 +7,8 @@
 //! Pins for what a READ of each variation selects, whatever its qualifier
 //!
 //! The READ header tests can't tell every target apart on the wire: with default configs a READ
-//! of the any-variation (v0) of a type and one of its default variation give the same response,
-//! and the frozen analog groups answer OBJECT_UNKNOWN whether they have a target or not, because
-//! the database holds no frozen analog points. This table pins the target itself.
+//! of the any-variation (v0) of a type and one of its default variation give the same response.
+//! This table pins the target itself.
 
 use crate::app::Variation;
 use crate::outstation::database::variations::*;
@@ -95,25 +94,25 @@ const ROWS: &[([u8; 2], Option<ReadTarget>)] = &[
     ([32, 6], Some(Event(E::Analog(Some(EventAnalogInputVariation::Group32Var6))))),
     ([32, 7], Some(Event(E::Analog(Some(EventAnalogInputVariation::Group32Var7))))),
     ([32, 8], Some(Event(E::Analog(Some(EventAnalogInputVariation::Group32Var8))))),
-    // frozen analog input
-    ([31, 0], Some(Static(S::FrozenAnalog(None)))),
-    ([31, 1], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var1))))),
-    ([31, 2], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var2))))),
-    ([31, 3], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var3))))),
-    ([31, 4], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var4))))),
-    ([31, 5], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var5))))),
-    ([31, 6], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var6))))),
-    ([31, 7], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var7))))),
-    ([31, 8], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var8))))),
-    ([33, 0], Some(Event(E::FrozenAnalog(None)))),
-    ([33, 1], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var1))))),
-    ([33, 2], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var2))))),
-    ([33, 3], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var3))))),
-    ([33, 4], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var4))))),
-    ([33, 5], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var5))))),
-    ([33, 6], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var6))))),
-    ([33, 7], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var7))))),
-    ([33, 8], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var8))))),
+    // frozen analog input, which the outstation doesn't store
+    ([31, 0], None),
+    ([31, 1], None),
+    ([31, 2], None),
+    ([31, 3], None),
+    ([31, 4], None),
+    ([31, 5], None),
+    ([31, 6], None),
+    ([31, 7], None),
+    ([31, 8], None),
+    ([33, 0], None),
+    ([33, 1], None),
+    ([33, 2], None),
+    ([33, 3], None),
+    ([33, 4], None),
+    ([33, 5], None),
+    ([33, 6], None),
+    ([33, 7], None),
+    ([33, 8], None),
     // analog input reporting deadband, which has no events
     ([34, 0], Some(Static(S::AnalogInputDeadBand(None)))),
     ([34, 1], Some(Static(S::AnalogInputDeadBand(Some(AnalogInputDeadBandVariation::Group34Var1))))),

@@ -165,8 +165,6 @@ impl Database {
                 self.select_events_by_type::<AnalogOutputStatus>(v, limit)
             }
             EventTarget::OctetString => self.select_events_by_type::<OctetString>(None, limit),
-            // we know what it is, but don't support it
-            EventTarget::FrozenAnalog(_) => Iin2::OBJECT_UNKNOWN,
         }
     }
 

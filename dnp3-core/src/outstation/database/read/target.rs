@@ -32,7 +32,6 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
     use EventBinaryOutputStatusVariation::*;
     use EventCounterVariation::*;
     use EventDoubleBitBinaryInputVariation::*;
-    use EventFrozenAnalogInputVariation::*;
     use EventFrozenCounterVariation::*;
     use ReadTarget::{Attr, Class0, Event, Iin, Static, Time};
     use StaticAnalogInputVariation::*;
@@ -41,7 +40,6 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
     use StaticBinaryOutputStatusVariation::*;
     use StaticCounterVariation::*;
     use StaticDoubleBitBinaryInputVariation::*;
-    use StaticFrozenAnalogInputVariation::*;
     use StaticFrozenCounterVariation::*;
 
     let target = match variation {
@@ -108,16 +106,6 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
         Variation::Group30Var4 => Static(StaticTarget::Analog(Some(Group30Var4))),
         Variation::Group30Var5 => Static(StaticTarget::Analog(Some(Group30Var5))),
         Variation::Group30Var6 => Static(StaticTarget::Analog(Some(Group30Var6))),
-        // group 31
-        Variation::Group31Var0 => Static(StaticTarget::FrozenAnalog(None)),
-        Variation::Group31Var1 => Static(StaticTarget::FrozenAnalog(Some(Group31Var1))),
-        Variation::Group31Var2 => Static(StaticTarget::FrozenAnalog(Some(Group31Var2))),
-        Variation::Group31Var3 => Static(StaticTarget::FrozenAnalog(Some(Group31Var3))),
-        Variation::Group31Var4 => Static(StaticTarget::FrozenAnalog(Some(Group31Var4))),
-        Variation::Group31Var5 => Static(StaticTarget::FrozenAnalog(Some(Group31Var5))),
-        Variation::Group31Var6 => Static(StaticTarget::FrozenAnalog(Some(Group31Var6))),
-        Variation::Group31Var7 => Static(StaticTarget::FrozenAnalog(Some(Group31Var7))),
-        Variation::Group31Var8 => Static(StaticTarget::FrozenAnalog(Some(Group31Var8))),
         // group 32
         Variation::Group32Var0 => Event(EventTarget::Analog(None)),
         Variation::Group32Var1 => Event(EventTarget::Analog(Some(Group32Var1))),
@@ -128,16 +116,6 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
         Variation::Group32Var6 => Event(EventTarget::Analog(Some(Group32Var6))),
         Variation::Group32Var7 => Event(EventTarget::Analog(Some(Group32Var7))),
         Variation::Group32Var8 => Event(EventTarget::Analog(Some(Group32Var8))),
-        // group 33
-        Variation::Group33Var0 => Event(EventTarget::FrozenAnalog(None)),
-        Variation::Group33Var1 => Event(EventTarget::FrozenAnalog(Some(Group33Var1))),
-        Variation::Group33Var2 => Event(EventTarget::FrozenAnalog(Some(Group33Var2))),
-        Variation::Group33Var3 => Event(EventTarget::FrozenAnalog(Some(Group33Var3))),
-        Variation::Group33Var4 => Event(EventTarget::FrozenAnalog(Some(Group33Var4))),
-        Variation::Group33Var5 => Event(EventTarget::FrozenAnalog(Some(Group33Var5))),
-        Variation::Group33Var6 => Event(EventTarget::FrozenAnalog(Some(Group33Var6))),
-        Variation::Group33Var7 => Event(EventTarget::FrozenAnalog(Some(Group33Var7))),
-        Variation::Group33Var8 => Event(EventTarget::FrozenAnalog(Some(Group33Var8))),
         // group 34
         Variation::Group34Var0 => Static(StaticTarget::AnalogInputDeadBand(None)),
         Variation::Group34Var1 => Static(StaticTarget::AnalogInputDeadBand(Some(Group34Var1))),
@@ -178,6 +156,24 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
         | Variation::Group13Var0
         | Variation::Group13Var1
         | Variation::Group13Var2
+        | Variation::Group31Var0
+        | Variation::Group31Var1
+        | Variation::Group31Var2
+        | Variation::Group31Var3
+        | Variation::Group31Var4
+        | Variation::Group31Var5
+        | Variation::Group31Var6
+        | Variation::Group31Var7
+        | Variation::Group31Var8
+        | Variation::Group33Var0
+        | Variation::Group33Var1
+        | Variation::Group33Var2
+        | Variation::Group33Var3
+        | Variation::Group33Var4
+        | Variation::Group33Var5
+        | Variation::Group33Var6
+        | Variation::Group33Var7
+        | Variation::Group33Var8
         | Variation::Group41Var0
         | Variation::Group41Var1
         | Variation::Group41Var2

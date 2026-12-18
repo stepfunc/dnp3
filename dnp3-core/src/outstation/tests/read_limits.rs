@@ -331,6 +331,35 @@ fn read_keeps_no_header_slot_for_an_unsupported_attribute_header() {
     );
 }
 
+/// A header of an object the outstation doesn't store, frozen analog inputs (g31v0), takes none of
+/// a READ's header slots, first or last, at once as when held, so the most headers after or before
+/// it are all answered, with OBJECT_UNKNOWN only. Catches an unsupported object taking a header
+/// slot, which drops the last range with PARAMETER_ERROR
+#[test]
+fn read_keeps_no_header_slot_for_an_object_the_outstation_does_not_store() {
+    const READ_FROZEN_ANALOGS: &[u8] = &[0x1F, 0x00, 0x06];
+    let max = default_max();
+    let ranges = vec![READ_BINARY_0; max];
+    let cases = [
+        (
+            "first",
+            [&[READ_FROZEN_ANALOGS], ranges.as_slice()].concat(),
+        ),
+        ("last", [ranges.as_slice(), &[READ_FROZEN_ANALOGS]].concat()),
+    ];
+    for (case, headers) in cases {
+        named_case(case, || {
+            check_read_at_once_and_held(
+                database_with_max_read_selection(None),
+                add_binary_event,
+                &read(&headers),
+                &binary_0_response(PENDING, iin2::OBJECT_UNKNOWN, max),
+                false,
+            );
+        });
+    }
+}
+
 /// A READ that selects nothing is still answered, with the error its selection found, at once as
 /// when held: catches a held READ dropped when it queued no header, and a selection error reported
 /// as another
