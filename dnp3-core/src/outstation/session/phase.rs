@@ -13,8 +13,7 @@ use super::state::{
     ResponseSeries, SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
 };
 use super::station::StationSpan;
-use crate::app::parse::parser::HeaderCollection;
-use crate::app::{FunctionCode, Iin2, RequestHeader, ResponseHeader, Sequence};
+use crate::app::{FunctionCode, RequestHeader, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
 use crate::fmt::Instrument;
@@ -504,10 +503,10 @@ impl Active {
         ctx: &mut SessionContext<A, D>,
         keep_alive: &KeepAlive,
     ) -> Self {
-        // Priority order in Idle: deferred READ -> keep-alive -> unsolicited.
+        // Priority order in Idle: held READ -> keep-alive -> unsolicited.
         // Keep-alive runs before unsolicited so an unconfirmed NULL unsolicited loop cannot starve
         // link status requests between confirm waits.
-        if let Some(sol) = ctx.stage_deferred_read(&mut slots.sol) {
+        if let Some(sol) = ctx.stage_held_read(&mut slots.sol) {
             return Self::stage_idle(IdleTx::Solicited(sol));
         }
 
@@ -539,7 +538,7 @@ impl Active {
                 Self::idle_poll(slots, ctx, keep_alive)
             }
             UnsolicitedWaitKind::Events { mut retries } => {
-                let retry = !ctx.state.deferred_read.is_set() && retries.decrement();
+                let retry = ctx.state.queued_read.held().is_none() && retries.decrement();
                 ctx.application
                     .on_unsolicited_confirm_timeout(wait.seq, retry);
                 if retry {
@@ -695,10 +694,10 @@ impl Active {
             UnsolicitedWaitKind::Events { .. } => ctx.clear_written_events().await,
             UnsolicitedWaitKind::Null => ctx.state.unsolicited = UnsolicitedState::Ready,
         }
-        // IEEE 1815-2012 Table 6-1 row 2: a READ deferred during the wait is answered on entry
+        // IEEE 1815-2012 Table 6-1 row 2: a READ held during the wait is answered on entry
         // to idle, so it's staged here, before a request read with the confirm is processed,
         // which would take its place
-        match ctx.stage_deferred_read(&mut slots.sol) {
+        match ctx.stage_held_read(&mut slots.sol) {
             Some(sol) => Self::stage_idle(IdleTx::Solicited(sol)),
             None => Self::idle(),
         }
@@ -720,11 +719,20 @@ impl Active {
             // answer asks for one, `on_sent` arms it again.
             wait.solicited = None;
 
-            // a READ is admitted when it's deferred, and one that isn't is answered now
-            if let FragmentType::NewRead(hash, objects) | FragmentType::RepeatRead(hash, objects) =
-                received.fragment
-            {
-                return Self::unsol_wait_read(wait, slots, ctx, received, hash, objects);
+            // Table 6-1 row 25 and TB2015-002a rule 16: a READ is held until the wait ends,
+            // whatever its objects are, and so is one admission rejects
+            let read = match received.fragment {
+                FragmentType::NewRead(hash, objects) | FragmentType::RepeatRead(hash, objects) => {
+                    Some((hash, Ok(objects)))
+                }
+                FragmentType::MalformedRequest(hash, err) if function == FunctionCode::Read => {
+                    Some((hash, Err(err.into())))
+                }
+                _ => None,
+            };
+            if let Some((hash, objects)) = read {
+                ctx.hold_read(hash, received.header.control.seq, received.info, objects);
+                return Self::unsol_wait(wait);
             }
 
             let answer = ctx.accept_request(&mut slots.sol, received).await;
@@ -754,29 +762,6 @@ impl Active {
                     Self::unsol_wait(wait)
                 }
             }
-        }
-    }
-
-    /// Defer a READ, with `hash` and `objects`, received in the unsolicited confirm wait `wait`,
-    /// once it's admitted, or answer it now with the rejection
-    fn unsol_wait_read<A: OutstationApplication, D: DatabaseAccess>(
-        wait: UnsolConfirmWait,
-        slots: &mut Slots,
-        ctx: &mut SessionContext<A, D>,
-        received: Received<'_>,
-        hash: u64,
-        objects: HeaderCollection<'_>,
-    ) -> Self {
-        let (to, header) = (received.info.addr, received.header);
-        match ctx.admit(objects) {
-            Ok(objects) => {
-                ctx.defer_read(hash, header.control.seq, received.info, objects);
-                Self::unsol_wait(wait)
-            }
-            Err(_) => match ctx.reject(&mut slots.sol, to, header, hash, Iin2::PARAMETER_ERROR) {
-                Some(sol) => Self::stage_unsol(wait, UnsolTx::Solicited(sol)),
-                None => Self::unsol_wait(wait),
-            },
         }
     }
 

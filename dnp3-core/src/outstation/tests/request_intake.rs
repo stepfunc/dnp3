@@ -29,6 +29,11 @@ const fn malformed(seq: u8) -> [u8; 3] {
     [0xC0 | seq, 0x01, 60]
 }
 
+/// a WRITE of g80 without its variation and qualifier, answered with IIN2.2
+const fn malformed_write(seq: u8) -> [u8; 3] {
+    [0xC0 | seq, 0x02, 80]
+}
+
 /// a DIRECT_OPERATE_NR of g41 without its variation and qualifier, which gets no response
 const fn malformed_no_response(seq: u8) -> [u8; 3] {
     [0xC0 | seq, 0x06, 41]
@@ -87,14 +92,16 @@ fn in_idle_and_the_unsolicited_confirm_wait<F: Fn(&mut CoreHarness)>(test: F) {
 
 /// The malformed request becomes the last request, and its repeat is answered as before (a
 /// no-response one stays silent), so the request before it is new again, each time. Catches a
-/// malformed no-response request dropped before it's recorded as the last request
+/// malformed no-response request dropped before it's recorded as the last request. A malformed
+/// READ in the unsolicited confirm wait is held instead (see
+/// `held_rejected_read_becomes_the_last_request_when_it_is_answered`)
 #[test]
 fn malformed_request_in_idle_or_the_unsolicited_confirm_wait_replaces_the_repeat_history() {
     let malformed_response = empty_response(4, iin2::PARAMETER_ERROR);
     /// (case, the malformed request, its response if it gets one)
     type Row<'a> = (&'a str, &'a [u8], Option<&'a [u8]>);
     let cases: [Row; 2] = [
-        ("READ", &malformed(4), Some(&malformed_response)),
+        ("WRITE", &malformed_write(4), Some(&malformed_response)),
         ("DIRECT_OPERATE_NR", &malformed_no_response(4), None),
     ];
 
@@ -136,6 +143,51 @@ fn unknown_function_in_idle_or_the_unsolicited_confirm_wait_keeps_the_repeat_his
         harness.test_request_response(&direct_operate, &direct_operate_response);
         harness.check_no_events();
     });
+}
+
+/// A malformed READ, or one over budget, in the unsolicited confirm wait is held like any READ
+/// there, and becomes the last request only when it's answered, as a valid READ held there does.
+/// While it's held, the DIRECT_OPERATE before it is still the last request, so the DIRECT_OPERATE
+/// again is a repeat that gets its stored response without operating, and discards the held READ;
+/// once the confirm ends the wait and the READ is answered, the DIRECT_OPERATE is new again and
+/// operates. Catches a held READ of either kind recorded as the last request when it's received,
+/// which operates in the first case, and one answered at once
+#[test]
+fn held_rejected_read_becomes_the_last_request_when_it_is_answered() {
+    // 17 headers of all objects ask for 17,408 units of work
+    let over_budget = app_request(FunctionCode::Read, 4, &vec![header::ALL_BINARY; 17]);
+    let cases: [(&str, &[u8]); 2] = [("malformed", &malformed(4)), ("over budget", &over_budget)];
+    for (case, read) in cases {
+        for answered in [false, true] {
+            named_case(format!("{case}, answered: {answered}"), || {
+                let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+                let mut harness = outstation.begin();
+                enter_unsolicited_confirm_wait(&mut harness);
+                let (direct_operate, direct_operate_response) =
+                    direct_operate(3, false, iin1::RESTART);
+                harness.test_request_response(&direct_operate, &direct_operate_response);
+                harness.check_events(&operated(OperateType::DirectOperate));
+
+                harness.test_request_no_response(read);
+                if answered {
+                    harness.send_and_process(&unsolicited_confirm(0));
+                    harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+                    harness.expect_response(&empty_response(4, iin2::PARAMETER_ERROR));
+
+                    harness.test_request_response(&direct_operate, &direct_operate_response);
+                    harness.check_events(&operated(OperateType::DirectOperate));
+                } else {
+                    harness.test_request_response(&direct_operate, &direct_operate_response);
+                    harness.check_no_events();
+
+                    // the repeat discarded the held READ
+                    harness.send_and_process(&unsolicited_confirm(0));
+                    harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+                    harness.expect_nothing_sent();
+                }
+            });
+        }
+    }
 }
 
 // ---------- malformed no-response requests ----------
@@ -482,30 +534,42 @@ fn malformed_request_in_idle_reports_a_mandatory_broadcast_and_waits_for_its_con
     probe(&mut harness, 2, iin1::RESTART);
 }
 
-/// the confirm of the response that reported the broadcast clears it
+/// A malformed WRITE is answered at once, and a malformed READ is held until the confirm ends the
+/// wait; either answer reports the broadcast and asks for a confirm, which clears it. Catches a
+/// held malformed READ answered without the broadcast
 #[test]
 fn malformed_request_in_the_unsolicited_confirm_wait_reports_a_mandatory_broadcast() {
-    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
-    let mut harness = outstation.begin();
-    enter_unsolicited_confirm_wait(&mut harness);
-    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
-    harness.check_events(&[BROADCAST_PROCESSED]);
+    for held in [false, true] {
+        named_case(if held { "READ" } else { "WRITE" }, || {
+            let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+            let mut harness = outstation.begin();
+            enter_unsolicited_confirm_wait(&mut harness);
+            broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
+            harness.check_events(&[BROADCAST_PROCESSED]);
 
-    harness.test_request_response(
-        &malformed(1),
-        &solicited(
-            1,
-            true,
-            iin1::RESTART | iin1::BROADCAST,
-            iin2::PARAMETER_ERROR,
-        ),
-    );
+            let response = solicited(
+                1,
+                true,
+                iin1::RESTART | iin1::BROADCAST,
+                iin2::PARAMETER_ERROR,
+            );
+            if held {
+                harness.test_request_no_response(&malformed(1));
+                harness.send_and_process(&unsolicited_confirm(0));
+                harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+                harness.expect_response(&response);
+                harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
+                harness.confirm_solicited(1, 0..0, empty_buffer_state());
+            } else {
+                harness.test_request_response(&malformed_write(1), &response);
+                harness.send_and_process(&confirm(1));
+                harness.expect_nothing_sent();
+                harness.check_no_events();
+            }
 
-    harness.send_and_process(&confirm(1));
-    harness.expect_nothing_sent();
-    harness.check_no_events();
-
-    probe(&mut harness, 2, iin1::RESTART);
+            probe(&mut harness, 2, iin1::RESTART);
+        });
+    }
 }
 
 /// A broadcast between a request and its repeat doesn't change what the repeat matches, and its
@@ -810,22 +874,55 @@ fn select_retry_after_a_deferred_read_in_the_unsolicited_confirm_wait_does_not_r
 
 // ---------- READs during the confirm waits ----------
 
-/// Table 6-1 row 25: only the last READ is answered
+/// Table 6-1 row 25: only the last READ is answered, whatever its objects (TB2015-002a rule 16).
+/// The READ it replaces would report binary input 0, and the last reports nothing. Catches a
+/// malformed READ answered at once, a READ that keeps the headers of the READ held before it, and
+/// a READ after a malformed one that leaves the malformed one's error in its answer
 #[test]
-fn read_in_the_unsolicited_confirm_wait_replaces_the_deferred_read() {
-    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
-    let mut harness = outstation.begin();
-    enter_unsolicited_confirm_wait(&mut harness);
+fn read_in_the_unsolicited_confirm_wait_replaces_the_held_read() {
+    // g1v2 of binary input 0, with a 1-byte start and stop
+    let binary_0 = [0xC1, 0x01, 1, 2, 0x00, 0x00, 0x00];
+    // g1v99, which isn't an object, all objects
+    let unknown_object = [0xC2, 0x01, 1, 99, 0x06];
+    /// (case, the READs, and the IIN2 of the answer to the last one)
+    type Row<'a> = (&'a str, [&'a [u8]; 2], u8);
+    let cases: [Row; 4] = [
+        ("valid, then valid", [&binary_0, &read_class_1(2)], 0),
+        (
+            "valid, then cut short",
+            [&binary_0, &malformed(2)],
+            iin2::PARAMETER_ERROR,
+        ),
+        (
+            "valid, then an unknown object",
+            [&binary_0, &unknown_object],
+            iin2::OBJECT_UNKNOWN,
+        ),
+        (
+            "cut short, then valid",
+            [&malformed(1), &read_class_1(2)],
+            0,
+        ),
+    ];
+    for (case, reads, iin2) in cases {
+        named_case(case, || {
+            let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+            let mut harness = outstation.begin();
+            enter_unsolicited_confirm_wait(&mut harness);
+            harness.transaction(|db| {
+                db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+            });
 
-    for seq in [1, 2] {
-        harness.send_and_process(&read_class_0(seq));
-        harness.expect_nothing_sent();
+            for read in reads {
+                harness.test_request_no_response(read);
+            }
+
+            harness.send_and_process(&unsolicited_confirm(0));
+            harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+            harness.expect_response(&empty_response(2, iin2));
+            probe(&mut harness, 3, iin1::RESTART);
+        });
     }
-
-    harness.send_and_process(&unsolicited_confirm(0));
-    harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
-    harness.expect_response(&empty_response(2, 0));
-    probe(&mut harness, 3, iin1::RESTART);
 }
 
 /// Table 6-1 rows 26-29: a request that isn't a READ discards the deferred READ
@@ -840,8 +937,8 @@ fn requests_in_the_unsolicited_confirm_wait_discard_the_deferred_read() {
             with_objects(empty_response(2, 0), &g52v2(0)),
         ),
         (
-            "malformed",
-            &malformed(2),
+            "malformed WRITE",
+            &malformed_write(2),
             empty_response(2, iin2::PARAMETER_ERROR).to_vec(),
         ),
         (

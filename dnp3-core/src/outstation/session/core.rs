@@ -112,7 +112,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
     }
 
     /// End the session of a dropped [`Session`]: forget each outstation's last request, a pending
-    /// select and a deferred read, the transmission staged, even one whose bytes weren't all
+    /// select and a held READ, the transmission staged, even one whose bytes weren't all
     /// written, what was received and the reply to it, and the transport sequence, and re-arm
     /// every database, so events sent but not confirmed can be sent again in the next session
     // out of line: it's a loop over the stations, which inlining copies into the drop of every

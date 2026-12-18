@@ -8,8 +8,9 @@
 //! ([`proptest_config`]), the wall-clock bound of a synchronous test ([`WallClockBound`]), the poll
 //! budget of a synchronous core harness ([`Progress`]), how it gives a core's reads their bytes
 //! ([`feed`]) and collects what the core sends ([`FrameCollector`], [`Sent`]), table rows that name
-//! themselves when they fail ([`named_case`]), polling a future once, link frames and outstation
-//! configurations
+//! themselves when they fail ([`named_case`]), polling a future once, link frames, outstation
+//! configurations, and the selection of a READ's headers without the outstation's header limit
+//! ([`select_read`])
 
 use alloc::sync::Arc;
 use core::fmt::{Debug, Display};
@@ -21,13 +22,17 @@ use std::io::Write;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::app::parse::parser::HeaderCollection;
+use crate::app::Iin2;
 use crate::driver::token::{Action, Core, Input, Read};
 use crate::driver::PhysAddr;
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::{test_data, EndpointAddress, LinkRole};
 use crate::master::completion::Completions;
 use crate::master::{self, Master, MasterApplication};
-use crate::outstation::database::DatabaseAccess;
+use crate::outstation::database::read::{DeviceValues, ReadHeaders};
+use crate::outstation::database::{Database, DatabaseAccess};
+use crate::outstation::read_log::Tracing;
 use crate::outstation::{self, Outstation, OutstationApplication};
 use crate::util::clock::{MonotonicTime, Now};
 
@@ -427,4 +432,18 @@ mod tests {
         assert_eq!(master.kind(&OUTSTATION_REQUEST), None);
         assert_eq!(master.kind(&MASTER_REQUEST), Some(Frame::LinkStatusRequest));
     }
+}
+
+/// Select every header of a READ that READ supports, with no header limit, returning the IIN2
+/// bits of the headers it can't select and of those READ doesn't support
+///
+/// The internal indications and time it selects are the defaults. The outstation selects a READ
+/// from its header queue instead, which has the header limit.
+pub(crate) fn select_read(db: &mut Database, headers: &HeaderCollection) -> Iin2 {
+    let mut read = ReadHeaders::new(headers);
+    let supported = read.by_ref().map(|(header, _read_with)| header);
+    let selected = db
+        .inner
+        .select_read::<Tracing>(supported, DeviceValues::default());
+    selected | read.finish::<Tracing>()
 }

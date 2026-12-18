@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! READs that mix headers the outstation can answer with ones it can't, answered at once or
-//! deferred, and headers whose qualifier the variation can't take
+//! held, and headers whose qualifier the variation can't take
 
 use crate::outstation::tests::harness::*;
 use crate::util::test_support::named_case;
@@ -31,33 +31,17 @@ fn supported_response() -> Vec<u8> {
     )
 }
 
+/// The same answer at once and held: catches a held READ that keeps only the headers it could
+/// select, or forgets the IIN2.1 of the others, by the time it's answered
 #[test]
 fn read_selects_its_supported_headers_and_reports_the_unsupported_ones() {
-    let mut outstation = TestOutstation::new(get_default_config());
-    let mut harness = outstation.begin();
-    harness.transaction(|db| add_binaries(db, 2, 2));
-    harness.test_request_response(READ_SUPPORTED_AND_UNSUPPORTED, &supported_response());
-    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
-}
-
-/// catches a deferred READ that keeps only the headers it could select, or forgets the IIN2.1 of
-/// the others, by the time it's answered
-#[test]
-fn deferred_read_selects_its_supported_headers_and_reports_the_unsupported_ones() {
-    let mut outstation =
-        TestOutstation::with_database(get_default_unsolicited_config(), default_database());
-    let mut harness = outstation.begin_unsolicited();
-    harness.transaction(|db| add_binaries(db, 2, 2));
-    harness.expect_response(&unsolicited(1, iin1::RESTART, &g2v1_events(0..2)));
-    harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
-
-    // deferred until the unsolicited confirm wait ends, here by its timeout
-    harness.send_and_process(READ_SUPPORTED_AND_UNSUPPORTED);
-    harness.expect_nothing_sent();
-    harness.advance_to_next_deadline();
-    harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, false)]);
-    harness.expect_response(&supported_response());
-    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
+    check_read_at_once_and_held(
+        default_database(),
+        |db| add_binaries(db, 2, 2),
+        READ_SUPPORTED_AND_UNSUPPORTED,
+        &supported_response(),
+        false,
+    );
 }
 
 #[test]

@@ -18,7 +18,6 @@
 
 use scursor::WriteCursor;
 
-use crate::outstation::database::read::DeviceValues;
 use crate::outstation::database::DatabaseConfig;
 
 use crate::app::measurement::*;
@@ -27,6 +26,7 @@ use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2};
 use crate::outstation::database::*;
 use crate::outstation::{BufferState, ClassCount, PointType};
+use crate::util::test_support::select_read;
 
 /// the index of the point in most tests
 const INDEX: u16 = 3;
@@ -66,7 +66,7 @@ fn read(handle: &mut Database, objects: &[u8]) -> (Iin2, Vec<u8>) {
     )
     .unwrap();
     handle.with_database(|db| db.reset());
-    let iin2 = select_read(handle, &headers, DeviceValues::default());
+    let iin2 = select_read(handle, &headers);
     let mut buffer = [0u8; 4096];
     let mut cursor = WriteCursor::new(&mut buffer);
     let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
@@ -1819,7 +1819,7 @@ fn read_fragments(handle: &mut Database, objects: &[u8], size: usize) -> Vec<(Ve
     )
     .unwrap();
     handle.with_database(|db| db.reset());
-    assert_eq!(select_read(handle, &headers, DeviceValues::default()), NONE);
+    assert_eq!(select_read(handle, &headers), NONE);
     let mut fragments = Vec::new();
     let mut buffer = vec![0u8; size];
     loop {
@@ -2190,7 +2190,7 @@ fn select(handle: &mut Database, objects: &[u8]) -> Iin2 {
     )
     .unwrap();
     handle.with_database(|db| db.reset());
-    select_read(handle, &headers, DeviceValues::default())
+    select_read(handle, &headers)
 }
 
 /// write the next fragment of the selection into `size` bytes, returning whether it completed

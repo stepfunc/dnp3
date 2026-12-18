@@ -6,7 +6,7 @@
 
 //! State shared by the outstation protocol state machine.
 
-use super::deferred::DeferredRead;
+use super::queued::QueuedRead;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::EventClasses;
 use crate::app::{Iin1, ObjectParseError, Period, RequestHeader, ResponseHeader, Sequence};
@@ -338,7 +338,7 @@ pub(super) struct SessionState {
     pub(super) selection: Selection,
     pub(super) unsolicited: UnsolicitedState,
     pub(super) unsolicited_seq: Sequence,
-    pub(super) deferred_read: DeferredRead,
+    pub(super) queued_read: QueuedRead,
     pub(super) last_recorded_time: Option<MonotonicTime>,
     pub(super) broadcast: BroadcastIin,
 }
@@ -352,7 +352,7 @@ impl SessionState {
             selection: Selection::None,
             unsolicited: UnsolicitedState::new(unsolicited),
             unsolicited_seq: Sequence::default(),
-            deferred_read: DeferredRead::new(max_read_headers),
+            queued_read: QueuedRead::new(max_read_headers),
             last_recorded_time: None,
             broadcast: BroadcastIin::default(),
         }
@@ -362,7 +362,7 @@ impl SessionState {
     pub(super) fn reset(&mut self) {
         self.last_valid_request = None;
         self.selection = Selection::None;
-        self.deferred_read.clear();
+        self.queued_read.clear();
     }
 }
 
@@ -390,7 +390,7 @@ pub(super) enum Intake<'a> {
     UnknownFunction(FragmentAddr, Sequence),
     /// The confirm of a solicited or an unsolicited response.
     Confirm(FragmentAddr, RequestHeader),
-    /// A request, for the current phase to answer or defer.
+    /// A request, for the current phase to answer or hold.
     Request(Received<'a>),
 }
 

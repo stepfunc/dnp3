@@ -17,9 +17,9 @@ mod control;
 mod core;
 #[cfg(test)]
 pub(crate) mod core_harness;
-pub(crate) mod deferred;
 mod non_read;
 mod phase;
+pub(crate) mod queued;
 #[cfg(test)]
 mod receive_tests;
 mod request;

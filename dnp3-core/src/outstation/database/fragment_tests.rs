@@ -36,7 +36,6 @@ use alloc::collections::BTreeSet;
 use proptest::prelude::*;
 use scursor::WriteCursor;
 
-use crate::outstation::database::read::DeviceValues;
 use crate::outstation::database::DatabaseConfig;
 
 use crate::app::attr::{AttrProp, AttrSet, OwnedAttrValue, OwnedAttribute};
@@ -47,6 +46,7 @@ use crate::app::{FunctionCode, QualifierCode, ResponseHeader, Timestamp, Variati
 use crate::master::extract_recorder::{extract, Value};
 use crate::master::HeaderInfo;
 use crate::outstation::database::*;
+use crate::util::test_support::select_read;
 
 /// The largest solicited fragment
 const LARGEST: usize = 65535;
@@ -449,7 +449,7 @@ fn write_fragments(spec: &Spec, size: usize, max_fragments: usize) -> Vec<(Heade
     let request = spec.request();
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request).unwrap();
-    select_read(&mut handle, &headers, DeviceValues::default());
+    select_read(&mut handle, &headers);
 
     let mut buffer = vec![0; size.checked_sub(ResponseHeader::LENGTH).unwrap()];
     let mut values = Vec::new();

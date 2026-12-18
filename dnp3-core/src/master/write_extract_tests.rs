@@ -39,7 +39,6 @@ use core::fmt::Debug;
 use proptest::prelude::*;
 use scursor::WriteCursor;
 
-use crate::outstation::database::read::DeviceValues;
 use crate::outstation::database::DatabaseConfig;
 
 use crate::app::measurement::*;
@@ -49,6 +48,7 @@ use crate::app::{FunctionCode, Iin2, QualifierCode, Timestamp, Variation as V};
 use crate::master::extract_recorder::{extract, Value};
 use crate::master::HeaderInfo;
 use crate::outstation::database::*;
+use crate::util::test_support::select_read;
 
 /// The most points of a family in a case
 const MAX_POINTS: usize = 16;
@@ -143,10 +143,7 @@ fn write_and_extract(points: &Points, (variation, event): Read) -> Vec<(HeaderIn
     let request = [group, var, QualifierCode::AllObjects.as_u8()];
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request).unwrap();
-    assert_eq!(
-        select_read(&mut handle, &headers, DeviceValues::default()),
-        Iin2::default()
-    );
+    assert_eq!(select_read(&mut handle, &headers), Iin2::default());
 
     let mut buffer = vec![0; 8192];
     let mut cursor = WriteCursor::new(&mut buffer);

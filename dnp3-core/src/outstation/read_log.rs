@@ -8,7 +8,7 @@ use crate::app::attr::BadAttribute;
 use crate::app::{QualifierCode, Variation};
 use crate::outstation::database::details::attrs;
 use crate::outstation::database::details::event::log::{log_unsendable, UnsendableEvent};
-use crate::outstation::session::deferred;
+use crate::outstation::session::queued;
 use crate::outstation::target::{self, Unsupported};
 use crate::util::skipped::Count;
 
@@ -25,8 +25,8 @@ pub(crate) trait ReadLog {
     fn attr_selection_full(max: usize, refused: usize);
     /// An attribute that can't be encoded, which the response skips
     fn attr_not_encodable(err: BadAttribute);
-    /// The first header of a deferred READ that doesn't fit its queue, and how many
-    fn deferred_capacity(max: usize, header: (Variation, QualifierCode), count: Count);
+    /// The first header of a READ that doesn't fit the header limit, and how many
+    fn header_capacity(max: usize, header: (Variation, QualifierCode), count: Count);
     /// An event that can't fit an empty fragment of the response, which is removed
     fn event_unsendable(event: UnsendableEvent);
 }
@@ -47,8 +47,8 @@ impl ReadLog for Tracing {
         attrs::log_not_encodable(err);
     }
 
-    fn deferred_capacity(max: usize, header: (Variation, QualifierCode), count: Count) {
-        deferred::log_capacity(max, header, count);
+    fn header_capacity(max: usize, header: (Variation, QualifierCode), count: Count) {
+        queued::log_capacity(max, header, count);
     }
 
     fn event_unsendable(event: UnsendableEvent) {

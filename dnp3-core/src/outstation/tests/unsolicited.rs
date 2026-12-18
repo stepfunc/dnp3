@@ -6,7 +6,8 @@
 
 //! Unsolicited responses: the classes the master enables and disables, a series of fragments
 //! from one update, an event buffer overflow during the confirm wait, an unsolicited build that
-//! writes nothing, and requests in the confirm wait that leave the response to be retried
+//! writes nothing, requests in the confirm wait that leave the response to be retried, and a
+//! malformed READ there, which is held until the wait ends instead
 
 use core::time::Duration;
 
@@ -223,16 +224,19 @@ fn overflow_in_the_unsolicited_confirm_wait_is_reported_until_a_confirm_leaves_r
     );
 }
 
+/// A malformed WRITE in the unsolicited confirm wait is answered at once and leaves the
+/// unsolicited response, which is retried unchanged at the timeout and confirmed after it. Catches
+/// a malformed request other than a READ held like a READ, which would stop the retry
 #[test]
-fn malformed_request_during_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
+fn malformed_write_during_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
     let mut outstation =
         TestOutstation::with_database(get_default_unsolicited_config(), default_database());
     let mut harness = outstation.begin_unsolicited();
     let unsolicited = harness.send_unsolicited_event();
 
-    // read, seq == 1, g1v2 with a 1-byte start/stop qualifier but no start or stop
+    // WRITE, seq == 1, g80v1 with a 1-byte start/stop qualifier but no start or stop
     harness.test_request_response(
-        &[0xC1, 0x01, 0x01, 0x02, 0x00],
+        &[0xC1, 0x02, 80, 0x01, 0x00],
         &empty_response(1, iin2::PARAMETER_ERROR),
     );
 
@@ -243,6 +247,43 @@ fn malformed_request_during_unsolicited_confirm_wait_leaves_the_unsolicited_resp
 
     // and its confirm is still accepted
     harness.confirm_unsolicited(1, 0..1, empty_buffer_state());
+}
+
+/// A READ whose objects don't parse in the unsolicited confirm wait is held like any READ there
+/// (TB2015-002a rule 16) and answered with its error alone at the timeout, which sends no retry.
+/// Catches a malformed READ answered at once, which lets the timeout retry the unsolicited
+/// response, and the error of a header cut short reported as that of an unknown object, or the
+/// reverse
+#[test]
+fn malformed_read_during_unsolicited_confirm_wait_is_answered_at_its_timeout_without_a_retry() {
+    // (case, the READ with seq == 1, and the IIN2 of its answer)
+    let cases: [(&str, &[u8], u8); 2] = [
+        (
+            "g1v2 with a 1-byte start/stop qualifier but no start or stop",
+            &[0xC1, 0x01, 0x01, 0x02, 0x00],
+            iin2::PARAMETER_ERROR,
+        ),
+        (
+            "g1v99, which isn't an object",
+            &[0xC1, 0x01, 0x01, 99, 0x06],
+            iin2::OBJECT_UNKNOWN,
+        ),
+    ];
+    for (case, request, iin2) in cases {
+        named_case(case, || {
+            let mut outstation =
+                TestOutstation::with_database(get_default_unsolicited_config(), default_database());
+            let mut harness = outstation.begin_unsolicited();
+            harness.send_unsolicited_event();
+
+            harness.test_request_no_response(request);
+
+            // the event the unsolicited response carried is pending again
+            harness.advance_to_next_deadline();
+            harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, false)]);
+            harness.expect_response(&solicited(1, false, iin1::RESTART | iin1::CLASS_1, iin2));
+        });
+    }
 }
 
 /// An unsolicited build that selects class 1 events but writes none of them, because the only one

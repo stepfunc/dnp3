@@ -37,7 +37,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use proptest::prelude::*;
 use scursor::WriteCursor;
 
-use crate::outstation::database::read::DeviceValues;
 use crate::outstation::database::DatabaseConfig;
 
 use crate::app::measurement::*;
@@ -46,6 +45,7 @@ use crate::app::parse::parser::HeaderCollection;
 use crate::app::FunctionCode;
 use crate::master::extract_recorder::{extract, Value};
 use crate::outstation::database::*;
+use crate::util::test_support::select_read;
 
 /// Indices of the generated points
 const INDICES: core::ops::Range<u16> = 0..24;
@@ -276,7 +276,7 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
     let headers = HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request)
         .map_err(|err| TestCaseError::fail(format!("the READ doesn't parse: {err:?}")))?;
     handle.with_database(|db| db.reset());
-    select_read(&mut handle, &headers, DeviceValues::default());
+    select_read(&mut handle, &headers);
     let mut pending = model.select(&spec.reads);
 
     // every fragment but the last writes at least one object, since any one fits in an empty
