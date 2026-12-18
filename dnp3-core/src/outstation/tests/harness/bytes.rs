@@ -73,6 +73,8 @@ pub(crate) mod header {
     pub(crate) const CLASS_3: &[u8] = &[60, 4, 0x06];
     /// g0v254, every attribute of every set
     pub(crate) const ALL_ATTRIBUTES: &[u8] = &[0, 254, 0x06];
+    /// g0v255, the list of attribute variations of every set
+    pub(crate) const ALL_ATTRIBUTE_LISTS: &[u8] = &[0, 255, 0x06];
 }
 
 /// ENABLE_UNSOLICITED for classes 1, 2 and 3
