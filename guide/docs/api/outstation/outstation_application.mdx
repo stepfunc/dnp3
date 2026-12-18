@@ -51,9 +51,9 @@ An outstation that gets its time from another source, such as NTP or IRIG-B, usu
 source is unavailable. One that doesn't support time synchronization at all returns `NOT_SUPPORTED`.
 
 A master can also read the outstation's time. The outstation calls `getCurrentTime()` (Rust: `current_time`) once for
-each READ that asks for it, when it selects what the READ asks for, or, for a READ held while it waits for an unsolicited
-confirm, when the wait ends. Each time object the READ asks for reports what it returns, except one past the READ's
-selection limit, which isn't reported. Return your clock's time even when it needs synchronizing: `needTime` is how the
+each READ that asks for it within the READ's header limit, when it selects what the READ asks for, or, for a READ held
+while it waits for an unsolicited confirm, when the wait ends. Each time object within that limit reports what it
+returns; one past it isn't reported. Return your clock's time even when it needs synchronizing: `needTime` is how the
 master learns that. If your device has no clock, keep the default, an invalid time (Rust: `None`), and the outstation
 answers that it doesn't know the object (IIN2.1).
 
