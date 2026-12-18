@@ -25,8 +25,8 @@ pub trait Complete<T> {
 /// the results of every kind of request
 ///
 /// The sink is how the caller waits. An async runtime can use the sender of a one-shot channel,
-/// as `dnp3` does on Tokio. A loop that polls the session itself can share a cell with the sink
-/// and check it after each poll:
+/// as the dnp3 crate does on Tokio. A loop that polls the session itself can share a cell with the
+/// sink and check it after each poll:
 ///
 /// ```
 /// use std::cell::Cell;

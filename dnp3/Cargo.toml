@@ -4,7 +4,7 @@ name = "dnp3"
 version = "2.0.0-M1"
 
 authors = ["Step Function I/O LLC <info@stepfunc.io>"]
-description = "Rust implementation of DNP3 (IEEE 1815) with idiomatic bindings for C, C++, .NET, and Java"
+description = "DNP3 (IEEE 1815) master and outstation for Tokio"
 readme = "README.md"
 
 # inherit from workspace

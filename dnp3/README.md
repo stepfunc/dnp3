@@ -2,35 +2,57 @@ Commercial library by [Step Function I/O](https://stepfunc.io/)
 
 # DNP3
 
-Rust implementation of DNP3 (IEEE 1815) with idiomatic bindings for C, C++, .NET, and Java.
+A Subset Level 4 DNP3 (IEEE 1815) master and outstation for [Tokio](https://tokio.rs/). It runs the
+protocol stack of [dnp3-core] and adds what a Tokio application needs: TCP, TLS, UDP and serial
+transports, the tasks that run each channel and reconnect it, servers that route each connection to
+its channel, and the handles that control them. The
+[bindings](https://stepfunc.io/products/libraries/dnp3/) for C, C++, .NET and Java are built on it.
+
+[dnp3-core] describes what the protocol stack supports and how its parsing of data received from the
+network is checked. dnp3 re-exports the dnp3-core types its API uses, so an application depends on dnp3
+alone. Use dnp3-core directly only to run a master or outstation on a runtime or an I/O loop of your own.
+The guide's [security page](https://docs.stepfunc.io/dnp3/2.0.0-M1/guide/docs/security) covers both
+crates.
 
 # Features
 
-- Subset Level 3 master and outstation components in a single library
-- Written in safe Rust with idiomatic bindings for C, C++, .NET 8, and Java.
-- Supports TCP, TLS, UDP, and serial communication channels
-- TLS is implemented using [rustls](https://github.com/rustls/rustls) not OpenSSL.
-- Automatic mapping between DNP3 and higher-level measurement types
-- Built-in logging and protocol decoding. The protocol stack logs under `dnp3_core` targets and the
-  drivers under `dnp3` ones, so a log filter names both, e.g. `RUST_LOG=dnp3=info,dnp3_core=info`
-- Blazing fast (and secure) zero-copy / zero-allocation parsing of application data
-- Fully asynchronous implementation scales to the OS limit
-- Runs on all platforms and operating systems supported by the [Tokio](https://tokio.rs/) runtime:
-  - Official support for: Windows x64 and Linux x64, AArch64, ARMv7 and ARMv6
-  - Unofficial support: MacOS, PowerPC, MIPS, FreeBSD, and others
+- Mutually authenticated TLS through [rustls](https://github.com/rustls/rustls), not OpenSSL
+- Fully asynchronous: each channel is a task, not a thread
+- Officially supported on Windows x64 and Linux x64, AArch64, ARMv7 and ARMv6, and unofficially on
+  Windows x86, Linux x86, macOS and FreeBSD
+- Logs through [tracing](https://crates.io/crates/tracing): this crate under `dnp3` targets and the
+  protocol stack under `dnp3_core` ones, so each can have its own level, e.g.
+  `dnp3=info,dnp3_core=debug`
 
-# Security
+# Cargo features
 
-Written in safe Rust, with sources of panics restricted by lints, and the parsing of data received from the network
-proven panic-free at link time. See the [security page](https://docs.stepfunc.io/dnp3/2.0.0-M1/guide/docs/security) of the guide for what is enforced and proven.
-
-# Cargo Features
-
-Default features can be disabled at compile time:
-* `tls` - Build the library with support for mutually authenticated TLS using [aws-lc-rs](https://crates.io/crates/aws-lc-rs) for cryptography.
-* `serial` - Build the library with support for serial ports
+Both are on by default:
+- **tls**: TLS, with [aws-lc-rs](https://crates.io/crates/aws-lc-rs) for cryptography
+- **serial**: serial ports
 
 The minimum supported Rust version is 1.100.
+
+# Where to start
+
+- A master: [`MasterBuilder`] builds one on a TCP or TLS client or a serial port, and
+  [`UdpMasterBuilder`] one on UDP. [`tcp::MasterServer`] accepts the connections of outstations
+  that connect to their master.
+- An outstation: [`OutstationBuilder`] builds a channel of one or more outstations on a TCP or TLS
+  client, a serial port or UDP. [`tcp::Server`] accepts the connections of masters, over TCP or
+  TLS, and routes each to a channel.
+- The [examples] are a master and an outstation for every transport, and a master server over TCP. The
+  [guide] explains the library's concepts and configuration.
+
+A channel starts disabled: run its task and enable it.
+
+[`MasterBuilder`]: https://docs.rs/dnp3/2.0.0-M1/dnp3/master/struct.MasterBuilder.html
+[`UdpMasterBuilder`]: https://docs.rs/dnp3/2.0.0-M1/dnp3/master/struct.UdpMasterBuilder.html
+[`tcp::MasterServer`]: https://docs.rs/dnp3/2.0.0-M1/dnp3/tcp/struct.MasterServer.html
+[`OutstationBuilder`]: https://docs.rs/dnp3/2.0.0-M1/dnp3/outstation/struct.OutstationBuilder.html
+[`tcp::Server`]: https://docs.rs/dnp3/2.0.0-M1/dnp3/tcp/struct.Server.html
+[dnp3-core]: https://docs.rs/dnp3-core
+[examples]: https://github.com/stepfunc/dnp3/tree/2.0.0-M1/examples
+[guide]: https://docs.stepfunc.io/dnp3/2.0.0-M1/guide/
 
 # License
 
@@ -59,8 +81,3 @@ to the permissions and exceptions stated in Section 3.3. This summary does not a
 The `LICENSE.txt` included with each release governs that release; the latest versions are
 [`LICENSE.txt`](https://github.com/stepfunc/dnp3/blob/main/LICENSE.txt) and
 [`AGENTS.md`](https://github.com/stepfunc/dnp3/blob/main/AGENTS.md).
-
-## Bindings
-
-Bindings in C, C++, Java, and .NET 8 are available for this library. See the
-[documentation](https://stepfunc.io/products/libraries/dnp3/) for more details.
