@@ -121,7 +121,7 @@ pub(crate) struct AttrHandler {
 }
 
 impl AttrHandler {
-    /// Attribute selections per READ, which `max_read_request_headers` doesn't change
+    /// Attribute selections per READ, which `max_read_selection` doesn't change
     pub(crate) const MAX_SELECTED: usize = 32;
 
     pub(crate) fn new(max_selected: usize) -> Self {
@@ -154,16 +154,28 @@ impl AttrHandler {
                     InEverySet::AllAttributes => Selected::all,
                     InEverySet::VariationList => |set| Selected::single(set, 255),
                 };
+                let mut sets = self.map.sets().peekable();
+                // without a set there's nothing of the object to report (TB2016-001)
+                if sets.peek().is_none() {
+                    return Iin2::OBJECT_UNKNOWN;
+                }
                 let mut iin2 = Iin2::default();
-                for set in self.map.sets() {
+                for set in sets {
                     iin2 |= self.selection.push(selected(set));
                 }
                 iin2
             }
             AttrHeader::Sets { variation, sets } => {
-                let mut iin2 = Iin2::default();
+                let (mut iin2, mut selected) = (Iin2::default(), false);
                 for set in sets.sets() {
-                    iin2 |= self.select_in(set, variation);
+                    let result = self.select_in(set, variation);
+                    selected |= result == Iin2::default();
+                    iin2 |= result;
+                }
+                // some sets of the range report it and others can't: a range that's partly
+                // supported (TB2016-001 4.5.11)
+                if selected && iin2 != Iin2::default() {
+                    iin2 |= Iin2::PARAMETER_ERROR;
                 }
                 iin2
             }
