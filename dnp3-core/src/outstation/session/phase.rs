@@ -503,10 +503,10 @@ impl Active {
         ctx: &mut SessionContext<A, D>,
         keep_alive: &KeepAlive,
     ) -> Self {
-        // Priority order in Idle: deferred READ -> keep-alive -> unsolicited.
+        // Priority order in Idle: held READ -> keep-alive -> unsolicited.
         // Keep-alive runs before unsolicited so an unconfirmed NULL unsolicited loop cannot starve
         // link status requests between confirm waits.
-        if let Some(sol) = ctx.stage_deferred_read(&mut slots.sol) {
+        if let Some(sol) = ctx.stage_held_read(&mut slots.sol) {
             return Self::stage_idle(IdleTx::Solicited(sol));
         }
 
@@ -694,10 +694,10 @@ impl Active {
             UnsolicitedWaitKind::Events { .. } => ctx.clear_written_events().await,
             UnsolicitedWaitKind::Null => ctx.state.unsolicited = UnsolicitedState::Ready,
         }
-        // IEEE 1815-2012 Table 6-1 row 2: a READ deferred during the wait is answered on entry
+        // IEEE 1815-2012 Table 6-1 row 2: a READ held during the wait is answered on entry
         // to idle, so it's staged here, before a request read with the confirm is processed,
         // which would take its place
-        match ctx.stage_deferred_read(&mut slots.sol) {
+        match ctx.stage_held_read(&mut slots.sol) {
             Some(sol) => Self::stage_idle(IdleTx::Solicited(sol)),
             None => Self::idle(),
         }
@@ -731,7 +731,7 @@ impl Active {
                 _ => None,
             };
             if let Some((hash, objects)) = read {
-                ctx.defer_read(hash, received.header.control.seq, received.info, objects);
+                ctx.hold_read(hash, received.header.control.seq, received.info, objects);
                 return Self::unsol_wait(wait);
             }
 

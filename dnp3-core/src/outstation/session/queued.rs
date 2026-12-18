@@ -16,22 +16,11 @@ use crate::util::skipped::{Count, Skipped};
 
 /// The READ held in the unsolicited confirm wait: what answers it once the wait ends
 #[derive(Copy, Clone)]
-pub(crate) struct DeferredInfo {
+pub(crate) struct HeldRead {
     pub(super) hash: u64,
     pub(super) seq: Sequence,
     pub(super) info: FragmentInfo,
     pub(super) iin2: Iin2,
-}
-
-impl DeferredInfo {
-    fn new(hash: u64, seq: Sequence, info: FragmentInfo, iin2: Iin2) -> Self {
-        DeferredInfo {
-            hash,
-            seq,
-            info,
-            iin2,
-        }
-    }
 }
 
 /// The supported headers of a READ, up to the header limit, from when it's admitted until it's
@@ -39,20 +28,20 @@ impl DeferredInfo {
 /// from here, so it answers the same either way
 pub(crate) struct QueuedRead {
     /// the READ held in the unsolicited confirm wait, if one is
-    info: Option<DeferredInfo>,
+    held: Option<HeldRead>,
     headers: BoundedQueue<ReadHeader>,
 }
 
 impl QueuedRead {
     pub(crate) fn new(max_headers: u16) -> Self {
         Self {
-            info: None,
+            held: None,
             headers: BoundedQueue::new(max_headers.into()),
         }
     }
 
     pub(crate) fn clear(&mut self) {
-        self.info = None;
+        self.held = None;
         self.headers.clear();
     }
 
@@ -80,33 +69,33 @@ impl QueuedRead {
         iin2
     }
 
-    /// Hold an admitted READ until the unsolicited confirm wait ends
-    pub(crate) fn set<L: ReadLog>(
+    /// Hold a READ until the unsolicited confirm wait ends, in place of any READ held before: an
+    /// admitted one with its `headers`, or one rejected whole with nothing but its IIN2
+    pub(crate) fn hold<L: ReadLog>(
         &mut self,
         hash: u64,
         seq: Sequence,
         info: FragmentInfo,
-        headers: HeaderCollection,
+        headers: Result<HeaderCollection, Iin2>,
     ) {
-        let iin2 = self.load::<L>(headers);
-        self.info = Some(DeferredInfo::new(hash, seq, info, iin2));
-    }
-
-    /// Hold a READ that's rejected whole: it selects nothing, and is answered with `iin2`
-    pub(crate) fn set_rejected(
-        &mut self,
-        hash: u64,
-        seq: Sequence,
-        info: FragmentInfo,
-        iin2: Iin2,
-    ) {
-        self.clear();
-        self.info = Some(DeferredInfo::new(hash, seq, info, iin2));
+        let iin2 = match headers {
+            Ok(headers) => self.load::<L>(headers),
+            Err(iin2) => {
+                self.clear();
+                iin2
+            }
+        };
+        self.held = Some(HeldRead {
+            hash,
+            seq,
+            info,
+            iin2,
+        });
     }
 
     /// The READ held in the unsolicited confirm wait, if one is
-    pub(crate) fn held(&self) -> Option<DeferredInfo> {
-        self.info
+    pub(crate) fn held(&self) -> Option<HeldRead> {
+        self.held
     }
 
     /// The queued headers

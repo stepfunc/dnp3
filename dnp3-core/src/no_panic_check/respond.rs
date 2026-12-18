@@ -46,9 +46,9 @@
 //!   any attribute, each written whole or rolled back
 //! - [`device`]: `write_iin` (g80v1) for any range and internal indications, and `write_time`
 //!   (g50v1) for any time or none, each written whole or rolled back
-//! - [`defer`]: `QueuedRead::set`, which queues the headers a READ selects, through `load` as
-//!   for every READ, and holds it while the outstation waits for a confirm, and logs the headers
-//!   that don't fit
+//! - [`hold`]: `QueuedRead::hold`, which queues the headers a READ selects, through `load` as
+//!   for every READ, or keeps the IIN2 of one rejected whole, and holds it while the outstation
+//!   waits for a confirm, and logs the headers that don't fit
 //!
 //! Not checked: anything that walks or searches a `BTreeMap`, which holds the static points and
 //! the attributes. Its navigation steps through checked unwraps that rely on the tree's
@@ -297,14 +297,14 @@ fn discard(db: &mut Database, classes: EventClasses) {
 }
 
 #[no_panic::no_panic]
-fn defer(
+fn hold(
     queued: &mut QueuedRead,
     hash: u64,
     seq: Sequence,
     info: FragmentInfo,
     headers: HeaderCollection,
 ) {
-    queued.set::<Quiet>(hash, seq, info, headers);
+    queued.hold::<Quiet>(hash, seq, info, Ok(headers));
     black_box(queued.held().is_some());
 }
 
@@ -715,7 +715,7 @@ fn responses(source: &mut Source) {
                 if let Ok(fragment) = ParsedFragment::parse(parse_options(source), &request) {
                     if let Ok(headers) = fragment.objects {
                         let (hash, seq) = (source.u64(), Sequence::new(source.u8()));
-                        defer(&mut queued, hash, seq, fragment_info(source), headers);
+                        hold(&mut queued, hash, seq, fragment_info(source), headers);
                     }
                 }
             }

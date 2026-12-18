@@ -60,59 +60,6 @@ fn binary_0_response(iin1: u8, iin2: u8, reported: usize) -> Vec<u8> {
     )
 }
 
-/// The outstation selects up to the configured number of headers, but no fewer than the default,
-/// and answers the headers past the limit with PARAMETER_ERROR instead of their data. A READ's
-/// headers don't count toward `max_non_read_headers`, which 200 of them would exceed
-#[test]
-fn read_header_limit_is_the_configured_value_but_not_below_the_default() {
-    let max = default_max();
-    // (case, the configured limit, the READ's headers, the headers reported, IIN2)
-    let cases = [
-        ("at the default", None, max, max, 0),
-        (
-            "past the default",
-            None,
-            max + 1,
-            max,
-            iin2::PARAMETER_ERROR,
-        ),
-        ("at a configured 100", Some(100), 100, 100, 0),
-        // more headers than a request other than a READ may carry
-        ("at a configured 200", Some(200), 200, 200, 0),
-        (
-            "past a configured 100",
-            Some(100),
-            101,
-            100,
-            iin2::PARAMETER_ERROR,
-        ),
-        ("at the default, configured below it", Some(10), max, max, 0),
-        (
-            "past the default, configured below it",
-            Some(10),
-            max + 1,
-            max,
-            iin2::PARAMETER_ERROR,
-        ),
-    ];
-
-    for (case, limit, count, reported, iin2) in cases {
-        named_case(case, || {
-            let mut outstation = TestOutstation::with_database(
-                get_default_config(),
-                database_with_max_read_selection(limit),
-            );
-            let mut harness = outstation.begin();
-            harness.transaction(add_binary_0);
-
-            harness.test_request_response(
-                &read_request(READ_BINARY_0, count),
-                &binary_0_response(iin1::RESTART, iin2, reported),
-            );
-        });
-    }
-}
-
 /// Catches a class 0 header that takes one static selection, rather than one for each type
 /// installed, which fits the READ one selection over
 #[test]
@@ -144,8 +91,9 @@ const READ_DEAD_BANDS: &[u8] = &[34, 1, 0x06];
 /// passing over a full selection without the error
 #[test]
 fn dead_band_read_past_a_full_selection_is_a_parameter_error() {
-    // the ranges take 63 or all 64 static selections
-    for (ranges, iin2) in [(63, 0), (64, iin2::PARAMETER_ERROR)] {
+    // class 0 takes 2 static selections and the ranges 61 or 62, so the dead band header takes the
+    // 64th or finds them full, within the header limit either way
+    for (ranges, iin2) in [(61, 0), (62, iin2::PARAMETER_ERROR)] {
         named_case(ranges, || {
             let mut outstation = TestOutstation::new(get_default_config());
             let mut harness = outstation.begin();
@@ -154,7 +102,8 @@ fn dead_band_read_past_a_full_selection_is_a_parameter_error() {
                 db.add(0, Some(EventClass::Class1), AnalogInputConfig::default());
             });
 
-            let mut headers = vec![READ_BINARY_0; ranges];
+            let mut headers = vec![header::CLASS_0];
+            headers.extend(vec![READ_BINARY_0; ranges]);
             headers.push(READ_DEAD_BANDS);
             harness.send_and_process(&read(&headers));
             let response = harness.next_response();
@@ -171,7 +120,8 @@ fn read_of_an_event_class_past_the_header_limit_is_a_parameter_error() {
     let mut headers = vec![READ_BINARY_0; default_max()];
     headers.push(header::CLASS_1);
     check_read_at_once_and_held(
-        None,
+        database_with_max_read_selection(None),
+        add_binary_event,
         &read(&headers),
         &binary_0_response(PENDING, iin2::PARAMETER_ERROR, default_max()),
         false,
@@ -277,134 +227,87 @@ fn certification_multiple_object_types_read_is_answered_within_the_budget() {
     assert_eq!(response[..4], empty_response(0, 0));
 }
 
-/// Send `request` to an outstation with binary input 0 and a class 1 event of it, whose header
-/// limit is `limit` if given, and expect `response`, then the application asked for the time if
-/// `asks_time`: once answered at once, in idle, and once held by the unsolicited confirm wait of a
-/// response that carried the event, until the wait times out, which returns the event. A READ
-/// answers the same either way
-fn check_read_at_once_and_held(
-    limit: Option<u16>,
-    request: &[u8],
-    response: &[u8],
-    asks_time: bool,
-) {
-    let database = database_with_max_read_selection(limit);
-    let mut events = Vec::new();
-    if asks_time {
-        events.push(Event::CurrentTime);
-    }
-    if response[0] & 0x20 != 0 {
-        events.push(Event::EnterSolicitedConfirmWait(0));
-    }
-
-    named_case("at once", || {
-        let mut outstation = TestOutstation::with_database(get_default_config(), database);
-        let mut harness = outstation.begin();
-        harness.transaction(add_binary_event);
-
-        harness.test_request_response(request, response);
-        harness.check_events(&events);
-    });
-    named_case("held", || {
-        let mut outstation =
-            TestOutstation::with_database(get_default_unsolicited_config(), database);
-        let mut harness = outstation.begin_unsolicited();
-        harness.send_unsolicited_event();
-
-        harness.test_request_no_response(request);
-        harness.advance_to_next_deadline();
-        harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, false)]);
-        harness.expect_response(response);
-        harness.check_events(&events);
-    });
-}
-
 /// the class 1 event that no response has carried, or whose unsolicited response timed out
 const PENDING: u8 = iin1::RESTART | iin1::CLASS_1;
 
-/// A READ held by the unsolicited confirm wait has the header limit of one answered at once: a
-/// wrong implementation answers it without the limit, or with the default one
+/// The header limit is the configured value, but no fewer than the default, at once as when held,
+/// and the headers past it are answered with PARAMETER_ERROR instead of their data: catches a READ
+/// answered without the limit, with the default one, or with a configured one off by one (an event
+/// class header last shows it, since the static selections have the limit too). A READ's headers
+/// don't count toward `max_non_read_headers`, which 200 of them would exceed
 #[test]
 fn read_at_once_or_held_has_the_configured_header_limit() {
     let max = default_max();
-    // (case, the configured header limit, how many times the READ repeats binary input 0, and the
-    // response)
+    let ranges = |count| vec![READ_BINARY_0; count];
+    let ranges_then_class_1 = |count| [ranges(count), vec![header::CLASS_1]].concat();
+    // (case, the configured header limit, the READ's headers, and the response)
     let cases = [
         (
             "at the default",
             None,
-            max,
+            ranges(max),
             binary_0_response(PENDING, 0, max),
+        ),
+        (
+            "past the default",
+            None,
+            ranges(max + 1),
+            binary_0_response(PENDING, iin2::PARAMETER_ERROR, max),
         ),
         (
             "at a configured 100",
             Some(100),
-            100,
+            ranges(100),
             binary_0_response(PENDING, 0, 100),
         ),
         (
             "past a configured 100",
             Some(100),
-            101,
+            ranges(101),
             binary_0_response(PENDING, iin2::PARAMETER_ERROR, 100),
+        ),
+        (
+            "class 1 at a configured 100",
+            Some(100),
+            ranges_then_class_1(99),
+            event_and_values(0, 99),
+        ),
+        (
+            "class 1 past a configured 100",
+            Some(100),
+            ranges_then_class_1(100),
+            binary_0_response(PENDING, iin2::PARAMETER_ERROR, 100),
+        ),
+        // more headers than a request other than a READ may carry
+        (
+            "at a configured 200",
+            Some(200),
+            ranges(200),
+            binary_0_response(PENDING, 0, 200),
         ),
         (
             "at the default, configured below it",
             Some(10),
-            max,
+            ranges(max),
             binary_0_response(PENDING, 0, max),
         ),
         (
             "past the default, configured below it",
             Some(10),
-            max + 1,
+            ranges(max + 1),
             binary_0_response(PENDING, iin2::PARAMETER_ERROR, max),
         ),
     ];
 
-    for (case, limit, count, response) in cases {
+    for (case, limit, headers, response) in cases {
         named_case(case, || {
             check_read_at_once_and_held(
-                limit,
-                &read_request(READ_BINARY_0, count),
+                database_with_max_read_selection(limit),
+                add_binary_event,
+                &read(&headers),
                 &response,
                 false,
             );
-        });
-    }
-}
-
-/// A READ's header limit counts an event class header before the ranges, at once as when held:
-/// catches the event class header left out of the count, which answers every range after it (as
-/// a READ answered at once that counts only its static selections does)
-#[test]
-fn read_counts_an_event_class_header_toward_the_header_limit() {
-    let max = default_max();
-    let class_1_then = |ranges| {
-        let mut headers = vec![header::CLASS_1];
-        headers.extend(vec![READ_BINARY_0; ranges]);
-        read(&headers)
-    };
-    let events_and = |ranges, iin2| {
-        let objects = [g2v1_events(0..1), BINARY_0_VALUE.repeat(ranges)].concat();
-        with_objects(solicited(0, true, iin1::RESTART, iin2), &objects)
-    };
-    // (case, the request and the response)
-    let cases = [
-        (
-            "class 1 first, at the default",
-            class_1_then(max - 1),
-            events_and(max - 1, 0),
-        ),
-        (
-            "class 1 first, past the default",
-            class_1_then(max),
-            events_and(max - 1, iin2::PARAMETER_ERROR),
-        ),
-    ];
-    for (case, request, response) in cases {
-        named_case(case, || {
-            check_read_at_once_and_held(None, &request, &response, false)
         });
     }
 }
@@ -420,7 +323,8 @@ fn read_keeps_no_header_slot_for_an_unsupported_attribute_header() {
     headers.extend(core::iter::repeat_n(READ_BINARY_0, max));
     let request = read(&headers);
     check_read_at_once_and_held(
-        None,
+        database_with_max_read_selection(None),
+        add_binary_event,
         &request,
         &binary_0_response(PENDING, iin2::PARAMETER_ERROR, max),
         false,
@@ -448,7 +352,13 @@ fn read_that_selects_nothing_is_answered_with_its_error() {
 
     for (case, request, iin2) in cases {
         named_case(case, || {
-            check_read_at_once_and_held(None, &request, &solicited(0, false, PENDING, iin2), false);
+            check_read_at_once_and_held(
+                database_with_max_read_selection(None),
+                add_binary_event,
+                &request,
+                &solicited(0, false, PENDING, iin2),
+                false,
+            );
         });
     }
 }
@@ -482,7 +392,8 @@ fn event_class_headers_take_header_slots_at_once_and_held() {
     for (case, ranges, iin2, values) in cases {
         named_case(case, || {
             check_read_at_once_and_held(
-                None,
+                database_with_max_read_selection(None),
+                add_binary_event,
                 &read(&classes_then_ranges(ranges)),
                 &event_and_values(iin2, values),
                 false,
@@ -512,7 +423,8 @@ fn time_header_past_the_header_limit_does_not_ask_for_the_time() {
             let mut headers = classes_then_ranges(ranges);
             headers.push(READ_TIME);
             check_read_at_once_and_held(
-                None,
+                database_with_max_read_selection(None),
+                add_binary_event,
                 &read(&headers),
                 &event_and_values(iin2, values),
                 asks_time,
@@ -525,12 +437,14 @@ fn time_header_past_the_header_limit_does_not_ask_for_the_time() {
 /// 16), in place of the READ held before it, and answered with PARAMETER_ERROR alone when the wait
 /// ends: at the timeout of a response with events, which then isn't retried; at that response's
 /// confirm; and at the timeout of the null response, which is sent again after it. Catches the
-/// rejection answered at once, which also lets the timeout retry the response, and a held
-/// rejection that keeps the READ held before it, which answers that READ
+/// rejection answered at once, which also lets the timeout retry the response, a held rejection
+/// that keeps the READ held before it, which answers that READ, and a held rejection that asks the
+/// application for the time its g50v1 header names
 #[test]
 fn read_over_budget_in_the_unsolicited_confirm_wait_is_held_until_the_wait_ends() {
-    // 17 headers of all objects ask for 17,408 units of work
-    let over_budget = app_request(FunctionCode::Read, 2, &vec![header::ALL_BINARY; 17]);
+    // the time and 16 headers of all objects ask for 17,408 units of work
+    let headers = [vec![READ_TIME], vec![header::ALL_BINARY; 16]].concat();
+    let over_budget = app_request(FunctionCode::Read, 2, &headers);
     let rejected = |iin1| solicited(2, false, iin1, iin2::PARAMETER_ERROR);
 
     named_case("timeout of a response with events", || {
@@ -539,10 +453,12 @@ fn read_over_budget_in_the_unsolicited_confirm_wait_is_held_until_the_wait_ends(
         harness.send_unsolicited_event();
         harness.test_request_no_response(&read_class_0(1));
         harness.test_request_no_response(&over_budget);
+        harness.check_no_events();
 
         harness.advance_to_next_deadline();
         harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, false)]);
         harness.expect_response(&rejected(PENDING));
+        harness.check_no_events();
     });
 
     named_case("confirm of a response with events", || {
@@ -551,9 +467,11 @@ fn read_over_budget_in_the_unsolicited_confirm_wait_is_held_until_the_wait_ends(
         harness.send_unsolicited_event();
         harness.test_request_no_response(&read_class_0(1));
         harness.test_request_no_response(&over_budget);
+        harness.check_no_events();
 
         harness.confirm_unsolicited(1, 0..1, empty_buffer_state());
         harness.expect_response(&rejected(iin1::RESTART));
+        harness.check_no_events();
     });
 
     named_case("timeout of the null response", || {
@@ -563,6 +481,7 @@ fn read_over_budget_in_the_unsolicited_confirm_wait_is_held_until_the_wait_ends(
         harness.check_events(&[Event::EnterUnsolicitedConfirmWait(0)]);
         harness.test_request_no_response(&read_class_0(1));
         harness.test_request_no_response(&over_budget);
+        harness.check_no_events();
 
         harness.advance_to_next_deadline();
         harness.check_events(&[Event::UnsolicitedConfirmTimeout(0, false)]);

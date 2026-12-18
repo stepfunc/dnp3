@@ -390,7 +390,7 @@ pub(super) enum Intake<'a> {
     UnknownFunction(FragmentAddr, Sequence),
     /// The confirm of a solicited or an unsolicited response.
     Confirm(FragmentAddr, RequestHeader),
-    /// A request, for the current phase to answer or defer.
+    /// A request, for the current phase to answer or hold.
     Request(Received<'a>),
 }
 

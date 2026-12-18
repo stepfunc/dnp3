@@ -31,7 +31,7 @@ use crate::link::{test_data, EndpointAddress, LinkRole};
 use crate::master::completion::Completions;
 use crate::master::{self, Master, MasterApplication};
 use crate::outstation::database::read::{DeviceValues, ReadHeaders};
-use crate::outstation::database::DatabaseAccess;
+use crate::outstation::database::{Database, DatabaseAccess};
 use crate::outstation::read_log::Tracing;
 use crate::outstation::{self, Outstation, OutstationApplication};
 use crate::util::clock::{MonotonicTime, Now};
@@ -434,20 +434,16 @@ mod tests {
     }
 }
 
-/// Select every header of a READ that READ supports in one access to `db`, with no header limit,
-/// returning the IIN2 bits of the headers it can't select and of those READ doesn't support
+/// Select every header of a READ that READ supports, with no header limit, returning the IIN2
+/// bits of the headers it can't select and of those READ doesn't support
 ///
-/// The internal indications and time it selects report `device`. The outstation selects a READ
+/// The internal indications and time it selects are the defaults. The outstation selects a READ
 /// from its header queue instead, which has the header limit.
-pub(crate) fn select_read<D: DatabaseAccess>(
-    db: &mut D,
-    headers: &HeaderCollection,
-    device: DeviceValues,
-) -> Iin2 {
+pub(crate) fn select_read(db: &mut Database, headers: &HeaderCollection) -> Iin2 {
     let mut read = ReadHeaders::new(headers);
-    let selected = db.with_database(|db| {
-        let supported = read.by_ref().map(|(header, _read_with)| header);
-        db.inner.select_read::<Tracing>(supported, device)
-    });
+    let supported = read.by_ref().map(|(header, _read_with)| header);
+    let selected = db
+        .inner
+        .select_read::<Tracing>(supported, DeviceValues::default());
     selected | read.finish::<Tracing>()
 }

@@ -466,23 +466,34 @@ fn the_iin_object_shows_the_broadcast_that_the_response_header_reports() {
     );
 }
 
-/// Each header takes one of the READ's selections: the 64 of the default limit are answered, and
-/// a 65th gets IIN2.2: catches the objects left out of the limit, and the limit off by one
+/// A g80v1 header takes one of the READ's static selections: with class 0 taking one for each of
+/// two types and 61 ranges, it takes the 64th and is answered, and after 62 ranges it finds them
+/// full and gets IIN2.2, within the header limit either way. Catches the object left out without
+/// the error when the selections are full, and the limit off by one
 #[test]
 fn iin_headers_count_against_the_selection_limit() {
-    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
-    for (case, headers, iin2) in [
-        ("at the limit", max, 0),
-        ("one past it", max + 1, iin2::PARAMETER_ERROR),
+    for (case, ranges, iin2) in [
+        ("at the limit", 61, 0),
+        ("one past it", 62, iin2::PARAMETER_ERROR),
     ] {
         named_case(case, || {
             let mut outstation = TestOutstation::new(get_default_config());
             let mut harness = outstation.begin();
-            let header = read_iin(0, 7);
-            let request = read(&vec![&header[..]; headers]);
-            let objects = iin_object(0, 7, &[iin1::RESTART]).repeat(max);
-            harness
-                .test_request_response(&request, &with_objects(empty_response(0, iin2), &objects));
+            harness.transaction(|db| {
+                add_binaries(db, 1, 0);
+                db.add(0, Some(EventClass::Class1), AnalogInputConfig::default());
+            });
+            let range = g1v2(0, 0);
+            let iin = read_iin(0, 7);
+            let mut headers = vec![header::CLASS_0];
+            headers.extend(vec![&range[..]; ranges]);
+            headers.push(&iin);
+            harness.send_and_process(&read(&headers));
+
+            let response = harness.next_response();
+            assert_eq!(response[..4], empty_response(0, iin2));
+            let object = iin_object(0, 7, &[iin1::RESTART]);
+            assert_eq!(response.ends_with(&object), iin2 == 0);
         });
     }
 }

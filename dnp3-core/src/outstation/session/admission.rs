@@ -6,12 +6,12 @@
 
 //! Admission: a request is admitted or rejected whole before anything in it runs
 //!
-//! The phase decides whether a request is answered from what was sent before, deferred or
+//! The phase decides whether a request is answered from what was sent before, held or
 //! executed; only the last two take its headers, and only through admission, so headers that
 //! weren't admitted can't reach a handler or a selection. A replay isn't admitted again.
 //! Admission reads only the request's headers, never the database or the application, so a READ
 //! it rejects reads neither the time nor the internal indications it asks for. A READ it rejects
-//! in the unsolicited confirm wait is deferred like any READ there, with nothing but its rejection,
+//! in the unsolicited confirm wait is held like any READ there, with nothing but its rejection,
 //! which answers it when the wait ends.
 //!
 //! The checks run in order, stopping at the first that fails:
@@ -132,7 +132,7 @@ impl<'a> Admitted<'a> {
 }
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
-    /// Admit a request to defer or execute it, or reject it whole, logging why
+    /// Admit a request to hold or execute it, or reject it whole, logging why
     pub(super) fn admit<'a>(
         &self,
         headers: HeaderCollection<'a>,

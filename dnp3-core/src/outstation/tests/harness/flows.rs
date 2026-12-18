@@ -21,6 +21,7 @@ use crate::outstation::database::{
 };
 use crate::outstation::tests::harness::{ChannelOfOne, Event, Remaining, TestOutstation};
 use crate::outstation::{ClassCount, PointIndices, PointType};
+use crate::util::test_support::named_case;
 
 /// The library's default configuration of the harness outstation
 pub(crate) fn get_library_default_config() -> OutstationConfig {
@@ -148,4 +149,49 @@ pub(crate) fn buffer_state(count: usize, class: EventClass, point_type: PointTyp
 /// a buffer with `count` class 1 binary input events
 pub(crate) fn class_1_binaries(count: usize) -> Remaining {
     buffer_state(count, EventClass::Class1, PointType::BinaryInput)
+}
+
+/// Send `request` to an outstation with `database`, whose points and events `setup` installs, and
+/// expect `response`, then the application asked for the time if `asks_time`: once answered at
+/// once, in idle, and once held by the unsolicited confirm wait of a response that carried
+/// `setup`'s events, which there must be, until the wait times out, which returns the events. A
+/// READ answers the same either way
+pub(crate) fn check_read_at_once_and_held<F: Fn(&mut Database)>(
+    database: DatabaseConfig,
+    setup: F,
+    request: &[u8],
+    response: &[u8],
+    asks_time: bool,
+) {
+    let mut events = Vec::new();
+    if asks_time {
+        events.push(Event::CurrentTime);
+    }
+    if response[0] & 0x20 != 0 {
+        events.push(Event::EnterSolicitedConfirmWait(0));
+    }
+
+    named_case("at once", || {
+        let mut outstation = TestOutstation::with_database(get_default_config(), database);
+        let mut harness = outstation.begin();
+        harness.transaction(&setup);
+
+        harness.test_request_response(request, response);
+        harness.check_events(&events);
+    });
+    named_case("held", || {
+        let mut outstation =
+            TestOutstation::with_database(get_default_unsolicited_config(), database);
+        let mut harness = outstation.begin_unsolicited();
+        harness.transaction(&setup);
+        // the unsolicited response with the events, which the test doesn't examine
+        harness.next_response();
+        harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
+
+        harness.test_request_no_response(request);
+        harness.advance_to_next_deadline();
+        harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, false)]);
+        harness.expect_response(response);
+        harness.check_events(&events);
+    });
 }

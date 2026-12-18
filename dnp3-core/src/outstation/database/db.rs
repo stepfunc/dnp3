@@ -63,7 +63,7 @@ impl Database {
         }
     }
 
-    /// The number of object headers a READ may select, which a deferred READ also holds
+    /// The number of object headers a READ may select, which a held READ also holds
     pub(crate) fn max_read_selection(&self) -> u16 {
         self.max_read_selection
     }
