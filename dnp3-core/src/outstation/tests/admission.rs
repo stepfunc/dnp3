@@ -10,10 +10,11 @@
 //! response and a broadcast stay silent. A repeat of a request other than a READ gets the same
 //! answer, and a repeated READ is admitted again, as any repeated READ is answered afresh. A READ
 //! resent in the solicited confirm wait is never run again. The work of each header is pinned with
-//! admission, the work budget of a READ in `read_limits.rs` and of an ASSIGN_CLASS in
-//! `assign_class.rs`, and a READ with more headers than the cap in `read_limits.rs`.
+//! admission, the work budget of a READ in `read_limits.rs`, of an ASSIGN_CLASS in
+//! `assign_class.rs` and of a freeze in `freeze.rs`, and a READ with more headers than the cap in
+//! `read_limits.rs`.
 
-use crate::app::{FreezeInterval, FunctionCode, Timestamp};
+use crate::app::FunctionCode;
 use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::tests::harness::header::{ALL_BINARY, ALL_COUNTERS};
 use crate::outstation::tests::harness::*;
@@ -83,61 +84,6 @@ fn a_request_without_a_response_over_the_maximum_is_silent() {
         harness.send_and_process(&rejected);
         harness.expect_nothing_sent();
         harness.check_no_events();
-    }
-}
-
-/// A freeze is admitted with 16,384 units of work and rejected with one more, a schedule (g50v2,
-/// with a count) costing what a header of all counters does. Catches an off-by-one at the budget,
-/// a freeze that isn't priced, a schedule that isn't, and a rejected freeze that runs any header
-#[test]
-fn a_freeze_is_admitted_up_to_the_work_budget() {
-    let (time, interval) = (0xFF_u64, 0xDDCC_BBAA_u32);
-    let schedule = [
-        &[50, 2, 0x07, 1],
-        &time.to_le_bytes()[..6],
-        &interval.to_le_bytes()[..],
-    ]
-    .concat();
-    let periodically = FreezeType::FreezeAtTime(FreezeInterval::PeriodicallyFreeze(
-        Timestamp::new(time),
-        interval,
-    ));
-    // (case, the function, the headers at the budget, and the freezes they call and their type)
-    let cases = [
-        (
-            "immediate",
-            FunctionCode::ImmediateFreeze,
-            vec![ALL_COUNTERS; 16],
-            16,
-            FreezeType::ImmediateFreeze,
-        ),
-        (
-            "at a time",
-            FunctionCode::FreezeAtTime,
-            [vec![schedule.as_slice()], vec![ALL_COUNTERS; 15]].concat(),
-            15,
-            periodically,
-        ),
-    ];
-    for (case, function, at_budget, freezes, freeze) in cases {
-        named_case(case, || {
-            let mut outstation = TestOutstation::new(get_default_config());
-            let mut harness = outstation.begin();
-            let frozen = Event::Freeze(PointIndices::All, freeze);
-
-            harness.test_request_response(
-                &app_request(function, 0, &at_budget),
-                &empty_response(0, 0),
-            );
-            harness.check_events(&vec![frozen; freezes]);
-
-            let over = [at_budget.as_slice(), &[COUNTER_0]].concat();
-            harness.test_request_response(
-                &app_request(function, 1, &over),
-                &empty_response(1, iin2::PARAMETER_ERROR),
-            );
-            harness.check_no_events();
-        });
     }
 }
 

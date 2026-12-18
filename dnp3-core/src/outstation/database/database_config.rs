@@ -152,6 +152,11 @@ impl DatabaseConfig {
     /// class 0 type that has points, a header of the internal indications (g80v1), and a header of
     /// the time (g50v1) when the application supplies one. Selections past the limit are ignored,
     /// and the response sets IIN2.2 (PARAMETER_ERROR).
+    ///
+    /// Independent of this limit, a READ, ASSIGN_CLASS or freeze that asks for more work than 16
+    /// headers of all objects is rejected whole: a header of all objects or with a count is one
+    /// such header, a range counts its width up to one, and an index list a little per index. A
+    /// READ is answered with IIN2.2 (PARAMETER_ERROR) and no objects.
     #[must_use]
     pub fn max_read_selection(self, value: u16) -> Self {
         Self {

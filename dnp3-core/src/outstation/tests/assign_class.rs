@@ -531,7 +531,8 @@ fn a_repeated_request_is_answered_again_without_being_applied_again() {
 /// An ASSIGN_CLASS is admitted with 16,384 units of work and rejected with one more, its class
 /// marker costing what a header of all points does: a marker and 15 headers of all binary inputs
 /// fit, and a range of one point more doesn't. Catches an off-by-one at the budget, a class marker
-/// or an ASSIGN_CLASS that isn't priced, and a rejected request that assigns any point
+/// or an ASSIGN_CLASS that isn't priced, and a rejected request that assigns any point, with the
+/// callbacks or silently in the database, which the class of the next event would show
 #[test]
 fn assignments_are_admitted_up_to_the_work_budget() {
     let mut outstation = TestOutstation::new(get_default_config());
@@ -556,6 +557,13 @@ fn assignments_are_admitted_up_to_the_work_budget() {
     );
     harness.test_request_response(&over, &empty_response(1, iin2::PARAMETER_ERROR));
     harness.check_no_events();
+
+    // binary input 0 is still in class 2
+    harness.transaction(|db| set_binary(db, 0, true));
+    harness.test_request_response(
+        &read_class_3(2),
+        &solicited(2, false, iin1::RESTART | iin1::CLASS_2, 0),
+    );
 }
 
 #[test]

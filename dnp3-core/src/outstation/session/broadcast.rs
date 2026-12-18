@@ -46,14 +46,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                     FunctionCode::DirectOperateNoResponse => {
                         self.handle_direct_operate_no_ack(objects).await
                     }
-                    function => {
+                    _ => {
                         let seq = header.control.seq;
-                        get_iin2(function, objects)
-                            | self
-                                .handle_header_only(function, seq, objects)
-                                .await
-                                .iin
-                                .iin2
+                        get_iin2(objects) | self.handle_header_only(seq, objects).await.iin.iin2
                     }
                 };
                 action(iin2, header.function)

@@ -25,9 +25,8 @@
 
 use super::context::SessionContext;
 use crate::app::parse::parser::{HeaderCollection, ObjectHeader, ReadQualifier};
-use crate::app::{FunctionCode, Iin2};
-use crate::outstation::database::read::ReadHeaders;
-use crate::outstation::database::{select_read, DatabaseAccess};
+use crate::app::FunctionCode;
+use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 
 /// The work of a header that can name every point of a type: all objects, a count, or a range at
@@ -140,31 +139,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             .inspect_err(|over| over.log(headers.function()))
             .map(|()| Admitted(headers))
     }
-
-    /// Admit a READ that executes now and select what it asks for, or reject it whole, logging
-    /// why. The values the READ reports from the application are read once it's admitted, since
-    /// reading them runs nothing in the request.
-    pub(super) fn select_read(
-        &mut self,
-        headers: HeaderCollection<'_>,
-    ) -> Result<Iin2, OverBudget> {
-        let headers = self.admit(headers)?.headers();
-        let device = self.device_values(ReadHeaders::new(&headers).map(|(header, _)| header));
-        Ok(select_read(&mut self.db, &headers, device))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::parse::options::ParseOptions;
-
-    /// g1v0 (binary inputs), all objects
-    const ALL_BINARY: &[u8] = &[1, 0, 0x06];
-    /// g20v0 (counters), all objects
-    const ALL_COUNTERS: &[u8] = &[20, 0, 0x06];
-    /// g60v2 (class 1), all objects
-    const CLASS_1: &[u8] = &[60, 2, 0x06];
+    use crate::outstation::tests::harness::header::{ALL_BINARY, ALL_COUNTERS, CLASS_1};
 
     /// the headers of a request of `function`, parsed with the default options
     fn parse(function: FunctionCode, objects: &[u8]) -> HeaderCollection<'_> {
@@ -187,6 +168,9 @@ mod tests {
         [&[1, 0, 0x28], &count.to_le_bytes()[..], &indices].concat()
     }
 
+    /// g1v0 by a 1-byte index list of index 0
+    const BINARY_0_BY_LIST: &[u8] = &[1, 0, 0x17, 1, 0];
+
     /// Catches a shape priced as another, a range priced by its stop or without its cap, a range
     /// or count other than a READ's priced as nothing, and an index list priced once for the
     /// header or by its bytes
@@ -199,6 +183,7 @@ mod tests {
         assert_eq!(work_of(AssignClass, CLASS_1), 1024);
         // a count, of a READ and a freeze schedule
         assert_eq!(work_of(Read, &[50, 1, 0x07, 1]), 1024);
+        assert_eq!(work_of(Read, &[50, 1, 0x08, 1, 0]), 1024);
         let schedule = [50, 2, 0x07, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         assert_eq!(work_of(FreezeAtTime, &schedule), 1024);
         // a range, its width up to the cap
@@ -212,6 +197,7 @@ mod tests {
         assert_eq!(work_of(AssignClass, &[110, 0, 0x00, 0, 9]), 10);
         // an index list, 4 per index
         assert_eq!(work_of(AssignClass, &binary_list(1)), 4);
+        assert_eq!(work_of(AssignClass, BINARY_0_BY_LIST), 4);
         assert_eq!(work_of(AssignClass, &binary_list(256)), 1024);
         assert_eq!(work_of(AssignClass, &binary_list(u16::MAX)), 262_140);
         // values with a prefix, and free format
@@ -272,6 +258,23 @@ mod tests {
                 "{function:?}"
             );
         }
+
+        // index lists of both widths add up with the other headers, each uncapped: a class
+        // marker, 13 headers of all objects, 511 or 512 indices, then one more
+        let lists = |two_byte| {
+            [
+                CLASS_1.to_vec(),
+                ALL_BINARY.repeat(13),
+                binary_list(two_byte),
+                BINARY_0_BY_LIST.to_vec(),
+            ]
+            .concat()
+        };
+        assert_eq!(check_request(AssignClass, &lists(511), 128), Ok(()));
+        assert_eq!(
+            check_request(AssignClass, &lists(512), 128),
+            Err(OverBudget::Work { work: 16_388 })
+        );
 
         // headers outside a READ, checked before the work
         let (ten, eleven) = (binary_range(0, 0).repeat(10), binary_range(0, 0).repeat(11));

@@ -20,7 +20,8 @@ use crate::app::{
 };
 use crate::decode::AppDecodeLevel;
 use crate::outstation::control::select::Selection;
-use crate::outstation::database::DatabaseAccess;
+use crate::outstation::database::read::ReadHeaders;
+use crate::outstation::database::{select_read, DatabaseAccess};
 use crate::outstation::read_log::Tracing;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::{Fragment, FragmentAddr, FragmentInfo};
@@ -177,7 +178,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }
     }
 
-    /// Answer a READ with the first fragment of its response, or reject it over budget
+    /// Answer a READ with the first fragment of its response, or reject it over budget. The values
+    /// it reports from the application are read only once it's admitted.
     fn accept_read(
         &mut self,
         sol: &mut ResponseSlot,
@@ -186,9 +188,12 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         hash: u64,
         objects: HeaderCollection<'_>,
     ) -> Answer {
-        let Ok(iin2) = self.select_read(objects) else {
+        let Ok(objects) = self.admit(objects) else {
             return Answer::Rejected(self.reject(sol, to, header, hash, Iin2::PARAMETER_ERROR));
         };
+        let headers = objects.headers();
+        let device = self.device_values(ReadHeaders::new(&headers).map(|(header, _)| header));
+        let iin2 = select_read(&mut self.db, &headers, device);
         Answer::Respond(self.respond_to_read(sol, to, header.control.seq, hash, iin2))
     }
 

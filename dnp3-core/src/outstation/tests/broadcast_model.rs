@@ -74,24 +74,26 @@
 //! whether broadcasts are processed, unsolicited support, the application's ASSIGN_CLASS support,
 //! the event's class, the unsolicited retries (0, 1, 2 or unlimited) and `max_non_read_headers` (1
 //! to 3, or 15 to 19 around the headers of requests at the work budget, so either limit can reject
-//! a request the other admits). Broadcasts are mostly of the functions processed in a broadcast,
-//! each with headers a direct copy accepts or refuses, and a header count that's often the maximum
-//! or one either side of it, RECORD_CURRENT_TIME and DIRECT_OPERATE_NR included; an ASSIGN_CLASS
-//! often asks for one less than the work budget, as much or one more (a class marker, headers of
-//! all binary inputs and ranges of them), and a freeze, with or without a schedule, often for as
-//! much as the budget or one more. Some are of functions processed only when sent directly, the
-//! freezes with a response among them with the headers they take, some of codes the outstation
-//! doesn't know, and some have a last object header cut short, which overlaps with the other
-//! rejections. A broadcast fits one frame, the only one the transport accepts, so the default
-//! maximum of 128 headers is out of reach.
+//! a request the other admits, most often 17 to 19, where the work limit alone rejects one).
+//! Broadcasts are mostly of the functions processed in a broadcast, each with headers a direct copy
+//! accepts or refuses, and a header count that's often the maximum or one either side of it,
+//! RECORD_CURRENT_TIME and DIRECT_OPERATE_NR included; an ASSIGN_CLASS often asks for one less than
+//! the work budget, as much or one more (a class marker, headers of all binary inputs and ranges of
+//! them), and a freeze, with or without a schedule, often for as much as the budget or one more, or
+//! as much as the budget and a header of counter events, which a freeze refuses. Some are of
+//! functions processed only when sent directly, the freezes with a response among them with the
+//! headers they take, some of codes the outstation doesn't know, and some have a last object header
+//! cut short, which overlaps with the other rejections. A broadcast fits one frame, the only one
+//! the transport accepts, so the default maximum of 128 headers is out of reach.
 //!
-//! Not modelled: invalid request fragments and CONFIRMs to a broadcast address, broadcasts on a
-//! channel of several outstations, events after the first, the class of later events an
-//! ASSIGN_CLASS sets, and the time a RECORD_CURRENT_TIME records (`broadcast.rs` pins those);
-//! freeze schedules other than one and the application's freeze and control errors (the function
-//! tests in `freeze.rs` and `controls.rs` pin those); direct requests other than READ and the
-//! ENABLE_UNSOLICITED of the event's class that starts some cases, so no solicited response asks
-//! for a confirm during the unsolicited confirm wait (`session_model.rs` covers that).
+//! Not modelled: index lists, and ranges wide enough to reach the cap of 1,024 on a range's work
+//! (the unit tests of admission pin both); invalid request fragments and CONFIRMs to a broadcast
+//! address, broadcasts on a channel of several outstations, events after the first, the class of
+//! later events an ASSIGN_CLASS sets, and the time a RECORD_CURRENT_TIME records (`broadcast.rs`
+//! pins those); freeze schedules other than one and the application's freeze and control errors
+//! (the function tests in `freeze.rs` and `controls.rs` pin those); direct requests other than READ
+//! and the ENABLE_UNSOLICITED of the event's class that starts some cases, so no solicited response
+//! asks for a confirm during the unsolicited confirm wait (`session_model.rs` covers that).
 
 #![expect(
     clippy::arithmetic_side_effects,
@@ -1213,7 +1215,8 @@ fn setup() -> impl Strategy<Value = Setup> {
         prop::bool::weighted(0.85),
         prop::bool::weighted(0.8),
         1..=3u8,
-        prop_oneof![1 => 1..=3u16, 3 => 15..=19u16],
+        // mostly where the work limit alone rejects a request at the budget
+        prop_oneof![1 => 1..=3u16, 1 => 15..=16u16, 3 => 17..=19u16],
         // mostly with retries left, which a broadcast in the wait could change
         prop_oneof![
             1 => Just(Some(0)),
@@ -1371,21 +1374,25 @@ fn supported(setup: Setup) -> BoxedStrategy<(FunctionCode, Vec<Header>)> {
         ),
         // a schedule, which costs what a header of all counters does, then as much as the budget
         // or one more
-        1 => at_or_over_budget().prop_map(|work| {
+        2 => at_or_over_budget().prop_map(|work| {
             with_work(Header::FreezeTime, Header::AllCounters, Header::CounterRange, COUNTERS, work)
         }),
     ];
-    // as much as the budget or one more
+    // as much as the budget or one more, or the budget and a header of counter events, which
+    // can't be frozen but costs its shape
     let freeze_at_budget = || {
-        at_or_over_budget().prop_map(|work| {
-            with_work(
-                Header::AllCounters,
-                Header::AllCounters,
-                Header::CounterRange,
-                COUNTERS,
-                work,
-            )
-        })
+        prop_oneof![
+            2 => at_or_over_budget().prop_map(|work| {
+                with_work(
+                    Header::AllCounters,
+                    Header::AllCounters,
+                    Header::CounterRange,
+                    COUNTERS,
+                    work,
+                )
+            }),
+            1 => Just([vec![Header::AllCounters; 16], vec![Header::AllCounterEvents]].concat()),
+        ]
     };
     let controls = prop_oneof![
         2 => prop::collection::vec(
@@ -1402,7 +1409,7 @@ fn supported(setup: Setup) -> BoxedStrategy<(FunctionCode, Vec<Header>)> {
         1 => freeze().prop_map(|h| (FunctionCode::FreezeClearNoResponse, h)),
         1 => freeze_at_budget().prop_map(|h| (FunctionCode::ImmediateFreezeNoResponse, h)),
         1 => freeze_at_budget().prop_map(|h| (FunctionCode::FreezeClearNoResponse, h)),
-        1 => freeze_at_time.prop_map(|h| (FunctionCode::FreezeAtTimeNoResponse, h)),
+        2 => freeze_at_time.prop_map(|h| (FunctionCode::FreezeAtTimeNoResponse, h)),
         1 => few_or_too_many(Header::Class(1), max)
             .prop_map(|h| (FunctionCode::RecordCurrentTime, h)),
         2 => unsolicited_headers(setup).prop_map(|h| (FunctionCode::EnableUnsolicited, h)),

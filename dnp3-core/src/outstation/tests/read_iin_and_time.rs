@@ -301,7 +301,7 @@ fn a_read_over_budget_asks_for_neither_the_time_nor_the_iin_it_names() {
     let mut harness = outstation.begin();
     application_iin_calls(&harness);
 
-    // 16 headers of class 0 and a count of one time ask for 17,408 units of work
+    // 16 headers of class 0, the IIN bit 7 and a count of one time ask for 17,409 units of work
     let mut headers = vec![header::CLASS_0; 16];
     let iin = read_iin(7, 7);
     headers.extend([iin.as_slice(), READ_TIME]);
