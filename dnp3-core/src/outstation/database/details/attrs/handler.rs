@@ -97,10 +97,10 @@ impl Selection {
         map: &SetMap,
     ) -> WriteProgress {
         if var == crate::app::attr::var::LIST_OF_ATTRIBUTE_VARIATIONS {
-            let Some(vars) = map.variations(set) else {
+            let Some((count, vars)) = map.variations(set) else {
                 return WriteProgress::Complete;
             };
-            return write_attr_list(set, cursor, vars);
+            return write_attr_list(set, cursor, count, vars);
         }
 
         let Ok(attr) = map.get(set, var) else {
