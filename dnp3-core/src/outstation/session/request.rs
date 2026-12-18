@@ -19,8 +19,7 @@ use crate::app::{
 };
 use crate::decode::AppDecodeLevel;
 use crate::outstation::control::select::Selection;
-use crate::outstation::database::read::ReadHeaders;
-use crate::outstation::database::{select_read, DatabaseAccess};
+use crate::outstation::database::DatabaseAccess;
 use crate::outstation::read_log::Tracing;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::{Fragment, FragmentAddr, FragmentInfo};
@@ -115,10 +114,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     ) {
         let admitted =
             objects.and_then(|objects| self.admit(objects).map_err(|_| Iin2::PARAMETER_ERROR));
-        let deferred = &mut self.state.deferred_read;
+        let queued = &mut self.state.queued_read;
         match admitted {
-            Ok(objects) => deferred.set::<Tracing>(hash, seq, info, objects.headers()),
-            Err(iin2) => deferred.set_rejected(hash, seq, info, iin2),
+            Ok(objects) => queued.set::<Tracing>(hash, seq, info, objects.headers()),
+            Err(iin2) => queued.set_rejected(hash, seq, info, iin2),
         }
     }
 
@@ -137,7 +136,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             let header = received.header;
             let seq = header.control.seq;
 
-            self.state.deferred_read.clear();
+            self.state.queued_read.clear();
 
             let (hash, objects, selection) = match received.fragment {
                 FragmentType::NewRead(hash, objects) | FragmentType::RepeatRead(hash, objects) => {
@@ -184,8 +183,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }
     }
 
-    /// Answer a READ with the first fragment of its response, or reject it over budget. The values
-    /// it reports from the application are read only once it's admitted.
+    /// Answer a READ with the first fragment of its response, or reject it over budget. It's
+    /// answered from the headers it would be held with in `UnsolConfirmWait`, so it answers the
+    /// same at once as after that wait.
     fn accept_read(
         &mut self,
         sol: &mut ResponseSlot,
@@ -197,10 +197,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         let Ok(objects) = self.admit(objects) else {
             return Answer::Rejected(self.reject(sol, to, header, hash, Iin2::PARAMETER_ERROR));
         };
-        let headers = objects.headers();
-        let device = self.device_values(ReadHeaders::new(&headers).map(|(header, _)| header));
-        let iin2 = select_read(&mut self.db, &headers, device);
-        Answer::Respond(self.respond_to_read(sol, to, header.control.seq, hash, iin2))
+        let iin2 = self.state.queued_read.load::<Tracing>(objects.headers());
+        Answer::Respond(self.answer_read(sol, to, header.control.seq, hash, iin2))
     }
 
     /// Reject a request with nothing in it run (over budget, or objects that don't parse), and
@@ -217,7 +215,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         iin2: Iin2,
     ) -> Option<SolTx> {
         let seq = header.control.seq;
-        self.state.deferred_read.clear();
+        self.state.queued_read.clear();
         self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
         if header.function.is_no_response() {
             sol.clear();
@@ -235,7 +233,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         transient: &mut [u8; ResponseHeader::LENGTH],
         seq: Sequence,
     ) {
-        self.state.deferred_read.clear();
+        self.state.queued_read.clear();
         let iin = Iin::default() | Iin2::NO_FUNC_CODE_SUPPORT;
         self.build_transient_solicited(transient, ResponseHeader::solicited(seq, iin));
     }
@@ -253,27 +251,15 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// If a deferred READ is pending, select it and publish its first response fragment into `sol`.
     pub(super) fn stage_deferred_read(&mut self, sol: &mut ResponseSlot) -> Option<SolTx> {
         // checked before locking: an idle poll with nothing deferred must not take the lock
-        if !self.state.deferred_read.is_set() {
-            return None;
-        }
-        let device = self.device_values(self.state.deferred_read.headers());
-        let deferred_read = &mut self.state.deferred_read;
-        let deferred = self
-            .db
-            .with_database(|db| deferred_read.select(db, device))?;
+        let held = self.state.queued_read.held()?;
         info!("handling deferred READ request");
-        Some(self.respond_to_read(
-            sol,
-            deferred.info.addr,
-            deferred.seq,
-            deferred.hash,
-            deferred.iin2,
-        ))
+        Some(self.answer_read(sol, held.info.addr, held.seq, held.hash, held.iin2))
     }
 
-    /// Publish the first fragment of the response to the selected READ `seq`, which becomes the
-    /// last valid request
-    fn respond_to_read(
+    /// Select the queued READ `seq` and publish the first fragment of its response, with `iin2` and
+    /// the IIN2 bits its selection finds, into `sol`. It becomes the last valid request. The values
+    /// it reports from the application are read only now.
+    fn answer_read(
         &mut self,
         sol: &mut ResponseSlot,
         to: FragmentAddr,
@@ -281,7 +267,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         hash: u64,
         iin2: Iin2,
     ) -> SolTx {
-        let tx = self.publish_read_response(sol, to, true, seq, iin2);
+        let device = self.device_values(self.state.queued_read.headers());
+        let queued = &mut self.state.queued_read;
+        let selected = self.db.with_database(|db| queued.select(db, device));
+        let tx = self.publish_read_response(sol, to, true, seq, iin2 | selected);
         self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
         tx
     }

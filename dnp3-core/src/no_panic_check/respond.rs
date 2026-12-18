@@ -46,8 +46,9 @@
 //!   any attribute, each written whole or rolled back
 //! - [`device`]: `write_iin` (g80v1) for any range and internal indications, and `write_time`
 //!   (g50v1) for any time or none, each written whole or rolled back
-//! - [`defer`]: `DeferredRead::set`, which stores what a READ selects while the outstation waits
-//!   for a confirm, and logs the headers that don't fit
+//! - [`defer`]: `QueuedRead::set`, which queues the headers a READ selects, through `load` as
+//!   for every READ, and holds it while the outstation waits for a confirm, and logs the headers
+//!   that don't fit
 //!
 //! Not checked: anything that walks or searches a `BTreeMap`, which holds the static points and
 //! the attributes. Its navigation steps through checked unwraps that rely on the tree's
@@ -56,7 +57,7 @@
 //! selection (class 0 and static headers, including snapshot copying, class 0 configuration and
 //! the push of each selected range), `StaticDatabase::write`'s walk and its loop over the
 //! selected ranges, and attribute selection and the attribute writer's loop over the selection.
-//! Also not checked: `select_read`, `write_response_headers` and `DeferredRead::select` as wholes, since they reach those maps, and `Database::update`, which finds the point in its map
+//! Also not checked: `select_read`, `write_response_headers` and `QueuedRead::select` as wholes, since they reach those maps, and `Database::update`, which finds the point in its map
 //! before inserting the event; allocating an octet string event's bytes; the database mutex and
 //! its notification; the session's assembly of READ responses and its logging; clocks; the
 //! application, information and control callbacks; the transport and I/O; and the `Tracing`
@@ -87,7 +88,7 @@ use crate::outstation::database::read::{ReadHeader, ReadHeaders};
 use crate::outstation::database::*;
 use crate::outstation::read_log::ReadLog;
 use crate::outstation::session::admission;
-use crate::outstation::session::deferred::DeferredRead;
+use crate::outstation::session::queued::QueuedRead;
 use crate::outstation::target::Unsupported;
 use crate::transport::{FragmentAddr, FragmentInfo};
 use crate::util::skipped::Count;
@@ -110,7 +111,7 @@ impl ReadLog for Quiet {
         black_box(err);
     }
 
-    fn deferred_capacity(max: usize, header: (Variation, QualifierCode), count: Count) {
+    fn header_capacity(max: usize, header: (Variation, QualifierCode), count: Count) {
         black_box((max, header, count));
     }
 
@@ -297,14 +298,14 @@ fn discard(db: &mut Database, classes: EventClasses) {
 
 #[no_panic::no_panic]
 fn defer(
-    deferred: &mut DeferredRead,
+    queued: &mut QueuedRead,
     hash: u64,
     seq: Sequence,
     info: FragmentInfo,
     headers: HeaderCollection,
 ) {
-    deferred.set::<Quiet>(hash, seq, info, headers);
-    black_box(deferred.is_set());
+    queued.set::<Quiet>(hash, seq, info, headers);
+    black_box(queued.held().is_some());
 }
 
 fn class(source: &mut Source) -> Option<EventClass> {
@@ -674,7 +675,7 @@ fn responses(source: &mut Source) {
         class_zero_config(source),
         event_buffer_config(source),
     );
-    let mut deferred = DeferredRead::new(source.u16());
+    let mut queued = QueuedRead::new(source.u16());
     let ops = source.len();
     for _ in 0..ops {
         match source.u8() % 13 {
@@ -714,11 +715,11 @@ fn responses(source: &mut Source) {
                 if let Ok(fragment) = ParsedFragment::parse(parse_options(source), &request) {
                     if let Ok(headers) = fragment.objects {
                         let (hash, seq) = (source.u64(), Sequence::new(source.u8()));
-                        defer(&mut deferred, hash, seq, fragment_info(source), headers);
+                        defer(&mut queued, hash, seq, fragment_info(source), headers);
                     }
                 }
             }
-            8 => deferred.clear(),
+            8 => queued.clear(),
             9 => {
                 let (index, class) = (source.u16(), event_class(source));
                 if let Some(event) = new_event(source) {

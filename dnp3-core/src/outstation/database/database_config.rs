@@ -145,13 +145,14 @@ impl DatabaseConfig {
         }
     }
 
-    /// The most static selections a READ request may make (default and minimum:
+    /// The most headers a READ request may select (default and minimum:
     /// [`DatabaseConfig::DEFAULT_MAX_READ_SELECTION`]); a smaller value is raised to the minimum
     ///
-    /// Each static selection a READ makes counts once: a static header that selects points, a
-    /// class 0 type that has points, a header of the internal indications (g80v1), and a header of
-    /// the time (g50v1) when the application supplies one. Selections past the limit are ignored,
-    /// and the response sets IIN2.2 (PARAMETER_ERROR).
+    /// A READ answers the first of its headers that READ supports, up to this limit, each counting
+    /// once whatever it selects, an event header or one that selects nothing included. Headers past
+    /// the limit are ignored, and the response sets IIN2.2 (PARAMETER_ERROR). Static selections
+    /// have the same limit, which a class 0 header can reach first, since it makes one for each
+    /// type that has points.
     ///
     /// Independent of this limit, a READ, ASSIGN_CLASS or freeze that asks for more work than 16
     /// headers of all objects is rejected whole: a header of all objects or with a count is one

@@ -27,6 +27,7 @@ use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2};
 use crate::outstation::database::*;
 use crate::outstation::{BufferState, ClassCount, PointType};
+use crate::util::test_support::select_read;
 
 /// the index of the point in most tests
 const INDEX: u16 = 3;

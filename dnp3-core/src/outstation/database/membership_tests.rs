@@ -46,6 +46,7 @@ use crate::app::parse::parser::HeaderCollection;
 use crate::app::FunctionCode;
 use crate::master::extract_recorder::{extract, Value};
 use crate::outstation::database::*;
+use crate::util::test_support::select_read;
 
 /// Indices of the generated points
 const INDICES: core::ops::Range<u16> = 0..24;

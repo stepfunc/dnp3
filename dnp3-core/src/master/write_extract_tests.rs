@@ -49,6 +49,7 @@ use crate::app::{FunctionCode, Iin2, QualifierCode, Timestamp, Variation as V};
 use crate::master::extract_recorder::{extract, Value};
 use crate::master::HeaderInfo;
 use crate::outstation::database::*;
+use crate::util::test_support::select_read;
 
 /// The most points of a family in a case
 const MAX_POINTS: usize = 16;

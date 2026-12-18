@@ -43,8 +43,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         application: A,
         now: MonotonicTime,
     ) -> Self {
-        // only the limit is read in the access, which may be a critical section: the deferred
-        // READ's queue is allocated after it
+        // only the limit is read in the access, which may be a critical section: the READ header
+        // queue is allocated after it
         let max_read_selection = db.with_database(|db| db.max_read_selection());
         let state = SessionState::new(max_read_selection, config.support_unsolicited);
         let destination = FragmentAddr {

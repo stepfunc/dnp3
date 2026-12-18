@@ -14,8 +14,9 @@ use crate::transport::FragmentInfo;
 use crate::util::bounded::{BoundedQueue, Full};
 use crate::util::skipped::{Count, Skipped};
 
+/// The READ held in the unsolicited confirm wait: what answers it once the wait ends
 #[derive(Copy, Clone)]
-pub(super) struct DeferredInfo {
+pub(crate) struct DeferredInfo {
     pub(super) hash: u64,
     pub(super) seq: Sequence,
     pub(super) info: FragmentInfo,
@@ -31,18 +32,18 @@ impl DeferredInfo {
             iin2,
         }
     }
-
-    fn merge(&self, iin2: Iin2) -> Self {
-        Self::new(self.hash, self.seq, self.info, self.iin2 | iin2)
-    }
 }
 
-pub(crate) struct DeferredRead {
+/// The supported headers of a READ, up to the header limit, from when it's admitted until it's
+/// selected: at once, or once the unsolicited confirm wait that holds it ends. Every READ selects
+/// from here, so it answers the same either way
+pub(crate) struct QueuedRead {
+    /// the READ held in the unsolicited confirm wait, if one is
     info: Option<DeferredInfo>,
     headers: BoundedQueue<ReadHeader>,
 }
 
-impl DeferredRead {
+impl QueuedRead {
     pub(crate) fn new(max_headers: u16) -> Self {
         Self {
             info: None,
@@ -55,18 +56,11 @@ impl DeferredRead {
         self.headers.clear();
     }
 
-    pub(crate) fn is_set(&self) -> bool {
-        self.info.is_some()
-    }
-
-    pub(crate) fn set<L: ReadLog>(
-        &mut self,
-        hash: u64,
-        seq: Sequence,
-        info: FragmentInfo,
-        headers: HeaderCollection,
-    ) {
-        self.headers.clear();
+    /// Queue the headers of an admitted READ that READ supports, in place of any READ queued or
+    /// held before, up to the header limit, returning the IIN2 bits of those past it and of those
+    /// READ doesn't support
+    pub(super) fn load<L: ReadLog>(&mut self, headers: HeaderCollection) -> Iin2 {
+        self.clear();
 
         let mut iin2 = Iin2::default();
         let mut over_capacity = Skipped::new();
@@ -81,9 +75,20 @@ impl DeferredRead {
 
         iin2 |= headers.finish::<L>();
         if let Some((header, count)) = over_capacity.first() {
-            L::deferred_capacity(self.headers.max(), header, count);
+            L::header_capacity(self.headers.max(), header, count);
         }
+        iin2
+    }
 
+    /// Hold an admitted READ until the unsolicited confirm wait ends
+    pub(crate) fn set<L: ReadLog>(
+        &mut self,
+        hash: u64,
+        seq: Sequence,
+        info: FragmentInfo,
+        headers: HeaderCollection,
+    ) {
+        let iin2 = self.load::<L>(headers);
         self.info = Some(DeferredInfo::new(hash, seq, info, iin2));
     }
 
@@ -95,32 +100,32 @@ impl DeferredRead {
         info: FragmentInfo,
         iin2: Iin2,
     ) {
-        self.headers.clear();
+        self.clear();
         self.info = Some(DeferredInfo::new(hash, seq, info, iin2));
     }
 
-    /// The headers of the deferred READ, if one is deferred
+    /// The READ held in the unsolicited confirm wait, if one is
+    pub(crate) fn held(&self) -> Option<DeferredInfo> {
+        self.info
+    }
+
+    /// The queued headers
     pub(super) fn headers(&self) -> impl Iterator<Item = ReadHeader> + '_ {
         self.headers.iter().copied()
     }
 
-    /// Select the READ, if one is deferred, with its internal indications and time reporting
-    /// `device`
-    pub(super) fn select(
-        &mut self,
-        db: &mut Database,
-        device: DeviceValues,
-    ) -> Option<DeferredInfo> {
-        let info = self.info?;
+    /// Select the queued headers, with the internal indications and time reporting `device`, and
+    /// empty the queue, returning the IIN2 bits of the headers it can't select
+    pub(super) fn select(&mut self, db: &mut Database, device: DeviceValues) -> Iin2 {
         let iin2 = db
             .inner
             .select_read::<Tracing>(self.headers.iter().copied(), device);
         self.clear();
-        Some(info.merge(iin2))
+        iin2
     }
 }
 
-/// Log the first header of a deferred READ that doesn't fit its queue, and how many
+/// Log the first header of a READ that doesn't fit the header limit, and how many
 pub(crate) fn log_capacity(
     max: usize,
     (variation, qualifier): (Variation, QualifierCode),

@@ -538,7 +538,7 @@ impl Active {
                 Self::idle_poll(slots, ctx, keep_alive)
             }
             UnsolicitedWaitKind::Events { mut retries } => {
-                let retry = !ctx.state.deferred_read.is_set() && retries.decrement();
+                let retry = ctx.state.queued_read.held().is_none() && retries.decrement();
                 ctx.application
                     .on_unsolicited_confirm_timeout(wait.seq, retry);
                 if retry {
