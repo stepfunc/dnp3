@@ -10,7 +10,9 @@
 //! executed; only the last two take its headers, and only through admission, so headers that
 //! weren't admitted can't reach a handler or a selection. A replay isn't admitted again.
 //! Admission reads only the request's headers, never the database or the application, so a READ
-//! it rejects reads neither the time nor the internal indications it asks for.
+//! it rejects reads neither the time nor the internal indications it asks for. A READ it rejects
+//! in the unsolicited confirm wait is deferred like any READ there, with nothing but its rejection,
+//! which answers it when the wait ends.
 //!
 //! The checks run in order, stopping at the first that fails:
 //!

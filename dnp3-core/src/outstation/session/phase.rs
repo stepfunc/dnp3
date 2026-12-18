@@ -13,8 +13,7 @@ use super::state::{
     ResponseSeries, SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
 };
 use super::station::StationSpan;
-use crate::app::parse::parser::HeaderCollection;
-use crate::app::{FunctionCode, Iin2, RequestHeader, ResponseHeader, Sequence};
+use crate::app::{FunctionCode, RequestHeader, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
 use crate::fmt::Instrument;
@@ -720,11 +719,20 @@ impl Active {
             // answer asks for one, `on_sent` arms it again.
             wait.solicited = None;
 
-            // a READ is admitted when it's deferred, and one that isn't is answered now
-            if let FragmentType::NewRead(hash, objects) | FragmentType::RepeatRead(hash, objects) =
-                received.fragment
-            {
-                return Self::unsol_wait_read(wait, slots, ctx, received, hash, objects);
+            // Table 6-1 row 25 and TB2015-002a rule 16: a READ is held until the wait ends,
+            // whatever its objects are, and so is one admission rejects
+            let read = match received.fragment {
+                FragmentType::NewRead(hash, objects) | FragmentType::RepeatRead(hash, objects) => {
+                    Some((hash, Ok(objects)))
+                }
+                FragmentType::MalformedRequest(hash, err) if function == FunctionCode::Read => {
+                    Some((hash, Err(err.into())))
+                }
+                _ => None,
+            };
+            if let Some((hash, objects)) = read {
+                ctx.defer_read(hash, received.header.control.seq, received.info, objects);
+                return Self::unsol_wait(wait);
             }
 
             let answer = ctx.accept_request(&mut slots.sol, received).await;
@@ -754,29 +762,6 @@ impl Active {
                     Self::unsol_wait(wait)
                 }
             }
-        }
-    }
-
-    /// Defer a READ, with `hash` and `objects`, received in the unsolicited confirm wait `wait`,
-    /// once it's admitted, or answer it now with the rejection
-    fn unsol_wait_read<A: OutstationApplication, D: DatabaseAccess>(
-        wait: UnsolConfirmWait,
-        slots: &mut Slots,
-        ctx: &mut SessionContext<A, D>,
-        received: Received<'_>,
-        hash: u64,
-        objects: HeaderCollection<'_>,
-    ) -> Self {
-        let (to, header) = (received.info.addr, received.header);
-        match ctx.admit(objects) {
-            Ok(objects) => {
-                ctx.defer_read(hash, header.control.seq, received.info, objects);
-                Self::unsol_wait(wait)
-            }
-            Err(_) => match ctx.reject(&mut slots.sol, to, header, hash, Iin2::PARAMETER_ERROR) {
-                Some(sol) => Self::stage_unsol(wait, UnsolTx::Solicited(sol)),
-                None => Self::unsol_wait(wait),
-            },
         }
     }
 

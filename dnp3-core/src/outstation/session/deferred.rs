@@ -87,6 +87,18 @@ impl DeferredRead {
         self.info = Some(DeferredInfo::new(hash, seq, info, iin2));
     }
 
+    /// Hold a READ that's rejected whole: it selects nothing, and is answered with `iin2`
+    pub(crate) fn set_rejected(
+        &mut self,
+        hash: u64,
+        seq: Sequence,
+        info: FragmentInfo,
+        iin2: Iin2,
+    ) {
+        self.headers.clear();
+        self.info = Some(DeferredInfo::new(hash, seq, info, iin2));
+    }
+
     /// The headers of the deferred READ, if one is deferred
     pub(super) fn headers(&self) -> impl Iterator<Item = ReadHeader> + '_ {
         self.headers.iter().copied()

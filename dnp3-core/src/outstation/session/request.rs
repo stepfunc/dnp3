@@ -8,7 +8,6 @@ use core::future::Future;
 
 use xxhash_rust::xxh64::xxh64;
 
-use super::admission::Admitted;
 use super::context::SessionContext;
 use super::phase::{Answer, SolTx};
 use super::response::ResponseSlot;
@@ -103,17 +102,24 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }))
     }
 
-    /// Defer an admitted READ received during `UnsolConfirmWait` so it runs once the wait ends.
+    /// Defer a READ received during `UnsolConfirmWait` so it's answered once the wait ends: with
+    /// what it selects then, or with its error alone if its `objects` didn't parse or it isn't
+    /// admitted (TB2015-002a rule 16 defers a READ of any kind). It replaces any READ deferred
+    /// before it, and becomes the last request only when it's answered.
     pub(super) fn defer_read(
         &mut self,
         hash: u64,
         seq: Sequence,
         info: FragmentInfo,
-        objects: Admitted<'_>,
+        objects: Result<HeaderCollection<'_>, Iin2>,
     ) {
-        self.state
-            .deferred_read
-            .set::<Tracing>(hash, seq, info, objects.headers());
+        let admitted =
+            objects.and_then(|objects| self.admit(objects).map_err(|_| Iin2::PARAMETER_ERROR));
+        let deferred = &mut self.state.deferred_read;
+        match admitted {
+            Ok(objects) => deferred.set::<Tracing>(hash, seq, info, objects.headers()),
+            Err(iin2) => deferred.set_rejected(hash, seq, info, iin2),
+        }
     }
 
     /// Execute an accepted request and publish any solicited response into `sol`. A request is
