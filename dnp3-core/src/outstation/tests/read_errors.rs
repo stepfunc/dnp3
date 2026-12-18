@@ -148,6 +148,65 @@ fn analog_input_42(db: &mut Database) {
     );
 }
 
+/// The outstation stores no frozen analog inputs, so a READ of them gets the answer of any other
+/// object it can't report, even beside analog inputs: a wrong implementation answers them as
+/// analog inputs, or differently from another unsupported object with the same qualifier
+#[test]
+fn reads_of_frozen_analog_inputs_are_answered_as_unsupported() {
+    let object_unknown = || empty_response(0, iin2::OBJECT_UNKNOWN).to_vec();
+    let parameter_error = || empty_response(0, iin2::PARAMETER_ERROR).to_vec();
+    check_reads(&[
+        (
+            "g31v0 all objects",
+            analog_input_42,
+            &[31, 0, 0x06],
+            object_unknown(),
+        ),
+        (
+            "g31v0 with a 1-byte range, 0 to 0",
+            analog_input_42,
+            &[31, 0, 0x00, 0, 0],
+            object_unknown(),
+        ),
+        (
+            "g31v0 with a 1-byte count of 1",
+            analog_input_42,
+            &[31, 0, 0x07, 1],
+            parameter_error(),
+        ),
+        (
+            "g31v0 with a 1-byte count of 1 and 1-byte index 0",
+            analog_input_42,
+            &[31, 0, 0x17, 1, 0],
+            parameter_error(),
+        ),
+        (
+            "g33v0 all objects",
+            analog_input_42,
+            &[33, 0, 0x06],
+            object_unknown(),
+        ),
+        (
+            "g33v0 with a 1-byte range, 0 to 0",
+            analog_input_42,
+            &[33, 0, 0x00, 0, 0],
+            parameter_error(),
+        ),
+        (
+            "g33v0 with a 1-byte count of 1",
+            analog_input_42,
+            &[33, 0, 0x07, 1],
+            object_unknown(),
+        ),
+        (
+            "g33v0 with a 1-byte count of 1 and 1-byte index 0",
+            analog_input_42,
+            &[33, 0, 0x17, 1, 0],
+            parameter_error(),
+        ),
+    ]);
+}
+
 /// A wrong implementation reports an index that isn't installed, drops the installed points around
 /// it, or loses the error of one header when another has data
 #[test]
