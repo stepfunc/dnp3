@@ -726,7 +726,7 @@ fn interrupted_file_read_fails_the_task_and_tells_the_reader_once_without_a_clos
                     }
                     Interruption::Malformed(fragment) => {
                         harness.process_response(fragment);
-                        TaskErrorDetail::Transport
+                        TaskErrorDetail::MalformedHeader
                     }
                     Interruption::SessionEnds(reason) => {
                         harness.end_session(reason);

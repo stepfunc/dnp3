@@ -432,7 +432,7 @@ async fn a_task_failed_by_a_malformed_fragment_leaves_the_session_running() {
         harness.read(&fragment(OUTSTATION, MALFORMED[0])).await;
         // which error the core fails it with is the core's to check
         let failed = read.await.unwrap().map_err(|err| err.kind());
-        assert_eq!(failed, Err(TaskErrorKind::NoConnection));
+        assert_eq!(failed, Err(TaskErrorKind::BadResponse));
 
         let read = spawn_read(harness.association.clone(), class_0());
         harness.expect_request(1, &class_0_request(1)).await;

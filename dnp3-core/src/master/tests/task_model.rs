@@ -832,7 +832,7 @@ impl Model {
             Input::Silence => None,
             Input::Malformed(source, which) => {
                 if source == Source::Outstation {
-                    self.end(End::failure(TaskErrorDetail::Transport));
+                    self.end(End::failure(TaskErrorDetail::MalformedHeader));
                 }
                 let bytes = MALFORMED.get(which).copied().unwrap_or_default();
                 Some((source.address(), bytes.to_vec()))
@@ -2001,7 +2001,7 @@ fn a_malformed_fragment_from_the_outstation_fails_a_read_in_progress() {
         ];
         let run = execute(task, &steps);
         run.check().unwrap();
-        let (event, reply) = read_failed(TaskErrorDetail::Transport);
+        let (event, reply) = read_failed(TaskErrorDetail::MalformedHeader);
         assert_eq!(
             run.observed[2],
             StepObs {

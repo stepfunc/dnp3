@@ -13,7 +13,6 @@ use crate::link::error::LinkFault;
 use crate::link::EndpointAddress;
 use crate::master::association::NoAssociation;
 use crate::master::poll::PollId;
-use crate::transport::TransportResponseError;
 use crate::util::end::{EndReason, IoFault};
 
 /// Errors that can occur when adding an association
@@ -119,7 +118,7 @@ impl TaskErrorDetail {
     pub(crate) fn kind(self) -> TaskErrorKind {
         match self {
             Self::TooManyRequests => TaskErrorKind::TooManyRequests,
-            Self::Link(_) | Self::Io(_) | Self::Transport | Self::NoConnection | Self::Disabled => {
+            Self::Link(_) | Self::Io(_) | Self::NoConnection | Self::Disabled => {
                 TaskErrorKind::NoConnection
             }
             Self::MalformedResponse(err) => match err.cause() {
@@ -127,7 +126,8 @@ impl TaskErrorDetail {
                 ParseErrorCause::Invalid => TaskErrorKind::BadResponse,
                 ParseErrorCause::UnsupportedOrInvalid => TaskErrorKind::UnsupportedOrBadResponse,
             },
-            Self::UnexpectedResponseHeaders
+            Self::MalformedHeader
+            | Self::UnexpectedResponseHeaders
             | Self::NonFinWithoutCon
             | Self::UnexpectedFir
             | Self::MultiFragmentResponse => TaskErrorKind::BadResponse,
@@ -154,9 +154,10 @@ pub(crate) enum TaskErrorDetail {
     /// The underlying channel failed or closed
     #[error("link-layer or I/O error: {0}")]
     Io(IoFault),
-    /// An error occurred at the transport/app level
+    /// A fragment from the outstation had a malformed application header or wasn't a valid
+    /// response
     #[error("malformed response")]
-    Transport,
+    MalformedHeader,
     /// Outstation returned IIN.2 bit(s) indicating failure
     #[error("Rejected by IIN2: {}", .0.iin2)]
     RejectedByIin2(Iin),
@@ -470,12 +471,6 @@ impl From<EndReason> for TaskErrorDetail {
     }
 }
 
-impl From<TransportResponseError> for TaskErrorDetail {
-    fn from(_: TransportResponseError) -> Self {
-        TaskErrorDetail::Transport
-    }
-}
-
 impl From<ObjectParseError> for TaskErrorDetail {
     fn from(err: ObjectParseError) -> Self {
         TaskErrorDetail::MalformedResponse(err)
@@ -711,7 +706,7 @@ mod test {
                 TaskErrorKind::TooManyRequests,
             ),
             (TaskErrorDetail::Link(link), TaskErrorKind::NoConnection),
-            (TaskErrorDetail::Transport, TaskErrorKind::NoConnection),
+            (TaskErrorDetail::MalformedHeader, TaskErrorKind::BadResponse),
             (TaskErrorDetail::NoConnection, TaskErrorKind::NoConnection),
             (TaskErrorDetail::Disabled, TaskErrorKind::NoConnection),
             (

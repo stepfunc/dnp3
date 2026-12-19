@@ -572,7 +572,7 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
                 TaskErrorDetail::TooManyRequests
                 | TaskErrorDetail::Link(_)
                 | TaskErrorDetail::Io(_)
-                | TaskErrorDetail::Transport
+                | TaskErrorDetail::MalformedHeader
                 | TaskErrorDetail::RejectedByIin2(_)
                 | TaskErrorDetail::MalformedResponse(_)
                 | TaskErrorDetail::UnexpectedResponseHeaders
