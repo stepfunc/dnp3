@@ -16,6 +16,7 @@ use crate::outstation::ClassCount;
 use scursor::WriteCursor;
 
 use super::details;
+use super::details::family::Family;
 use super::details::WriteProgress;
 use super::{
     Add, AnalogInputConfig, AnalogOutputStatusConfig, AttrDefError, BinaryInputConfig,
@@ -168,65 +169,8 @@ impl UpdateFlags for Database {
     }
 }
 
-impl Update<BinaryInput> for Database {
-    fn update(&mut self, index: u16, value: &BinaryInput, options: UpdateOptions) -> UpdateInfo {
-        self.inner.update(value, index, options)
-    }
-}
-
-impl Update<DoubleBitBinaryInput> for Database {
-    fn update(
-        &mut self,
-        index: u16,
-        value: &DoubleBitBinaryInput,
-        options: UpdateOptions,
-    ) -> UpdateInfo {
-        self.inner.update(value, index, options)
-    }
-}
-
-impl Update<BinaryOutputStatus> for Database {
-    fn update(
-        &mut self,
-        index: u16,
-        value: &BinaryOutputStatus,
-        options: UpdateOptions,
-    ) -> UpdateInfo {
-        self.inner.update(value, index, options)
-    }
-}
-
-impl Update<Counter> for Database {
-    fn update(&mut self, index: u16, value: &Counter, options: UpdateOptions) -> UpdateInfo {
-        self.inner.update(value, index, options)
-    }
-}
-
-impl Update<FrozenCounter> for Database {
-    fn update(&mut self, index: u16, value: &FrozenCounter, options: UpdateOptions) -> UpdateInfo {
-        self.inner.update(value, index, options)
-    }
-}
-
-impl Update<AnalogInput> for Database {
-    fn update(&mut self, index: u16, value: &AnalogInput, options: UpdateOptions) -> UpdateInfo {
-        self.inner.update(value, index, options)
-    }
-}
-
-impl Update<AnalogOutputStatus> for Database {
-    fn update(
-        &mut self,
-        index: u16,
-        value: &AnalogOutputStatus,
-        options: UpdateOptions,
-    ) -> UpdateInfo {
-        self.inner.update(value, index, options)
-    }
-}
-
-impl Update<OctetString> for Database {
-    fn update(&mut self, index: u16, value: &OctetString, options: UpdateOptions) -> UpdateInfo {
+impl<T: Family> Update<T> for Database {
+    fn update(&mut self, index: u16, value: &T, options: UpdateOptions) -> UpdateInfo {
         self.inner.update(value, index, options)
     }
 }
@@ -331,98 +275,14 @@ impl Add<OctetStringConfig> for Database {
     }
 }
 
-impl Remove<BinaryInput> for Database {
+impl<T: Family> Remove<T> for Database {
     fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<BinaryInput>(index)
+        self.inner.remove::<T>(index)
     }
 }
 
-impl Remove<DoubleBitBinaryInput> for Database {
-    fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<DoubleBitBinaryInput>(index)
-    }
-}
-
-impl Remove<BinaryOutputStatus> for Database {
-    fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<BinaryOutputStatus>(index)
-    }
-}
-
-impl Remove<Counter> for Database {
-    fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<Counter>(index)
-    }
-}
-
-impl Remove<FrozenCounter> for Database {
-    fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<FrozenCounter>(index)
-    }
-}
-
-impl Remove<AnalogInput> for Database {
-    fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<AnalogInput>(index)
-    }
-}
-
-impl Remove<AnalogOutputStatus> for Database {
-    fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<AnalogOutputStatus>(index)
-    }
-}
-
-impl Remove<OctetString> for Database {
-    fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<OctetString>(index)
-    }
-}
-
-impl Get<BinaryInput> for Database {
-    fn get(&self, index: u16) -> Option<BinaryInput> {
-        self.inner.get::<BinaryInput>(index)
-    }
-}
-
-impl Get<DoubleBitBinaryInput> for Database {
-    fn get(&self, index: u16) -> Option<DoubleBitBinaryInput> {
-        self.inner.get::<DoubleBitBinaryInput>(index)
-    }
-}
-
-impl Get<BinaryOutputStatus> for Database {
-    fn get(&self, index: u16) -> Option<BinaryOutputStatus> {
-        self.inner.get::<BinaryOutputStatus>(index)
-    }
-}
-
-impl Get<Counter> for Database {
-    fn get(&self, index: u16) -> Option<Counter> {
-        self.inner.get::<Counter>(index)
-    }
-}
-
-impl Get<FrozenCounter> for Database {
-    fn get(&self, index: u16) -> Option<FrozenCounter> {
-        self.inner.get::<FrozenCounter>(index)
-    }
-}
-
-impl Get<AnalogInput> for Database {
-    fn get(&self, index: u16) -> Option<AnalogInput> {
-        self.inner.get::<AnalogInput>(index)
-    }
-}
-
-impl Get<AnalogOutputStatus> for Database {
-    fn get(&self, index: u16) -> Option<AnalogOutputStatus> {
-        self.inner.get::<AnalogOutputStatus>(index)
-    }
-}
-
-impl Get<OctetString> for Database {
-    fn get(&self, index: u16) -> Option<OctetString> {
-        self.inner.get::<OctetString>(index)
+impl<T: Family> Get<T> for Database {
+    fn get(&self, index: u16) -> Option<T> {
+        self.inner.get::<T>(index)
     }
 }

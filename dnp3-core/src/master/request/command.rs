@@ -219,6 +219,9 @@ impl core::fmt::Debug for CommandBuilder {
 }
 
 /// Trait that provides builder support for a particular command type
+///
+/// [`CommandBuilder`] implements it for [`Group12Var1`], [`Group41Var1`], [`Group41Var2`],
+/// [`Group41Var3`] and [`Group41Var4`].
 pub trait CommandSupport<T> {
     /// add a command using one byte addressing
     fn add_u8(&mut self, command: T, index: u8);
@@ -269,92 +272,20 @@ impl CommandBuilder {
     }
 }
 
-impl CommandSupport<Group12Var1> for CommandBuilder {
-    fn add_u8(&mut self, command: Group12Var1, index: u8) {
+impl<C: Command> CommandSupport<C> for CommandBuilder {
+    fn add_u8(&mut self, command: C, index: u8) {
         self.push(command, index);
     }
 
-    fn add_u16(&mut self, command: Group12Var1, index: u16) {
+    fn add_u16(&mut self, command: C, index: u16) {
         self.push(command, index);
     }
 
-    fn single_header_u8(command: Group12Var1, index: u8) -> CommandHeaders {
+    fn single_header_u8(command: C, index: u8) -> CommandHeaders {
         CommandHeaders::single(CommandHeader::new(command, index))
     }
 
-    fn single_header_u16(command: Group12Var1, index: u16) -> CommandHeaders {
-        CommandHeaders::single(CommandHeader::new(command, index))
-    }
-}
-
-impl CommandSupport<Group41Var1> for CommandBuilder {
-    fn add_u8(&mut self, command: Group41Var1, index: u8) {
-        self.push(command, index);
-    }
-
-    fn add_u16(&mut self, command: Group41Var1, index: u16) {
-        self.push(command, index);
-    }
-
-    fn single_header_u8(command: Group41Var1, index: u8) -> CommandHeaders {
-        CommandHeaders::single(CommandHeader::new(command, index))
-    }
-
-    fn single_header_u16(command: Group41Var1, index: u16) -> CommandHeaders {
-        CommandHeaders::single(CommandHeader::new(command, index))
-    }
-}
-
-impl CommandSupport<Group41Var2> for CommandBuilder {
-    fn add_u8(&mut self, command: Group41Var2, index: u8) {
-        self.push(command, index);
-    }
-
-    fn add_u16(&mut self, command: Group41Var2, index: u16) {
-        self.push(command, index);
-    }
-
-    fn single_header_u8(command: Group41Var2, index: u8) -> CommandHeaders {
-        CommandHeaders::single(CommandHeader::new(command, index))
-    }
-
-    fn single_header_u16(command: Group41Var2, index: u16) -> CommandHeaders {
-        CommandHeaders::single(CommandHeader::new(command, index))
-    }
-}
-
-impl CommandSupport<Group41Var3> for CommandBuilder {
-    fn add_u8(&mut self, command: Group41Var3, index: u8) {
-        self.push(command, index);
-    }
-
-    fn add_u16(&mut self, command: Group41Var3, index: u16) {
-        self.push(command, index);
-    }
-
-    fn single_header_u8(command: Group41Var3, index: u8) -> CommandHeaders {
-        CommandHeaders::single(CommandHeader::new(command, index))
-    }
-
-    fn single_header_u16(command: Group41Var3, index: u16) -> CommandHeaders {
-        CommandHeaders::single(CommandHeader::new(command, index))
-    }
-}
-
-impl CommandSupport<Group41Var4> for CommandBuilder {
-    fn add_u8(&mut self, command: Group41Var4, index: u8) {
-        self.push(command, index);
-    }
-
-    fn add_u16(&mut self, command: Group41Var4, index: u16) {
-        self.push(command, index);
-    }
-
-    fn single_header_u8(command: Group41Var4, index: u8) -> CommandHeaders {
-        CommandHeaders::single(CommandHeader::new(command, index))
-    }
-
-    fn single_header_u16(command: Group41Var4, index: u16) -> CommandHeaders {
+    fn single_header_u16(command: C, index: u16) -> CommandHeaders {
         CommandHeaders::single(CommandHeader::new(command, index))
     }
 }
