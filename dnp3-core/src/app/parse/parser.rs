@@ -354,18 +354,17 @@ impl ObjectHeader<'_> {
         has_relative_time && self.has_objects()
     }
 
-    /// If the header is a common time of occurrence, the one for the headers that follow it
-    pub(crate) fn next_cto(&self, prev: Option<Time>) -> Option<Option<Time>> {
-        let time = match self {
+    /// The time if the header is a common time of occurrence for the headers that follow it
+    pub(crate) fn cto(&self) -> Option<Time> {
+        match self {
             ObjectHeader::Count(_, 1, CountVariation::Group51Var1(seq)) => {
                 seq.single().map(|x| Time::Synchronized(x.time))
             }
             ObjectHeader::Count(_, 1, CountVariation::Group51Var2(seq)) => {
                 seq.single().map(|x| Time::Unsynchronized(x.time))
             }
-            _ => return None,
-        };
-        Some(time.or(prev))
+            _ => None,
+        }
     }
 
     pub(crate) fn format(&self, format_values: bool, f: &mut Formatter) -> core::fmt::Result {
@@ -475,15 +474,13 @@ impl<'a> HeaderCollection<'a> {
         data: &'a [u8],
     ) -> Result<Self, ObjectParseError> {
         // we first do a single pass to ensure the ASDU is well-formed, returning an error if it occurs
-        let mut cto = None;
+        let mut has_cto = false;
         let mut relative_time_without_cto = None;
         for result in ObjectParser::one_pass(options, function, data) {
             let header = result?;
-            if let Some(next) = header.next_cto(cto) {
-                cto = next;
-            } else if cto.is_none()
-                && relative_time_without_cto.is_none()
-                && header.has_relative_time()
+            if header.cto().is_some() {
+                has_cto = true;
+            } else if !has_cto && relative_time_without_cto.is_none() && header.has_relative_time()
             {
                 relative_time_without_cto = Some(header.variation());
             }
