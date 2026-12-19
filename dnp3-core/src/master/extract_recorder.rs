@@ -358,7 +358,7 @@ pub(crate) fn extract_each_header(objects: &[u8]) -> (Delivered, Recorder) {
     for header in headers.iter() {
         match extract_header(&header, cto, &mut recorder) {
             Extracted::Handled => delivered.add(&header),
-            Extracted::Cto(x) => cto = x,
+            Extracted::Cto(x) => cto = Some(x),
             Extracted::Ignored => {}
         }
     }

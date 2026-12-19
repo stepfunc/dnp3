@@ -164,7 +164,7 @@ fn extract(objects: HeaderCollection) {
     let mut cto = None;
     for header in objects.iter() {
         if let Extracted::Cto(x) = extract_header(&header, cto, &mut Drain) {
-            cto = x;
+            cto = Some(x);
         }
     }
 }

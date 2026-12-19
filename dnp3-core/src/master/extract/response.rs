@@ -39,7 +39,7 @@ pub(crate) fn extract_measurements_inner(
     for header in objects.objects.iter() {
         match extract_header(&header, cto, handler) {
             Extracted::Handled => delivered.add(&header),
-            Extracted::Cto(x) => cto = x,
+            Extracted::Cto(x) => cto = Some(x),
             // parsed, not delivered: the response header carries the internal indications
             Extracted::Ignored if header.variation() == Variation::Group80Var1 => {}
             Extracted::Ignored => ignored.add((header.variation(), header.qualifier())),
@@ -148,7 +148,7 @@ pub(crate) enum Extracted {
     /// the header's values were passed to the handler
     Handled,
     /// the header is a common time of occurrence for the headers that follow
-    Cto(Option<Time>),
+    Cto(Time),
     /// the header isn't one that the master extracts
     Ignored,
 }
@@ -160,7 +160,7 @@ pub(crate) fn extract_header<H: ReadHandler + ?Sized>(
     cto: Option<Time>,
     handler: &mut H,
 ) -> Extracted {
-    if let Some(cto) = header.next_cto(cto) {
+    if let Some(cto) = header.cto() {
         return Extracted::Cto(cto);
     }
 
