@@ -6,7 +6,7 @@
 
 package dev.gridio.dnp3.codegen.render.modules
 
-import dev.gridio.dnp3.codegen.model.{AnyVariation, NoTimeTargets, ObjectGroup, OutstationFamily, RustScope, SizedByVariation, Variation}
+import dev.gridio.dnp3.codegen.model.{AnyVariation, FixedSize, NoTimeTargets, ObjectGroup, OutstationFamily, RustScope, SizedByVariation, Variation}
 import dev.gridio.dnp3.codegen.render.*
 import dev.gridio.dnp3.codegen.render.given_Conversion_String_RenderString
 
@@ -128,6 +128,67 @@ object OutstationVariationModule extends Module {
         commented(v.fullDesc).eol ++
         e.noTimeTargets(v).iterator.flatMap(t => "///".eol ++ noTimeNote(t).iterator.map(commented)) ++
         s"${v.name},".eol
+      }
+    }
+  }
+}
+
+/**
+ * How the outstation writes the events of each family with event enums: the type each variation
+ * is encoded as, and the variation an event is written in when one is selected for it
+ */
+object EventVariationModule extends Module {
+
+  override def lines(implicit indent: Indentation): Iterator[String] = {
+    "use crate::app::measurement::*;".eol ++
+    "use crate::app::variations::*;".eol ++
+    "use crate::outstation::database::variations::*;".eol ++
+    space ++
+    "use super::traits::{Encoder, EventVariation};".eol ++
+    space ++
+    separated(OutstationEnum.all.filter(_.isEvent).map(e => variation(e)))
+  }.map(l => if (l.isBlank) "" else l)
+
+  // a variation whose time is relative to a common time object
+  private def isRelative(v: Variation): Boolean = v match {
+    case fs: FixedSize => fs.hasRelativeTime
+    case _ => false
+  }
+
+  private def encodeArm(v: Variation): String = {
+    val method = if (isRelative(v)) "cto" else "fixed"
+    s"Self::${v.name} => encoder.$method::<${v.name}>(),"
+  }
+
+  private def forEventArms(e: OutstationEnum, v: Variation): List[String] = {
+    val own = s"Self::${v.name}"
+    e.noTimeTargets(v) match {
+      case None => List(s"($own, _) => self,")
+      case Some(NoTimeTargets(withoutTime, None)) => List(
+        s"($own, None) => Self::${withoutTime.name},",
+        s"($own, Some(_)) => self,"
+      )
+      case Some(NoTimeTargets(withoutTime, Some(unsynchronized))) => List(
+        s"($own, None) => Self::${withoutTime.name},",
+        s"($own, Some(Time::Unsynchronized(_))) => Self::${unsynchronized.name},",
+        s"($own, Some(Time::Synchronized(_))) => self,"
+      )
+    }
+  }
+
+  private def variation(e: OutstationEnum)(implicit indent: Indentation): Iterator[String] = {
+    val point = e.family.name
+    bracket(s"impl EventVariation<$point> for ${e.name}") {
+      bracket(s"fn encode<E: Encoder<$point>>(self, encoder: E) -> E::Output") {
+        bracket("match self") {
+          e.variations.iterator.map(encodeArm)
+        }
+      } ++
+      space ++
+      bracket(s"fn for_event(self, event: &$point) -> Self") {
+        bracket("match (self, event.time)") {
+          e.variations.iterator.flatMap(v => forEventArms(e, v))
+        }
       }
     }
   }
