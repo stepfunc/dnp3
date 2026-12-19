@@ -8,7 +8,7 @@ use crate::app::parse::traits::FixedSize;
 
 use scursor::{WriteCursor, WriteError};
 
-/// A field of a response header whose value is known only once the header's objects are written,
+/// A field of an object header whose value is known only once the header's objects are written,
 /// such as its stop index or count: [`Self::reserve`] skips its bytes when the header starts, and
 /// [`Self::finish`] writes the value there once, when the header ends
 pub(crate) struct Patch<T: FixedSize> {

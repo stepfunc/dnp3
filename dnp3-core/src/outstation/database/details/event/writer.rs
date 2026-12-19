@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::format::patch::Patch;
 use crate::app::measurement::*;
 use crate::app::parse::traits::{FixedSize, FixedSizeVariation};
 use crate::app::variations::{Group51Var1, Group51Var2, Variation};
@@ -12,7 +13,6 @@ use crate::outstation::database::details::event::traits::{Encoder, EventVariatio
 use crate::outstation::database::details::event::write_fn::{
     write_cto, write_cto_first, write_fixed_size, write_octet_string, Continue, ToVariationCto,
 };
-use crate::outstation::patch::Patch;
 
 use crate::util::BadWrite;
 use scursor::{WriteCursor, WriteError};

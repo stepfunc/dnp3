@@ -16,7 +16,6 @@ pub mod database;
 mod config;
 /// functionality for processing control requests
 pub(crate) mod control;
-pub(crate) mod patch;
 /// the diagnostics of a READ
 pub(crate) mod read_log;
 pub(crate) mod session;

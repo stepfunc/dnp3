@@ -4,21 +4,21 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::format::patch::Patch;
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::traits::{FixedSize, FixedSizeVariation, Index};
-use crate::outstation::patch::Patch;
 
 use scursor::{WriteCursor, WriteError};
 
-/// Writes the controls of one header with a count and index prefix. The count is written once,
-/// when the writer is dropped.
+/// Writes one count-and-prefix header of a fixed-size variation an item at a time, patching its
+/// count when dropped. An empty header is never written: the header starts with its first item.
 pub(crate) struct PrefixWriter<'a, 'b, I, V>
 where
     I: Index,
     V: FixedSizeVariation,
 {
     cursor: &'a mut WriteCursor<'b>,
-    /// the header's count, once its first control is written
+    /// the header's count, once its first item is written
     count: Option<Patch<I>>,
     _phantom: core::marker::PhantomData<V>,
 }

@@ -20,7 +20,6 @@ pub(crate) trait FixedSize: Copy {
 }
 
 pub(crate) trait Index: FixedSize + PartialEq + Display {
-    fn zero() -> Self;
     fn one() -> Self;
     /// the next index, or `None` past the type's maximum
     fn next(self) -> Option<Self>;
@@ -58,9 +57,6 @@ impl FixedSize for u16 {
 }
 
 impl Index for u8 {
-    fn zero() -> Self {
-        0
-    }
     fn one() -> Self {
         1
     }
@@ -78,9 +74,6 @@ impl Index for u8 {
 }
 
 impl Index for u16 {
-    fn zero() -> Self {
-        0
-    }
     fn one() -> Self {
         1
     }

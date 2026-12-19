@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::format::patch::Patch;
 use crate::app::measurement::{DoubleBit, ToVariation};
 use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::Variation;
@@ -11,7 +12,6 @@ use crate::app::QualifierCode;
 use crate::outstation::database::details::range::traits::{
     StaticEncoder, StaticVariation, ToBit, ToDoubleBit, ToOctets,
 };
-use crate::outstation::patch::Patch;
 use crate::util::BadWrite;
 
 use scursor::{WriteCursor, WriteError};
