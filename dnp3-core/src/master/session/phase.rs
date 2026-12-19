@@ -35,7 +35,6 @@ use crate::transport::reader::{Frame, Receiver, Stack};
 use crate::transport::writer::Transmission;
 use crate::transport::{
     FragmentAddr, LinkLayerMessage, LinkLayerMessageType, Outbound, TransportData,
-    TransportResponse, TransportResponseError,
 };
 use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicTime, Now};
@@ -237,13 +236,11 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                 return;
             };
             let next = match input {
-                TransportResponse::Response(source, response) => {
+                Input::Response(source, response) => {
                     waiting.on_response(associations, source, response).await
                 }
-                TransportResponse::LinkLayerMessage(msg) => waiting.on_link_message(msg),
-                TransportResponse::Error(source, err) => {
-                    waiting.on_malformed(associations, source, err)
-                }
+                Input::LinkLayerMessage(msg) => waiting.on_link_message(msg),
+                Input::Malformed(source) => waiting.on_malformed(associations, source),
             };
             self.state = next.with(span);
         }
@@ -307,8 +304,8 @@ fn take_input<'a, A: MasterApplication, S: Completions>(
     receiver: &'a mut Receiver,
     options: ParseOptions,
     level: AppDecodeLevel,
-) -> Option<TransportResponse<'a>> {
-    let input = to_response(receiver.pop()?, options, level);
+) -> Option<Input<'a>> {
+    let input = Input::parse(receiver.pop()?, options, level);
     credit_link_activity(associations, &input);
     Some(input)
 }
@@ -437,9 +434,9 @@ impl<A: MasterApplication, S: Completions> Next<A, S> {
 /// confirmed if it asks to be, while anything else is dropped
 async fn on_idle_input<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
-    input: TransportResponse<'_>,
+    input: Input<'_>,
 ) -> Next<A, S> {
-    let TransportResponse::Response(source, response) = input else {
+    let Input::Response(source, response) = input else {
         return Next::Idle;
     };
     if !response.header.function.is_unsolicited() {
@@ -692,15 +689,15 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
         self,
         associations: &mut AssociationMap<A, S>,
         source: FragmentAddr,
-        err: TransportResponseError,
     ) -> Next<A, S> {
         match self {
             Self::AwaitFirst { task, .. } if fails_task(source, task.meta.dest()) => {
-                task.fail(associations, err.into());
+                task.fail(associations, TaskErrorDetail::MalformedHeader);
                 Next::Idle
             }
             Self::Assembly { read, .. } if fails_task(source, read.read.meta.dest()) => {
-                read.read.fail(associations, err.into());
+                read.read
+                    .fail(associations, TaskErrorDetail::MalformedHeader);
                 Next::Idle
             }
             Self::AwaitLinkStatus { check, .. } if fails_task(source, check.dest) => {
@@ -1394,12 +1391,12 @@ fn fails_task(source: FragmentAddr, destination: FragmentAddr) -> bool {
 /// valid response isn't credited
 fn credit_link_activity<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
-    input: &TransportResponse<'_>,
+    input: &Input<'_>,
 ) {
     let source = match input {
-        TransportResponse::Response(source, _) => source.link,
-        TransportResponse::LinkLayerMessage(msg) => msg.source,
-        TransportResponse::Error(..) => return,
+        Input::Response(source, _) => source.link,
+        Input::LinkLayerMessage(msg) => msg.source,
+        Input::Malformed(_) => return,
     };
     let now = associations.now();
     if let Ok(association) = associations.get_mut(source) {
@@ -1407,25 +1404,33 @@ fn credit_link_activity<A: MasterApplication, S: Completions>(
     }
 }
 
-/// What the master's application layer receives for `data`: a link-layer message as it is, or a
-/// fragment parsed with `options` and logged at `level`, which keeps its source even when it isn't
-/// a valid response
-fn to_response(
-    data: TransportData<'_>,
-    options: ParseOptions,
-    level: AppDecodeLevel,
-) -> TransportResponse<'_> {
-    let fragment = match data {
-        TransportData::Fragment(fragment) => fragment,
-        TransportData::LinkLayerMessage(msg) => return TransportResponse::LinkLayerMessage(msg),
-    };
+/// What the master's application layer receives: a response, a link-layer message, or a fragment
+/// that isn't a valid response, which keeps its source so it can fail the task awaiting it
+enum Input<'a> {
+    Response(FragmentAddr, Response<'a>),
+    LinkLayerMessage(LinkLayerMessage),
+    Malformed(FragmentAddr),
+}
 
-    let source = fragment.info.addr;
-    match parse_fragment(options, level, fragment.data) {
-        Ok(parsed) => match parsed.to_response() {
-            Ok(response) => TransportResponse::Response(source, response),
-            Err(err) => TransportResponse::Error(source, err.into()),
-        },
-        Err(err) => TransportResponse::Error(source, err.into()),
+impl<'a> Input<'a> {
+    /// The input `data` is: a link-layer message as it is, or a fragment parsed with `options` and
+    /// logged at `level`
+    fn parse(data: TransportData<'a>, options: ParseOptions, level: AppDecodeLevel) -> Self {
+        let fragment = match data {
+            TransportData::Fragment(fragment) => fragment,
+            TransportData::LinkLayerMessage(msg) => return Self::LinkLayerMessage(msg),
+        };
+
+        let source = fragment.info.addr;
+        let Ok(parsed) = parse_fragment(options, level, fragment.data) else {
+            return Self::Malformed(source);
+        };
+        match parsed.to_response() {
+            Ok(response) => Self::Response(source, response),
+            Err(err) => {
+                warn!("discarding fragment from {}: {err}", source.link);
+                Self::Malformed(source)
+            }
+        }
     }
 }

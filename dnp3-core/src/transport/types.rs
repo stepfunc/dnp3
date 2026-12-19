@@ -4,8 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::parse::parser::Response;
-use crate::app::{HeaderParseError, ResponseValidationError};
 use crate::driver::PhysAddr;
 use crate::link::header::Destination;
 use crate::link::EndpointAddress;
@@ -76,28 +74,4 @@ pub(crate) struct LinkLayerMessage {
 pub(crate) enum LinkLayerMessageType {
     LinkStatusRequest,
     LinkStatusResponse,
-}
-
-pub(crate) enum TransportResponse<'a> {
-    Response(FragmentAddr, Response<'a>),
-    LinkLayerMessage(LinkLayerMessage),
-    Error(FragmentAddr, TransportResponseError),
-}
-
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub(crate) enum TransportResponseError {
-    HeaderParseError(HeaderParseError),
-    ResponseValidationError(ResponseValidationError),
-}
-
-impl From<HeaderParseError> for TransportResponseError {
-    fn from(from: HeaderParseError) -> Self {
-        Self::HeaderParseError(from)
-    }
-}
-
-impl From<ResponseValidationError> for TransportResponseError {
-    fn from(from: ResponseValidationError) -> Self {
-        Self::ResponseValidationError(from)
-    }
 }

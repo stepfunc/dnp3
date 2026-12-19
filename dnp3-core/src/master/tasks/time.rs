@@ -1463,7 +1463,7 @@ mod tests {
         fn failure() -> impl Strategy<Value = Answer> {
             prop_oneof![
                 Just(TaskErrorDetail::ResponseTimeout),
-                Just(TaskErrorDetail::Transport),
+                Just(TaskErrorDetail::MalformedHeader),
             ]
             .prop_map(Answer::Fail)
         }

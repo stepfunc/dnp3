@@ -785,7 +785,7 @@ fn every_task_fails_on_a_malformed_fragment_from_its_outstation() {
                 let mut owner = owner();
                 let mut started = start(&mut owner, kind);
                 started.harness.process_response(fragment);
-                started.expect_failure(TaskErrorDetail::Transport);
+                started.expect_failure(TaskErrorDetail::MalformedHeader);
             });
         }
     }
