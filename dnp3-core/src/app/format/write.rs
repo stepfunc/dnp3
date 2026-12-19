@@ -15,6 +15,7 @@ use crate::app::variations::Variation;
 use crate::app::{FunctionCode, QualifierCode};
 
 use crate::app::format::free_format::FreeFormat;
+use crate::app::format::prefix::PrefixWriter;
 use scursor::WriteCursor;
 
 pub(crate) struct HeaderWriter<'a, 'b> {
@@ -102,27 +103,21 @@ impl<'a, 'b> HeaderWriter<'a, 'b> {
         Ok(())
     }
 
-    pub(crate) fn write_prefixed_items<'c, V, I>(
+    /// Write `items` in one count-and-prefix header, or nothing if there are none
+    pub(crate) fn write_prefixed_items<'c, V, I, It>(
         &mut self,
-        iter: impl Iterator<Item = &'c (V, I)>,
+        items: It,
     ) -> Result<(), scursor::WriteError>
     where
         V: FixedSizeVariation + 'c,
         I: Index + 'c,
+        It: IntoIterator<Item = &'c (V, I)>,
     {
-        V::VARIATION.write(self.cursor)?;
-        I::COUNT_AND_PREFIX_QUALIFIER.write(self.cursor)?;
-        let pos_of_count = self.cursor.position();
-        self.cursor.skip(I::SIZE.into())?;
-
-        let mut count = I::zero();
-        for (v, i) in iter {
-            count = count.next().ok_or(scursor::WriteError::NumericOverflow)?;
-            i.write(self.cursor)?;
-            v.write(self.cursor)?;
+        let mut writer = PrefixWriter::new(self.cursor);
+        for (value, index) in items {
+            writer.write(*value, *index)?;
         }
-
-        self.cursor.at_pos(pos_of_count, |cur| count.write(cur))
+        Ok(())
     }
 
     pub(crate) fn write_count_of_one<V>(&mut self, item: V) -> Result<(), scursor::WriteError>
@@ -213,6 +208,17 @@ mod test {
             writer.write_prefixed_items(items.iter()),
             Err(scursor::WriteError::NumericOverflow)
         );
+    }
+
+    #[test]
+    fn prefixed_items_write_no_header_when_there_are_none() {
+        let items: Vec<(Group41Var2, u8)> = Vec::new();
+        let mut buffer = [0u8; 16];
+
+        let mut cursor = WriteCursor::new(&mut buffer);
+        let mut writer = HeaderWriter::new(&mut cursor);
+        writer.write_prefixed_items(items.iter()).unwrap();
+        assert_eq!(cursor.position(), 0);
     }
 
     #[test]

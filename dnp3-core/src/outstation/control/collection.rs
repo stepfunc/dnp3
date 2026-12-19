@@ -7,6 +7,7 @@
 use core::future::Future;
 
 use crate::app::control::*;
+use crate::app::format::prefix::PrefixWriter;
 use crate::app::gen::prefixed::PrefixedVariation;
 use crate::app::parse::count::CountSequence;
 use crate::app::parse::parser::{HeaderCollection, HeaderIterator, ObjectHeader};
@@ -14,7 +15,6 @@ use crate::app::parse::prefix::Prefix;
 use crate::app::parse::traits::Index;
 use crate::app::{QualifierCode, ResponseHeader, Variation};
 use crate::outstation::control::control_type::{AnyControl, ControlType};
-use crate::outstation::control::prefix::PrefixWriter;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::{OperateType, OutstationApplication};
 
