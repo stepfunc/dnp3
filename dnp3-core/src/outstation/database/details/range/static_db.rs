@@ -278,8 +278,14 @@ where
         }
     }
 
-    /// mark the points in the range selected, with a copy of their current values
-    fn select_values(&mut self, range: IndexRange) {
+    /// Select what a READ of `range` can ([`Self::selectable`]), with a copy of each point's
+    /// current value
+    fn select_values(
+        &mut self,
+        range: Option<IndexRange>,
+        is_full: bool,
+    ) -> Result<(IndexRange, Iin2), Iin2> {
+        let (range, iin2) = self.selectable(range, is_full)?;
         for (_index, point) in range.entries_mut(&mut self.inner) {
             // for every point in the range, we copy the current value into a distinct 'selected' cell
             // when writing the response(s) we use the selected value
@@ -287,14 +293,21 @@ where
             point.selected = point.current.clone();
             point.was_selected = true;
         }
+        Ok((range, iin2))
     }
 
-    /// mark the points in the range selected without copying their values, for writing
-    /// something other than their values
-    fn select_membership(&mut self, range: IndexRange) {
+    /// Select what a READ of `range` can ([`Self::selectable`]) without copying the values, for
+    /// writing something other than them
+    fn select_membership(
+        &mut self,
+        range: Option<IndexRange>,
+        is_full: bool,
+    ) -> Result<(IndexRange, Iin2), Iin2> {
+        let (range, iin2) = self.selectable(range, is_full)?;
         for (_index, point) in range.entries_mut(&mut self.inner) {
             point.was_selected = true;
         }
+        Ok((range, iin2))
     }
 }
 
@@ -575,8 +588,14 @@ impl StaticDatabase {
         let dead_bands = range
             .entries(&self.analog.inner)
             .filter(|(_, point)| point.was_selected)
-            .map(|(index, point)| (*index, &point.config.detector.deadband));
-        write_dead_bands(cursor, range, variation, dead_bands)
+            .map(|(index, point)| {
+                (
+                    *index,
+                    &point.config.detector.deadband,
+                    AnalogInputDeadBandVariation::Group34Var3,
+                )
+            });
+        write_points(cursor, range, variation, dead_bands)
     }
 
     /// Select the points a static header asks for
@@ -584,46 +603,29 @@ impl StaticDatabase {
     /// A header for a type that has points, while the selection is full, gets IIN2.2 without
     /// visiting them, since its range couldn't be pushed
     pub(crate) fn select(&mut self, target: StaticTarget, range: Option<IndexRange>) -> Iin2 {
-        match target {
-            StaticTarget::Binary(_) => self.select_by_type::<BinaryInput>(target, range),
+        let is_full = self.selected.is_full();
+        let selected = match target {
+            StaticTarget::Binary(_) => self.binary.select_values(range, is_full),
             StaticTarget::DoubleBitBinary(_) => {
-                self.select_by_type::<DoubleBitBinaryInput>(target, range)
+                self.double_bit_binary.select_values(range, is_full)
             }
             StaticTarget::BinaryOutputStatus(_) => {
-                self.select_by_type::<BinaryOutputStatus>(target, range)
+                self.binary_output_status.select_values(range, is_full)
             }
-            StaticTarget::Counter(_) => self.select_by_type::<Counter>(target, range),
-            StaticTarget::FrozenCounter(_) => self.select_by_type::<FrozenCounter>(target, range),
-            StaticTarget::Analog(_) => self.select_by_type::<AnalogInput>(target, range),
+            StaticTarget::Counter(_) => self.counter.select_values(range, is_full),
+            StaticTarget::FrozenCounter(_) => self.frozen_counter.select_values(range, is_full),
+            StaticTarget::Analog(_) => self.analog.select_values(range, is_full),
             StaticTarget::AnalogOutputStatus(_) => {
-                self.select_by_type::<AnalogOutputStatus>(target, range)
+                self.analog_output_status.select_values(range, is_full)
             }
-            StaticTarget::OctetString => self.select_by_type::<OctetString>(target, range),
+            StaticTarget::OctetString => self.octet_strings.select_values(range, is_full),
             // a dead-band is configuration, not a value, so nothing is copied
-            StaticTarget::AnalogInputDeadBand(_) => {
-                let (range, iin2) = match self.analog.selectable(range, self.selected.is_full()) {
-                    Ok(selectable) => selectable,
-                    Err(iin2) => return iin2,
-                };
-                self.analog.select_membership(range);
-                iin2 | self.push_selection(Selection::Points(target, range))
-            }
-        }
-    }
-
-    /// Select the points of type `T` that `target` names in `range`, or all of them if `None`
-    fn select_by_type<T>(&mut self, target: StaticTarget, range: Option<IndexRange>) -> Iin2
-    where
-        T: Family,
-    {
-        let is_full = self.selected.is_full();
-        let map = T::points_mut(self);
-        let (range, iin2) = match map.selectable(range, is_full) {
-            Ok(selectable) => selectable,
-            Err(iin2) => return iin2,
+            StaticTarget::AnalogInputDeadBand(_) => self.analog.select_membership(range, is_full),
         };
-        map.select_values(range);
-        iin2 | self.push_selection(Selection::Points(target, range))
+        match selected {
+            Ok((range, iin2)) => iin2 | self.push_selection(Selection::Points(target, range)),
+            Err(iin2) => iin2,
+        }
     }
 
     /// true if at least one point of the type is installed
@@ -663,7 +665,7 @@ impl StaticDatabase {
         T: Family,
     {
         match T::class_zero_target(&self.class_zero) {
-            Some(target) if self.has_points::<T>() => self.select_by_type::<T>(target, None),
+            Some(target) if self.has_points::<T>() => self.select(target, None),
             _ => Iin2::default(),
         }
     }
@@ -801,16 +803,18 @@ impl EventDetector<OctetString> for OctetStringDetector {
 }
 
 /// Write the selected `points` of a `range`, each as the requested variation or its own
-/// default, promoted for its value, or the rest of the range to resume at if one doesn't fit
-pub(crate) fn write_points<'a, T, P>(
+/// default, promoted for its value, or the rest of the range to resume at if one doesn't fit.
+/// The values are point values, or analog input dead-bands with g34v3 as their default
+pub(crate) fn write_points<'a, T, V, P>(
     cursor: &mut WriteCursor,
     range: IndexRange,
-    variation: Option<T::StaticVariation>,
+    variation: Option<V>,
     points: P,
 ) -> Result<(), IndexRange>
 where
-    T: Family + 'a,
-    P: Iterator<Item = (u16, &'a T, T::StaticVariation)>,
+    T: 'a,
+    V: StaticVariation<T>,
+    P: Iterator<Item = (u16, &'a T, V)>,
 {
     let mut writer = RangeWriter::new(cursor);
     for (index, value, default) in points {
@@ -868,31 +872,6 @@ pub(crate) fn write_time(
         return Ok(());
     };
     cursor.transaction(|cursor| HeaderWriter::new(cursor).write_count_of_one(Group50Var1 { time }))
-}
-
-/// Write the analog input dead-bands of a `range`, as the requested variation or g34v3, or the
-/// rest of the range to resume at if one doesn't fit
-pub(crate) fn write_dead_bands<'a, D>(
-    cursor: &mut WriteCursor,
-    range: IndexRange,
-    variation: Option<AnalogInputDeadBandVariation>,
-    dead_bands: D,
-) -> Result<(), IndexRange>
-where
-    D: Iterator<Item = (u16, &'a f64)>,
-{
-    let mut writer = RangeWriter::new(cursor);
-    // first determine what variation should be written
-    let var = variation.unwrap_or(AnalogInputDeadBandVariation::Group34Var3);
-    for (index, dead_band) in dead_bands {
-        if writer.write(index, dead_band, var).is_err() {
-            // ran out of space, tell calling code to resume at this index, which the
-            // range always includes
-            return range.resume_at(index).map_or(Ok(()), Err);
-        }
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]

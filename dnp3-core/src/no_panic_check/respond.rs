@@ -37,7 +37,7 @@
 //! - [`confirm`]: `clear_written`, which removes the written events after a confirm and passes
 //!   each id on, recomputes the overflow and returns the counts that remain
 //! - [`discard`]: `remove_unselected_by_class`
-//! - [`static_points`]: `write_points` for every static type and `write_dead_bands`, with any
+//! - [`static_points`]: `write_points` for every static type and analog input dead-bands, with any
 //!   points, default and requested variations, and range: the choice and promotion of each
 //!   point's variation, every static encoder, packing of bits and double bits, and the range to
 //!   resume at when a point doesn't fit. A continuation is another call with the rest of the
@@ -81,7 +81,7 @@ use crate::outstation::database::details::event::buffer::Event;
 use crate::outstation::database::details::event::log::UnsendableEvent;
 use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::range::static_db::{
-    write_dead_bands, write_iin, write_points, write_time, IndexRange,
+    write_iin, write_points, write_time, IndexRange,
 };
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::read::{ReadHeader, ReadHeaders};
@@ -230,8 +230,10 @@ fn static_points(points: &Points, range: IndexRange, buffer: &mut [u8]) {
         Points::AnalogOutputStatus(points, variation) => write(cursor, range, *variation, points),
         Points::OctetString(points) => write(cursor, range, None, points),
         Points::DeadBand(dead_bands, variation) => {
-            let dead_bands = dead_bands.iter().map(|(index, value)| (*index, value));
-            write_dead_bands(cursor, range, *variation, dead_bands)
+            let dead_bands = dead_bands
+                .iter()
+                .map(|(index, value)| (*index, value, AnalogInputDeadBandVariation::Group34Var3));
+            write_points(cursor, range, *variation, dead_bands)
         }
     };
     black_box(result.err());
