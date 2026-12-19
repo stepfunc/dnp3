@@ -76,6 +76,10 @@ pub trait Add<T> {
 }
 
 /// Removing a point from the database
+///
+/// [`Database`](super::Database) implements it for each point type it stores: [`BinaryInput`],
+/// [`DoubleBitBinaryInput`], [`BinaryOutputStatus`], [`Counter`], [`FrozenCounter`],
+/// [`AnalogInput`], [`AnalogOutputStatus`] and [`OctetString`].
 pub trait Remove<T> {
     /// Remove the point at `index`, returning whether it existed
     ///
@@ -103,6 +107,10 @@ pub enum UpdateInfo {
 }
 
 /// Updating the value of a point
+///
+/// [`Database`](super::Database) implements it for each point type it stores: [`BinaryInput`],
+/// [`DoubleBitBinaryInput`], [`BinaryOutputStatus`], [`Counter`], [`FrozenCounter`],
+/// [`AnalogInput`], [`AnalogOutputStatus`] and [`OctetString`].
 pub trait Update<T> {
     /// Update the value at `index`, modifying static and event data as `options` say, and return
     /// what happened, which is [`UpdateInfo::NoPoint`] if the point doesn't exist
@@ -145,6 +153,10 @@ pub trait UpdateFlags {
 }
 
 /// Reading the current value of a point
+///
+/// [`Database`](super::Database) implements it for each point type it stores: [`BinaryInput`],
+/// [`DoubleBitBinaryInput`], [`BinaryOutputStatus`], [`Counter`], [`FrozenCounter`],
+/// [`AnalogInput`], [`AnalogOutputStatus`] and [`OctetString`].
 pub trait Get<T> {
     /// The current value of the point at `index`, if it exists
     fn get(&self, index: u16) -> Option<T>;
