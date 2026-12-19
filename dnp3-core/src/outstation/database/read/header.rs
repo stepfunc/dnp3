@@ -5,7 +5,9 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::attr::{var, SetRange};
-use crate::app::parse::parser::{HeaderCollection, HeaderIterator, ObjectHeader, ReadQualifier};
+use crate::app::parse::parser::{
+    HeaderCollection, HeaderIterator, HeaderOnlyQualifier, ObjectHeader,
+};
 use crate::app::{FunctionCode, Iin, Iin2, QualifierCode, Timestamp, Variation};
 use crate::outstation::database::details::range::static_db::IndexRange;
 use crate::outstation::database::variations::*;
@@ -178,8 +180,7 @@ impl Target for ReadTarget {
     fn with(self, header: ObjectHeader<'_>) -> Option<ReadHeader> {
         let qualifier = match header {
             ObjectHeader::HeaderOnly(_, qualifier) => qualifier,
-            ObjectHeader::AllObjects(_)
-            | ObjectHeader::Range(_, _, _)
+            ObjectHeader::Range(_, _, _)
             | ObjectHeader::Count(_, _, _)
             | ObjectHeader::CountAndPrefix8(_, _)
             | ObjectHeader::CountAndPrefix16(_, _)
@@ -187,43 +188,45 @@ impl Target for ReadTarget {
             | ObjectHeader::IndexList(..) => return None,
         };
         match (self, qualifier) {
-            (Self::Class0, ReadQualifier::AllObjects) => Some(ReadHeader::Class0),
-            (Self::Static(target), ReadQualifier::AllObjects) => {
+            (Self::Class0, HeaderOnlyQualifier::AllObjects) => Some(ReadHeader::Class0),
+            (Self::Static(target), HeaderOnlyQualifier::AllObjects) => {
                 Some(ReadHeader::Static(target, None))
             }
-            (Self::Static(target), ReadQualifier::Range(_, range)) => {
+            (Self::Static(target), HeaderOnlyQualifier::Range(_, range)) => {
                 Some(ReadHeader::Static(target, Some(range.into())))
             }
-            (Self::Event(target), ReadQualifier::AllObjects) => {
+            (Self::Event(target), HeaderOnlyQualifier::AllObjects) => {
                 Some(ReadHeader::Event(target, None))
             }
-            (Self::Event(target), ReadQualifier::Count(_, count)) => {
+            (Self::Event(target), HeaderOnlyQualifier::Count(_, count)) => {
                 Some(ReadHeader::Event(target, Some(count.into())))
             }
-            (Self::Attr(var), ReadQualifier::AllObjects) => {
+            (Self::Attr(var), HeaderOnlyQualifier::AllObjects) => {
                 InEverySet::get(var).map(|x| ReadHeader::Attr(AttrHeader::All(x)))
             }
             // a set is numbered 0 to 255
-            (Self::Attr(variation), ReadQualifier::Range(_, range)) => {
+            (Self::Attr(variation), HeaderOnlyQualifier::Range(_, range)) => {
                 Some(ReadHeader::Attr(AttrHeader::Sets {
                     variation,
                     sets: SetRange::new(range)?,
                 }))
             }
             // the internal indications are 16 bits
-            (Self::Iin, ReadQualifier::Range(_, range)) => {
+            (Self::Iin, HeaderOnlyQualifier::Range(_, range)) => {
                 (range.get_stop() <= LAST_IIN_BIT).then(|| ReadHeader::Iin(range.into()))
             }
             // the time is one object
-            (Self::Time, ReadQualifier::Count(_, count)) => {
+            (Self::Time, HeaderOnlyQualifier::Count(_, count)) => {
                 (count == 1).then_some(ReadHeader::Time)
             }
-            (Self::Class0, ReadQualifier::Range(_, _) | ReadQualifier::Count(_, _))
-            | (Self::Static(_), ReadQualifier::Count(_, _))
-            | (Self::Event(_), ReadQualifier::Range(_, _))
-            | (Self::Attr(_), ReadQualifier::Count(_, _))
-            | (Self::Iin, ReadQualifier::AllObjects | ReadQualifier::Count(_, _))
-            | (Self::Time, ReadQualifier::AllObjects | ReadQualifier::Range(_, _)) => None,
+            (Self::Class0, HeaderOnlyQualifier::Range(_, _) | HeaderOnlyQualifier::Count(_, _))
+            | (Self::Static(_), HeaderOnlyQualifier::Count(_, _))
+            | (Self::Event(_), HeaderOnlyQualifier::Range(_, _))
+            | (Self::Attr(_), HeaderOnlyQualifier::Count(_, _))
+            | (Self::Iin, HeaderOnlyQualifier::AllObjects | HeaderOnlyQualifier::Count(_, _))
+            | (Self::Time, HeaderOnlyQualifier::AllObjects | HeaderOnlyQualifier::Range(_, _)) => {
+                None
+            }
         }
     }
 

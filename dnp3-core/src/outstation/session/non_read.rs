@@ -243,8 +243,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                     }
                 },
                 // Other variations require that there be a preceding g50v2.
-                ObjectHeader::AllObjects(_)
-                | ObjectHeader::Range(..)
+                ObjectHeader::Range(..)
                 | ObjectHeader::Count(..)
                 | ObjectHeader::CountAndPrefix8(..)
                 | ObjectHeader::CountAndPrefix16(..)

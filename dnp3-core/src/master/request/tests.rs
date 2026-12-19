@@ -219,7 +219,7 @@ mod round_trip {
     use super::*;
     use crate::app::gen::count::CountVariation;
     use crate::app::parse::header_identity_tests::{read_accepts, ReadKind};
-    use crate::app::parse::parser::{ReadQualifier, Width};
+    use crate::app::parse::parser::{HeaderOnlyQualifier, Width};
     use crate::app::EventClasses;
     use crate::app::Timestamp;
     use crate::app::{ObjectParseError, QualifierCode};
@@ -260,18 +260,18 @@ mod round_trip {
             }
         }
 
-        fn parsed(qualifier: ReadQualifier) -> Self {
+        fn parsed(qualifier: HeaderOnlyQualifier) -> Self {
             let narrow = |x: u16| u8::try_from(x).unwrap();
             match qualifier {
-                ReadQualifier::AllObjects => Qualifier::AllObjects,
-                ReadQualifier::Range(Width::One, range) => {
+                HeaderOnlyQualifier::AllObjects => Qualifier::AllObjects,
+                HeaderOnlyQualifier::Range(Width::One, range) => {
                     Qualifier::Range8(narrow(range.get_start()), narrow(range.get_stop()))
                 }
-                ReadQualifier::Range(Width::Two, range) => {
+                HeaderOnlyQualifier::Range(Width::Two, range) => {
                     Qualifier::Range16(range.get_start(), range.get_stop())
                 }
-                ReadQualifier::Count(Width::One, count) => Qualifier::Count8(narrow(count)),
-                ReadQualifier::Count(Width::Two, count) => Qualifier::Count16(count),
+                HeaderOnlyQualifier::Count(Width::One, count) => Qualifier::Count8(narrow(count)),
+                HeaderOnlyQualifier::Count(Width::Two, count) => Qualifier::Count16(count),
             }
         }
     }

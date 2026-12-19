@@ -26,7 +26,7 @@
 //!    support, or an ASSIGN_CLASS class marker, costs what its shape does
 
 use super::context::SessionContext;
-use crate::app::parse::parser::{HeaderCollection, ObjectHeader, ReadQualifier};
+use crate::app::parse::parser::{HeaderCollection, HeaderOnlyQualifier, ObjectHeader};
 use crate::app::FunctionCode;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
@@ -104,12 +104,11 @@ pub(crate) fn check(
 /// The work a header asks for in a request that does work, by its shape alone
 fn work(header: &ObjectHeader) -> u32 {
     match header {
-        ObjectHeader::AllObjects(_)
-        | ObjectHeader::HeaderOnly(_, ReadQualifier::AllObjects)
+        ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::AllObjects)
         | ObjectHeader::Count(..)
-        | ObjectHeader::HeaderOnly(_, ReadQualifier::Count(..)) => WIDE,
+        | ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::Count(..)) => WIDE,
         ObjectHeader::Range(_, range, _)
-        | ObjectHeader::HeaderOnly(_, ReadQualifier::Range(_, range)) => {
+        | ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::Range(_, range)) => {
             u32::try_from(range.get_count()).map_or(WIDE, |count| count.min(WIDE))
         }
         ObjectHeader::IndexList(_, list) => u32::try_from(list.len())

@@ -7,17 +7,17 @@
 package dev.gridio.dnp3.codegen.render.modules
 
 import dev.gridio.dnp3.codegen.model._
-import dev.gridio.dnp3.codegen.model.groups.SpecificAttribute
+import dev.gridio.dnp3.codegen.model.groups.{AllAttributesRequest, Group110, Group111, SpecificAttribute}
 import dev.gridio.dnp3.codegen.render.*
 import dev.gridio.dnp3.codegen.render.given_Conversion_String_RenderString
 
-// a READ request carries no objects, so its headers are a variation and a qualifier: this module
-// renders which variations a READ can carry with each qualifier
+// a header that carries no objects is a variation and a qualifier (every header of a READ request,
+// and all-objects headers of any function): this module renders which variations each qualifier
+// can name
 object ReadQualifierModule extends Module {
 
   override def lines(implicit indent: Indentation) : Iterator[String] = {
-      "use crate::app::gen::all::AllObjectsVariation;".eol ++
-      "use crate::app::parse::parser::ReadQualifier;".eol ++
+      "use crate::app::parse::parser::HeaderOnlyQualifier;".eol ++
       "use crate::app::variations::Variation;".eol ++
       space ++
       readQualifierImpl
@@ -41,18 +41,32 @@ object ReadQualifierModule extends Module {
       } ++ "),".eol
     }
 
-    bracket("impl ReadQualifier") {
-      "/// true if a READ request can carry the variation with this qualifier".eol ++
+    bracket("impl HeaderOnlyQualifier") {
+      "/// true if a header with this qualifier and no objects can name the variation".eol ++
       oneArmPerVariation ++ bracket("pub(crate) fn accepts(self, v: Variation) -> bool") {
         bracket("match self") {
-          "// a READ can name the same variations with all objects as any other function".eol ++
-          "ReadQualifier::AllObjects => AllObjectsVariation::get(v).is_some(),".eol ++
-          accepts("ReadQualifier::Range(_, _)", RangedVariationModule.variations.iterator, "0") ++
-          accepts("ReadQualifier::Count(_, _)", CountVariationModule.variations, "_")
+          accepts("HeaderOnlyQualifier::AllObjects", allObjectsVariations, "0") ++
+          accepts("HeaderOnlyQualifier::Range(_, _)", RangedVariationModule.variations.iterator, "0") ++
+          accepts("HeaderOnlyQualifier::Count(_, _)", CountVariationModule.variations, "_")
         }
       }
     }
 
+  }
+
+  // the variations an all-objects header can name, in a READ or any other function
+  private def allObjectsVariations : Iterator[Variation] = {
+    ObjectGroup.allVariations.iterator.collect {
+      case v : SingleBitField => v
+      case v : DoubleBitField => v
+      case v : ClassData => v
+      case v : AnyVariation => v
+      case v : FixedSize if v.parent.groupType.isStatic || v.parent.groupType.isEvent => v
+      case v : FixedSize if v.parent.groupType == GroupType.AnalogInputDeadband => v
+      case v if v.parent == Group110 || v.parent == Group111 => v
+      case AllAttributesRequest => AllAttributesRequest
+      case SpecificAttribute => SpecificAttribute
+    }
   }
 
 }
