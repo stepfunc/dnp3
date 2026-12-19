@@ -1008,8 +1008,8 @@ fn config(setup: Setup) -> ChannelOfOne {
         .support_unsolicited(setup.unsolicited)
         .max_unsolicited_retries(setup.max_retries)
         .max_non_read_headers(setup.max_headers);
-    config.confirm_timeout = Period::from_secs(CONFIRM_SECS);
-    config.unsolicited_retry_delay = Period::from_secs(RETRY_SECS);
+    config.session.confirm_timeout = Period::from_secs(CONFIRM_SECS);
+    config.session.unsolicited_retry_delay = Period::from_secs(RETRY_SECS);
     without_keep_alive(config)
 }
 

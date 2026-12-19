@@ -186,7 +186,7 @@ impl TestOutstation {
                 .add_outstation(*config, Database::new(*database), application)
                 .unwrap();
             added.push(TestStation {
-                address: config.outstation_address,
+                address: config.session.outstation_address,
                 application_data: settings.data,
                 control_statuses: settings.statuses,
                 requests_from_idle: settings.requests_from_idle,
@@ -199,6 +199,7 @@ impl TestOutstation {
             .iter()
             .map(|(config, _)| {
                 config
+                    .session
                     .solicited_buffer_size
                     .value()
                     .max(config.unsolicited_buffer_size.value())
@@ -207,7 +208,7 @@ impl TestOutstation {
             .unwrap_or_default();
         let master = stations
             .first()
-            .map_or(EndpointAddress::raw(1), |x| x.0.master_address);
+            .map_or(EndpointAddress::raw(1), |x| x.0.session.master_address);
 
         Self {
             core,

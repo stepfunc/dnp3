@@ -1969,14 +1969,14 @@ pub(super) fn setup() -> impl Strategy<Value = Setup> {
 pub(super) fn config(setup: Setup) -> ChannelOfOne {
     let mut config = get_default_unsolicited_config();
     config.support_unsolicited = setup.unsolicited;
-    config.process_broadcast = setup.broadcast;
-    config.confirm_timeout = Period::from_millis(setup.confirm_ms);
-    config.unsolicited_retry_delay = Period::from_millis(setup.retry_ms);
-    config.max_unsolicited_retries = setup.max_retries;
-    config.unsolicited_hold = setup
+    config.session.process_broadcast = setup.broadcast;
+    config.session.confirm_timeout = Period::from_millis(setup.confirm_ms);
+    config.session.unsolicited_retry_delay = Period::from_millis(setup.retry_ms);
+    config.session.max_unsolicited_retries = setup.max_retries;
+    config.session.unsolicited_hold = setup
         .hold_ms
         .map(|hold_ms| unsolicited_hold(Duration::from_millis(hold_ms), setup.count));
-    config.solicited_buffer_size = BufferSize::saturating(setup.solicited_size);
+    config.session.solicited_buffer_size = BufferSize::saturating(setup.solicited_size);
     config.unsolicited_buffer_size = BufferSize::saturating(setup.unsolicited_size);
     without_keep_alive(config)
 }

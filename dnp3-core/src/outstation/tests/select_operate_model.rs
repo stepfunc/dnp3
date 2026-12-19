@@ -875,7 +875,7 @@ fn select_timeout_ms() -> impl Strategy<Value = u64> {
 
 fn config(select_timeout_ms: u64) -> ChannelOfOne {
     let mut config = get_default_config();
-    config.select_timeout = Period::from_millis(select_timeout_ms);
+    config.session.select_timeout = Period::from_millis(select_timeout_ms);
     without_keep_alive(config)
 }
 

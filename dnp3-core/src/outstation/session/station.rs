@@ -53,7 +53,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Station<A, D> {
 
     /// The station's link address
     pub(super) fn address(&self) -> EndpointAddress {
-        self.ctx.config.address
+        self.ctx.config.outstation_address
     }
 
     /// Begin a session with `master`, or the configured master if `None`, logging in a span of
@@ -61,7 +61,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Station<A, D> {
     pub(super) fn begin_session(&mut self, master: Option<EndpointAddress>) {
         // building the station, and ending a session, leave it reset
         self.ctx.destination.link = master.unwrap_or(self.ctx.config.master_address);
-        self.span = StationSpan::begin(self.ctx.config.address);
+        self.span = StationSpan::begin(self.ctx.config.outstation_address);
     }
 
     /// Forget the session's last request, a pending select and a held READ, and the

@@ -100,7 +100,7 @@ fn input_fragment(data: &[u8]) -> Request<'_> {
 fn base_config() -> OutstationConfig {
     let mut config = OutstationConfig::new(OUTSTATION).master_address(MASTER);
     config.support_unsolicited = false;
-    config.confirm_timeout = Period::from_secs(5);
+    config.session.confirm_timeout = Period::from_secs(5);
     config
 }
 
@@ -422,7 +422,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
 fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
     let clock = TestClock::new();
     let mut config = base_config();
-    config.respond_to_any_master = true;
+    config.session.respond_to_any_master = true;
     let mut core = single(
         &config,
         OutstationTransport::stream(LinkErrorMode::Close),
@@ -507,7 +507,7 @@ fn a_session_after_a_dropped_one_drops_its_half_written_transmission_and_has_the
 fn multi_fragment_continuation_updates_confirm_wait() {
     let clock = TestClock::new();
     let mut config = base_config();
-    config.solicited_buffer_size = BufferSize::min();
+    config.session.solicited_buffer_size = BufferSize::min();
 
     let mut db = new_db_with(EventBufferConfig::all_classes(40));
     db.with_database(|db| {
@@ -582,7 +582,7 @@ fn multi_fragment_continuation_updates_confirm_wait() {
 fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
     let clock = TestClock::new();
     let mut config = base_config();
-    config.solicited_buffer_size = BufferSize::min();
+    config.session.solicited_buffer_size = BufferSize::min();
 
     let mut owner = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(10)));
     owner.with_database(|db| {

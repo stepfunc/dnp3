@@ -268,7 +268,7 @@ fn parameter_error_is_only_in_the_first_fragment_of_a_partial_range_read() {
     const VALUES_IN_MIN_FRAGMENT: u16 = 238;
     const POINTS: u16 = 300;
     let mut config = get_default_config();
-    config.solicited_buffer_size = BufferSize::min();
+    config.session.solicited_buffer_size = BufferSize::min();
     let mut outstation = TestOutstation::new(config);
     let mut harness = outstation.begin();
 

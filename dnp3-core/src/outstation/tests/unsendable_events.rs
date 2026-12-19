@@ -31,7 +31,7 @@ const LONGEST_IN_MIN: usize = <BufferSize>::MIN - 4 - 7;
 /// `solicited` and `unsolicited` bytes, and room for `class_1` class 1 events
 fn outstation(solicited: usize, unsolicited: usize, class_1: u16) -> TestOutstation {
     let mut config = get_default_unsolicited_config();
-    config.solicited_buffer_size = BufferSize::saturating(solicited);
+    config.session.solicited_buffer_size = BufferSize::saturating(solicited);
     config.unsolicited_buffer_size = BufferSize::saturating(unsolicited);
     held(config, class_1)
 }
