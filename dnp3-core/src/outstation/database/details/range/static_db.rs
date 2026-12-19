@@ -107,39 +107,15 @@ impl RangeBounds<u16> for IndexRange {
     }
 }
 
+/// What a READ selected, queued until it's written
 #[derive(Copy, Clone)]
-pub(crate) struct VariationRange {
-    range: IndexRange,
-    variation: SpecificVariation,
-}
-
-impl VariationRange {
-    fn new(range: IndexRange, variation: SpecificVariation) -> Self {
-        Self { range, variation }
-    }
-}
-
-#[derive(Copy, Clone)]
-pub(crate) enum SpecificVariation {
-    Binary(Option<StaticBinaryInputVariation>),
-    DoubleBitBinary(Option<StaticDoubleBitBinaryInputVariation>),
-    BinaryOutputStatus(Option<StaticBinaryOutputStatusVariation>),
-    Counter(Option<StaticCounterVariation>),
-    FrozenCounter(Option<StaticFrozenCounterVariation>),
-    Analog(Option<StaticAnalogInputVariation>),
-    AnalogOutputStatus(Option<StaticAnalogOutputStatusVariation>),
-    OctetString,
-    AnalogDeadBand(Option<AnalogInputDeadBandVariation>),
+pub(crate) enum Selection {
+    /// the selected points of a target in a range
+    Points(StaticTarget, IndexRange),
     /// the internal indications in the range, as the selection's device values have them
-    Iin,
-    /// the time the selection's device values have, one object whatever the range
+    Iin(IndexRange),
+    /// the time the selection's device values have
     Time,
-}
-
-impl SpecificVariation {
-    fn with(self, range: IndexRange) -> VariationRange {
-        VariationRange::new(range, self)
-    }
 }
 
 pub(crate) struct PointConfig<T>
@@ -231,10 +207,6 @@ where
         self.inner.get_mut(&index)
     }
 
-    fn is_empty(&self) -> bool {
-        self.inner.is_empty()
-    }
-
     /// Check an assignment to the indices: the error for a type without points (IIN2.1) or a
     /// range that isn't fully installed (IIN2.2)
     fn check_assignment(&self, indices: PointIndices) -> Result<(), Iin2> {
@@ -283,11 +255,31 @@ where
         }
     }
 
-    fn select_range_with_variation(
-        &mut self,
-        range: IndexRange,
-        variation: Option<T::StaticVariation>,
-    ) -> VariationRange {
+    /// The range a READ of `range`, or of every point if `None`, selects and its IIN2 bits, or
+    /// the error to respond with: IIN2.1 if there are no points of this type, IIN2.2 if the
+    /// selection `is_full` or nothing in the range can be selected
+    fn selectable(
+        &self,
+        range: Option<IndexRange>,
+        is_full: bool,
+    ) -> Result<(IndexRange, Iin2), Iin2> {
+        if self.inner.is_empty() {
+            return Err(Iin2::OBJECT_UNKNOWN);
+        }
+        if is_full {
+            return Err(Iin2::PARAMETER_ERROR);
+        }
+        match range {
+            Some(range) => self.check_range(range).map(|iin2| (range, iin2)),
+            None => self
+                .full_range()
+                .map(|range| (range, Iin2::default()))
+                .ok_or(Iin2::OBJECT_UNKNOWN),
+        }
+    }
+
+    /// mark the points in the range selected, with a copy of their current values
+    fn select_values(&mut self, range: IndexRange) {
         for (_index, point) in range.entries_mut(&mut self.inner) {
             // for every point in the range, we copy the current value into a distinct 'selected' cell
             // when writing the response(s) we use the selected value
@@ -295,17 +287,6 @@ where
             point.selected = point.current.clone();
             point.was_selected = true;
         }
-        T::selection(variation).with(range)
-    }
-
-    fn select_all_with_variation(
-        &mut self,
-        variation: Option<T::StaticVariation>,
-    ) -> Option<VariationRange> {
-        let range = self.full_range()?;
-
-        // as far at the processing goes, we treat this just like a range scan over all the values
-        Some(self.select_range_with_variation(range, variation))
     }
 
     /// mark the points in the range selected without copying their values, for writing
@@ -319,7 +300,7 @@ where
 
 pub(crate) struct StaticDatabase {
     class_zero: ClassZeroConfig,
-    selected: BoundedQueue<VariationRange>,
+    selected: BoundedQueue<Selection>,
     /// what the selected internal indications and time report, for every fragment of the READ
     device: DeviceValues,
     // maps for the various types
@@ -392,7 +373,7 @@ impl StaticDatabase {
 
     /// Select the internal indications in `range` (g80v1)
     pub(crate) fn select_iin(&mut self, range: IndexRange) -> Iin2 {
-        self.push_selection(SpecificVariation::Iin.with(range))
+        self.push_selection(Selection::Iin(range))
     }
 
     /// Select the time (g50v1), or IIN2.1 if the outstation has no clock
@@ -400,7 +381,7 @@ impl StaticDatabase {
         if self.device.time.is_none() {
             return Iin2::OBJECT_UNKNOWN;
         }
-        self.push_selection(SpecificVariation::Time.with(IndexRange { start: 0, stop: 0 }))
+        self.push_selection(Selection::Time)
     }
 
     /// Check an assignment; see [`PointMap::check_assignment`]
@@ -514,52 +495,58 @@ impl StaticDatabase {
 
     /// Write the selected ranges in order, removing each one written whole, until one doesn't
     /// fit, returning what's left of it
-    fn write_selected(&mut self, cursor: &mut WriteCursor) -> Result<(), VariationRange> {
-        while let Some(range) = self.selected.front().copied() {
-            self.write_range(cursor, range)?;
+    fn write_selected(&mut self, cursor: &mut WriteCursor) -> Result<(), Selection> {
+        while let Some(selection) = self.selected.front().copied() {
+            self.write_selection(cursor, selection)?;
             self.selected.pop_front();
         }
         Ok(())
     }
 
-    fn write_range(
+    fn write_selection(
         &self,
         cursor: &mut WriteCursor,
-        range: VariationRange,
-    ) -> Result<(), VariationRange> {
-        match range.variation {
-            SpecificVariation::Binary(var) => {
-                self.write_typed_range::<BinaryInput>(cursor, range.range, var)
-            }
-            SpecificVariation::DoubleBitBinary(var) => {
-                self.write_typed_range::<DoubleBitBinaryInput>(cursor, range.range, var)
-            }
-            SpecificVariation::BinaryOutputStatus(var) => {
-                self.write_typed_range::<BinaryOutputStatus>(cursor, range.range, var)
-            }
-            SpecificVariation::Counter(var) => {
-                self.write_typed_range::<Counter>(cursor, range.range, var)
-            }
-            SpecificVariation::FrozenCounter(var) => {
-                self.write_typed_range::<FrozenCounter>(cursor, range.range, var)
-            }
-            SpecificVariation::Analog(var) => {
-                self.write_typed_range::<AnalogInput>(cursor, range.range, var)
-            }
-            SpecificVariation::AnalogOutputStatus(var) => {
-                self.write_typed_range::<AnalogOutputStatus>(cursor, range.range, var)
-            }
-            SpecificVariation::OctetString => {
-                self.write_typed_range::<OctetString>(cursor, range.range, None)
-            }
-            SpecificVariation::AnalogDeadBand(var) => {
-                self.write_analog_dead_bands(cursor, range.range, var)
-            }
+        selection: Selection,
+    ) -> Result<(), Selection> {
+        match selection {
+            Selection::Points(target, range) => self
+                .write_target(cursor, target, range)
+                .map_err(|rest| Selection::Points(target, rest)),
             // each object is written whole, or left for the next fragment
-            SpecificVariation::Iin => {
-                write_iin(cursor, range.range, self.device.iin).map_err(|_| range)
+            Selection::Iin(range) => {
+                write_iin(cursor, range, self.device.iin).map_err(|_| selection)
             }
-            SpecificVariation::Time => write_time(cursor, self.device.time).map_err(|_| range),
+            Selection::Time => write_time(cursor, self.device.time).map_err(|_| selection),
+        }
+    }
+
+    /// Write the selected points of `target` in `range`, or the rest of the range to resume at
+    fn write_target(
+        &self,
+        cursor: &mut WriteCursor,
+        target: StaticTarget,
+        range: IndexRange,
+    ) -> Result<(), IndexRange> {
+        match target {
+            StaticTarget::Binary(var) => self.write_typed_range::<BinaryInput>(cursor, range, var),
+            StaticTarget::DoubleBitBinary(var) => {
+                self.write_typed_range::<DoubleBitBinaryInput>(cursor, range, var)
+            }
+            StaticTarget::BinaryOutputStatus(var) => {
+                self.write_typed_range::<BinaryOutputStatus>(cursor, range, var)
+            }
+            StaticTarget::Counter(var) => self.write_typed_range::<Counter>(cursor, range, var),
+            StaticTarget::FrozenCounter(var) => {
+                self.write_typed_range::<FrozenCounter>(cursor, range, var)
+            }
+            StaticTarget::Analog(var) => self.write_typed_range::<AnalogInput>(cursor, range, var),
+            StaticTarget::AnalogOutputStatus(var) => {
+                self.write_typed_range::<AnalogOutputStatus>(cursor, range, var)
+            }
+            StaticTarget::OctetString => self.write_typed_range::<OctetString>(cursor, range, None),
+            StaticTarget::AnalogInputDeadBand(var) => {
+                self.write_analog_dead_bands(cursor, range, var)
+            }
         }
     }
 
@@ -568,7 +555,7 @@ impl StaticDatabase {
         cursor: &mut WriteCursor,
         range: IndexRange,
         variation: Option<T::StaticVariation>,
-    ) -> Result<(), VariationRange>
+    ) -> Result<(), IndexRange>
     where
         T: Family,
     {
@@ -584,7 +571,7 @@ impl StaticDatabase {
         cursor: &mut WriteCursor,
         range: IndexRange,
         variation: Option<AnalogInputDeadBandVariation>,
-    ) -> Result<(), VariationRange> {
+    ) -> Result<(), IndexRange> {
         let dead_bands = range
             .entries(&self.analog.inner)
             .filter(|(_, point)| point.was_selected)
@@ -598,82 +585,45 @@ impl StaticDatabase {
     /// visiting them, since its range couldn't be pushed
     pub(crate) fn select(&mut self, target: StaticTarget, range: Option<IndexRange>) -> Iin2 {
         match target {
-            StaticTarget::Binary(variation) => self.select_by_type::<BinaryInput>(variation, range),
-            StaticTarget::DoubleBitBinary(variation) => {
-                self.select_by_type::<DoubleBitBinaryInput>(variation, range)
+            StaticTarget::Binary(_) => self.select_by_type::<BinaryInput>(target, range),
+            StaticTarget::DoubleBitBinary(_) => {
+                self.select_by_type::<DoubleBitBinaryInput>(target, range)
             }
-            StaticTarget::BinaryOutputStatus(variation) => {
-                self.select_by_type::<BinaryOutputStatus>(variation, range)
+            StaticTarget::BinaryOutputStatus(_) => {
+                self.select_by_type::<BinaryOutputStatus>(target, range)
             }
-            StaticTarget::Counter(variation) => self.select_by_type::<Counter>(variation, range),
-            StaticTarget::FrozenCounter(variation) => {
-                self.select_by_type::<FrozenCounter>(variation, range)
+            StaticTarget::Counter(_) => self.select_by_type::<Counter>(target, range),
+            StaticTarget::FrozenCounter(_) => self.select_by_type::<FrozenCounter>(target, range),
+            StaticTarget::Analog(_) => self.select_by_type::<AnalogInput>(target, range),
+            StaticTarget::AnalogOutputStatus(_) => {
+                self.select_by_type::<AnalogOutputStatus>(target, range)
             }
-            StaticTarget::Analog(variation) => self.select_by_type::<AnalogInput>(variation, range),
-            StaticTarget::AnalogOutputStatus(variation) => {
-                self.select_by_type::<AnalogOutputStatus>(variation, range)
-            }
-            StaticTarget::OctetString => self.select_by_type::<OctetString>(None, range),
-            StaticTarget::AnalogInputDeadBand(var) => {
-                if self.analog.is_empty() {
-                    return Iin2::OBJECT_UNKNOWN;
-                }
-                if self.selected.is_full() {
-                    return Iin2::PARAMETER_ERROR;
-                }
-
-                let (range, iin2) = match range {
-                    None => match self.analog.full_range() {
-                        Some(range) => (range, Iin2::default()),
-                        // no analog inputs
-                        None => return Iin2::OBJECT_UNKNOWN,
-                    },
-                    Some(range) => match self.analog.check_range(range) {
-                        Ok(iin2) => (range, iin2),
-                        Err(iin2) => return iin2,
-                    },
+            StaticTarget::OctetString => self.select_by_type::<OctetString>(target, range),
+            // a dead-band is configuration, not a value, so nothing is copied
+            StaticTarget::AnalogInputDeadBand(_) => {
+                let (range, iin2) = match self.analog.selectable(range, self.selected.is_full()) {
+                    Ok(selectable) => selectable,
+                    Err(iin2) => return iin2,
                 };
-
                 self.analog.select_membership(range);
-                iin2 | self.push_selection(VariationRange::new(
-                    range,
-                    SpecificVariation::AnalogDeadBand(var),
-                ))
+                iin2 | self.push_selection(Selection::Points(target, range))
             }
         }
     }
 
-    fn select_by_type<T>(
-        &mut self,
-        variation: Option<T::StaticVariation>,
-        range: Option<IndexRange>,
-    ) -> Iin2
+    /// Select the points of type `T` that `target` names in `range`, or all of them if `None`
+    fn select_by_type<T>(&mut self, target: StaticTarget, range: Option<IndexRange>) -> Iin2
     where
         T: Family,
     {
         let is_full = self.selected.is_full();
         let map = T::points_mut(self);
-
-        if map.is_empty() {
-            return Iin2::OBJECT_UNKNOWN;
-        }
-        if is_full {
-            return Iin2::PARAMETER_ERROR;
-        }
-
-        let (selected, iin2) = match range {
-            Some(range) => match map.check_range(range) {
-                Ok(iin2) => (map.select_range_with_variation(range, variation), iin2),
-                Err(iin2) => return iin2,
-            },
-            None => match map.select_all_with_variation(variation) {
-                Some(selected) => (selected, Iin2::default()),
-                // no points of this type
-                None => return Iin2::OBJECT_UNKNOWN,
-            },
+        let (range, iin2) = match map.selectable(range, is_full) {
+            Ok(selectable) => selectable,
+            Err(iin2) => return iin2,
         };
-
-        iin2 | self.push_selection(selected)
+        map.select_values(range);
+        iin2 | self.push_selection(Selection::Points(target, range))
     }
 
     /// true if at least one point of the type is installed
@@ -684,8 +634,8 @@ impl StaticDatabase {
         !self.get_map::<T>().inner.is_empty()
     }
 
-    fn push_selection(&mut self, range: VariationRange) -> Iin2 {
-        match self.selected.try_push(range) {
+    fn push_selection(&mut self, selection: Selection) -> Iin2 {
+        match self.selected.try_push(selection) {
             Ok(()) => Iin2::default(),
             Err(Full(_)) => Iin2::PARAMETER_ERROR,
         }
@@ -712,10 +662,10 @@ impl StaticDatabase {
     where
         T: Family,
     {
-        if !T::in_class_zero(&self.class_zero) || !self.has_points::<T>() {
-            return Iin2::default();
+        match T::class_zero_target(&self.class_zero) {
+            Some(target) if self.has_points::<T>() => self.select_by_type::<T>(target, None),
+            _ => Iin2::default(),
         }
-        self.select_by_type::<T>(None, None)
     }
 
     pub(crate) fn select_class_zero(&mut self) -> Iin2 {
@@ -857,7 +807,7 @@ pub(crate) fn write_points<'a, T, P>(
     range: IndexRange,
     variation: Option<T::StaticVariation>,
     points: P,
-) -> Result<(), VariationRange>
+) -> Result<(), IndexRange>
 where
     T: Family + 'a,
     P: Iterator<Item = (u16, &'a T, T::StaticVariation)>,
@@ -870,10 +820,7 @@ where
         if writer.write(index, value, selected).is_err() {
             // ran out of space, tell calling code to resume at this index, which the
             // range always includes
-            return match range.resume_at(index) {
-                Some(rest) => Err(T::selection(variation).with(rest)),
-                None => Ok(()),
-            };
+            return range.resume_at(index).map_or(Ok(()), Err);
         }
     }
 
@@ -930,7 +877,7 @@ pub(crate) fn write_dead_bands<'a, D>(
     range: IndexRange,
     variation: Option<AnalogInputDeadBandVariation>,
     dead_bands: D,
-) -> Result<(), VariationRange>
+) -> Result<(), IndexRange>
 where
     D: Iterator<Item = (u16, &'a f64)>,
 {
@@ -941,13 +888,7 @@ where
         if writer.write(index, dead_band, var).is_err() {
             // ran out of space, tell calling code to resume at this index, which the
             // range always includes
-            return match range.resume_at(index) {
-                Some(rest) => Err(VariationRange::new(
-                    rest,
-                    SpecificVariation::AnalogDeadBand(variation),
-                )),
-                None => Ok(()),
-            };
+            return range.resume_at(index).map_or(Ok(()), Err);
         }
     }
 

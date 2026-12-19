@@ -81,7 +81,7 @@ use crate::outstation::database::details::event::buffer::Event;
 use crate::outstation::database::details::event::log::UnsendableEvent;
 use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::range::static_db::{
-    write_dead_bands, write_iin, write_points, write_time, IndexRange, VariationRange,
+    write_dead_bands, write_iin, write_points, write_time, IndexRange,
 };
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::read::{ReadHeader, ReadHeaders};
@@ -209,7 +209,7 @@ fn write<T: Family>(
     range: IndexRange,
     variation: Option<T::StaticVariation>,
     points: &[(u16, T, T::StaticVariation)],
-) -> Result<(), VariationRange> {
+) -> Result<(), IndexRange> {
     let points = points
         .iter()
         .map(|(index, value, default)| (*index, value, *default));
