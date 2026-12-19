@@ -13,6 +13,8 @@ pub(crate) mod log;
 mod records;
 /// module level traits and impls
 pub(crate) mod traits;
+/// the generated encoding and time fallback of each event variation
+mod variation;
 /// low-level types and functions for event writing
 pub(crate) mod write_fn;
 /// event writing
