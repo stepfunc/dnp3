@@ -20,7 +20,7 @@ use crate::app::gen::prefixed::PrefixedVariation;
 use crate::app::gen::ranged::RangedVariation;
 use crate::app::measurement::Time;
 use crate::app::parse::traits::Index;
-use crate::app::{QualifierCode, Variation};
+use crate::app::QualifierCode;
 use crate::master::{HeaderInfo, ReadHandler};
 
 impl<'a> RangedVariation<'a> {
@@ -350,459 +350,394 @@ impl<'a> RangedVariation<'a> {
 }
 
 impl<'a, I> PrefixedVariation<'a, I> where I : Index {
+    /// Pass the values to the handler, returning whether they were events, or `None` if the master doesn't extract them
     #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
-    pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, cto: Option<Time>, handler: &mut H) -> bool {
+    pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, cto: Option<Time>, handler: &mut H) -> Option<bool> {
         match self {
             PrefixedVariation::Group0(attr) => {
-                crate::master::handle_attributes(self.get_header_info(), attr, handler)
+                crate::master::handle_attributes(HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, false, false), attr, handler).then_some(false)
             }
             PrefixedVariation::Group2Var1(seq) => {
                 handler.handle_binary_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group2Var2(seq) => {
                 handler.handle_binary_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group2Var3(seq) => {
                 handler.handle_binary_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map( |x| (x.value.to_measurement(cto), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group4Var1(seq) => {
                 handler.handle_double_bit_binary_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group4Var2(seq) => {
                 handler.handle_double_bit_binary_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group4Var3(seq) => {
                 handler.handle_double_bit_binary_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map( |x| (x.value.to_measurement(cto), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group11Var1(seq) => {
                 handler.handle_binary_output_status(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group11Var2(seq) => {
                 handler.handle_binary_output_status(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group12Var1(_) => {
-                false // command
+                None // command
             }
             PrefixedVariation::Group13Var1(seq) => {
                 handler.handle_binary_output_command_event(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group13Var2(seq) => {
                 handler.handle_binary_output_command_event(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group22Var1(seq) => {
                 handler.handle_counter(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group22Var2(seq) => {
                 handler.handle_counter(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group22Var5(seq) => {
                 handler.handle_counter(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group22Var6(seq) => {
                 handler.handle_counter(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group23Var1(seq) => {
                 handler.handle_frozen_counter(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group23Var2(seq) => {
                 handler.handle_frozen_counter(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group23Var5(seq) => {
                 handler.handle_frozen_counter(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group23Var6(seq) => {
                 handler.handle_frozen_counter(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group32Var1(seq) => {
                 handler.handle_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group32Var2(seq) => {
                 handler.handle_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group32Var3(seq) => {
                 handler.handle_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group32Var4(seq) => {
                 handler.handle_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group32Var5(seq) => {
                 handler.handle_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group32Var6(seq) => {
                 handler.handle_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group32Var7(seq) => {
                 handler.handle_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group32Var8(seq) => {
                 handler.handle_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group33Var1(seq) => {
                 handler.handle_frozen_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group33Var2(seq) => {
                 handler.handle_frozen_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group33Var3(seq) => {
                 handler.handle_frozen_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group33Var4(seq) => {
                 handler.handle_frozen_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group33Var5(seq) => {
                 handler.handle_frozen_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group33Var6(seq) => {
                 handler.handle_frozen_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group33Var7(seq) => {
                 handler.handle_frozen_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group33Var8(seq) => {
                 handler.handle_frozen_analog_input(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group34Var1(_) => {
-                false // dead-band
+                None // dead-band
             }
             PrefixedVariation::Group34Var2(_) => {
-                false // dead-band
+                None // dead-band
             }
             PrefixedVariation::Group34Var3(_) => {
-                false // dead-band
+                None // dead-band
             }
             PrefixedVariation::Group41Var1(_) => {
-                false // command
+                None // command
             }
             PrefixedVariation::Group41Var2(_) => {
-                false // command
+                None // command
             }
             PrefixedVariation::Group41Var3(_) => {
-                false // command
+                None // command
             }
             PrefixedVariation::Group41Var4(_) => {
-                false // command
+                None // command
             }
             PrefixedVariation::Group42Var1(seq) => {
                 handler.handle_analog_output_status(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group42Var2(seq) => {
                 handler.handle_analog_output_status(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group42Var3(seq) => {
                 handler.handle_analog_output_status(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group42Var4(seq) => {
                 handler.handle_analog_output_status(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group42Var5(seq) => {
                 handler.handle_analog_output_status(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group42Var6(seq) => {
                 handler.handle_analog_output_status(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group42Var7(seq) => {
                 handler.handle_analog_output_status(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group42Var8(seq) => {
                 handler.handle_analog_output_status(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, true),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group43Var1(seq) => {
                 handler.handle_analog_output_command_event(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, false),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group43Var2(seq) => {
                 handler.handle_analog_output_command_event(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, false),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group43Var3(seq) => {
                 handler.handle_analog_output_command_event(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, false),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group43Var4(seq) => {
                 handler.handle_analog_output_command_event(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, false),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group43Var5(seq) => {
                 handler.handle_analog_output_command_event(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, false),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group43Var6(seq) => {
                 handler.handle_analog_output_command_event(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, false),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group43Var7(seq) => {
                 handler.handle_analog_output_command_event(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, false),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group43Var8(seq) => {
                 handler.handle_analog_output_command_event(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, false),
                     &mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
             PrefixedVariation::Group111VarX(_, seq) => {
                 handler.handle_octet_string(
-                    self.get_header_info(),
+                    HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, true, false),
                     &mut seq.iter().map(|x| (x.0, x.1.widen_to_u16()))
                 );
-                true
+                Some(true)
             }
-        }
-    }
-    
-    #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
-    pub(crate) fn get_header_info(&self) -> HeaderInfo {
-        match self {
-            PrefixedVariation::Group0(attr) => HeaderInfo::new(attr.variation(), I::COUNT_AND_PREFIX_QUALIFIER, false, false),
-            PrefixedVariation::Group2Var1(_) => HeaderInfo::new(Variation::Group2Var1, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group2Var2(_) => HeaderInfo::new(Variation::Group2Var2, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group2Var3(_) => HeaderInfo::new(Variation::Group2Var3, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group4Var1(_) => HeaderInfo::new(Variation::Group4Var1, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group4Var2(_) => HeaderInfo::new(Variation::Group4Var2, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group4Var3(_) => HeaderInfo::new(Variation::Group4Var3, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group11Var1(_) => HeaderInfo::new(Variation::Group11Var1, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group11Var2(_) => HeaderInfo::new(Variation::Group11Var2, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group12Var1(_) => HeaderInfo::new(Variation::Group12Var1, I::COUNT_AND_PREFIX_QUALIFIER, false, false),
-            PrefixedVariation::Group13Var1(_) => HeaderInfo::new(Variation::Group13Var1, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group13Var2(_) => HeaderInfo::new(Variation::Group13Var2, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group22Var1(_) => HeaderInfo::new(Variation::Group22Var1, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group22Var2(_) => HeaderInfo::new(Variation::Group22Var2, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group22Var5(_) => HeaderInfo::new(Variation::Group22Var5, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group22Var6(_) => HeaderInfo::new(Variation::Group22Var6, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group23Var1(_) => HeaderInfo::new(Variation::Group23Var1, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group23Var2(_) => HeaderInfo::new(Variation::Group23Var2, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group23Var5(_) => HeaderInfo::new(Variation::Group23Var5, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group23Var6(_) => HeaderInfo::new(Variation::Group23Var6, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group32Var1(_) => HeaderInfo::new(Variation::Group32Var1, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group32Var2(_) => HeaderInfo::new(Variation::Group32Var2, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group32Var3(_) => HeaderInfo::new(Variation::Group32Var3, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group32Var4(_) => HeaderInfo::new(Variation::Group32Var4, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group32Var5(_) => HeaderInfo::new(Variation::Group32Var5, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group32Var6(_) => HeaderInfo::new(Variation::Group32Var6, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group32Var7(_) => HeaderInfo::new(Variation::Group32Var7, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group32Var8(_) => HeaderInfo::new(Variation::Group32Var8, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group33Var1(_) => HeaderInfo::new(Variation::Group33Var1, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group33Var2(_) => HeaderInfo::new(Variation::Group33Var2, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group33Var3(_) => HeaderInfo::new(Variation::Group33Var3, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group33Var4(_) => HeaderInfo::new(Variation::Group33Var4, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group33Var5(_) => HeaderInfo::new(Variation::Group33Var5, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group33Var6(_) => HeaderInfo::new(Variation::Group33Var6, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group33Var7(_) => HeaderInfo::new(Variation::Group33Var7, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group33Var8(_) => HeaderInfo::new(Variation::Group33Var8, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group34Var1(_) => HeaderInfo::new(Variation::Group34Var1, I::COUNT_AND_PREFIX_QUALIFIER, false, false),
-            PrefixedVariation::Group34Var2(_) => HeaderInfo::new(Variation::Group34Var2, I::COUNT_AND_PREFIX_QUALIFIER, false, false),
-            PrefixedVariation::Group34Var3(_) => HeaderInfo::new(Variation::Group34Var3, I::COUNT_AND_PREFIX_QUALIFIER, false, false),
-            PrefixedVariation::Group41Var1(_) => HeaderInfo::new(Variation::Group41Var1, I::COUNT_AND_PREFIX_QUALIFIER, false, false),
-            PrefixedVariation::Group41Var2(_) => HeaderInfo::new(Variation::Group41Var2, I::COUNT_AND_PREFIX_QUALIFIER, false, false),
-            PrefixedVariation::Group41Var3(_) => HeaderInfo::new(Variation::Group41Var3, I::COUNT_AND_PREFIX_QUALIFIER, false, false),
-            PrefixedVariation::Group41Var4(_) => HeaderInfo::new(Variation::Group41Var4, I::COUNT_AND_PREFIX_QUALIFIER, false, false),
-            PrefixedVariation::Group42Var1(_) => HeaderInfo::new(Variation::Group42Var1, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group42Var2(_) => HeaderInfo::new(Variation::Group42Var2, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group42Var3(_) => HeaderInfo::new(Variation::Group42Var3, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group42Var4(_) => HeaderInfo::new(Variation::Group42Var4, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group42Var5(_) => HeaderInfo::new(Variation::Group42Var5, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group42Var6(_) => HeaderInfo::new(Variation::Group42Var6, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group42Var7(_) => HeaderInfo::new(Variation::Group42Var7, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group42Var8(_) => HeaderInfo::new(Variation::Group42Var8, I::COUNT_AND_PREFIX_QUALIFIER, true, true),
-            PrefixedVariation::Group43Var1(_) => HeaderInfo::new(Variation::Group43Var1, I::COUNT_AND_PREFIX_QUALIFIER, true, false),
-            PrefixedVariation::Group43Var2(_) => HeaderInfo::new(Variation::Group43Var2, I::COUNT_AND_PREFIX_QUALIFIER, true, false),
-            PrefixedVariation::Group43Var3(_) => HeaderInfo::new(Variation::Group43Var3, I::COUNT_AND_PREFIX_QUALIFIER, true, false),
-            PrefixedVariation::Group43Var4(_) => HeaderInfo::new(Variation::Group43Var4, I::COUNT_AND_PREFIX_QUALIFIER, true, false),
-            PrefixedVariation::Group43Var5(_) => HeaderInfo::new(Variation::Group43Var5, I::COUNT_AND_PREFIX_QUALIFIER, true, false),
-            PrefixedVariation::Group43Var6(_) => HeaderInfo::new(Variation::Group43Var6, I::COUNT_AND_PREFIX_QUALIFIER, true, false),
-            PrefixedVariation::Group43Var7(_) => HeaderInfo::new(Variation::Group43Var7, I::COUNT_AND_PREFIX_QUALIFIER, true, false),
-            PrefixedVariation::Group43Var8(_) => HeaderInfo::new(Variation::Group43Var8, I::COUNT_AND_PREFIX_QUALIFIER, true, false),
-            PrefixedVariation::Group111VarX(x, _) =>  HeaderInfo::new(Variation::Group111(*x), I::COUNT_AND_PREFIX_QUALIFIER, true, false),
         }
     }
 }

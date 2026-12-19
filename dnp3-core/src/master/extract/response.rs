@@ -38,7 +38,7 @@ pub(crate) fn extract_measurements_inner(
     let mut ignored = Skipped::new();
     for header in objects.objects.iter() {
         match extract_header(&header, cto, handler) {
-            Extracted::Handled => delivered.add(&header),
+            Extracted::Handled { events } => delivered.add(&header, events),
             Extracted::Cto(x) => cto = Some(x),
             // parsed, not delivered: the response header carries the internal indications
             Extracted::Ignored if header.variation() == Variation::Group80Var1 => {}
@@ -61,30 +61,17 @@ pub(crate) struct Delivered {
 }
 
 impl Delivered {
-    /// Add a header whose values were passed to the handler
-    pub(crate) fn add(&mut self, header: &ObjectHeader) {
+    /// Add a header whose values were passed to the handler, which were `events` or not
+    pub(crate) fn add(&mut self, header: &ObjectHeader, events: bool) {
         let has_objects = header.has_objects();
         self.values |= has_objects;
-        self.events |= has_objects && is_event(header);
+        self.events |= has_objects && events;
     }
 
     /// Combine with what another fragment of the same read delivered
     pub(crate) fn merge(&mut self, other: Self) {
         self.values |= other.values;
         self.events |= other.events;
-    }
-}
-
-/// True if the header's variation is an event variation
-fn is_event(header: &ObjectHeader) -> bool {
-    match header {
-        ObjectHeader::CountAndPrefix8(_, variation) => variation.get_header_info().is_event,
-        ObjectHeader::CountAndPrefix16(_, variation) => variation.get_header_info().is_event,
-        ObjectHeader::Range(..)
-        | ObjectHeader::Count(..)
-        | ObjectHeader::FreeFormat(_)
-        | ObjectHeader::HeaderOnly(..)
-        | ObjectHeader::IndexList(..) => false,
     }
 }
 
@@ -144,8 +131,8 @@ impl From<InvalidResponse> for TaskErrorDetail {
 
 /// What [`extract_header`] did with a header
 pub(crate) enum Extracted {
-    /// the header's values were passed to the handler
-    Handled,
+    /// the header's values were passed to the handler, which were `events` or not
+    Handled { events: bool },
     /// the header is a common time of occurrence for the headers that follow
     Cto(Time),
     /// the header isn't one that the master extracts
@@ -163,30 +150,28 @@ pub(crate) fn extract_header<H: ReadHandler + ?Sized>(
         return Extracted::Cto(cto);
     }
 
-    let handled = match &header {
+    let events = match &header {
         // handle g50v1 - absolute time (only count == 1 is valid)
-        ObjectHeader::Count(_, 1, CountVariation::Group50Var1(seq)) => match seq.single() {
-            Some(item) => {
-                let info = HeaderInfo::new(header.variation(), header.qualifier(), false, false);
-                handler.handle_abs_time(info, item.time);
-                true
-            }
-            None => false,
-        },
+        ObjectHeader::Count(_, 1, CountVariation::Group50Var1(seq)) => seq.single().map(|item| {
+            let info = HeaderInfo::new(header.variation(), header.qualifier(), false, false);
+            handler.handle_abs_time(info, item.time);
+            false
+        }),
         // everything else
-        ObjectHeader::Range(_, _, var) => var.extract_measurements_to(header.qualifier(), handler),
+        ObjectHeader::Range(_, _, var) => var
+            .extract_measurements_to(header.qualifier(), handler)
+            .then_some(false),
         ObjectHeader::CountAndPrefix8(_, var) => var.extract_measurements_to(cto, handler),
         ObjectHeader::CountAndPrefix16(_, var) => var.extract_measurements_to(cto, handler),
         ObjectHeader::Count(..)
         | ObjectHeader::FreeFormat(_)
         | ObjectHeader::HeaderOnly(..)
-        | ObjectHeader::IndexList(..) => false,
+        | ObjectHeader::IndexList(..) => None,
     };
 
-    if handled {
-        Extracted::Handled
-    } else {
-        Extracted::Ignored
+    match events {
+        Some(events) => Extracted::Handled { events },
+        None => Extracted::Ignored,
     }
 }
 
