@@ -111,21 +111,10 @@ object PrefixedVariationModule extends Module {
   }
 
   def extractionImpl(implicit indent: Indentation): Iterator[String] = {
-    def infoMatcher(v: Variation) : Iterator[String] = {
-      val isEvent = v.parent.groupType.isEvent;
-      v match {
-        case SpecificAttribute => {
-          s"PrefixedVariation::Group0(attr) => HeaderInfo::new(attr.variation(), I::COUNT_AND_PREFIX_QUALIFIER, false, false),".eol
-        }
-        case _ : SizedByVariation =>  {
-          s"PrefixedVariation::${v.parent.name}VarX(x, _) =>  HeaderInfo::new(Variation::${v.parent.name}(*x), I::COUNT_AND_PREFIX_QUALIFIER, ${isEvent}, ${v.hasFlags}),".eol
-        }
-        case _ =>  {
-          s"PrefixedVariation::${v.name}(_) => HeaderInfo::new(Variation::${v.name}, I::COUNT_AND_PREFIX_QUALIFIER, ${isEvent}, ${v.hasFlags}),".eol
-        }
-      }
+    // the header info each arm passes to the handler
+    def info(v: Variation): String = {
+      s"HeaderInfo::new(self.variation(), I::COUNT_AND_PREFIX_QUALIFIER, ${v.parent.groupType.isEvent}, ${v.hasFlags})"
     }
-
 
     def extractMatcher(v: Variation) : Iterator[String] = {
       def getName : String = v.parent.groupType match {
@@ -142,68 +131,47 @@ object PrefixedVariationModule extends Module {
         case _ => throw new Exception("unhandled variation")
       }
 
+      def handled(pattern: String, method: String, values: String): Iterator[String] = {
+        bracket(s"PrefixedVariation::$pattern =>") {
+          parenSemi(s"handler.$method") {
+            s"${info(v)},".eol ++
+            values.eol
+          } ++ s"Some(${v.parent.groupType.isEvent})".eol
+        }
+      }
+
       v match {
         case _ if v.parent.groupType == GroupType.Command => {
           bracket(s"PrefixedVariation::${v.name}(_) =>") {
-            "false // command".eol
+            "None // command".eol
           }
         }
         case SpecificAttribute => {
           bracket(s"PrefixedVariation::${v.parent.name}(attr) =>") {
-            "crate::master::handle_attributes(self.get_header_info(), attr, handler)".eol
+            s"crate::master::handle_attributes(${info(v)}, attr, handler).then_some(false)".eol
           }
         }
         case _ if v.parent.groupType == GroupType.AnalogInputDeadband => {
           bracket(s"PrefixedVariation::${v.name}(_) =>") {
-            "false // dead-band".eol
+            "None // dead-band".eol
           }
         }
-        case Group111AnyVar => {
-          bracket(s"PrefixedVariation::Group111VarX(_, seq) =>") {
-            parenSemi("handler.handle_octet_string") {
-              "self.get_header_info(),".eol ++
-              "&mut seq.iter().map(|x| (x.0, x.1.widen_to_u16()))".eol
-            } ++ "true".eol
-          }
-        }
-        case Group2Var3 => {
-          bracket(s"PrefixedVariation::${v.name}(seq) =>") {
-            parenSemi("handler.handle_binary_input") {
-              "self.get_header_info(),".eol ++
-              "&mut seq.iter().map( |x| (x.value.to_measurement(cto), x.index.widen_to_u16()))".eol
-            } ++ "true".eol
-          }
-        }
-        case Group4Var3 => {
-          bracket(s"PrefixedVariation::${v.name}(seq) =>") {
-            parenSemi("handler.handle_double_bit_binary_input") {
-              "self.get_header_info(),".eol ++
-              "&mut seq.iter().map( |x| (x.value.to_measurement(cto), x.index.widen_to_u16()))".eol
-            } ++ "true".eol
-          }
-        }
-        case _ => {
-          bracket(s"PrefixedVariation::${v.name}(seq) =>") {
-            parenSemi(s"handler.handle_${getName}") {
-              "self.get_header_info(),".eol ++
-              "&mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))".eol
-            } ++ "true".eol
-          }
-        }
+        case Group111AnyVar =>
+          handled("Group111VarX(_, seq)", "handle_octet_string", "&mut seq.iter().map(|x| (x.0, x.1.widen_to_u16()))")
+        case fs: FixedSize if fs.hasRelativeTime =>
+          handled(s"${v.name}(seq)", s"handle_${getName}", "&mut seq.iter().map( |x| (x.value.to_measurement(cto), x.index.widen_to_u16()))")
+        case _ =>
+          handled(s"${v.name}(seq)", s"handle_${getName}", "&mut seq.iter().map(|x| (x.value.into(), x.index.widen_to_u16()))")
       }
     }
 
     bracket("impl<'a, I> PrefixedVariation<'a, I> where I : Index") {
-      oneArmPerVariation ++ bracket("pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, cto: Option<Time>, handler: &mut H) -> bool") {
+      "/// Pass the values to the handler, returning whether they were events, or `None` if the master doesn't extract them".eol ++
+      oneArmPerVariation ++ bracket("pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, cto: Option<Time>, handler: &mut H) -> Option<bool>") {
         bracket("match self") {
           variations.flatMap(extractMatcher).iterator
         }
-      } ++ space ++
-        oneArmPerVariation ++ bracket("pub(crate) fn get_header_info(&self) -> HeaderInfo") {
-          bracket("match self") {
-            variations.flatMap(infoMatcher).iterator
-          }
-        }
+      }
     }
   }
 
