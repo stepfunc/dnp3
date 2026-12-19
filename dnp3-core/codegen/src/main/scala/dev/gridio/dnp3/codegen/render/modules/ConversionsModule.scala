@@ -311,8 +311,14 @@ object ConversionsModule extends Module {
         }
       }
 
+      // the outstation sends no g43, g31 or g33 objects, so they convert only from the wire
+      def sent: Boolean = fs.parent.groupType match {
+        case GroupType.AnalogOutputCommandEvent | GroupType.StaticFrozenAnalog | GroupType.FrozenAnalogEvent => false
+        case _ => true
+      }
+
       def toVariation: Iterator[String] = {
-        if(fs.parent.groupType == GroupType.AnalogOutputCommandEvent) {
+        if(!sent) {
           Iterator.empty
         } else {
           space ++ bracket(s"impl ToVariation<${fs.name}> for ${name}") {

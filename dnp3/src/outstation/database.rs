@@ -11,11 +11,10 @@ pub use dnp3_core::outstation::database::{
     Database, DatabaseAccess, DatabaseConfig, DoubleBitBinaryInputConfig,
     EventAnalogInputVariation, EventAnalogOutputStatusVariation, EventBinaryInputVariation,
     EventBinaryOutputStatusVariation, EventBufferConfig, EventClass, EventCounterVariation,
-    EventDoubleBitBinaryInputVariation, EventFrozenAnalogInputVariation,
-    EventFrozenCounterVariation, EventMode, FrozenCounterConfig, Get, InvalidDeadband,
-    OctetStringConfig, Remove, StaticAnalogInputVariation, StaticAnalogOutputStatusVariation,
-    StaticBinaryInputVariation, StaticBinaryOutputStatusVariation, StaticCounterVariation,
-    StaticDoubleBitBinaryInputVariation, StaticFrozenAnalogInputVariation,
+    EventDoubleBitBinaryInputVariation, EventFrozenCounterVariation, EventMode,
+    FrozenCounterConfig, Get, InvalidDeadband, OctetStringConfig, Remove,
+    StaticAnalogInputVariation, StaticAnalogOutputStatusVariation, StaticBinaryInputVariation,
+    StaticBinaryOutputStatusVariation, StaticCounterVariation, StaticDoubleBitBinaryInputVariation,
     StaticFrozenCounterVariation, Update, UpdateFlags, UpdateFlagsType, UpdateInfo, UpdateOptions,
 };
 

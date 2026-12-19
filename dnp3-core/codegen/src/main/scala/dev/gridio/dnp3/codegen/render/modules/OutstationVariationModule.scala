@@ -58,13 +58,13 @@ object OutstationVariationModule extends Module {
   }
 
   // the families whose configurations the tests pick variations for
-  private def configured(e: OutstationEnum): Boolean = e.family.stored && e.family.scope == RustScope.Public
+  private def configured(e: OutstationEnum): Boolean = e.family.scope == RustScope.Public
 
   // the lists that tests use as inputs: every variation of a configured enum, and the variations
-  // a READ of each stored family can name
+  // a READ of each family can name
   private def testLists(implicit indent: Indentation): List[Iterator[String]] = {
     val all = OutstationEnum.all.filter(configured).map(e => allVariations(e))
-    val reads = OutstationFamily.all.filter(_.stored).flatMap { f =>
+    val reads = OutstationFamily.all.flatMap { f =>
       val name = OutstationEnum.snakeCase(f.name).toUpperCase
       readList(s"${name}_STATIC_READS", s"static ${f.words} points", f.staticGroup) ::
         f.eventGroup.toList.map(g => readList(s"${name}_EVENT_READS", s"${f.words} events", g))
