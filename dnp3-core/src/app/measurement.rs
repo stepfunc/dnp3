@@ -1073,7 +1073,6 @@ mod tests {
         fn check_all(value: f64, flags: Flags) {
             let time = Time::unsynchronized(0);
             check(AnalogInput::new(value, flags, time), value, flags);
-            check(FrozenAnalogInput::new(value, flags, time), value, flags);
             check(AnalogOutputStatus::new(value, flags, time), value, flags);
         }
 

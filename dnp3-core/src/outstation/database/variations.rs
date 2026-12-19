@@ -201,48 +201,6 @@ pub enum EventAnalogInputVariation {
     Group32Var8,
 }
 
-/// Enum representing all possible `FrozenAnalogInput` static variations
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum StaticFrozenAnalogInputVariation {
-    /// Frozen Analog Input - 32-bit with flags
-    Group31Var1,
-    /// Frozen Analog Input - 16-bit with flags
-    Group31Var2,
-    /// Frozen Analog Input - 32-bit with flags and time of freeze
-    Group31Var3,
-    /// Frozen Analog Input - 16-bit with flags and time of freeze
-    Group31Var4,
-    /// Frozen Analog Input - 32-bit without flags
-    Group31Var5,
-    /// Frozen Analog Input - 16-bit without flags
-    Group31Var6,
-    /// Frozen Analog Input - Single-precision floating point with flags
-    Group31Var7,
-    /// Frozen Analog Input - Double-precision floating point with flags
-    Group31Var8,
-}
-
-/// Enum representing all possible `FrozenAnalogInput` event variations
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum EventFrozenAnalogInputVariation {
-    /// Frozen Analog Input Event - 32-bit without time
-    Group33Var1,
-    /// Frozen Analog Input Event - 16-bit without time
-    Group33Var2,
-    /// Frozen Analog Input Event - 32-bit with time of freeze
-    Group33Var3,
-    /// Frozen Analog Input Event - 16-bit with time of freeze
-    Group33Var4,
-    /// Frozen Analog Input Event - Single-precision floating point without time
-    Group33Var5,
-    /// Frozen Analog Input Event - Double-precision floating point without time
-    Group33Var6,
-    /// Frozen Analog Input Event - Single-precision floating point with time of freeze
-    Group33Var7,
-    /// Frozen Analog Input Event - Double-precision floating point with time of freeze
-    Group33Var8,
-}
-
 /// Enum representing all possible `AnalogOutputStatus` static variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum StaticAnalogOutputStatusVariation {

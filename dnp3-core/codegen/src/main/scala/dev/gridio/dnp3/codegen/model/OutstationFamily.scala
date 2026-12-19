@@ -37,7 +37,6 @@ case class NoTimeTargets(withoutTime: Variation, unsynchronized: Option[Variatio
  * @param eventGroup the group of the events, if the family has events
  * @param scope how the Rust variation enums are declared
  * @param ffi true if the variation enums have a bindings mirror
- * @param stored true if the database holds points of this type
  */
 case class OutstationFamily(
   name: String,
@@ -46,8 +45,7 @@ case class OutstationFamily(
   staticGroup: ObjectGroup,
   eventGroup: Option[ObjectGroup],
   scope: RustScope,
-  ffi: Boolean,
-  stored: Boolean
+  ffi: Boolean
 ) {
 
   // analog input deadbands are the one static family whose group is not classified as static
@@ -77,28 +75,27 @@ case class OutstationFamily(
   def eventEnumName: String = s"Event${name}Variation"
 
   /**
-   * The no-time targets of an event variation of a stored family, derived from the fields, or
+   * The no-time targets of an event variation, derived from the fields, or
    * None if the variation has no timestamp
    */
   def noTimeTargets(v: Variation): Option[NoTimeTargets] = {
     require(eventVariations.contains(v), s"${v.name} is not an event variation of $name")
-    if (!stored) None else OutstationFamily.noTimeTargets(v, eventVariations)
+    OutstationFamily.noTimeTargets(v, eventVariations)
   }
 }
 
 object OutstationFamily {
 
   val all: List[OutstationFamily] = List(
-    OutstationFamily("BinaryInput", "binary input", "Binary", Group1, Some(Group2), RustScope.Public, ffi = true, stored = true),
-    OutstationFamily("DoubleBitBinaryInput", "double-bit binary input", "DoubleBitBinary", Group3, Some(Group4), RustScope.Public, ffi = true, stored = true),
-    OutstationFamily("BinaryOutputStatus", "binary output status", "BinaryOutputStatus", Group10, Some(Group11), RustScope.Public, ffi = true, stored = true),
-    OutstationFamily("Counter", "counter", "Counter", Group20, Some(Group22), RustScope.Public, ffi = true, stored = true),
-    OutstationFamily("FrozenCounter", "frozen counter", "FrozenCounter", Group21, Some(Group23), RustScope.Public, ffi = true, stored = true),
-    OutstationFamily("AnalogInput", "analog input", "Analog", Group30, Some(Group32), RustScope.Public, ffi = true, stored = true),
-    OutstationFamily("FrozenAnalogInput", "frozen analog input", "FrozenAnalog", Group31, Some(Group33), RustScope.Public, ffi = false, stored = false),
-    OutstationFamily("AnalogOutputStatus", "analog output status", "AnalogOutputStatus", Group40, Some(Group42), RustScope.Public, ffi = true, stored = true),
-    OutstationFamily("AnalogInputDeadBand", "analog input deadband", "AnalogInputDeadBand", Group34, None, RustScope.Crate, ffi = false, stored = true),
-    OutstationFamily("OctetString", "octet string", "OctetString", Group110, Some(Group111), RustScope.UnitStructs, ffi = false, stored = true),
+    OutstationFamily("BinaryInput", "binary input", "Binary", Group1, Some(Group2), RustScope.Public, ffi = true),
+    OutstationFamily("DoubleBitBinaryInput", "double-bit binary input", "DoubleBitBinary", Group3, Some(Group4), RustScope.Public, ffi = true),
+    OutstationFamily("BinaryOutputStatus", "binary output status", "BinaryOutputStatus", Group10, Some(Group11), RustScope.Public, ffi = true),
+    OutstationFamily("Counter", "counter", "Counter", Group20, Some(Group22), RustScope.Public, ffi = true),
+    OutstationFamily("FrozenCounter", "frozen counter", "FrozenCounter", Group21, Some(Group23), RustScope.Public, ffi = true),
+    OutstationFamily("AnalogInput", "analog input", "Analog", Group30, Some(Group32), RustScope.Public, ffi = true),
+    OutstationFamily("AnalogOutputStatus", "analog output status", "AnalogOutputStatus", Group40, Some(Group42), RustScope.Public, ffi = true),
+    OutstationFamily("AnalogInputDeadBand", "analog input deadband", "AnalogInputDeadBand", Group34, None, RustScope.Crate, ffi = false),
+    OutstationFamily("OctetString", "octet string", "OctetString", Group110, Some(Group111), RustScope.UnitStructs, ffi = false),
   )
 
   /**
