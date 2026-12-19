@@ -4,9 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::iter::Zip;
-use core::ops::RangeInclusive;
-
 use crate::app::parse::count::{CountIterator, CountSequence};
 use crate::app::parse::traits::FixedSize;
 
@@ -50,9 +47,6 @@ impl Range {
     }
 }
 
-/// The values of a range, each with its index
-pub(crate) type RangeIterator<'a, T> = Zip<CountIterator<'a, T>, RangeInclusive<u16>>;
-
 #[derive(Debug, PartialEq)]
 pub(crate) struct RangedSequence<'a, T>
 where
@@ -76,9 +70,37 @@ where
         })
     }
 
-    /// The values with their indices; the range's count stops it before the indices run out
     pub(crate) fn iter(&self) -> RangeIterator<'a, T> {
-        self.values.iter().zip(self.start..=u16::MAX)
+        RangeIterator {
+            index: self.start,
+            values: self.values.iter(),
+        }
+    }
+}
+
+/// The values of a range, each with its index
+pub(crate) struct RangeIterator<'a, T> {
+    index: u16,
+    values: CountIterator<'a, T>,
+}
+
+impl<T> Iterator for RangeIterator<'_, T>
+where
+    T: FixedSize,
+{
+    type Item = (T, u16);
+
+    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
+    fn next(&mut self) -> Option<Self::Item> {
+        let value = self.values.next()?;
+        let index = self.index;
+        // the range's count ends the values at its last index, so this saturates only after it
+        self.index = index.saturating_add(1);
+        Some((value, index))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.values.size_hint()
     }
 }
 
@@ -117,7 +139,7 @@ mod tests {
     //! test encodes the values and their indices itself, independently of the parser. Ranges
     //! with the start after the stop aren't generated; `header_identity_tests` rejects them for
     //! every variation. The examples fix a start of 0, which the generator rarely draws, the last
-    //! index, and trailing bytes.
+    //! index, trailing bytes, and a range of all 65,536 indices.
 
     use super::*;
 
