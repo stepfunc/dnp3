@@ -33,7 +33,7 @@ pub(super) struct Slots {
 impl Slots {
     pub(super) fn new(config: &OutstationConfig) -> Self {
         Self {
-            sol: ResponseSlot::new(config.solicited_buffer_size),
+            sol: ResponseSlot::new(config.session.solicited_buffer_size),
             unsol: config
                 .support_unsolicited
                 .then(|| ResponseSlot::new(config.unsolicited_buffer_size)),

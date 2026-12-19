@@ -4,14 +4,11 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::Period;
-
 use super::state::SessionState;
 use crate::app::parse::options::ParseOptions;
-use crate::app::BufferSize;
 use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
-use crate::outstation::config::{OutstationConfig, UnsolicitedHold};
+use crate::outstation::config::{OutstationConfig, SessionConfig};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::FragmentAddr;
@@ -48,11 +45,11 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         let max_read_selection = db.with_database(|db| db.max_read_selection());
         let state = SessionState::new(max_read_selection, config.support_unsolicited);
         let destination = FragmentAddr {
-            link: config.master_address,
+            link: config.session.master_address,
             phys: remote,
         };
         Self {
-            config: SessionConfig::from(config),
+            config: config.session,
             parse_options: config.parse_options(),
             destination,
             state,
@@ -99,42 +96,5 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 .clear_written_events(|id| application.event_cleared(id))
         });
         self.application.end_confirm(remaining).await;
-    }
-}
-
-pub(super) struct SessionConfig {
-    /// the station's own link address, which its frames come from
-    pub(super) address: EndpointAddress,
-    /// the master a session accepts requests from when `begin_session` names none
-    pub(super) master_address: EndpointAddress,
-    pub(super) confirm_timeout: Period,
-    pub(super) select_timeout: Period,
-    pub(super) broadcast: bool,
-    pub(super) respond_to_any_master: bool,
-    pub(super) max_unsolicited_retries: Option<usize>,
-    pub(super) unsolicited_retry_delay: Period,
-    pub(super) unsolicited_hold: Option<UnsolicitedHold>,
-    /// the size of a solicited response, which bounds the controls of a request by their echo
-    pub(super) solicited_buffer_size: BufferSize,
-    pub(super) max_controls_per_request: Option<u16>,
-    pub(super) max_non_read_headers: u16,
-}
-
-impl From<&OutstationConfig> for SessionConfig {
-    fn from(config: &OutstationConfig) -> Self {
-        SessionConfig {
-            address: config.outstation_address,
-            master_address: config.master_address,
-            confirm_timeout: config.confirm_timeout,
-            select_timeout: config.select_timeout,
-            broadcast: config.process_broadcast,
-            respond_to_any_master: config.respond_to_any_master,
-            max_unsolicited_retries: config.max_unsolicited_retries,
-            unsolicited_retry_delay: config.unsolicited_retry_delay,
-            unsolicited_hold: config.unsolicited_hold,
-            solicited_buffer_size: config.solicited_buffer_size,
-            max_controls_per_request: config.max_controls_per_request,
-            max_non_read_headers: config.max_non_read_headers,
-        }
     }
 }

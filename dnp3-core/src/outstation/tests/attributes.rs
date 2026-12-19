@@ -147,7 +147,7 @@ fn reads_extended_and_maximum_lists_of_attribute_variations() {
 #[test]
 fn attribute_list_that_does_not_fit_is_moved_whole_to_the_next_fragment() {
     let mut config = get_default_config();
-    config.solicited_buffer_size = BufferSize::min();
+    config.session.solicited_buffer_size = BufferSize::min();
     let mut outstation = TestOutstation::new(config);
     let mut harness = outstation.begin();
 

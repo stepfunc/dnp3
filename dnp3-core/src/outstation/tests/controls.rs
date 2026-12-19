@@ -21,7 +21,7 @@ use crate::outstation::traits::{BroadcastAction, OperateType};
 fn select_timeout_starts_when_a_slow_select_completes() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
-    let select_timeout = Duration::from(get_default_config().select_timeout);
+    let select_timeout = Duration::from(get_default_config().session.select_timeout);
     harness.application_data.lock().unwrap().control_delay = Some(select_timeout * 2);
 
     harness.test_request_response(
@@ -44,7 +44,7 @@ const RESPONSE_BUFFER_SIZE: usize = 252;
 
 fn config_with_response_buffer(size: usize) -> OutstationConfig {
     let mut config = get_default_config();
-    config.solicited_buffer_size = BufferSize::saturating(size);
+    config.session.solicited_buffer_size = BufferSize::saturating(size);
     config
 }
 
@@ -384,7 +384,7 @@ fn control_limits_hold_past_65535_controls_in_a_request() {
             let responds = case.function != FunctionCode::DirectOperateNoResponse;
             // the echo of the controls fits a response, so only the limit stops them
             let mut config = config_with_response_buffer(400_000);
-            config.max_controls_per_request = case.limit;
+            config.session.max_controls_per_request = case.limit;
             let mut outstation = TestOutstation::new(ChannelOfOne {
                 channel: ChannelConfig::default().rx_buffer_size(BufferSize::saturating(400_000)),
                 outstation: config,
@@ -676,7 +676,7 @@ fn control_limit_applies_before_the_analog_value_check() {
             for function in [FunctionCode::Select, FunctionCode::DirectOperate] {
                 named_case(format!("limit {limit} {values:?} {function:?}"), || {
                     let mut config = get_default_config();
-                    config.max_controls_per_request = Some(limit);
+                    config.session.max_controls_per_request = Some(limit);
                     let mut outstation = TestOutstation::new(config);
                     let mut harness = outstation.begin();
 

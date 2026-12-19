@@ -71,7 +71,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
         let locals: Vec<Local> = setups
             .iter()
             .map(|x| Local {
-                address: x.config.outstation_address,
+                address: x.config.session.outstation_address,
                 self_address: x.config.respond_to_self_address,
             })
             .collect();

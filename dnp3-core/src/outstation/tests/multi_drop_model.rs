@@ -453,7 +453,7 @@ fn check_channel(case: Case, ops: Vec<ChannelOp>) {
         .iter()
         .map(|(address, setup)| {
             let mut config = config(*setup).outstation;
-            config.outstation_address = EndpointAddress::raw(*address);
+            config.session.outstation_address = EndpointAddress::raw(*address);
             (config, database(*setup))
         })
         .collect();

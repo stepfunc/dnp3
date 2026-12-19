@@ -106,7 +106,7 @@ type TestSession<'a> = Session<'a, NullApplication, Database>;
 fn base_config() -> OutstationConfig {
     let mut config = OutstationConfig::new(OUTSTATION).master_address(MASTER);
     config.support_unsolicited = false;
-    config.confirm_timeout = Period::from_secs(5);
+    config.session.confirm_timeout = Period::from_secs(5);
     config
 }
 
@@ -575,7 +575,7 @@ fn solicited_confirm_expected_in_the_unsolicited_wait(
 fn broadcast_core() -> Outstation<NullApplication, Database> {
     let mut config = base_config();
     config.support_unsolicited = true;
-    config.process_broadcast = true;
+    config.session.process_broadcast = true;
     new_core(&config, STREAM)
 }
 

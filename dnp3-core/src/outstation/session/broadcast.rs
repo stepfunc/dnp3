@@ -65,7 +65,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         header: RequestHeader,
         objects: Result<HeaderCollection<'a>, ObjectParseError>,
     ) -> Result<Admitted<'a>, BroadcastAction> {
-        if !self.config.broadcast {
+        if !self.config.process_broadcast {
             warn!(
                 "ignoring broadcast request (broadcast support disabled): {:?}",
                 header.function

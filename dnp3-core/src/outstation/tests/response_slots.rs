@@ -133,7 +133,7 @@ fn control_response_is_the_executed_echo() {
 #[test]
 fn refused_control_in_the_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
     let mut config = get_default_unsolicited_config();
-    config.solicited_buffer_size = BufferSize::min();
+    config.session.solicited_buffer_size = BufferSize::min();
     let mut outstation = TestOutstation::with_database(config, default_database());
     let mut harness = outstation.begin_unsolicited();
     let unsolicited = harness.send_unsolicited_event();

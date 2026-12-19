@@ -304,7 +304,7 @@ fn an_echo_of_256_controls_with_2_byte_indices_fills_the_response_exactly() {
     let headers = [Header::new(Object::G41V2, Width::Two, &indices)];
     let expected = response(0, 0, &echo(&headers, |_| NoSelect));
     let mut config = get_default_config();
-    config.solicited_buffer_size = BufferSize::saturating(expected.len());
+    config.session.solicited_buffer_size = BufferSize::saturating(expected.len());
     let mut outstation = TestOutstation::new(config);
     let mut harness = outstation.begin();
 
@@ -417,7 +417,7 @@ fn handler_errors_during_operate_are_echoed() {
 
 fn limited_outstation(max: u16) -> TestOutstation {
     let mut config = get_default_config();
-    config.max_controls_per_request = Some(max);
+    config.session.max_controls_per_request = Some(max);
     TestOutstation::new(config)
 }
 

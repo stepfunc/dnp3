@@ -124,7 +124,7 @@ impl Phase {
         };
         let offered = match staged.kind.outbound(slots, ctx.destination) {
             Some(outbound) => stack
-                .offer(&mut staged.frames, ctx.config.address, outbound)
+                .offer(&mut staged.frames, ctx.config.outstation_address, outbound)
                 .inspect_err(|err| {
                     error!("unable to format staged transmission: {err}");
                 })
@@ -510,7 +510,7 @@ impl Active {
             return Self::stage_idle(IdleTx::Solicited(sol));
         }
 
-        if keep_alive.is_due(ctx.config.address, ctx.now) {
+        if keep_alive.is_due(ctx.config.outstation_address, ctx.now) {
             return Self::stage_idle(IdleTx::LinkStatus);
         }
 
@@ -836,7 +836,10 @@ impl Waiting {
             Self::UnsolConfirmWait(wait) => Some(wait.next_deadline()),
             Self::Idle => {
                 let unsol = ctx.state.unsolicited.deadline();
-                match (unsol, keep_alive.next_deadline(ctx.config.address)) {
+                match (
+                    unsol,
+                    keep_alive.next_deadline(ctx.config.outstation_address),
+                ) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),
                 }

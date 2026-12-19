@@ -38,7 +38,7 @@ pub(crate) fn get_default_config() -> OutstationConfig {
 /// objects
 pub(crate) fn min_fragment_config() -> OutstationConfig {
     let mut config = get_default_config();
-    config.solicited_buffer_size = BufferSize::min();
+    config.session.solicited_buffer_size = BufferSize::min();
     config
 }
 

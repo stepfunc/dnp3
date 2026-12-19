@@ -51,11 +51,11 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationSetup<A, D> {
         database: D,
         application: A,
     ) -> Result<(), OutstationError> {
-        let address = config.outstation_address;
+        let address = config.session.outstation_address;
         if self
             .0
             .iter()
-            .any(|x| x.config.outstation_address == address)
+            .any(|x| x.config.session.outstation_address == address)
         {
             return Err(OutstationError(OutstationErrorDetail::DuplicateAddress(
                 address,

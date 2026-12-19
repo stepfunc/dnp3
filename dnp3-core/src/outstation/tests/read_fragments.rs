@@ -32,7 +32,7 @@ const BINARY_TRUE: u8 = 0x81;
 /// an outstation whose solicited fragments are `size` bytes, buffering 100 events of each class
 fn outstation_with_buffer(size: usize) -> TestOutstation {
     let mut config = get_default_config();
-    config.solicited_buffer_size = BufferSize::saturating(size);
+    config.session.solicited_buffer_size = BufferSize::saturating(size);
     TestOutstation::with_database(
         config,
         DatabaseConfig::new(EventBufferConfig::all_classes(100)),
