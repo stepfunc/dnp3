@@ -26,7 +26,14 @@ where
         count: u16,
         cursor: &mut ReadCursor<'a>,
     ) -> Result<CountSequence<'a, T>, ReadError> {
-        let count = usize::from(count);
+        Self::parse_many(count.into(), cursor)
+    }
+
+    /// The sequence of `count` values, which may be all 65,536 indices of a range
+    pub(crate) fn parse_many(
+        count: usize,
+        cursor: &mut ReadCursor<'a>,
+    ) -> Result<CountSequence<'a, T>, ReadError> {
         let num_bytes = usize::from(T::SIZE).checked_mul(count).ok_or(ReadError)?;
         Ok(Self::new(count, cursor.read_bytes(num_bytes)?))
     }
