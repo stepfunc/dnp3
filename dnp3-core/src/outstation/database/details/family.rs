@@ -8,10 +8,10 @@ use crate::app::measurement::*;
 use crate::outstation::database::config::*;
 use crate::outstation::database::details::event::buffer::{Event, Variation};
 use crate::outstation::database::details::range::static_db::{
-    Deadband, EventDetector, FlagsDetector, OctetStringDetector, PointMap, SpecificVariation,
-    StaticDatabase,
+    Deadband, EventDetector, FlagsDetector, OctetStringDetector, PointMap, StaticDatabase,
 };
 use crate::outstation::database::details::range::traits::StaticVariation;
+use crate::outstation::database::read::StaticTarget;
 use crate::outstation::database::variations::*;
 use crate::outstation::database::ClassZeroConfig;
 use crate::outstation::PointType;
@@ -32,9 +32,8 @@ pub(crate) trait Family: Clone + Default {
 
     fn points(db: &StaticDatabase) -> &PointMap<Self>;
     fn points_mut(db: &mut StaticDatabase) -> &mut PointMap<Self>;
-    /// a selection of the points in the variation a READ asked for, if any
-    fn selection(variation: Option<Self::StaticVariation>) -> SpecificVariation;
-    fn in_class_zero(config: &ClassZeroConfig) -> bool;
+    /// what class 0 selects of this type, if `config` includes it
+    fn class_zero_target(config: &ClassZeroConfig) -> Option<StaticTarget>;
 }
 
 /// A measurement type whose flags and time can change without its value
@@ -69,12 +68,8 @@ impl Family for BinaryInput {
         &mut db.binary
     }
 
-    fn selection(variation: Option<Self::StaticVariation>) -> SpecificVariation {
-        SpecificVariation::Binary(variation)
-    }
-
-    fn in_class_zero(config: &ClassZeroConfig) -> bool {
-        config.binary
+    fn class_zero_target(config: &ClassZeroConfig) -> Option<StaticTarget> {
+        config.binary.then_some(StaticTarget::Binary(None))
     }
 }
 
@@ -118,12 +113,10 @@ impl Family for DoubleBitBinaryInput {
         &mut db.double_bit_binary
     }
 
-    fn selection(variation: Option<Self::StaticVariation>) -> SpecificVariation {
-        SpecificVariation::DoubleBitBinary(variation)
-    }
-
-    fn in_class_zero(config: &ClassZeroConfig) -> bool {
-        config.double_bit_binary
+    fn class_zero_target(config: &ClassZeroConfig) -> Option<StaticTarget> {
+        config
+            .double_bit_binary
+            .then_some(StaticTarget::DoubleBitBinary(None))
     }
 }
 
@@ -171,12 +164,10 @@ impl Family for BinaryOutputStatus {
         &mut db.binary_output_status
     }
 
-    fn selection(variation: Option<Self::StaticVariation>) -> SpecificVariation {
-        SpecificVariation::BinaryOutputStatus(variation)
-    }
-
-    fn in_class_zero(config: &ClassZeroConfig) -> bool {
-        config.binary_output_status
+    fn class_zero_target(config: &ClassZeroConfig) -> Option<StaticTarget> {
+        config
+            .binary_output_status
+            .then_some(StaticTarget::BinaryOutputStatus(None))
     }
 }
 
@@ -220,12 +211,8 @@ impl Family for Counter {
         &mut db.counter
     }
 
-    fn selection(variation: Option<Self::StaticVariation>) -> SpecificVariation {
-        SpecificVariation::Counter(variation)
-    }
-
-    fn in_class_zero(config: &ClassZeroConfig) -> bool {
-        config.counter
+    fn class_zero_target(config: &ClassZeroConfig) -> Option<StaticTarget> {
+        config.counter.then_some(StaticTarget::Counter(None))
     }
 }
 
@@ -269,12 +256,10 @@ impl Family for FrozenCounter {
         &mut db.frozen_counter
     }
 
-    fn selection(variation: Option<Self::StaticVariation>) -> SpecificVariation {
-        SpecificVariation::FrozenCounter(variation)
-    }
-
-    fn in_class_zero(config: &ClassZeroConfig) -> bool {
-        config.frozen_counter
+    fn class_zero_target(config: &ClassZeroConfig) -> Option<StaticTarget> {
+        config
+            .frozen_counter
+            .then_some(StaticTarget::FrozenCounter(None))
     }
 }
 
@@ -318,12 +303,8 @@ impl Family for AnalogInput {
         &mut db.analog
     }
 
-    fn selection(variation: Option<Self::StaticVariation>) -> SpecificVariation {
-        SpecificVariation::Analog(variation)
-    }
-
-    fn in_class_zero(config: &ClassZeroConfig) -> bool {
-        config.analog
+    fn class_zero_target(config: &ClassZeroConfig) -> Option<StaticTarget> {
+        config.analog.then_some(StaticTarget::Analog(None))
     }
 }
 
@@ -367,12 +348,10 @@ impl Family for AnalogOutputStatus {
         &mut db.analog_output_status
     }
 
-    fn selection(variation: Option<Self::StaticVariation>) -> SpecificVariation {
-        SpecificVariation::AnalogOutputStatus(variation)
-    }
-
-    fn in_class_zero(config: &ClassZeroConfig) -> bool {
-        config.analog_output_status
+    fn class_zero_target(config: &ClassZeroConfig) -> Option<StaticTarget> {
+        config
+            .analog_output_status
+            .then_some(StaticTarget::AnalogOutputStatus(None))
     }
 }
 
@@ -417,12 +396,7 @@ impl Family for OctetString {
         &mut db.octet_strings
     }
 
-    // the variation is the length of each octet string
-    fn selection(_variation: Option<Self::StaticVariation>) -> SpecificVariation {
-        SpecificVariation::OctetString
-    }
-
-    fn in_class_zero(config: &ClassZeroConfig) -> bool {
-        config.octet_string
+    fn class_zero_target(config: &ClassZeroConfig) -> Option<StaticTarget> {
+        config.octet_string.then_some(StaticTarget::OctetString)
     }
 }
