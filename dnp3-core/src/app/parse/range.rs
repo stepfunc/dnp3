@@ -4,6 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use core::iter::Zip;
+use core::ops::RangeInclusive;
+
+use crate::app::parse::count::{CountIterator, CountSequence};
 use crate::app::parse::traits::FixedSize;
 
 use scursor::{ReadCursor, ReadError};
@@ -46,14 +50,16 @@ impl Range {
     }
 }
 
+/// The values of a range, each with its index
+pub(crate) type RangeIterator<'a, T> = Zip<CountIterator<'a, T>, RangeInclusive<u16>>;
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct RangedSequence<'a, T>
 where
     T: FixedSize,
 {
-    range: Range,
-    data: &'a [u8],
-    phantom: core::marker::PhantomData<T>,
+    start: u16,
+    values: CountSequence<'a, T>,
 }
 
 impl<'a, T> RangedSequence<'a, T>
@@ -64,54 +70,15 @@ where
         range: Range,
         cursor: &mut ReadCursor<'a>,
     ) -> Result<RangedSequence<'a, T>, ReadError> {
-        let num_bytes = usize::from(T::SIZE)
-            .checked_mul(range.count)
-            .ok_or(ReadError)?;
-        Ok(Self::new(range, cursor.read_bytes(num_bytes)?))
+        Ok(Self {
+            start: range.start,
+            values: CountSequence::parse_many(range.count, cursor)?,
+        })
     }
 
-    fn new(range: Range, data: &'a [u8]) -> Self {
-        Self {
-            range,
-            data,
-            phantom: core::marker::PhantomData {},
-        }
-    }
-
+    /// The values with their indices; the range's count stops it before the indices run out
     pub(crate) fn iter(&self) -> RangeIterator<'a, T> {
-        RangeIterator {
-            index: self.range.start,
-            remaining: self.range.count,
-            cursor: ReadCursor::new(self.data),
-            phantom: core::marker::PhantomData {},
-        }
-    }
-}
-
-pub(crate) struct RangeIterator<'a, T> {
-    index: u16,
-    remaining: usize,
-    cursor: ReadCursor<'a>,
-    phantom: core::marker::PhantomData<T>,
-}
-
-impl<T> Iterator for RangeIterator<'_, T>
-where
-    T: FixedSize,
-{
-    type Item = (T, u16);
-
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
-    fn next(&mut self) -> Option<Self::Item> {
-        self.remaining = self.remaining.checked_sub(1)?;
-        let x = T::read(&mut self.cursor).ok()?;
-        let idx = self.index;
-        self.index = self.index.saturating_add(1);
-        Some((x, idx))
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.remaining, Some(self.remaining))
+        self.values.iter().zip(self.start..=u16::MAX)
     }
 }
 
@@ -182,6 +149,13 @@ mod tests {
         check((65534, 65535), &[1, 2], &[]);
         // two objects from index 0, with the size hint counting down, rejected one byte short
         check((0, 1), &[1, 2], &[]);
+    }
+
+    #[test]
+    fn ranged_sequence_reads_every_index() {
+        // 65,536 objects, one more than a u16 count holds
+        let values: Vec<u16> = (0..=u16::MAX).collect();
+        check((0, u16::MAX), &values, &[]);
     }
 
     proptest! {
