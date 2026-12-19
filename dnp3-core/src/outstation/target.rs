@@ -11,7 +11,7 @@ use crate::app::gen::ranged::RangedVariation;
 use crate::app::parse::bit::BitSequence;
 use crate::app::parse::count::CountSequence;
 use crate::app::parse::index_list::IndexList;
-use crate::app::parse::parser::{ObjectHeader, ReadQualifier};
+use crate::app::parse::parser::{HeaderOnlyQualifier, ObjectHeader};
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::range::RangedSequence;
 use crate::app::parse::traits::FixedSizeVariation;
@@ -300,7 +300,7 @@ impl Target for FreezeTarget {
 
     fn with(self, header: ObjectHeader<'_>) -> Option<PointIndices> {
         match header {
-            ObjectHeader::AllObjects(_) => Some(PointIndices::All),
+            ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::AllObjects) => Some(PointIndices::All),
             ObjectHeader::Range(_, range, RangedVariation::Group20Var0) => {
                 Some(PointIndices::Range(range.get_start(), range.get_stop()))
             }
@@ -357,17 +357,18 @@ impl Target for AssignClassTarget {
 
     fn with(self, header: ObjectHeader<'_>) -> Option<AssignClassHeader<'_>> {
         match (self, header) {
-            (Self::Class(class), ObjectHeader::AllObjects(_)) => {
+            (Self::Class(class), ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::AllObjects)) => {
                 Some(AssignClassHeader::Class(class))
             }
-            (Self::Points(point_type), ObjectHeader::AllObjects(_)) => {
-                Some(AssignClassHeader::Points(point_type, PointIndices::All))
-            }
+            (
+                Self::Points(point_type),
+                ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::AllObjects),
+            ) => Some(AssignClassHeader::Points(point_type, PointIndices::All)),
             // octet strings are named by a g110v0 range, which carries no values
             (
                 Self::Points(point_type),
                 ObjectHeader::Range(_, range, _)
-                | ObjectHeader::HeaderOnly(_, ReadQualifier::Range(_, range)),
+                | ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::Range(_, range)),
             ) => {
                 let indices = PointIndices::Range(range.get_start(), range.get_stop());
                 Some(AssignClassHeader::Points(point_type, indices))
@@ -375,9 +376,11 @@ impl Target for AssignClassTarget {
             (Self::Points(point_type), ObjectHeader::IndexList(_, list)) => {
                 Some(AssignClassHeader::List(point_type, list))
             }
-            (Self::Commands, ObjectHeader::AllObjects(_) | ObjectHeader::Range(..)) => {
-                Some(AssignClassHeader::Commands)
-            }
+            (
+                Self::Commands,
+                ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::AllObjects)
+                | ObjectHeader::Range(..),
+            ) => Some(AssignClassHeader::Commands),
             _ => None,
         }
     }
@@ -398,7 +401,7 @@ impl Target for EventClass {
 
     fn with(self, header: ObjectHeader<'_>) -> Option<Self> {
         match header {
-            ObjectHeader::AllObjects(_) => Some(self),
+            ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::AllObjects) => Some(self),
             _ => None,
         }
     }

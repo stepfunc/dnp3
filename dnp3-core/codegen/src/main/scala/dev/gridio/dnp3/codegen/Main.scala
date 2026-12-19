@@ -51,7 +51,6 @@ object Main {
     (ControlUseStatements ++ FixedSizeVariationModule.control,  controlPath.resolve("variations.rs")),
     // these don't contain any publicly exported stuff
     (RangedVariationModule,  implPath.resolve("ranged.rs")),
-    (AllObjectsVariationModule,  implPath.resolve("all.rs")),
     (CountVariationModule, implPath.resolve("count.rs")),
     (PrefixedVariationModule, implPath.resolve("prefixed.rs")),
     (ReadQualifierModule, implPath.resolve("read.rs")),

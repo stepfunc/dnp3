@@ -80,8 +80,7 @@ fn is_event(header: &ObjectHeader) -> bool {
     match header {
         ObjectHeader::CountAndPrefix8(_, variation) => variation.get_header_info().is_event,
         ObjectHeader::CountAndPrefix16(_, variation) => variation.get_header_info().is_event,
-        ObjectHeader::AllObjects(_)
-        | ObjectHeader::Range(..)
+        ObjectHeader::Range(..)
         | ObjectHeader::Count(..)
         | ObjectHeader::FreeFormat(_)
         | ObjectHeader::HeaderOnly(..)
@@ -178,8 +177,7 @@ pub(crate) fn extract_header<H: ReadHandler + ?Sized>(
         ObjectHeader::Range(_, _, var) => var.extract_measurements_to(header.qualifier(), handler),
         ObjectHeader::CountAndPrefix8(_, var) => var.extract_measurements_to(cto, handler),
         ObjectHeader::CountAndPrefix16(_, var) => var.extract_measurements_to(cto, handler),
-        ObjectHeader::AllObjects(_)
-        | ObjectHeader::Count(..)
+        ObjectHeader::Count(..)
         | ObjectHeader::FreeFormat(_)
         | ObjectHeader::HeaderOnly(..)
         | ObjectHeader::IndexList(..) => false,
