@@ -10,8 +10,7 @@ use core::net::SocketAddr;
 use core::num::NonZeroU16;
 
 use crate::driver::PhysAddr;
-use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
-use crate::transport::reader::ReceiveConfig;
+use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode, LinkReadMode};
 use crate::util::clock::MonotonicTime;
 
 /// The settings of a channel, which its outstations share
@@ -362,11 +361,11 @@ impl OutstationTransport {
     }
 
     /// What the outstation reads, and where it sends what it starts
-    pub(crate) fn into_parts(self) -> (ReceiveConfig, PhysAddr) {
+    pub(crate) fn into_parts(self) -> (LinkConfig, PhysAddr) {
         match self.0 {
-            Transport::Stream(error_mode) => (ReceiveConfig::stream(error_mode), PhysAddr::NONE),
+            Transport::Stream(error_mode) => (LinkConfig::Stream(error_mode), PhysAddr::NONE),
             Transport::Udp { read_mode, remote } => (
-                ReceiveConfig::udp(read_mode),
+                LinkConfig::Udp(read_mode),
                 remote.map_or(PhysAddr::NONE, PhysAddr::from),
             ),
         }

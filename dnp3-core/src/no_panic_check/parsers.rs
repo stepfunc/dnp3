@@ -26,7 +26,7 @@ use crate::master::extract::{extract_header, Extracted, ProcessableResponse};
 use crate::master::{HeaderInfo, ReadHandler};
 use crate::transport::assembler::Assembler;
 use crate::transport::header::Header;
-use crate::transport::reader::{ReceiveConfig, ReceiveStep, Receiver};
+use crate::transport::reader::{ReceiveStep, Receiver};
 
 use super::{input, Source};
 
@@ -245,7 +245,7 @@ fn link_headers(data: &[u8]) {
         LinkRole::Outstation
     };
     let mut layer = Layer::new(
-        LinkConfig::stream(LinkErrorMode::Discard),
+        LinkConfig::Stream(LinkErrorMode::Discard),
         2048,
         role,
         &locals,
@@ -265,7 +265,7 @@ fn link_headers(data: &[u8]) {
 /// with a count and source from the input, returning whether the count was accepted
 #[no_panic::no_panic]
 fn link_receive(reader: &mut Reader, read: &Read) -> bool {
-    let Ok(space) = reader.read_space(read.datagram_socket) else {
+    let Ok(space) = reader.read_space() else {
         return false;
     };
     for (dest, src) in space.iter_mut().zip(read.chunk) {
@@ -288,7 +288,6 @@ fn link_frames(reader: &mut Reader, payload: &mut FramePayload) -> usize {
 /// A simulated read: the bytes copied into the space, and the count and source reported for
 /// them, which may not match
 struct Read<'a> {
-    datagram_socket: bool,
     chunk: &'a [u8],
     count: usize,
     source: PhysAddr,
@@ -296,7 +295,7 @@ struct Read<'a> {
 
 /// Reads drawn from the input: each a flags byte, a length and that many bytes, and with bit 0
 /// of the flags an independent count of eight bytes, including any `usize`
-fn reads(data: &[u8], datagram_socket: bool) -> impl Iterator<Item = Read<'_>> {
+fn reads(data: &[u8]) -> impl Iterator<Item = Read<'_>> {
     let mut source = Source(data);
     core::iter::from_fn(move || {
         if source.0.is_empty() {
@@ -311,7 +310,6 @@ fn reads(data: &[u8], datagram_socket: bool) -> impl Iterator<Item = Read<'_>> {
             usize::try_from(source.u64()).unwrap_or(usize::MAX)
         };
         Some(Read {
-            datagram_socket,
             chunk,
             count,
             source: phys_addr(flags),
@@ -319,17 +317,21 @@ fn reads(data: &[u8], datagram_socket: bool) -> impl Iterator<Item = Read<'_>> {
     })
 }
 
-/// the link read mode and error mode chosen by bits 0 and 1 of `config`
+/// a stream with the error mode chosen by bit 0 of `config`, or with bit 2 a UDP socket with
+/// the read mode chosen by bit 1
 fn link_config(config: u8) -> LinkConfig {
-    let error_mode = if config & 0x01 == 0 {
-        LinkErrorMode::Discard
+    if config & 0x04 == 0 {
+        LinkConfig::Stream(if config & 0x01 == 0 {
+            LinkErrorMode::Discard
+        } else {
+            LinkErrorMode::Close
+        })
     } else {
-        LinkErrorMode::Close
-    };
-    if config & 0x02 == 0 {
-        LinkConfig::stream(error_mode)
-    } else {
-        LinkConfig::datagram(error_mode)
+        LinkConfig::Udp(if config & 0x02 == 0 {
+            LinkReadMode::Stream
+        } else {
+            LinkReadMode::Datagram
+        })
     }
 }
 
@@ -340,7 +342,7 @@ fn link_reader(data: &[u8]) {
     };
     let mut reader = Reader::new(link_config(*config), usize::from(*size).saturating_mul(16));
     let mut payload = FramePayload::new();
-    for read in reads(rest, config & 0x04 != 0) {
+    for read in reads(rest) {
         black_box(link_receive(&mut reader, &read));
         black_box(link_frames(&mut reader, &mut payload));
     }
@@ -382,29 +384,18 @@ fn receive_side_steps(data: &[u8]) {
         return;
     };
     let (locals, rest) = locals(*count, rest);
-    let datagram_socket = config & 0x04 != 0;
-    let receive = if datagram_socket {
-        let read_mode = if config & 0x02 == 0 {
-            LinkReadMode::Stream
-        } else {
-            LinkReadMode::Datagram
-        };
-        ReceiveConfig::udp(read_mode)
-    } else {
-        ReceiveConfig::stream(link_config(*config).error_mode)
-    };
     let role = if config & 0x08 == 0 {
         LinkRole::Master
     } else {
         LinkRole::Outstation
     };
     let mut receiver = Receiver::new(
-        receive,
+        link_config(*config),
         role,
         &locals,
         usize::from(*size).saturating_mul(16),
     );
-    for read in reads(rest, datagram_socket) {
+    for read in reads(rest) {
         black_box(receive_side(&mut receiver, &read));
     }
 }

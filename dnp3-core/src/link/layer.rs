@@ -249,8 +249,8 @@ impl Layer {
     }
 
     /// Prepare the space to read more bytes into, which [`Reader::read_space`] describes
-    pub(crate) fn prepare_read(&mut self, datagram_socket: bool) -> Result<(), LogicError> {
-        self.reader.read_space(datagram_socket).map(|_| ())
+    pub(crate) fn prepare_read(&mut self) -> Result<(), LogicError> {
+        self.reader.read_space().map(|_| ())
     }
 
     /// Record that `count` bytes from `source` were read into [`Self::space`], as
