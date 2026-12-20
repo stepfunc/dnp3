@@ -31,7 +31,7 @@ enum Reader<F, D> {
 }
 
 /// The read's reader, until it is told how the read ended
-pub(crate) struct FileReaderType<F: FileReader, D: Complete<DirectoryResult>> {
+struct FileReaderType<F: FileReader, D: Complete<DirectoryResult>> {
     inner: Option<Reader<F, D>>,
 }
 
@@ -92,12 +92,12 @@ impl<F: FileReader, D: Complete<DirectoryResult>> Drop for FileReaderType<F, D> 
     }
 }
 
-pub(crate) struct Settings<F: FileReader, D: Complete<DirectoryResult>> {
-    pub(crate) name: String,
-    pub(crate) max_block_size: u16,
+struct Settings<F: FileReader, D: Complete<DirectoryResult>> {
+    name: String,
+    max_block_size: u16,
     /// the most bytes the read accepts
-    pub(crate) max_size: usize,
-    pub(crate) reader: FileReaderType<F, D>,
+    max_size: usize,
+    reader: FileReaderType<F, D>,
 }
 
 #[derive(Copy, Clone)]
@@ -214,8 +214,7 @@ impl<A: MasterApplication, S: Completions>
 }
 
 impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
-    /// A read of the file `name` into the user's `reader`, accepting at most the file limit of
-    /// `config`
+    /// Read the file `name` into the user's `reader`, within the file limit of `config`
     pub(crate) fn file(
         name: String,
         config: FileReadConfig,
@@ -226,8 +225,8 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
         Self::start(name, config, config.file_limit(), reader, credentials)
     }
 
-    /// A read of the listing of the directory `name`, which reports to `done`, accepting at most
-    /// the directory limit of `config`
+    /// Read the directory `name` and report its listing to `done`, within the directory limit of
+    /// `config`
     pub(crate) fn directory(
         name: String,
         config: FileReadConfig,
