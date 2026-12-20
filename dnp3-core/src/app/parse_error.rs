@@ -58,12 +58,6 @@ pub(crate) enum ParseErrorCause {
     UnsupportedOrInvalid,
 }
 
-impl From<ObjectParseError> for ParseErrorCause {
-    fn from(err: ObjectParseError) -> Self {
-        err.cause()
-    }
-}
-
 impl ObjectParseError {
     /// Whether the error means the input is invalid or that the parser doesn't support it
     pub(crate) fn cause(&self) -> ParseErrorCause {
