@@ -477,7 +477,7 @@ mod tests {
         let input = [RESET_LINK.bytes, &ACK.bytes[..4]].concat();
         let mut payload = FramePayload::new();
 
-        let mut reader = Reader::new(LinkConfig::Udp(LinkReadMode::Datagram), 2048);
+        let mut reader = datagram_reader();
         load(&mut reader, &input).unwrap();
         assert_eq!(
             reader.step(&mut payload),

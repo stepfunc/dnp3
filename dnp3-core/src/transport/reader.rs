@@ -248,8 +248,8 @@ impl Receiver {
         ReceiveStep::Input
     }
 
-    /// Prepare the space for the next read, which always has room for the largest supported read
-    pub(crate) fn prepare_read(&mut self) -> ReceiveStep {
+    /// Prepare the space for the next read, as [`Layer::prepare_read`] describes
+    fn prepare_read(&mut self) -> ReceiveStep {
         match self.link.prepare_read() {
             Ok(()) => ReceiveStep::Read,
             Err(err) => ReceiveStep::Close(err.into()),
