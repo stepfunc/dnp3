@@ -41,7 +41,7 @@ use crate::master::tasks::file::authenticate::AuthFileRequest;
 use crate::master::tasks::file::close::CloseFileRequest;
 use crate::master::tasks::file::get_info::GetFileInfoRequest;
 use crate::master::tasks::file::open::OpenFileRequest;
-use crate::master::tasks::file::read::{FileReadTask, FileReaderType};
+use crate::master::tasks::file::read::FileReadTask;
 use crate::master::tasks::file::write_block::WriteBlockRequest;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::restart::RestartType;
@@ -515,8 +515,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         reader: B,
     ) -> Result<(), TaskError> {
         // built before it's queued, so a refused read tells the reader why
-        let reader = FileReaderType::user(reader.into());
-        let task = FileReadTask::start(path, config, config.file_limit(), reader, credentials);
+        let task = FileReadTask::file(path, config, reader.into(), credentials);
         self.enqueue(address, Task::from(task).into())
     }
 
@@ -530,9 +529,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         done: S::Sink<Result<Vec<FileInfo>, FileError>>,
     ) -> Result<(), TaskError> {
         // built before it's queued, so a refused read tells `done` why
-        let reader = FileReaderType::directory(done);
-        let limit = config.directory_limit();
-        let task = FileReadTask::start(path, config, limit, reader, credentials);
+        let task = FileReadTask::directory(path, config, done, credentials);
         self.enqueue(address, Task::from(task).into())
     }
 

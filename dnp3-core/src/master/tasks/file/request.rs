@@ -10,9 +10,6 @@ use crate::app::{
     FileStatus, Group70Var2, Group70Var3, Group70Var4, Group70Var5, Permissions, Timestamp,
 };
 use crate::master::{AuthKey, BlockNumber, FileCredentials, FileHandle, FileMode};
-use alloc::string::String;
-
-pub(crate) struct Filename(pub(crate) String);
 
 // we don't really care what the ID is as we don't support polling for file stuff
 // we can just be cute and write Step Function (SF) on the wire.
