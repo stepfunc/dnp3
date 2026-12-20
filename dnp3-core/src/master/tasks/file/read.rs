@@ -31,20 +31,20 @@ enum Reader<F, D> {
 }
 
 /// The read's reader, until it is told how the read ended
-pub(crate) struct FileReaderType<F: FileReader, D: Complete<DirectoryResult>> {
+struct FileReaderType<F: FileReader, D: Complete<DirectoryResult>> {
     inner: Option<Reader<F, D>>,
 }
 
 impl<F: FileReader, D: Complete<DirectoryResult>> FileReaderType<F, D> {
     /// The user's reader
-    pub(crate) fn user(reader: Box<F>) -> Self {
+    fn user(reader: Box<F>) -> Self {
         Self {
             inner: Some(Reader::User(reader)),
         }
     }
 
     /// The reader of a directory read, which reports to `done`
-    pub(crate) fn directory(done: D) -> Self {
+    fn directory(done: D) -> Self {
         Self {
             inner: Some(Reader::Directory(Box::new(DirectoryReader::new(done)))),
         }
@@ -92,12 +92,12 @@ impl<F: FileReader, D: Complete<DirectoryResult>> Drop for FileReaderType<F, D> 
     }
 }
 
-pub(crate) struct Settings<F: FileReader, D: Complete<DirectoryResult>> {
-    pub(crate) name: Filename,
-    pub(crate) max_block_size: u16,
+struct Settings<F: FileReader, D: Complete<DirectoryResult>> {
+    name: String,
+    max_block_size: u16,
     /// the most bytes the read accepts
-    pub(crate) max_size: usize,
-    pub(crate) reader: FileReaderType<F, D>,
+    max_size: usize,
+    reader: FileReaderType<F, D>,
 }
 
 #[derive(Copy, Clone)]
@@ -214,21 +214,38 @@ impl<A: MasterApplication, S: Completions>
 }
 
 impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
-    fn new(settings: Settings<F, D>, state: State) -> Self {
-        Self { settings, state }
+    /// Read the file `name` into the user's `reader`, within the file limit of `config`
+    pub(crate) fn file(
+        name: String,
+        config: FileReadConfig,
+        reader: Box<F>,
+        credentials: Option<FileCredentials>,
+    ) -> Self {
+        let reader = FileReaderType::user(reader);
+        Self::start(name, config, config.file_limit(), reader, credentials)
     }
 
-    /// A read of `file_name` with the block size `config` asks for, accepting at most `max_size`
-    /// bytes, the limit of `config` the operation resolved
-    pub(crate) fn start(
-        file_name: String,
+    /// Read the directory `name` and report its listing to `done`, within the directory limit of
+    /// `config`
+    pub(crate) fn directory(
+        name: String,
+        config: FileReadConfig,
+        done: D,
+        credentials: Option<FileCredentials>,
+    ) -> Self {
+        let reader = FileReaderType::directory(done);
+        Self::start(name, config, config.directory_limit(), reader, credentials)
+    }
+
+    fn start(
+        name: String,
         config: FileReadConfig,
         max_size: usize,
         reader: FileReaderType<F, D>,
         credentials: Option<FileCredentials>,
     ) -> Self {
         let settings = Settings {
-            name: Filename(file_name),
+            name,
             max_block_size: config.max_block_size,
             max_size,
             reader,
@@ -237,7 +254,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
             None => State::Open(AuthKey::none()),
             Some(x) => State::GetAuth(x),
         };
-        Self::new(settings, state)
+        Self { settings, state }
     }
 
     /// Abort the reader with `err`, and close the file once without retries
@@ -320,7 +337,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> ResponseTask for FileReadTask<
         let result = match &self.state {
             State::GetAuth(auth) => write_auth(auth, writer),
             State::Open(auth) => write_open(
-                &self.settings.name.0,
+                &self.settings.name,
                 *auth,
                 Permissions::default(),
                 0,
@@ -482,9 +499,8 @@ mod tests {
             let entries = cursor.written().to_vec();
 
             let (sink, reply) = test_result();
-            let reader = FileReaderType::directory(sink);
             let mut task: FileReadTask<NoReader, _> =
-                FileReadTask::start("dir".to_string(), FileReadConfig::new(), 2048, reader, None);
+                FileReadTask::directory("dir".to_string(), FileReadConfig::new(), sink, None);
 
             let opened = respond(&mut task, &status(0)).await;
             assert!(matches!(opened, Ok(Step::Next)));
