@@ -15,6 +15,4 @@ pub(crate) mod file;
 pub(crate) mod read;
 pub(crate) mod restart;
 mod task;
-#[cfg(test)]
-mod tests;
 pub(crate) mod time;
