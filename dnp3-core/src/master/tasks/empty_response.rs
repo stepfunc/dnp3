@@ -11,7 +11,8 @@ use crate::master::completion::Completions;
 use crate::master::error::{BadEncoding, TaskError, TaskErrorDetail};
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
-use crate::master::{Request, TaskType};
+use crate::master::{DeadBandHeader, Request, TaskType};
+use alloc::vec::Vec;
 
 /// The function code of a request that expects an empty response, for
 /// [`Session::expect_empty_response`](crate::master::Session::expect_empty_response)
@@ -91,18 +92,11 @@ impl TryFrom<FunctionCode> for EmptyResponseFunction {
 }
 
 /// Any request whose response has no object headers
-pub(crate) struct EmptyResponseRequest {
-    function: FunctionCode,
-    request: Request,
-}
-
-impl EmptyResponseRequest {
-    pub(crate) fn new(function: EmptyResponseFunction, request: Request) -> Self {
-        Self {
-            function: function.function(),
-            request,
-        }
-    }
+pub(crate) enum EmptyResponseRequest {
+    /// A request with one of the functions whose response is empty
+    Generic(EmptyResponseFunction, Request),
+    /// A WRITE of analog input dead-bands
+    DeadBands(Vec<DeadBandHeader>),
 }
 
 /// Check that a response has no object headers
@@ -119,15 +113,29 @@ impl OneShotRequest for EmptyResponseRequest {
     type Error = TaskErrorDetail;
 
     fn function(&self) -> FunctionCode {
-        self.function
+        match self {
+            Self::Generic(function, _) => function.function(),
+            Self::DeadBands(_) => FunctionCode::Write,
+        }
     }
 
     fn task_type(&self) -> TaskType {
-        TaskType::GenericEmptyResponse(self.function)
+        match self {
+            Self::Generic(function, _) => TaskType::GenericEmptyResponse(function.function()),
+            Self::DeadBands(_) => TaskType::WriteDeadBands,
+        }
     }
 
     fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
-        self.request.write(writer)
+        match self {
+            Self::Generic(_, request) => request.write(writer),
+            Self::DeadBands(headers) => {
+                for header in headers {
+                    header.write(writer)?;
+                }
+                Ok(())
+            }
+        }
     }
 
     fn parse(&self, response: Response<'_>) -> Result<(), TaskErrorDetail> {
@@ -136,5 +144,48 @@ impl OneShotRequest for EmptyResponseRequest {
 
     fn wrap<A: MasterApplication, S: Completions>(task: OneShotTask<Self, S>) -> NonReadTask<A, S> {
         NonReadTask::EmptyResponseTask(task)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scursor::WriteCursor;
+
+    use super::*;
+
+    #[test]
+    fn a_dead_band_write_writes_each_header_with_its_variation_and_index_width() {
+        let headers = vec![
+            DeadBandHeader::group34_var1_u8(vec![(1, 0x0201), (2, 0x0403)]),
+            DeadBandHeader::group34_var1_u16(vec![(0x0102, 0x0605)]),
+            DeadBandHeader::group34_var2_u8(vec![(3, 0x0A09_0807)]),
+            DeadBandHeader::group34_var2_u16(vec![(0x0304, 0x0E0D_0C0B)]),
+            DeadBandHeader::group34_var3_u8(vec![(5, 1.0)]),
+            DeadBandHeader::group34_var3_u16(vec![(0x0506, -2.5), (0x0607, 0.0)]),
+        ];
+
+        let mut buffer = [0; 128];
+        let mut cursor = WriteCursor::new(&mut buffer);
+        let request = EmptyResponseRequest::DeadBands(headers);
+        request.write(&mut HeaderWriter::new(&mut cursor)).unwrap();
+
+        assert_eq!(
+            cursor.written(),
+            [
+                // g34v1, 1-byte count and prefix: two values
+                34, 1, 0x17, 2, 1, 0x01, 0x02, 2, 0x03, 0x04, //
+                // g34v1, 2-byte count and prefix
+                34, 1, 0x28, 1, 0, 0x02, 0x01, 0x05, 0x06, //
+                // g34v2, 1-byte count and prefix
+                34, 2, 0x17, 1, 3, 0x07, 0x08, 0x09, 0x0A, //
+                // g34v2, 2-byte count and prefix
+                34, 2, 0x28, 1, 0, 0x04, 0x03, 0x0B, 0x0C, 0x0D, 0x0E, //
+                // g34v3, 1-byte count and prefix: 1.0
+                34, 3, 0x17, 1, 5, 0x00, 0x00, 0x80, 0x3F, //
+                // g34v3, 2-byte count and prefix: -2.5 and 0.0
+                34, 3, 0x28, 2, 0, 0x06, 0x05, 0x00, 0x00, 0x20, 0xC0, 0x07, 0x06, 0x00, 0x00, 0x00,
+                0x00,
+            ]
+        );
     }
 }

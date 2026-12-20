@@ -29,7 +29,6 @@ use crate::master::tasks::restart::RestartType;
 use crate::master::tasks::time::{FailedStart, PendingTimeSync, TimeSyncSink, TimeSyncTask};
 use crate::master::{MasterApplication, ReadAction, ReadType, TaskType};
 
-use crate::master::tasks::deadbands::DeadBandsRequest;
 use crate::master::tasks::empty_response::EmptyResponseRequest;
 use crate::master::tasks::file::authenticate::AuthFileRequest;
 use crate::master::tasks::file::close::CloseFileRequest;
@@ -329,7 +328,6 @@ pub(crate) enum NonReadDone<A: MasterApplication, S: Completions> {
         Result<(), TimeSyncErrorDetail>,
     ),
     Restart(Done<OneShotTask<RestartType, S>>),
-    DeadBands(Done<OneShotTask<DeadBandsRequest, S>>),
     EmptyResponseTask(Done<OneShotTask<EmptyResponseRequest, S>>),
     FileRead(Done<FileReadTask<A::FileReader, S::Sink<DirectoryResult>>>),
     AuthFile(Done<OneShotTask<AuthFileRequest, S>>),
@@ -353,7 +351,6 @@ impl<A: MasterApplication, S: Completions> NonReadDone<A, S> {
             }
             Self::Command(done) => done.complete(),
             Self::Restart(done) => done.complete(),
-            Self::DeadBands(done) => done.complete(),
             Self::EmptyResponseTask(done) => done.complete(),
             Self::FileRead(done) => done.complete(),
             Self::AuthFile(done) => done.complete(),
@@ -446,8 +443,6 @@ pub(crate) enum NonReadTask<A: MasterApplication, S: Completions> {
     TimeSync(TimeSyncTask<TimeSyncSink<S>>),
     /// restart operation
     Restart(OneShotTask<RestartType, S>),
-    /// write dead-bands
-    DeadBands(OneShotTask<DeadBandsRequest, S>),
     /// Generic task for anything that doesn't have response object headers
     EmptyResponseTask(OneShotTask<EmptyResponseRequest, S>),
     /// Read file from the outstation, or a directory's listing
@@ -507,7 +502,6 @@ impl<A: MasterApplication, S: Completions> RequestWriter for NonReadTask<A, S> {
             NonReadTask::Command(t) => t.write(writer),
             NonReadTask::TimeSync(t) => t.write(writer),
             NonReadTask::Restart(t) => t.write(writer),
-            NonReadTask::DeadBands(t) => t.write(writer),
             NonReadTask::EmptyResponseTask(t) => t.write(writer),
             NonReadTask::FileRead(t) => t.write(writer),
             NonReadTask::GetFileInfo(t) => t.write(writer),
@@ -692,7 +686,6 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             // only the requester is told
             done @ (NonReadDone::Command(_)
             | NonReadDone::Restart(_)
-            | NonReadDone::DeadBands(_)
             | NonReadDone::EmptyResponseTask(_)
             | NonReadDone::FileRead(_)
             | NonReadDone::AuthFile(_)
@@ -713,7 +706,6 @@ impl<A: MasterApplication, S: Completions> NonReadTask<A, S> {
             Self::Auto(task) => (task.task_type(), task.function()),
             Self::TimeSync(task) => (task.task_type(), task.function()),
             Self::Restart(task) => (task.task_type(), task.function()),
-            Self::DeadBands(task) => (task.task_type(), task.function()),
             Self::EmptyResponseTask(task) => (task.task_type(), task.function()),
             Self::FileRead(task) => (task.task_type(), task.function()),
             Self::GetFileInfo(task) => (task.task_type(), task.function()),
@@ -731,7 +723,6 @@ impl<A: MasterApplication, S: Completions> NonReadTask<A, S> {
             Self::TimeSync(task) => task.on_task_error(err),
             Self::Auto(_) => {}
             Self::Restart(task) => fail(task, err),
-            Self::DeadBands(task) => fail(task, err),
             Self::EmptyResponseTask(task) => fail(task, err),
             Self::FileRead(task) => fail(task, err),
             Self::GetFileInfo(task) => fail(task, err),
