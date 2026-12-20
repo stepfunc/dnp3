@@ -29,8 +29,8 @@ impl Buffer {
     }
 }
 
-/// Copy `data` into `buffer` after its first `start` bytes, returning where the copy ends, or
-/// `None` if it doesn't fit
+/// Copy `data` into `buffer` at `start`, returning where the copy ends, or `None` and leaving
+/// `buffer` unchanged if it doesn't fit
 pub(crate) fn copy_at(buffer: &mut [u8], start: usize, data: &[u8]) -> Option<usize> {
     let end = start.checked_add(data.len())?;
     let dest = buffer.get_mut(start..end)?;
