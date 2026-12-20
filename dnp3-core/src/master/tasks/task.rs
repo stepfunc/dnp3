@@ -169,15 +169,6 @@ pub(crate) enum ReadTask<A: MasterApplication, S: Completions> {
     SingleRead(SingleReadTask<A::RequestReader, S>),
 }
 
-/// How a failed read task is logged
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ReadFailureLog {
-    /// Log a warning that names the cause
-    Warn(TaskErrorDetail),
-    /// Log nothing
-    Nothing,
-}
-
 /// What a task does after it handles a response
 pub(crate) enum Step<T> {
     /// send the next request
@@ -558,50 +549,19 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
         }
     }
 
-    /// How a failure of this task is logged. User reads don't log a shutdown or disable, which
-    /// fails every queued read, or an abort, which their own handler chose
-    pub(super) fn failure_log(&self, err: TaskErrorDetail) -> ReadFailureLog {
+    /// Log a failure of this task with its cause. User reads don't log a shutdown or disable,
+    /// which fails every queued read, or an abort, which their own handler chose
+    fn log_failure(&self, err: TaskErrorDetail) {
         match self {
-            ReadTask::StartupIntegrity(_) | ReadTask::PeriodicPoll(_) | ReadTask::EventScan(_) => {
-                ReadFailureLog::Warn(err)
-            }
+            ReadTask::StartupIntegrity(_) => warn!("startup integrity scan failed: {err}"),
+            ReadTask::PeriodicPoll(poll) => warn!("poll {} failed: {err}", poll.run().serial),
+            ReadTask::EventScan(_) => warn!("automatic event scan failed: {err}"),
             ReadTask::SingleRead(_) => match err {
                 TaskErrorDetail::Shutdown
                 | TaskErrorDetail::Disabled
-                | TaskErrorDetail::ReadAborted => ReadFailureLog::Nothing,
-                TaskErrorDetail::TooManyRequests
-                | TaskErrorDetail::Link(_)
-                | TaskErrorDetail::Io(_)
-                | TaskErrorDetail::MalformedHeader
-                | TaskErrorDetail::RejectedByIin2(_)
-                | TaskErrorDetail::MalformedResponse(_)
-                | TaskErrorDetail::UnexpectedResponseHeaders
-                | TaskErrorDetail::NonFinWithoutCon
-                | TaskErrorDetail::UnexpectedFir
-                | TaskErrorDetail::MultiFragmentResponse
-                | TaskErrorDetail::ResponseTimeout
-                | TaskErrorDetail::WriteError
-                | TaskErrorDetail::BadEncoding(_)
-                | TaskErrorDetail::NoSuchAssociation(_)
-                | TaskErrorDetail::NoConnection
-                | TaskErrorDetail::SystemTimeNotAvailable => ReadFailureLog::Warn(err),
+                | TaskErrorDetail::ReadAborted => {}
+                _ => warn!("read failed: {err}"),
             },
-        }
-    }
-
-    fn log_failure(&self, err: TaskErrorDetail) {
-        let ReadFailureLog::Warn(cause) = self.failure_log(err) else {
-            return;
-        };
-        match self {
-            ReadTask::StartupIntegrity(_) => {
-                warn!("startup integrity scan failed: {cause}")
-            }
-            ReadTask::PeriodicPoll(poll) => {
-                warn!("poll {} failed: {cause}", poll.run().serial)
-            }
-            ReadTask::EventScan(_) => warn!("automatic event scan failed: {cause}"),
-            ReadTask::SingleRead(_) => warn!("read failed: {cause}"),
         }
     }
 
