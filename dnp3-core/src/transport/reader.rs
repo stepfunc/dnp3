@@ -4,8 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::link::LinkErrorMode;
-use crate::link::LinkReadMode;
 use core::num::NonZeroU16;
 
 use crate::decode::DecodeLevel;
@@ -53,50 +51,6 @@ impl Event<'_> {
     }
 }
 
-/// How a master or outstation reads what its transport receives: a stream, whose link layer treats
-/// a malformed frame as configured and whose frames may span reads, or a UDP socket, whose reads
-/// return whole datagrams and whose link layer discards malformed frames
-#[derive(Copy, Clone, Debug)]
-pub(crate) struct ReceiveConfig(Receive);
-
-/// What a [`ReceiveConfig`] reads, so no other combination can be built
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Receive {
-    Stream(LinkErrorMode),
-    Udp(LinkReadMode),
-}
-
-impl ReceiveConfig {
-    /// Read a stream, such as TCP, TLS or a serial port, whose link layer treats a malformed frame
-    /// as `error_mode` says. Link frames may span reads.
-    pub(crate) const fn stream(error_mode: LinkErrorMode) -> Self {
-        Self(Receive::Stream(error_mode))
-    }
-
-    /// Read a UDP socket, whose reads return whole datagrams, with a link layer that discards
-    /// malformed frames, since any sender can send one, and treats frames that span datagrams as
-    /// `read_mode` says
-    pub(crate) const fn udp(read_mode: LinkReadMode) -> Self {
-        Self(Receive::Udp(read_mode))
-    }
-
-    /// The link layer's configuration
-    fn link(self) -> LinkConfig {
-        match self.0 {
-            Receive::Stream(error_mode) => LinkConfig::stream(error_mode),
-            Receive::Udp(read_mode) => LinkConfig {
-                error_mode: LinkErrorMode::Discard,
-                read_mode,
-            },
-        }
-    }
-
-    /// Whether the transport's reads return whole datagrams, which decides the space each gets
-    fn datagram_socket(self) -> bool {
-        matches!(self.0, Receive::Udp(_))
-    }
-}
-
 /// The link and transport layers of a full stack, which both cores embed: what is received, the
 /// link-layer reply that goes on the wire before anything else, the formatter of what is sent, and
 /// the level they log at
@@ -111,7 +65,7 @@ impl Stack {
     /// `config` says fragments of up to `max_rx_fragment` bytes, logging nothing until
     /// [`Self::set_level`]
     pub(crate) fn new(
-        config: ReceiveConfig,
+        config: LinkConfig,
         role: LinkRole,
         locals: &[Local],
         max_rx_fragment: usize,
@@ -217,8 +171,6 @@ pub(crate) struct Receiver {
     link: Layer,
     assembler: Assembler,
     pending_link_layer_message: Option<LinkLayerMessage>,
-    /// whether reads return whole datagrams, which decides the space a read gets
-    datagram_socket: bool,
     reply: Option<[u8; LINK_HEADER_LENGTH]>,
 }
 
@@ -237,16 +189,15 @@ pub(crate) enum ReceiveStep {
 
 impl Receiver {
     pub(crate) fn new(
-        config: ReceiveConfig,
+        config: LinkConfig,
         role: LinkRole,
         locals: &[Local],
         max_rx_fragment: usize,
     ) -> Self {
         Self {
-            link: Layer::new(config.link(), max_rx_fragment, role, locals),
+            link: Layer::new(config, max_rx_fragment, role, locals),
             assembler: Assembler::new(max_rx_fragment),
             pending_link_layer_message: None,
-            datagram_socket: config.datagram_socket(),
             reply: None,
         }
     }
@@ -299,7 +250,7 @@ impl Receiver {
 
     /// Prepare the space for the next read, which always has room for the largest supported read
     pub(crate) fn prepare_read(&mut self) -> ReceiveStep {
-        match self.link.prepare_read(self.datagram_socket) {
+        match self.link.prepare_read() {
             Ok(()) => ReceiveStep::Read,
             Err(err) => ReceiveStep::Close(err.into()),
         }
@@ -386,8 +337,9 @@ mod tests {
     use crate::link::header::Destination;
     use crate::link::layer::Local;
     use crate::link::test_data;
+    use crate::link::LinkConfig;
     use crate::link::{EndpointAddress, LinkReadMode, LinkRole};
-    use crate::transport::reader::{ReceiveConfig, ReceiveStep, Receiver};
+    use crate::transport::reader::{ReceiveStep, Receiver};
     use crate::transport::test_support::*;
     use crate::transport::TransportData;
 
@@ -565,7 +517,7 @@ mod tests {
     fn udp_socket_with_a_stream_parser_reads_full_size_datagrams_that_end_in_part_of_a_frame() {
         // the smallest fragment size, which one frame carries
         let mut h = Harness::new(Receiver::new(
-            ReceiveConfig::udp(LinkReadMode::Stream),
+            LinkConfig::Udp(LinkReadMode::Stream),
             LinkRole::Outstation,
             &[Local::new(OUTSTATION)],
             MAX_APP_BYTES_PER_FRAME,

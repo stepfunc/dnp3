@@ -23,34 +23,39 @@ pub enum LinkReadMode {
     Datagram,
 }
 
-/// How the link layer reads frames: its error mode and its read mode
+/// What the link layer reads
 #[derive(Copy, Clone, Debug)]
-pub(crate) struct LinkConfig {
-    pub(crate) error_mode: LinkErrorMode,
-    pub(crate) read_mode: LinkReadMode,
+pub(crate) enum LinkConfig {
+    /// A stream, such as TCP, TLS or a serial port, whose frames may span reads, treating a
+    /// malformed frame as the error mode says
+    Stream(LinkErrorMode),
+    /// A UDP socket, whose reads return whole datagrams, treating frames that span datagrams as
+    /// the read mode says. Malformed frames are discarded, since any sender can send one.
+    Udp(LinkReadMode),
 }
 
 impl LinkConfig {
-    pub(crate) const fn stream(error_mode: LinkErrorMode) -> Self {
-        Self {
-            error_mode,
-            read_mode: LinkReadMode::Stream,
+    pub(crate) const fn error_mode(self) -> LinkErrorMode {
+        match self {
+            Self::Stream(error_mode) => error_mode,
+            Self::Udp(_) => LinkErrorMode::Discard,
         }
     }
 
-    #[cfg(test)]
-    pub(crate) const fn datagram(error_mode: LinkErrorMode) -> Self {
-        Self {
-            error_mode,
-            read_mode: LinkReadMode::Datagram,
+    pub(crate) const fn read_mode(self) -> LinkReadMode {
+        match self {
+            Self::Stream(_) => LinkReadMode::Stream,
+            Self::Udp(read_mode) => read_mode,
         }
+    }
+
+    /// Whether reads return whole datagrams, which decides the space each gets
+    pub(crate) const fn datagram_socket(self) -> bool {
+        matches!(self, Self::Udp(_))
     }
 
     #[cfg(test)]
     pub(crate) const fn test() -> Self {
-        Self {
-            error_mode: LinkErrorMode::Close,
-            read_mode: LinkReadMode::Stream,
-        }
+        Self::Stream(LinkErrorMode::Close)
     }
 }

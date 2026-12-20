@@ -21,7 +21,7 @@ use crate::fmt::Span;
 use crate::link::layer::Local;
 use crate::link::parser::LinkIdentity;
 use crate::link::{EndpointAddress, LinkRole};
-use crate::link::{LinkErrorMode, LinkReadMode};
+use crate::link::{LinkConfig, LinkErrorMode, LinkReadMode};
 use crate::master::association::MasterSetup;
 use crate::master::association::{AssociationConfig, AssociationMap, AssociationSetup};
 use crate::master::completion::Completions;
@@ -51,7 +51,6 @@ use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
     FileReadConfig, MasterApplication, MasterConfig, OpenFile, Request, TaskError,
 };
-use crate::transport::reader::ReceiveConfig;
 use crate::transport::reader::Stack;
 #[cfg(test)]
 use crate::transport::writer::Transmission;
@@ -96,22 +95,22 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         setup: MasterSetup<A, S>,
         error_mode: LinkErrorMode,
     ) -> Self {
-        Self::build(config, ReceiveConfig::stream(error_mode), setup)
+        Self::build(config, LinkConfig::Stream(error_mode), setup)
     }
 
     /// A master on a UDP socket, with the associations and polls of `setup`
     ///
     /// `read_mode` says whether a frame may span datagrams. Malformed frames are discarded.
     pub fn udp(config: &MasterConfig, setup: MasterSetup<A, S>, read_mode: LinkReadMode) -> Self {
-        Self::build(config, ReceiveConfig::udp(read_mode), setup)
+        Self::build(config, LinkConfig::Udp(read_mode), setup)
     }
 
-    fn build(config: &MasterConfig, receive: ReceiveConfig, setup: MasterSetup<A, S>) -> Self {
+    fn build(config: &MasterConfig, link: LinkConfig, setup: MasterSetup<A, S>) -> Self {
         Self {
             phase: Phase::new(),
             tx: config.tx_buffer_size.create_buffer(),
             stack: Stack::new(
-                receive,
+                link,
                 LinkRole::Master,
                 &[Local::new(config.master_address)],
                 config.rx_buffer_size.value(),
