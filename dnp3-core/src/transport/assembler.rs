@@ -8,6 +8,7 @@ use crate::link::header::FrameInfo;
 use crate::link::EndpointAddress;
 use crate::transport::header::Header;
 use crate::transport::{Fragment, FragmentAddr, FragmentInfo};
+use crate::util::buffer::copy_at;
 use alloc::boxed::Box;
 use alloc::vec;
 
@@ -43,8 +44,6 @@ struct Series {
     last_len: usize,
     len: usize,
 }
-
-struct Overflow;
 
 /// Why the assembler discarded a segment or the series in progress
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -250,7 +249,7 @@ impl Assembler {
         data: &[u8],
         discard: &mut F,
     ) {
-        let Ok(len) = self.extend(start, data) else {
+        let Some(len) = copy_at(&mut self.buffer, start, data) else {
             discard(Discard::Overflow { len: data.len() });
             self.state = State::Idle;
             return;
@@ -276,16 +275,6 @@ impl Assembler {
                 len,
             }
         };
-    }
-
-    /// Copy `data` into the buffer after the first `start` bytes, returning the new length
-    fn extend(&mut self, start: usize, data: &[u8]) -> Result<usize, Overflow> {
-        let end = start.checked_add(data.len()).ok_or(Overflow)?;
-        let dest = self.buffer.get_mut(start..end).ok_or(Overflow)?;
-        for (dest, src) in dest.iter_mut().zip(data) {
-            *dest = *src;
-        }
-        Ok(end)
     }
 }
 

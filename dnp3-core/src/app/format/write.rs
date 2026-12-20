@@ -16,6 +16,7 @@ use crate::app::{FunctionCode, QualifierCode};
 
 use crate::app::format::free_format::FreeFormat;
 use crate::app::format::prefix::PrefixWriter;
+use crate::app::format::WriteError;
 use scursor::WriteCursor;
 
 pub(crate) struct HeaderWriter<'a, 'b> {
@@ -142,10 +143,7 @@ impl<'a, 'b> HeaderWriter<'a, 'b> {
         Ok(())
     }
 
-    pub(crate) fn write_free_format<T: FreeFormat>(
-        &mut self,
-        value: &T,
-    ) -> Result<(), crate::app::format::WriteError> {
+    pub(crate) fn write_free_format<T: FreeFormat>(&mut self, value: &T) -> Result<(), WriteError> {
         T::VARIATION.write(self.cursor)?;
         QualifierCode::FreeFormat16.write(self.cursor)?;
         self.cursor.write_u8(1)?; // count of 1
@@ -157,8 +155,8 @@ impl<'a, 'b> HeaderWriter<'a, 'b> {
             .cursor
             .position()
             .checked_sub(object_start)
-            .ok_or(crate::app::format::WriteError::Overflow)?;
-        let length = crate::app::format::to_u16(length)?;
+            .ok_or(WriteError::Overflow)?;
+        let length = u16::try_from(length).map_err(|_| WriteError::Overflow)?;
         self.cursor
             .at_pos(length_pos, |cur| cur.write_u16_le(length))?;
         Ok(())

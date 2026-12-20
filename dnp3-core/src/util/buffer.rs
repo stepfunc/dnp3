@@ -28,3 +28,14 @@ impl Buffer {
         self.inner.get(0..length)
     }
 }
+
+/// Copy `data` into `buffer` after its first `start` bytes, returning where the copy ends, or
+/// `None` if it doesn't fit
+pub(crate) fn copy_at(buffer: &mut [u8], start: usize, data: &[u8]) -> Option<usize> {
+    let end = start.checked_add(data.len())?;
+    let dest = buffer.get_mut(start..end)?;
+    for (dest, src) in dest.iter_mut().zip(data) {
+        *dest = *src;
+    }
+    Some(end)
+}

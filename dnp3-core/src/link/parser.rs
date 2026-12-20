@@ -8,6 +8,7 @@ use crate::link::constant;
 use crate::link::error::*;
 use crate::link::header::{AnyAddress, ControlField, Header};
 use crate::link::LinkErrorMode;
+use crate::util::buffer::copy_at;
 
 use scursor::{ReadCursor, ReadError};
 
@@ -33,18 +34,7 @@ impl FramePayload {
     }
 
     pub(crate) fn push(&mut self, data: &[u8]) -> Result<(), LogicError> {
-        let end = self
-            .length
-            .checked_add(data.len())
-            .ok_or(LogicError::Size)?;
-        let dest = self
-            .buffer
-            .get_mut(self.length..end)
-            .ok_or(LogicError::Size)?;
-        for (dest, src) in dest.iter_mut().zip(data) {
-            *dest = *src;
-        }
-        self.length = end;
+        self.length = copy_at(&mut self.buffer, self.length, data).ok_or(LogicError::Size)?;
         Ok(())
     }
 }

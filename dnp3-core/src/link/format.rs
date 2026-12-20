@@ -6,18 +6,11 @@
 
 use crate::link::constant;
 use crate::link::crc::{calc_crc, calc_crc_with_0564};
-use crate::link::error::LogicError;
 use crate::link::header::Header;
 
 use scursor::WriteCursor;
 
 use crate::util::BadWrite;
-
-impl From<BadWrite> for LogicError {
-    fn from(_: BadWrite) -> Self {
-        LogicError::Write
-    }
-}
 
 #[derive(Copy, Clone)]
 pub(crate) struct Payload<'a> {
