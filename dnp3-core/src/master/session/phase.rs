@@ -1290,7 +1290,6 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
                 T::TimeSync(task) => association.respond_time_sync(now, task, response),
                 T::Command(task) => respond(task, response, T::Command, D::Command).await,
                 T::Restart(task) => respond(task, response, T::Restart, D::Restart).await,
-                T::DeadBands(task) => respond(task, response, T::DeadBands, D::DeadBands).await,
                 T::EmptyResponseTask(task) => {
                     respond(task, response, T::EmptyResponseTask, D::EmptyResponseTask).await
                 }

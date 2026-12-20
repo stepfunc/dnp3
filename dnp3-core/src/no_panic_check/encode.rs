@@ -61,7 +61,6 @@ use crate::link::format::{format_data_frame, format_header_only, Payload};
 use crate::link::header::{AnyAddress, ControlField, Header as LinkHeader};
 use crate::link::{EndpointAddress, LinkRole};
 use crate::master::tasks::auto::AutoTask;
-use crate::master::tasks::deadbands::DeadBandsRequest;
 use crate::master::tasks::empty_response::EmptyResponseRequest;
 use crate::master::tasks::file::authenticate::AuthFileRequest;
 use crate::master::tasks::file::close::CloseFileRequest;
@@ -535,12 +534,12 @@ fn encoders(source: &mut Source) {
     );
     file_read(&file_read_state(source), &mut source.buffer());
 
-    let dead_bands = DeadBandsRequest::new(source.many(dead_band_header));
+    let dead_bands = EmptyResponseRequest::DeadBands(source.many(dead_band_header));
     one_shot(&dead_bands, &mut source.buffer());
     let function = FunctionCode::try_from(source.u8()).unwrap_or(FunctionCode::Write);
     let function =
         EmptyResponseFunction::try_from(function).unwrap_or(EmptyResponseFunction::Write);
-    let generic = EmptyResponseRequest::new(function, request(source));
+    let generic = EmptyResponseRequest::Generic(function, request(source));
     one_shot(&generic, &mut source.buffer());
     let restart = if source.bool() {
         RestartType::ColdRestart

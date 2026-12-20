@@ -34,7 +34,6 @@ use crate::master::request::{
 };
 use crate::master::tasks::command::CommandTask;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
-use crate::master::tasks::deadbands::DeadBandsRequest;
 use crate::master::tasks::empty_response::EmptyResponseFunction;
 use crate::master::tasks::empty_response::EmptyResponseRequest;
 use crate::master::tasks::file::authenticate::AuthFileRequest;
@@ -358,7 +357,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         request: Request,
         done: S::Sink<Result<(), TaskError>>,
     ) -> Result<(), TaskError> {
-        let task = OneShot::new(EmptyResponseRequest::new(function, request), done);
+        let task = OneShot::new(EmptyResponseRequest::Generic(function, request), done);
         self.enqueue(address, Task::from(task).into())
     }
 
@@ -423,7 +422,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         headers: Vec<DeadBandHeader>,
         done: S::Sink<Result<(), TaskError>>,
     ) -> Result<(), TaskError> {
-        let task = OneShot::new(DeadBandsRequest::new(headers), done);
+        let task = OneShot::new(EmptyResponseRequest::DeadBands(headers), done);
         self.enqueue(address, Task::from(task).into())
     }
 

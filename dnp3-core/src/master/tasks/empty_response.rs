@@ -11,7 +11,8 @@ use crate::master::completion::Completions;
 use crate::master::error::{BadEncoding, TaskError, TaskErrorDetail};
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
-use crate::master::{Request, TaskType};
+use crate::master::{DeadBandHeader, Request, TaskType};
+use alloc::vec::Vec;
 
 /// The function code of a request that expects an empty response, for
 /// [`Session::expect_empty_response`](crate::master::Session::expect_empty_response)
@@ -91,18 +92,12 @@ impl TryFrom<FunctionCode> for EmptyResponseFunction {
 }
 
 /// Any request whose response has no object headers
-pub(crate) struct EmptyResponseRequest {
-    function: FunctionCode,
-    request: Request,
-}
-
-impl EmptyResponseRequest {
-    pub(crate) fn new(function: EmptyResponseFunction, request: Request) -> Self {
-        Self {
-            function: function.function(),
-            request,
-        }
-    }
+/// A request whose response is empty
+pub(crate) enum EmptyResponseRequest {
+    /// A request with one of the functions whose response is empty
+    Generic(EmptyResponseFunction, Request),
+    /// A WRITE of analog input dead-bands
+    DeadBands(Vec<DeadBandHeader>),
 }
 
 /// Check that a response has no object headers
@@ -119,15 +114,29 @@ impl OneShotRequest for EmptyResponseRequest {
     type Error = TaskErrorDetail;
 
     fn function(&self) -> FunctionCode {
-        self.function
+        match self {
+            Self::Generic(function, _) => function.function(),
+            Self::DeadBands(_) => FunctionCode::Write,
+        }
     }
 
     fn task_type(&self) -> TaskType {
-        TaskType::GenericEmptyResponse(self.function)
+        match self {
+            Self::Generic(function, _) => TaskType::GenericEmptyResponse(function.function()),
+            Self::DeadBands(_) => TaskType::WriteDeadBands,
+        }
     }
 
     fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
-        self.request.write(writer)
+        match self {
+            Self::Generic(_, request) => request.write(writer),
+            Self::DeadBands(headers) => {
+                for header in headers {
+                    header.write(writer)?;
+                }
+                Ok(())
+            }
+        }
     }
 
     fn parse(&self, response: Response<'_>) -> Result<(), TaskErrorDetail> {
