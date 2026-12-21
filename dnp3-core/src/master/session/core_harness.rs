@@ -32,7 +32,7 @@
 //! first of a transmission, which are bounded by the frames its formatted fragment occupies. A
 //! deadline already due when the core returns it is polled at once, as an I/O loop would, so a core
 //! that keeps returning one uses up that budget too. A step also fails when the core stops offering
-//! frames with a transmission partly written, or when the end of a transmission that `written`
+//! frames with a transmission partly written, or when the end of a transmission that `commit`
 //! reports disagrees with the frame's FIN. The harness also bounds the test's wall-clock time, for
 //! a call that never returns.
 //!

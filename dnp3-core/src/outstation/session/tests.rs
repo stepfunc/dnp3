@@ -348,7 +348,7 @@ fn fragment_from(source: FragmentAddr, data: &[u8]) -> Request<'_> {
 // catches a dropped `Transmit` whose frame is formatted again, taking another transport sequence
 // number; frames that go where the core sends unsolicited responses rather than to the master
 // whose request they answer; and a confirm wait entered, or its deadline armed, by a frame other
-// than the last, or a `written` that reports the end of the transmission after another frame. No
+// than the last, or a `commit` that reports the end of the transmission after another frame. No
 // input can arrive between the frames: input comes only out of a poll, which hands it over only
 // once nothing is staged
 #[test]

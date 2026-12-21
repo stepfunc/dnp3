@@ -185,6 +185,18 @@ impl Reassembly {
         begun
     }
 
+    /// The core abandoned the fragment open, if one is to `destination`, or to anywhere if it's
+    /// `None`, after the last segment it sent. Returns where the fragment went and the part the
+    /// core had sent, and closes it
+    pub(crate) fn close(&mut self, destination: Option<u16>) -> Option<(u16, Vec<u8>)> {
+        let (_, to) = self.open?;
+        if destination.is_some_and(|x| x != to) {
+            return None;
+        }
+        self.open = None;
+        Some((to, std::mem::take(&mut self.fragment)))
+    }
+
     /// Check the segment `frame` carries and take its sequence and FIN, returning its data
     fn check<'a>(&mut self, frame: &'a Frame) -> &'a [u8] {
         let (&header, data) = frame

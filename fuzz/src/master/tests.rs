@@ -382,6 +382,46 @@ fn operate_stopped() {
     }
 }
 
+// catches a harness that keeps the fragment the master began, or forgets its request and its
+// sequence, when a run interrupted between two of its frames is followed by the end of the
+// session or the removal of the association. A read answered first gives the sequence a
+// predecessor to follow
+#[test]
+fn operate_interrupted_between_frames() {
+    for sbo in [false, true] {
+        for interrupt in 0..4 {
+            for ending in 0..5 {
+                let mut ops = vec![
+                    read(),
+                    respond_with(Part::Only, false, None, false),
+                    Op::Interrupt(interrupt),
+                    big_operate(sbo),
+                ];
+                match ending {
+                    0 => ops.push(end(Reason::Disconnected)),
+                    1 => ops.push(end(Reason::Dropped)),
+                    2 => ops.push(end(Reason::Shutdown)),
+                    3 => {
+                        ops.push(remove());
+                        ops.push(add());
+                    }
+                    _ => {}
+                }
+                ops.extend([
+                    respond_with(Part::Only, true, None, false),
+                    big_operate(sbo),
+                    respond_with(Part::Only, false, None, false),
+                    respond_with(Part::Only, false, None, false),
+                    read(),
+                    respond_with(Part::Only, true, None, false),
+                    advance(20),
+                ]);
+                run(&case(ops));
+            }
+        }
+    }
+}
+
 // catches a harness that checks the link replies the master owes before it waits, when it
 // stopped a keep-alive
 #[test]
@@ -417,31 +457,44 @@ fn keep_alive_stopped() {
     }
 }
 
-// catches a poll budget that leaves out the queued requests: the 48 OPERATEs without an answer
-// queued behind a read at three outstations all start and end at the instant the read ends
+// catches a poll budget that leaves out the queued requests, or the frames of each: the 48
+// OPERATEs without an answer queued behind a read at three outstations, of one frame each or of
+// seven, all start and end at the instant the read ends
 #[test]
 fn the_poll_budget_allows_queued_requests_that_end_at_one_instant() {
     let config = AssociationCase {
         max_queued: 15,
         ..association()
     };
-    let mut ops = vec![read()];
-    for station in [Station::First, Station::Second, Station::Third] {
-        for _ in 0..16 {
-            ops.push(Op::User {
-                to: To::Station(station),
-                request: UserRequest::OperateNoAck(vec![CommandCase {
-                    command: Command::I16(1),
+    for commands in [1, 120] {
+        let mut ops = vec![read()];
+        for station in [Station::First, Station::Second, Station::Third] {
+            for _ in 0..16 {
+                let command = CommandCase {
+                    command: Command::Crob {
+                        control: 1,
+                        count: 1,
+                        on_time: 100,
+                        off_time: 100,
+                    },
                     index: 1,
                     narrow: true,
                     new_header: false,
-                }]),
-            });
+                };
+                ops.push(Op::User {
+                    to: To::Station(station),
+                    request: UserRequest::OperateNoAck(vec![command; commands]),
+                });
+            }
         }
+        ops.extend([respond_with(Part::Only, false, None, false), advance(20)]);
+        run(&Case {
+            associations: [
+                Some(config.clone()),
+                Some(config.clone()),
+                Some(config.clone()),
+            ],
+            ..case(ops)
+        });
     }
-    ops.extend([respond_with(Part::Only, false, None, false), advance(20)]);
-    run(&Case {
-        associations: [Some(config.clone()), Some(config.clone()), Some(config)],
-        ..case(ops)
-    });
 }

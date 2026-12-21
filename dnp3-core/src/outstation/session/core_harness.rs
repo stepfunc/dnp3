@@ -36,7 +36,7 @@
 //! needs. A deadline already due when the core returns it is polled at once, as an I/O loop would,
 //! so a core that keeps returning one uses up that budget too. A step also fails when the core
 //! waits with a response partly sent, or writes a frame the [`FrameCollector`] rejects, such as one
-//! whose FIN disagrees with the end of the transmission that `written` reports. The harness also
+//! whose FIN disagrees with the end of the transmission that `commit` reports. The harness also
 //! bounds the test's wall-clock time, for a call that never returns.
 //!
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT

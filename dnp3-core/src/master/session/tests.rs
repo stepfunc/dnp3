@@ -668,11 +668,11 @@ fn an_expired_response_deadline_fails_its_task_and_leaves_the_next_to_another_po
     let written = after(Duration::from_secs(1));
     let deadline = after(Duration::from_secs(1).saturating_add(RESPONSE_TIMEOUT));
 
-    let Action::Transmit { .. } = session.poll(START) else {
+    let Action::Transmit { tx, .. } = session.poll(START) else {
         panic!("nothing to transmit");
     };
-    // offered at the start, and written later
-    write_transmission(&mut session, written);
+    // offered at the start, and written later, in one frame
+    tx.written(written);
     assert_eq!(
         poll(&mut session, written),
         Polled::Wait(Some(deadline.monotonic))
@@ -1300,12 +1300,12 @@ fn a_read_completes_once_its_confirm_is_written_and_before_its_success_is_report
         log.take(),
         [Event::Start(TaskType::UserRead), Event::Fragment]
     );
-    let Action::Transmit { .. } = session.poll(START) else {
+    let Action::Transmit { tx: confirm, .. } = session.poll(START) else {
         panic!("no confirm to transmit");
     };
     // offered, but not yet written
     assert_eq!(log.take(), []);
-    write_transmission(&mut session, START);
+    confirm.written(START);
     assert_eq!(
         log.take(),
         [
@@ -2661,8 +2661,8 @@ fn write_owed_reply<A: MasterApplication, S: Completions>(
 }
 
 // catches a poll that runs the scheduler while a link-layer reply is owed, which would start,
-// number and format a request ahead of the reply; a reply's `written` that hands out the frame of
-// a request, ahead of the input the reply's frame carried; a reply or that input lost when its
+// number and format a request ahead of the reply; a written reply followed by the frame of a
+// request, ahead of the input the reply's frame carried; a reply or that input lost when its
 // token is dropped; and input taken by a handling future dropped before it's polled
 #[test]
 fn an_owed_reply_goes_before_the_scheduler_and_its_input_before_a_request_queued_meanwhile() {

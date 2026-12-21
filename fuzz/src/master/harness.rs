@@ -31,8 +31,8 @@ use super::record::Record;
 use super::requests::{association, endpoint, poll, submit};
 use crate::wire::{
     block_on, could_begin_frame, encode_frame, read_from, Control, Frame, ACK, CONFIRMED_USER_DATA,
-    FCB, FCV, LINK_STATUS, NACK, NOT_SUPPORTED, PRM, REQUEST_LINK_STATUS, RESET_LINK_STATES,
-    RESPONSE, TEST_LINK_STATES, UNSOLICITED_RESPONSE,
+    FCB, FCV, LINK_STATUS, MAX_SEGMENT_DATA, NACK, NOT_SUPPORTED, PRM, REQUEST_LINK_STATUS,
+    RESET_LINK_STATES, RESPONSE, TEST_LINK_STATES, UNSOLICITED_RESPONSE,
 };
 
 type FuzzMaster = Master<FuzzApp, Sinks>;
@@ -61,7 +61,7 @@ pub fn run(case: &Case) {
     loop {
         let mut session = master.begin_session(None);
         let end = harness.run_session(&mut session, &mut ops);
-        harness.abandon_dropped();
+        harness.abandon_partial();
         match end.reason {
             Some(reason) => drop(session.end(reason)),
             None => drop(session),
@@ -208,10 +208,13 @@ impl Harness {
         }
     }
 
-    /// The session ends: a transmission whose token the last run dropped is abandoned
-    fn abandon_dropped(&mut self) {
-        if let Some(bytes) = self.dropped.take() {
-            self.record.borrow_mut().observer.abandoned(&bytes);
+    /// The session ends: a transmission whose token the last run dropped, or that it stopped
+    /// between two frames of, is abandoned
+    fn abandon_partial(&mut self) {
+        let observer = &mut self.record.borrow_mut().observer;
+        match self.dropped.take() {
+            Some(bytes) => observer.abandoned(&bytes),
+            None => observer.abandoned_open(None),
         }
     }
 
@@ -324,8 +327,9 @@ impl Harness {
                         let frame = Frame::from_core(bytes, true);
                         frame.is_primary() && frame.destination == STATIONS[station]
                     };
-                    if let Some(bytes) = self.dropped.take_if(|x| to_it(x)) {
-                        record.observer.abandoned(&bytes);
+                    match self.dropped.take_if(|x| to_it(x)) {
+                        Some(bytes) => record.observer.abandoned(&bytes),
+                        None => record.observer.abandoned_open(Some(STATIONS[station])),
                     }
                     record.removed(station);
                 }
@@ -505,9 +509,11 @@ impl Harness {
         of: RunOf,
     ) -> Next {
         let pending = self.record.borrow().requests.pending();
+        // a request costs a poll for each of its frames, and a few for what it starts
+        let per_request = 4 + self.config.tx_buffer().value().div_ceil(MAX_SEGMENT_DATA);
         let budget = POLLS_PER_INSTANT
             + POLLS_PER_FRAME * (input.len() / MIN_FRAME + 1)
-            + 4 * (pending + self.polls.len());
+            + per_request * (pending + self.polls.len());
         // a run with input may stop right after its last read; a run of no polls is no run
         let interrupt = self
             .interrupt

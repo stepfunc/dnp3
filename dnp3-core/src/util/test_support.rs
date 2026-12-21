@@ -263,7 +263,7 @@ pub(crate) fn feed<'a, C: Core, S: PollSession<C>>(
 ///
 /// Each frame must be the role's unconfirmed user data or its link status request, and go where
 /// the frames before it in the transmission went. Only the first segment of a fragment carries FIR,
-/// and only the last carries FIN, which must agree with whether `written` ended the transmission.
+/// and only the last carries FIN, which must agree with whether `commit` ended the transmission.
 /// A link status request is a transmission of its own, and a transmission takes no more than a
 /// bound of frames.
 pub(crate) struct FrameCollector {
