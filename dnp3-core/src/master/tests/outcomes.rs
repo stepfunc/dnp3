@@ -64,8 +64,8 @@ use core::time::Duration;
 use crate::app::attr::{var, AttrSet, BadAttribute, OwnedAttrValue, OwnedAttribute};
 use crate::app::control::{CommandStatus, Group12Var1, OpType};
 use crate::app::{
-    ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Period, PermissionSet,
-    Permissions, Sequence, Variation,
+    BufferSize, ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Period,
+    PermissionSet, Permissions, Sequence, Variation,
 };
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
@@ -75,8 +75,8 @@ use crate::master::error::{
 };
 use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::{
-    create_association, create_association_as_configured, create_association_with_time,
-    MasterHarness, TestMaster, Transmission,
+    create_association, create_association_as_configured, create_association_with_master,
+    create_association_with_time, master, MasterHarness, TestMaster, Transmission,
 };
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};
@@ -1474,6 +1474,37 @@ fn reading_group0_var0_sends_nothing() {
             AssocInfoEvent::TaskFailure(TaskType::PeriodicPoll, err),
         ]
     );
+}
+
+// catches a count or length too large for its field reported as a request too large for the
+// transmit buffer, which no buffer size fixes, in a dead-band count or a file block's length; and
+// a request too large for the buffer reported as anything else
+#[test]
+fn a_count_or_length_too_large_for_its_field_is_a_bad_encoding() {
+    let overflow = TaskErrorDetail::from(BadEncoding::FieldOverflow);
+    let large = master().tx_buffer_size(BufferSize::saturating(70_000));
+    let mut owner = create_association_with_master(large, AssociationConfig::quiet());
+    let mut harness = owner.begin();
+
+    // 256 dead-bands, one more than their 8-bit count holds
+    let dead_bands = (0..=u8::MAX).map(|index| (index, 100)).collect();
+    let write = harness.write_dead_bands(vec![DeadBandHeader::group34_var1_u8(dead_bands)]);
+    assert_eq!(write.take(), Some(Err(TaskError::from(overflow))));
+    // with the handle and block number, a 65,536-byte object, one more than its 16-bit length holds
+    let block = BlockNumber::default();
+    let write = harness.write_file_block(FileHandle::new(HANDLE), block, vec![0; 65_528]);
+    assert_eq!(write.take(), Some(Err(FileError::from(overflow))));
+    harness.expect_nothing_sent();
+
+    let mut owner = create_association(AssociationConfig::quiet());
+    let mut harness = owner.begin();
+    let dead_bands = (0..100).map(|index| (index, 100)).collect();
+    let write = harness.write_dead_bands(vec![DeadBandHeader::group34_var1_u8(dead_bands)]);
+    let too_long = TaskErrorDetail::WriteError;
+    assert_eq!(write.take(), Some(Err(TaskError::from(too_long))));
+    let write = harness.write_file_block(FileHandle::new(HANDLE), block, vec![0; 1000]);
+    assert_eq!(write.take(), Some(Err(FileError::from(too_long))));
+    harness.expect_nothing_sent();
 }
 
 // ---------- on dnp3's Tokio I/O loop ----------

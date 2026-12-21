@@ -513,12 +513,6 @@ impl<A: MasterApplication, S: Completions> RequestWriter for NonReadTask<A, S> {
     }
 }
 
-impl From<crate::app::format::WriteError> for TaskErrorDetail {
-    fn from(_: crate::app::format::WriteError) -> Self {
-        TaskErrorDetail::WriteError
-    }
-}
-
 impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
     pub(crate) fn wrap(self) -> Task<A, S> {
         Task::Solicited(SolicitedTask::Read(self))
