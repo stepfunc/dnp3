@@ -379,7 +379,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
         panic!("expected the first frame");
     };
     let first = offered(&tx);
-    assert!(commit(tx, clock.now()).is_some());
+    assert!(commit(tx, clock.now()));
 
     // the write of the middle frame doesn't complete
     let middle = {
@@ -393,7 +393,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
         panic!("expected the middle frame again");
     };
     assert_eq!(offered(&tx), middle);
-    assert!(commit(tx, clock.now()).is_some());
+    assert!(commit(tx, clock.now()));
 
     let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the last frame");
@@ -401,7 +401,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
     let last = offered(&tx);
     assert_eq!(info.take(), vec![]);
     let written = clock.advance(Duration::from_secs(1));
-    assert!(commit(tx, clock.now()).is_none());
+    assert!(!commit(tx, clock.now()));
     assert_eq!(info.take(), vec![InfoEvent::EnterSolWait(0)]);
 
     // FIR with sequence 0, sequence 1, FIN with sequence 2
@@ -445,7 +445,7 @@ fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
         };
         let (frame, phys) = offered(&tx);
         assert_eq!((frame[4..6].to_vec(), phys), to_asked);
-        assert_eq!(commit(tx, clock.now()).is_some(), continues);
+        assert_eq!(commit(tx, clock.now()), continues);
     }
 }
 
@@ -485,7 +485,7 @@ fn a_session_after_a_dropped_one_drops_its_half_written_transmission_and_has_the
     let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the first frame");
     };
-    assert!(commit(tx, clock.now()).is_some());
+    assert!(commit(tx, clock.now()));
 
     let new_master = EndpointAddress::raw(2);
     drop(session);

@@ -605,7 +605,7 @@ impl CoreHarness<'_> {
                 Action::Transmit { tx, .. } if is_reply(tx.chunk().bytes()) => {
                     let chunk = tx.chunk();
                     replies.push((chunk.bytes().to_vec(), chunk.destination()));
-                    assert!(tx.written(at(now)).is_none(), "a reply ends its write");
+                    assert!(!commit(tx, at(now)), "a reply ends its write");
                 }
                 Action::Transmit { tx, .. } => {
                     assert!(
@@ -623,7 +623,7 @@ impl CoreHarness<'_> {
                         source: EndpointAddress::raw(u16::from_le_bytes([frame[6], frame[7]])),
                         phys: chunk.destination(),
                     };
-                    let ended = commit(tx, at(read_clock(self.clock))).is_none();
+                    let ended = !commit(tx, at(read_clock(self.clock)));
                     self.collect(route, frame, ended);
                 }
                 Action::Close { fault, .. } => {

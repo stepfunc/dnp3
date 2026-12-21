@@ -19,7 +19,7 @@ use std::time::Duration;
 use dnp3_alloc_tests::{allocations_in, Counts};
 use dnp3_core::app::measurement::{AnalogInput, Flags, Time};
 use dnp3_core::app::{EventClasses, FunctionCode, Period, Sequence, Timestamp};
-use dnp3_core::driver::{Action, Core, Input, MonotonicTime, Now, PhysAddr, Read, Transmit};
+use dnp3_core::driver::{Action, Core, Input, MonotonicTime, Now, PhysAddr, Read};
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::master::{
     self, AssociationConfig, Complete, Completions, HeaderInfo, Master, MasterApplication,
@@ -514,7 +514,7 @@ impl Pair<'_> {
 }
 
 /// Do what one side's `action` at `now` asks: read what `incoming` holds, write what it sends to
-/// `outgoing` and count the frames in `sent`, and handle its input with `handle`
+/// `outgoing` and count it in `sent`, and handle its input with `handle`
 fn act<'a, C: Core, H: FnOnce(Input<'a, C>)>(
     action: Action<'a, C>,
     now: Now,
@@ -526,7 +526,10 @@ fn act<'a, C: Core, H: FnOnce(Input<'a, C>)>(
 ) -> Step {
     match action {
         Action::Transmit { tx, .. } => {
-            transmit(tx, now, outgoing, sent);
+            let bytes = tx.chunk().bytes();
+            sent.count(bytes);
+            outgoing.push(bytes);
+            tx.written(now);
             Step::Busy
         }
         Action::Input { input, .. } => {
@@ -535,19 +538,6 @@ fn act<'a, C: Core, H: FnOnce(Input<'a, C>)>(
         }
         Action::Wait { read, deadline, .. } => incoming.wait(read, deadline, monotonic),
         Action::Close { fault, .. } => panic!("a session closed: {fault:?}"),
-    }
-}
-
-/// Write the frames of the transmission `tx` begins into `wire`, counting them in `sent`
-fn transmit<C: Core>(mut tx: Transmit<'_, C>, now: Now, wire: &mut Wire, sent: &mut Frames) {
-    loop {
-        let bytes = tx.chunk().bytes();
-        sent.count(bytes);
-        wire.push(bytes);
-        match tx.written(now) {
-            Some(next) => tx = next,
-            None => return,
-        }
     }
 }
 

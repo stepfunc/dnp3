@@ -174,7 +174,7 @@ fn a_response_goes_out_whole_before_the_next_request_is_taken() {
         };
         assert_eq!(tx.chunk().bytes()[6..8], A.to_le_bytes());
         frames += 1;
-        let more = commit(tx, now).is_some();
+        let more = commit(tx, now);
         // B's request is still unread
         assert_eq!(harness.drain_events_of(B), []);
         if !more {
@@ -193,7 +193,7 @@ fn a_response_goes_out_whole_before_the_next_request_is_taken() {
         panic!("expected B's response");
     };
     assert_eq!(tx.chunk().bytes()[6..8], B.to_le_bytes());
-    assert!(commit(tx, now).is_none());
+    assert!(!commit(tx, now));
 }
 
 // catches a broadcast that reaches only the first outstation, stops at one that ignores it, or
@@ -341,7 +341,7 @@ fn the_first_outstation_added_sends_the_channels_keep_alive() {
     assert_eq!(tx.chunk().bytes()[6..8], B.to_le_bytes());
     // written 3 seconds after it was offered
     let written = Now::new(at(secs(37)), None);
-    assert!(commit(tx, written).is_none());
+    assert!(!commit(tx, written));
     harness.set_time(at(secs(37)));
     let Action::Wait { deadline, .. } = harness.session().poll(written) else {
         panic!("expected a wait");

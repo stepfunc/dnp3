@@ -85,8 +85,7 @@
 //!         match session.poll(io.now()) {
 //!             Action::Transmit { tx, .. } => {
 //!                 io.write(tx.chunk().bytes()).await.map_err(Stopped::Io)?;
-//!                 // the next poll offers the frame that follows, if there is one
-//!                 drop(tx.written(io.now()));
+//!                 tx.written(io.now());
 //!             }
 //!             Action::Input { input, .. } => input.handle(io.now()).await,
 //!             Action::Wait { mut read, deadline, .. } => {
@@ -121,8 +120,8 @@
 //! write and where they go. Write all of them, then call [`Transmit::written`] with the time.
 //!
 //! - On a stream, [`Chunk::destination`] is [`PhysAddr::NONE`]. It matters on [UDP](#udp).
-//! - [`Transmit::written`] returns the token for the next frame, or `None` when there is none.
-//!   Write that frame at once, or drop the token and poll.
+//! - A transmission of several frames offers one frame per poll. Poll again after
+//!   [`Transmit::written`] for the next.
 //! - Race a write only against a request to stop. A write cut short leaves part of a frame on
 //!   the wire, so end the connection after one.
 //! - The core puts no limit on how long a write takes. A write timeout is yours to add.

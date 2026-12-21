@@ -28,7 +28,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use crate::app::Period;
-use crate::driver::token::Action;
+use crate::driver::token::{commit, Action};
 use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkReadMode};
 use crate::outstation::config::{ChannelConfig, OutstationConfig};
@@ -131,17 +131,17 @@ fn new_core(
 /// The transport header and data of every frame of the transmission the session offers at `now`,
 /// written at `now`, with the destination of each
 fn transmission(session: &mut TestSession<'_>, now: Now) -> Vec<(Vec<u8>, PhysAddr)> {
-    let Action::Transmit { tx, .. } = session.poll(now) else {
-        panic!("expected a transmission");
-    };
     let mut frames = Vec::new();
-    let mut next = Some(tx);
-    while let Some(tx) = next {
+    loop {
+        let Action::Transmit { tx, .. } = session.poll(now) else {
+            panic!("expected a transmission");
+        };
         let chunk = tx.chunk();
         frames.push((chunk.bytes.to_vec(), chunk.destination));
-        next = tx.written(now);
+        if !commit(tx, now) {
+            return frames;
+        }
     }
-    frames
 }
 
 /// The fragment the session transmits next at `now`, in a single frame
@@ -170,7 +170,7 @@ fn owed_reply(session: &mut TestSession<'_>, now: Now, write: bool) -> (Vec<u8>,
     let chunk = tx.chunk();
     let reply = (chunk.bytes.to_vec(), chunk.destination);
     if write {
-        assert!(tx.written(now).is_none());
+        assert!(!commit(tx, now));
     }
     reply
 }

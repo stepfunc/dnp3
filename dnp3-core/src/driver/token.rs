@@ -180,16 +180,11 @@ impl<'a, C: Core> Transmit<'a, C> {
         self.core.stack().bytes(&self.offer)
     }
 
-    /// All of the bytes were written at `now`. Returns the token for the next frame of the same
-    /// transmission, or `None` if there is none. Dropping the returned token and polling is
-    /// fine: the next poll offers the same frame.
-    pub fn written(self, now: Now) -> Option<Self> {
-        match poll(commit(self, now)?, now) {
-            Action::Transmit { tx, .. } => Some(tx),
-            // unreachable: a core returned by `commit` has frames of the transmission left, which
-            // its next poll offers before anything else
-            Action::Input { .. } | Action::Wait { .. } | Action::Close { .. } => None,
-        }
+    /// All of the bytes were written at `now`. The next poll offers the frame that follows, if
+    /// the transmission has one.
+    pub fn written(self, now: Now) {
+        // whether frames are left is for the next poll to show
+        commit(self, now);
     }
 }
 
@@ -204,17 +199,16 @@ impl<C> Transmit<'_, C> {
 /// All of the bytes `tx` offers were written at `now`: a link-layer reply is no longer owed, which
 /// the core takes the time of, and after the last frame of a transmission, the core commits it.
 ///
-/// Returns the core while the transmission has frames left, so the caller can poll it for the
-/// next.
-pub(crate) fn commit<C: CoreOps>(tx: Transmit<'_, C>, now: Now) -> Option<&'_ mut C> {
+/// Returns whether the transmission has frames left.
+pub(crate) fn commit<C: CoreOps>(tx: Transmit<'_, C>, now: Now) -> bool {
     let Transmit { core, offer } = tx;
     match offer {
         Offer::Reply(_) => {
             core.enter(now);
             core.parts().0.receiver().reply_written();
-            None
+            false
         }
-        Offer::Frame(_) => core.frame_written(now).then_some(core),
+        Offer::Frame(_) => core.frame_written(now),
     }
 }
 

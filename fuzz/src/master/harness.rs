@@ -588,28 +588,25 @@ impl Harness {
         Next::Op
     }
 
-    /// Check the frames of the transmission `tx` begins as they're written, unless `stop` says
-    /// how many to write before dropping the token of the next. Returns whether it dropped one.
+    /// Check the frame `tx` offers as it's written, unless `stop` says how many frames to write
+    /// before dropping the token of the next. Returns whether it dropped this one.
     /// ORACLE: the token of a frame dropped offers the same frame again
     fn transmit(&mut self, tx: Transmit<'_, FuzzMaster>, now: Now, stop: &mut Option<u8>) -> bool {
-        let mut next = Some(tx);
-        while let Some(tx) = next {
-            let bytes = tx.chunk().bytes();
-            if let Some(dropped) = self.dropped.take() {
-                assert_eq!(
-                    dropped, bytes,
-                    "the frame whose token was dropped isn't offered again"
-                );
-            }
-            if *stop == Some(0) {
-                self.dropped = Some(bytes.to_vec());
-                return true;
-            }
-            *stop = stop.map(|x| x - 1);
-            let reading = self.record.borrow().reading();
-            self.record.borrow_mut().observer.frame(bytes, reading);
-            next = tx.written(now);
+        let bytes = tx.chunk().bytes();
+        if let Some(dropped) = self.dropped.take() {
+            assert_eq!(
+                dropped, bytes,
+                "the frame whose token was dropped isn't offered again"
+            );
         }
+        if *stop == Some(0) {
+            self.dropped = Some(bytes.to_vec());
+            return true;
+        }
+        *stop = stop.map(|x| x - 1);
+        let reading = self.record.borrow().reading();
+        self.record.borrow_mut().observer.frame(bytes, reading);
+        tx.written(now);
         false
     }
 }

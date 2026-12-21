@@ -7,7 +7,6 @@
 //! Checks that run the master core directly, without dnp3's Tokio I/O loop
 
 use crate::driver::token::commit;
-use crate::driver::Transmit;
 use crate::link::parser::LinkIdentity;
 use crate::link::LinkReadMode;
 use crate::master::session::core_harness::link_status_request_from;
@@ -209,10 +208,7 @@ fn last_block_response(seq: u8) -> Vec<u8> {
 
 /// Write the request the core staged at `now`, returning what it was
 fn send<A: MasterApplication, S: Completions>(session: &mut Session<'_, A, S>, now: Now) -> Sent {
-    match session.poll(now) {
-        Action::Transmit { tx, .. } => write_transmission(tx, now).1,
-        action => panic!("nothing to transmit: {action:?}"),
-    }
+    write_transmission(session, now).1
 }
 
 /// Give the core's reads `frames` at `now`, and handle the input they complete in one poll
@@ -672,10 +668,11 @@ fn an_expired_response_deadline_fails_its_task_and_leaves_the_next_to_another_po
     let written = after(Duration::from_secs(1));
     let deadline = after(Duration::from_secs(1).saturating_add(RESPONSE_TIMEOUT));
 
-    let Action::Transmit { tx, .. } = session.poll(START) else {
+    let Action::Transmit { .. } = session.poll(START) else {
         panic!("nothing to transmit");
     };
-    write_transmission(tx, written);
+    // offered at the start, and written later
+    write_transmission(&mut session, written);
     assert_eq!(
         poll(&mut session, written),
         Polled::Wait(Some(deadline.monotonic))
@@ -1303,12 +1300,12 @@ fn a_read_completes_once_its_confirm_is_written_and_before_its_success_is_report
         log.take(),
         [Event::Start(TaskType::UserRead), Event::Fragment]
     );
-    let Action::Transmit { tx: confirm, .. } = session.poll(START) else {
+    let Action::Transmit { .. } = session.poll(START) else {
         panic!("no confirm to transmit");
     };
     // offered, but not yet written
     assert_eq!(log.take(), []);
-    write_transmission(confirm, START);
+    write_transmission(&mut session, START);
     assert_eq!(
         log.take(),
         [
@@ -2343,49 +2340,13 @@ fn write_frame<A: MasterApplication, S: Completions>(
         panic!("nothing to transmit");
     };
     let frame = tx.chunk().bytes.to_vec();
-    let more = commit(tx, now).is_some();
+    let more = commit(tx, now);
     (frame, more)
 }
 
 /// The transport header of a frame the master wrote
 fn transport_header(frame: &[u8]) -> u8 {
     frame[10]
-}
-
-/// Each frame of the transmission `tx` offers at `now`, taken through [`Transmit::written`] alone,
-/// as an I/O loop that follows its continuation does
-fn written_frames<A: MasterApplication, S: Completions>(
-    tx: Transmit<'_, Master<A, S>>,
-    now: Now,
-) -> Vec<Vec<u8>> {
-    let mut frames = Vec::new();
-    let mut next = Some(tx);
-    while let Some(tx) = next {
-        frames.push(tx.chunk().bytes.to_vec());
-        next = tx.written(now);
-    }
-    frames
-}
-
-// catches a `Transmit::written` that ends the transmission after its first frame, or that hands
-// out the same frame again, so an I/O loop following it would write part of a request
-#[test]
-fn written_hands_out_each_frame_of_a_request_and_nothing_after_the_last() {
-    let _bound = WallClockBound::new();
-    let mut master = multi_frame_core(null());
-    let mut session = master.begin_session(None);
-    let _rx = queue_forty_crobs(&mut session);
-    let Action::Transmit { tx, .. } = session.poll(START) else {
-        panic!("expected the request");
-    };
-    let frames = written_frames(tx, START);
-    let headers: Vec<u8> = frames.iter().map(|frame| transport_header(frame)).collect();
-    // FIR with sequence 0, then 1, then FIN with sequence 2
-    assert_eq!(headers, [0x40, 0x01, 0x82]);
-    assert_eq!(
-        poll(&mut session, START),
-        Polled::Wait(Some(after(RESPONSE_TIMEOUT).monotonic))
-    );
 }
 
 // catches a request formatted again from its task for each frame, which starts it over at its
@@ -2451,7 +2412,7 @@ fn a_dropped_middle_frame_is_offered_again_and_the_response_timer_starts_after_t
     };
     let last = tx.chunk().bytes.to_vec();
     let written = after(Duration::from_secs(12));
-    assert!(commit(tx, written).is_none());
+    assert!(!commit(tx, written));
 
     // FIR with sequence 0, then 1, then FIN with 2
     assert_eq!(
@@ -2483,7 +2444,7 @@ fn a_command_without_acknowledgement_completes_once_its_last_frame_is_written() 
         panic!("nothing to transmit");
     };
     assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
-    assert!(commit(last, START).is_none());
+    assert!(!commit(last, START));
     assert_eq!(rx.try_recv(), Ok(Ok(())));
     assert_eq!(poll(&mut session, START), due(START));
     assert_eq!(poll(&mut session, START), Polled::Wait(None));
@@ -2696,7 +2657,7 @@ fn write_owed_reply<A: MasterApplication, S: Completions>(
     assert_eq!(&owned(tx.chunk()), reply);
     // no task is started, so no request is formatted and no sequence number taken
     assert_eq!(tx.core().formatting(), (None, 0));
-    assert!(tx.written(now).is_none());
+    assert!(!commit(tx, now));
 }
 
 // catches a poll that runs the scheduler while a link-layer reply is owed, which would start,
@@ -2814,7 +2775,7 @@ fn a_response_held_behind_its_acks_completes_its_read_though_its_deadline_passed
         let Action::Transmit { tx, .. } = session.poll(now) else {
             panic!("expected an ACK");
         };
-        assert!(tx.written(late).is_none());
+        assert!(!commit(tx, late));
     }
     let Action::Input { input, .. } = session.poll(late) else {
         panic!("expected the response, not its timeout");
@@ -2908,7 +2869,7 @@ fn the_write_of_a_link_layer_reply_counts_as_the_last_entry() {
         panic!("expected a reply");
     };
     let written = after(Duration::from_secs(13));
-    assert!(tx.written(written).is_none());
+    assert!(!commit(tx, written));
 
     let master = session.end(EndReason::Disabled);
     let mut session = master.begin_session(None);
@@ -2952,7 +2913,7 @@ fn a_periodic_poll_counts_its_next_run_from_the_entry_that_offers_an_owed_reply(
         panic!("expected a reply");
     };
     let written = after(Duration::from_secs(17));
-    assert!(tx.written(written).is_none());
+    assert!(!commit(tx, written));
     let Action::Input { input, .. } = session.poll(written) else {
         panic!("the link status request was lost");
     };

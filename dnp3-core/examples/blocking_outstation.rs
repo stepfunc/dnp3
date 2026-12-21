@@ -26,7 +26,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant, SystemTime};
 
 use dnp3_core::app::measurement::{AnalogInput, Flags, Time};
-use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr, Read, Transmit};
+use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr, Read};
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::outstation::database::{
     Add, AnalogInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass, Update,
@@ -97,9 +97,12 @@ fn run_session(
             updates.apply_due(database, clock.instant());
         }
         match session.poll(clock.now()) {
-            // a link-layer reply, or the frames of a response. This loop lets a write take as
-            // long as it takes: a write that fails ends the session
-            Action::Transmit { tx, .. } => transmit(&mut stream, tx, clock)?,
+            // a link-layer reply, or a frame of a response. This loop lets a write take as long
+            // as it takes: a write that fails ends the session
+            Action::Transmit { tx, .. } => {
+                stream.write_all(tx.chunk().bytes())?;
+                tx.written(clock.now());
+            }
             // never cut short: it runs the application's callbacks
             Action::Input { input, .. } => block_on(input.handle(clock.now())),
             Action::Wait { read, deadline, .. } => {
@@ -114,21 +117,6 @@ fn run_session(
             }
             Action::Close { fault, .. } => return Err(fault.into()),
         }
-    }
-}
-
-/// Write the bytes `tx` offers, and each frame that follows them in the same transmission
-fn transmit(
-    stream: &mut TcpStream,
-    mut tx: Transmit<'_, Core>,
-    clock: &Clock,
-) -> std::io::Result<()> {
-    loop {
-        stream.write_all(tx.chunk().bytes())?;
-        let Some(next) = tx.written(clock.now()) else {
-            return Ok(());
-        };
-        tx = next;
     }
 }
 
