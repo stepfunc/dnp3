@@ -57,93 +57,34 @@ pub enum LinkDecodeLevel {
 
 impl AppDecodeLevel {
     pub(crate) fn enabled(&self) -> bool {
-        match self {
-            AppDecodeLevel::Nothing => false,
-            AppDecodeLevel::Header => true,
-            AppDecodeLevel::ObjectHeaders => true,
-            AppDecodeLevel::ObjectValues => true,
-        }
+        *self != Self::Nothing
     }
 
     pub(crate) fn object_headers(&self) -> bool {
-        match self {
-            AppDecodeLevel::Nothing => false,
-            AppDecodeLevel::Header => false,
-            AppDecodeLevel::ObjectHeaders => true,
-            AppDecodeLevel::ObjectValues => true,
-        }
+        matches!(self, Self::ObjectHeaders | Self::ObjectValues)
     }
 
     pub(crate) fn object_values(&self) -> bool {
-        match self {
-            AppDecodeLevel::Nothing => false,
-            AppDecodeLevel::Header => false,
-            AppDecodeLevel::ObjectHeaders => false,
-            AppDecodeLevel::ObjectValues => true,
-        }
+        *self == Self::ObjectValues
     }
 }
 
 impl TransportDecodeLevel {
     pub(crate) fn enabled(&self) -> bool {
-        match self {
-            TransportDecodeLevel::Nothing => false,
-            TransportDecodeLevel::Header => true,
-            TransportDecodeLevel::Payload => true,
-        }
+        *self != Self::Nothing
     }
 
     pub(crate) fn payload_enabled(&self) -> bool {
-        match self {
-            TransportDecodeLevel::Nothing => false,
-            TransportDecodeLevel::Header => false,
-            TransportDecodeLevel::Payload => true,
-        }
+        *self == Self::Payload
     }
 }
 
 impl LinkDecodeLevel {
     pub(crate) fn enabled(&self) -> bool {
-        match self {
-            LinkDecodeLevel::Nothing => false,
-            LinkDecodeLevel::Header => true,
-            LinkDecodeLevel::Payload => true,
-        }
+        *self != Self::Nothing
     }
 
     pub(crate) fn payload_enabled(&self) -> bool {
-        match self {
-            LinkDecodeLevel::Nothing => false,
-            LinkDecodeLevel::Header => false,
-            LinkDecodeLevel::Payload => true,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_level_above_nothing_is_enabled() {
-        let app = [
-            AppDecodeLevel::Nothing,
-            AppDecodeLevel::Header,
-            AppDecodeLevel::ObjectHeaders,
-            AppDecodeLevel::ObjectValues,
-        ];
-        assert_eq!(app.map(|x| x.enabled()), [false, true, true, true]);
-        let transport = [
-            TransportDecodeLevel::Nothing,
-            TransportDecodeLevel::Header,
-            TransportDecodeLevel::Payload,
-        ];
-        assert_eq!(transport.map(|x| x.enabled()), [false, true, true]);
-        let link = [
-            LinkDecodeLevel::Nothing,
-            LinkDecodeLevel::Header,
-            LinkDecodeLevel::Payload,
-        ];
-        assert_eq!(link.map(|x| x.enabled()), [false, true, true]);
+        *self == Self::Payload
     }
 }

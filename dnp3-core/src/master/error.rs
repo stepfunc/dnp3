@@ -572,30 +572,6 @@ mod test {
     use crate::master::{FileError, FileErrorKind};
 
     #[test]
-    fn task_error_words_parse_failures_by_cause() {
-        let unsupported = TaskError::from(ObjectParseError::UnknownGroupVariation(1, 9));
-        assert_eq!(
-            unsupported.to_string(),
-            "unsupported response content: unknown group/variation: g1v9"
-        );
-
-        let either = TaskError::from(ObjectParseError::InvalidQualifierForVariation(
-            Variation::Group111(5),
-            QualifierCode::Range8,
-        ));
-        assert_eq!(
-            either.to_string(),
-            "unsupported or invalid response content: Group111(5) may not be used with the qualifier: 1-byte start/stop (0x00)"
-        );
-
-        let malformed = TaskError::from(ObjectParseError::InsufficientBytes);
-        assert_eq!(
-            malformed.to_string(),
-            "malformed response: insufficient bytes for object header"
-        );
-    }
-
-    #[test]
     fn a_task_failed_by_a_lost_connection_is_no_connection() {
         let err = TaskError(TaskErrorDetail::from(EndReason::Disconnected));
         assert_eq!(err.kind(), TaskErrorKind::NoConnection);

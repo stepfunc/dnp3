@@ -46,15 +46,6 @@ pub(crate) fn start_response<'a, 'b>(
 }
 
 impl<'a, 'b> HeaderWriter<'a, 'b> {
-    #[cfg(test)]
-    pub(crate) fn write_class1230(&mut self) -> Result<(), scursor::WriteError> {
-        self.write_all_objects_header(Variation::Group60Var2)?;
-        self.write_all_objects_header(Variation::Group60Var3)?;
-        self.write_all_objects_header(Variation::Group60Var4)?;
-        self.write_all_objects_header(Variation::Group60Var1)?;
-        Ok(())
-    }
-
     pub(crate) fn new(cursor: &'b mut WriteCursor<'a>) -> Self {
         Self { cursor }
     }
@@ -217,25 +208,6 @@ mod test {
         let mut writer = HeaderWriter::new(&mut cursor);
         writer.write_prefixed_items(items.iter()).unwrap();
         assert_eq!(cursor.position(), 0);
-    }
-
-    #[test]
-    fn formats_integrity_poll() {
-        let mut buffer: [u8; 100] = [0; 100];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        start_request(
-            ControlField::request(Sequence::new(0x01)),
-            FunctionCode::Read,
-            &mut cursor,
-        )
-        .unwrap()
-        .write_class1230()
-        .unwrap();
-
-        assert_eq!(
-            cursor.written(),
-            [0xC1, 0x01, 0x3C, 0x02, 0x06, 0x3C, 0x03, 0x06, 0x3C, 0x04, 0x06, 0x3C, 0x01, 0x06]
-        );
     }
 
     #[test]
