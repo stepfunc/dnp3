@@ -38,7 +38,7 @@ use dnp3_core::app::measurement::{
     DoubleBitBinaryInput, Flags, FrozenCounter, Time,
 };
 use dnp3_core::app::{FunctionCode, Period, ResponseHeader, Sequence, Timestamp};
-use dnp3_core::driver::{Action, EndReason, MonotonicTime, Now, PhysAddr, Read, Transmit};
+use dnp3_core::driver::{Action, EndReason, MonotonicTime, Now, PhysAddr, Read};
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::master::{
     AssociationConfig, Classes, Complete, Completions, HeaderInfo, Master, MasterApplication,
@@ -123,9 +123,12 @@ fn run_until_ended(
 ) -> Result<!, EndReason> {
     loop {
         match session.poll(clock.now()) {
-            // a link-layer reply, or the frames of a request or a confirm. This loop lets a write
+            // a link-layer reply, or a frame of a request or a confirm. This loop lets a write
             // take as long as it takes: a write that fails ends the session
-            Action::Transmit { tx, .. } => transmit(stream, tx, clock)?,
+            Action::Transmit { tx, .. } => {
+                stream.write_all(tx.chunk().bytes()).map_err(io_fault)?;
+                tx.written(clock.now());
+            }
             // never cut short: it runs the application's callbacks, which print the measurements
             Action::Input { input, .. } => block_on(input.handle(clock.now())),
             // nothing else asks anything of this master, so only bytes and the deadline end the
@@ -137,21 +140,6 @@ fn run_until_ended(
             }
             Action::Close { fault, .. } => return Err(EndReason::Link(fault)),
         }
-    }
-}
-
-/// Write the bytes `tx` offers, and each frame that follows them in the same transmission
-fn transmit(
-    stream: &mut TcpStream,
-    mut tx: Transmit<'_, Core>,
-    clock: &Clock,
-) -> Result<(), EndReason> {
-    loop {
-        stream.write_all(tx.chunk().bytes()).map_err(io_fault)?;
-        let Some(next) = tx.written(clock.now()) else {
-            return Ok(());
-        };
-        tx = next;
     }
 }
 

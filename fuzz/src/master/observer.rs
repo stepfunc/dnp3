@@ -335,16 +335,29 @@ impl Observer {
         self.last_requested = station;
     }
 
-    /// The master abandoned the transmission whose next frame is `bytes`, which it didn't send:
-    /// a request whose first frame it offered keeps its sequence
+    /// The master abandoned the transmission whose next frame is `bytes`, which it didn't send
     pub(crate) fn abandoned(&mut self, bytes: &[u8]) {
         let frame = Frame::from_core(bytes, true);
         if !frame.is_user_data() {
             return;
         }
         let begun = self.reassembly.abandon(&frame);
-        let station = STATIONS.iter().position(|x| *x == frame.destination);
-        if let (Some(station), [control, function, ..]) = (station, &begun[..]) {
+        self.begun(frame.destination, &begun);
+    }
+
+    /// The master abandoned the transmission open, if one is to `destination`, or to anywhere if
+    /// it's `None`, after the last frame it sent of it
+    pub(crate) fn abandoned_open(&mut self, destination: Option<u16>) {
+        if let Some((to, begun)) = self.reassembly.close(destination) {
+            self.begun(to, &begun);
+        }
+    }
+
+    /// The master abandoned the fragment to `destination` it began with `begun`: a request whose
+    /// first frame it offered keeps its sequence
+    fn begun(&mut self, destination: u16, begun: &[u8]) {
+        let station = STATIONS.iter().position(|x| *x == destination);
+        if let (Some(station), [control, function, ..]) = (station, begun) {
             if *function != CONFIRM {
                 self.request(station, Control::from_byte(*control), *function, None);
             }

@@ -785,13 +785,10 @@ impl Harness {
         );
     }
 
-    /// Write the frames of the transmission `tx` begins
+    /// Write the frame `tx` offers
     fn transmit(&mut self, tx: Transmit<'_, Channel>, now: Now) {
         let master = self.master_address();
-        let mut next = Some(tx);
-        while let Some(tx) = next {
-            self.observer.frame(tx.chunk().bytes(), master);
-            next = tx.written(now);
-        }
+        self.observer.frame(tx.chunk().bytes(), master);
+        tx.written(now);
     }
 }

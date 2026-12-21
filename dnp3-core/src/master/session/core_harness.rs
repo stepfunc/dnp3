@@ -32,7 +32,7 @@
 //! first of a transmission, which are bounded by the frames its formatted fragment occupies. A
 //! deadline already due when the core returns it is polled at once, as an I/O loop would, so a core
 //! that keeps returning one uses up that budget too. A step also fails when the core stops offering
-//! frames with a transmission partly written, or when the end of a transmission that `written`
+//! frames with a transmission partly written, or when the end of a transmission that `commit`
 //! reports disagrees with the frame's FIN. The harness also bounds the test's wall-clock time, for
 //! a call that never returns.
 //!
@@ -51,7 +51,7 @@ use core::time::Duration;
 use super::core::{Master, Session};
 use crate::app::{BufferSize, Period, Permissions, Sequence, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
-use crate::driver::token::{Action, Input, Transmit};
+use crate::driver::token::{commit, Action, Input};
 use crate::driver::PhysAddr;
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::error::{FrameError, LinkFault, ParseError};
@@ -335,11 +335,12 @@ impl<'a> MasterHarness<'a> {
     /// core until it waits
     pub(crate) fn write_offered_after<F: FnOnce()>(&mut self, offered: F) {
         let now = self.now();
-        let Action::Transmit { tx, .. } = self.session().poll(now) else {
+        let Action::Transmit { .. } = self.session().poll(now) else {
             panic!("expected a transmission");
         };
         offered();
-        let (to, sent) = write_transmission(tx, now);
+        // the next poll offers the same frame again
+        let (to, sent) = write_transmission(self.session(), now);
         self.sent.push_back(Transmission {
             to,
             at: self.elapsed(),
@@ -810,14 +811,15 @@ impl<'a> MasterHarness<'a> {
                     let chunk = tx.chunk();
                     if is_reply(chunk.bytes()) {
                         replies.push((chunk.bytes().to_vec(), chunk.destination()));
-                        assert!(tx.written(now).is_none(), "a reply ends its write");
+                        assert!(!commit(tx, now), "a reply ends its write");
                     } else {
                         assert!(
                             free,
                             "the master had something to send before the bytes arrived"
                         );
                         progress.poll_at(now.monotonic);
-                        let (to, sent) = write_transmission(tx, now);
+                        // the next poll offers the same frame again
+                        let (to, sent) = write_transmission(self.session(), now);
                         self.sent.push_back(Transmission {
                             to,
                             at: *self.elapsed,
@@ -972,32 +974,33 @@ pub(super) fn read_input<'a, A: MasterApplication, S: Completions>(
     feed(session, now, bytes, PhysAddr::NONE)
 }
 
-/// Write each frame of the transmission whose first frame `tx` offers at `now`, polling the core
-/// at `now` for the frames after the first, as an I/O loop writing them would, and return the
-/// outstation the transmission went to and what its frames carry: a fragment collected from its
-/// segments, or a link status request. Fails once there are more frames than the fragment the core
-/// formatted can occupy
+/// Write each frame of the transmission `session` offers at `now`, polling it at `now` for each
+/// as an I/O loop writing them would, and return the outstation the transmission went to and what
+/// its frames carry: a fragment collected from its segments, or a link status request. Fails once
+/// there are more frames than the fragment the core formatted can occupy
 pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
-    mut tx: Transmit<'_, Master<A, S>>,
+    session: &mut Session<'_, A, S>,
     now: Now,
 ) -> (EndpointAddress, Sent) {
-    let most = match tx.core().formatting().0 {
-        Some((Some(len), _)) => div_ceil::<MAX_APP_BYTES_PER_FRAME>(len),
-        // a link status request
-        Some((None, _)) => 1,
-        None => panic!("the master offered a frame of nothing it's sending"),
-    };
-    let mut frames = FrameCollector::new(LinkRole::Master, most);
+    let mut collector = None;
     loop {
-        let frame = tx.chunk().bytes.to_vec();
-        let next = tx.written(now);
-        if let Some(transmission) = frames.collect(&frame, next.is_none()) {
-            return transmission;
-        }
-        let Some(next) = next else {
+        let Action::Transmit { tx, .. } = session.poll(now) else {
             panic!("the master stopped offering frames with a transmission partly written");
         };
-        tx = next;
+        let frames = collector.get_or_insert_with(|| {
+            let most = match tx.core().formatting().0 {
+                Some((Some(len), _)) => div_ceil::<MAX_APP_BYTES_PER_FRAME>(len),
+                // a link status request
+                Some((None, _)) => 1,
+                None => panic!("the master offered a frame of nothing it's sending"),
+            };
+            FrameCollector::new(LinkRole::Master, most)
+        });
+        let frame = tx.chunk().bytes.to_vec();
+        let ended = !commit(tx, now);
+        if let Some(transmission) = frames.collect(&frame, ended) {
+            return transmission;
+        }
     }
 }
 

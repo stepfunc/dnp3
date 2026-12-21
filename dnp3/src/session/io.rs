@@ -11,8 +11,9 @@
 //! a shutdown, which it is raced against here; the write timeout, which fails it; and, for an
 //! outstation on a server, a connection that replaces this one, which its driver races the whole
 //! step against. Each ends the connection, which is dropped. So a write cut short is never
-//! followed by another on the same connection, and none has to resume. Only a read is raced against handle messages, deadlines and database
-//! wakeups, which loses nothing: the bytes read so far stay buffered in the core.
+//! followed by another on the same connection, and none has to resume. Only a read is raced
+//! against handle messages, deadlines and database wakeups, which loses nothing: the bytes read
+//! so far stay buffered in the core.
 
 use std::future::Future;
 
@@ -26,15 +27,14 @@ use crate::util::clock::TokioClock;
 use crate::util::lifecycle::RunError;
 use crate::util::run_state::RunObserver;
 
-/// Write the bytes `tx` offers, a link-layer reply or the first frame of a transmission, and the
-/// frames that follow it, unless a disable or a shutdown comes first
+/// Write the bytes `tx` offers, a link-layer reply or a frame of a transmission, unless a disable
+/// or a shutdown comes first, and tell the core they're written at the time `clock` reads
 ///
-/// A write can block on a peer that stops reading, until the write timeout fails it. Biased: a
-/// stop already requested writes nothing. Handle messages wait meanwhile: the write borrows the
-/// core, and with it what they change. One race covers all the frames of a transmission: they
-/// only continue what was formatted, and nothing else needs to run between them. The core
-/// formatted and logged the first frame before this race, so a stop requested from a callback
-/// that ran as it did leaves TX logs of a frame never written. A written frame starts the core's
+/// A write can block on a peer that stops reading, until the write timeout of `settings` fails
+/// it. Biased: a stop already requested writes nothing. Handle messages wait meanwhile: the write
+/// borrows the core, and with it what they change. The core formatted and logged the frame before
+/// this race, so a stop requested from a callback that ran as it did, or between the frames of a
+/// transmission, leaves TX logs of a frame never written. A written frame starts the core's
 /// timers, which read no wall time.
 pub(crate) async fn transmit<C: Core>(
     run: &mut RunObserver,
@@ -46,7 +46,7 @@ pub(crate) async fn transmit<C: Core>(
     tokio::select! {
         biased;
         stop = run.stopped() => Err(stop.into()),
-        res = write_frames(io, settings, clock, tx) => Ok(res?),
+        res = write(io, settings, clock, tx) => Ok(res?),
     }
 }
 
@@ -99,26 +99,19 @@ async fn read_into<C: Core>(
     Ok(())
 }
 
-/// Write the bytes `tx` offers and the frames that follow it in its transmission, telling the
-/// core each time they're written at the time `clock` reads. Each write has the write timeout of
-/// `settings` to itself
-// an `async fn` would add 96 bytes to the future of a master's session
-fn write_frames<'a, C: Core>(
+/// Write the bytes `tx` offers, and tell the core they're written
+// an `async fn` would add 64 bytes to the future of a master's session
+fn write<'a, C: Core>(
     io: &'a mut PhysLayer,
     settings: PhysSettings,
     clock: TokioClock,
-    mut tx: Transmit<'a, C>,
+    tx: Transmit<'a, C>,
 ) -> impl Future<Output = Result<(), std::io::Error>> + 'a {
     async move {
-        loop {
-            let chunk = tx.chunk();
-            io.write_frame(chunk.bytes(), chunk.destination(), settings)
-                .await?;
-            // nothing runs between the write and the next offer, so they share one reading
-            match tx.written(Now::new(clock.now(), None)) {
-                Some(next) => tx = next,
-                None => return Ok(()),
-            }
-        }
+        let chunk = tx.chunk();
+        io.write_frame(chunk.bytes(), chunk.destination(), settings)
+            .await?;
+        tx.written(Now::new(clock.now(), None));
+        Ok(())
     }
 }

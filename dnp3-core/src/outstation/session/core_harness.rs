@@ -36,7 +36,7 @@
 //! needs. A deadline already due when the core returns it is polled at once, as an I/O loop would,
 //! so a core that keeps returning one uses up that budget too. A step also fails when the core
 //! waits with a response partly sent, or writes a frame the [`FrameCollector`] rejects, such as one
-//! whose FIN disagrees with the end of the transmission that `written` reports. The harness also
+//! whose FIN disagrees with the end of the transmission that `commit` reports. The harness also
 //! bounds the test's wall-clock time, for a call that never returns.
 //!
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
@@ -605,7 +605,7 @@ impl CoreHarness<'_> {
                 Action::Transmit { tx, .. } if is_reply(tx.chunk().bytes()) => {
                     let chunk = tx.chunk();
                     replies.push((chunk.bytes().to_vec(), chunk.destination()));
-                    assert!(tx.written(at(now)).is_none(), "a reply ends its write");
+                    assert!(!commit(tx, at(now)), "a reply ends its write");
                 }
                 Action::Transmit { tx, .. } => {
                     assert!(
@@ -623,7 +623,7 @@ impl CoreHarness<'_> {
                         source: EndpointAddress::raw(u16::from_le_bytes([frame[6], frame[7]])),
                         phys: chunk.destination(),
                     };
-                    let ended = commit(tx, at(read_clock(self.clock))).is_none();
+                    let ended = !commit(tx, at(read_clock(self.clock)));
                     self.collect(route, frame, ended);
                 }
                 Action::Close { fault, .. } => {
