@@ -162,6 +162,12 @@ impl CommandStatus {
         self == CommandStatus::Success
     }
 
+    /// true if the status encodes to a byte that parses back to this same status: false for an
+    /// `Unknown` that holds a defined value, such as `Unknown(0)`, which is sent as `Success`
+    pub(crate) fn is_canonical(self) -> bool {
+        Self::from(self.as_u8()) == self
+    }
+
     pub(crate) fn first_error(&self, other: Self) -> Self {
         if self.is_success() {
             other

@@ -143,6 +143,8 @@ pub enum CommandStatus {
     DownstreamFail,
     ///  (deprecated) indicates the outstation shall not issue or perform the control operation (value == 126)
     NonParticipating,
+    ///  command not accepted for a reason that no other status describes (value == 127)
+    Undefined,
     /// captures any value not defined in the enumeration
     Unknown(u8),
 }
@@ -171,6 +173,7 @@ impl CommandStatus {
             17 => CommandStatus::BlockedOtherMaster,
             18 => CommandStatus::DownstreamFail,
             126 => CommandStatus::NonParticipating,
+            127 => CommandStatus::Undefined,
             _ => CommandStatus::Unknown(x),
         }
     }
@@ -198,6 +201,7 @@ impl CommandStatus {
             CommandStatus::BlockedOtherMaster => 17,
             CommandStatus::DownstreamFail => 18,
             CommandStatus::NonParticipating => 126,
+            CommandStatus::Undefined => 127,
             CommandStatus::Unknown(x) => x,
         }
     }

@@ -40,7 +40,8 @@ object CommandStatus extends EnumModel {
     EnumValue("Canceled", 16, "command not accepted because the operation was cancelled"),
     EnumValue("BlockedOtherMaster", 17, "command not accepted because another master is communicating with the outstation and has exclusive rights to operate this control point"),
     EnumValue("DownstreamFail", 18, "command not accepted because the outstation is forwarding the request to another downstream device which cannot be reached or is otherwise incapable of performing the request"),
-    EnumValue("NonParticipating", 126, "(deprecated) indicates the outstation shall not issue or perform the control operation")
+    EnumValue("NonParticipating", 126, "(deprecated) indicates the outstation shall not issue or perform the control operation"),
+    EnumValue("Undefined", 127, "command not accepted for a reason that no other status describes")
   )
 
 

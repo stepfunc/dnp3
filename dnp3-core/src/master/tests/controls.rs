@@ -13,7 +13,10 @@ use crate::master::tests::harness::AssocInfoEvent;
 
 use scursor::WriteCursor;
 
-use crate::app::control::{ControlCode, Group12Var1, Group41Var1, OpType, TripCloseCode};
+use crate::app::control::{
+    CommandStatus, ControlCode, Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4,
+    OpType, TripCloseCode,
+};
 use crate::app::format::write::start_response;
 use crate::app::{BufferSize, ControlField, FunctionCode, Iin, ResponseFunction, Sequence};
 use crate::master::association::AssociationConfig;
@@ -293,9 +296,8 @@ fn non_canonical_codes() -> [ControlCode; 3] {
 
 /// Requests that carry `bad` alone, after a valid command in the same header, or in a later
 /// header, with both index widths
-fn requests_containing(bad: ControlCode) -> [CommandHeaders; 7] {
+fn requests_containing(bad: Group12Var1) -> Vec<CommandHeaders> {
     let good = Group12Var1::from_op_type(OpType::LatchOn);
-    let bad = Group12Var1::from_code(bad);
 
     let same_header_u8 = {
         let mut builder = CommandBuilder::new();
@@ -330,7 +332,7 @@ fn requests_containing(bad: ControlCode) -> [CommandHeaders; 7] {
         builder.build()
     };
 
-    [
+    vec![
         CommandBuilder::single_header_u8(bad, 3),
         CommandBuilder::single_header_u16(bad, 3),
         same_header_u8,
@@ -341,6 +343,61 @@ fn requests_containing(bad: ControlCode) -> [CommandHeaders; 7] {
     ]
 }
 
+/// A request of each analog output object, with `status`
+fn analog_requests_with_status(status: CommandStatus) -> [CommandHeaders; 4] {
+    [
+        CommandBuilder::single_header_u8(
+            Group41Var1 {
+                status,
+                ..Group41Var1::new(7)
+            },
+            3,
+        ),
+        CommandBuilder::single_header_u8(
+            Group41Var2 {
+                status,
+                ..Group41Var2::new(7)
+            },
+            3,
+        ),
+        CommandBuilder::single_header_u8(
+            Group41Var3 {
+                status,
+                ..Group41Var3::new(7.0)
+            },
+            3,
+        ),
+        CommandBuilder::single_header_u8(
+            Group41Var4 {
+                status,
+                ..Group41Var4::new(7.0)
+            },
+            3,
+        ),
+    ]
+}
+
+/// Each request `requests` makes fails with `expected` in every command mode, with nothing sent
+fn check_rejected<F: Fn() -> Vec<CommandHeaders>>(
+    harness: &mut MasterHarness,
+    requests: F,
+    expected: TaskErrorDetail,
+) {
+    for mode in [CommandMode::DirectOperate, CommandMode::SelectBeforeOperate] {
+        for headers in requests() {
+            let result = harness.operate(mode, headers);
+            assert_eq!(result.take(), Some(Err(expected.into())));
+            harness.expect_nothing_sent();
+        }
+    }
+
+    for headers in requests() {
+        let result = harness.operate_no_ack(headers);
+        assert_eq!(result.take(), Some(Err(expected.into())));
+        harness.expect_nothing_sent();
+    }
+}
+
 // catches a command whose control code doesn't survive encoding, in any header of any command
 // mode, that is sent instead of rejected
 #[test]
@@ -349,20 +406,58 @@ fn non_canonical_control_codes_are_rejected_before_anything_is_sent() {
     let mut harness = master.begin();
 
     for code in non_canonical_codes() {
-        let expected: TaskErrorDetail = BadEncoding::ControlCode(code).into();
+        let requests = || requests_containing(Group12Var1::from_code(code));
+        check_rejected(
+            &mut harness,
+            requests,
+            BadEncoding::ControlCode(code).into(),
+        );
+    }
+}
 
-        for mode in [CommandMode::DirectOperate, CommandMode::SelectBeforeOperate] {
-            for headers in requests_containing(code) {
-                let result = harness.operate(mode, headers);
-                assert_eq!(result.take(), Some(Err(expected.into())));
-                harness.expect_nothing_sent();
-            }
-        }
+// catches a command status that would be sent as another one, `Unknown(0)` sent as SUCCESS, sent
+// instead of rejected, in any command object and any header of any command mode
+#[test]
+fn command_statuses_sent_as_another_one_are_rejected_before_anything_is_sent() {
+    let mut master = quiet_association();
+    let mut harness = master.begin();
 
-        for headers in requests_containing(code) {
-            let result = harness.operate_no_ack(headers);
-            assert_eq!(result.take(), Some(Err(expected.into())));
-            harness.expect_nothing_sent();
-        }
+    for status in [CommandStatus::Unknown(0), CommandStatus::Unknown(4)] {
+        let crob = Group12Var1 {
+            status,
+            ..Group12Var1::from_op_type(OpType::LatchOn)
+        };
+        let requests = || {
+            let mut requests = requests_containing(crob);
+            requests.extend(analog_requests_with_status(status));
+            requests
+        };
+        check_rejected(
+            &mut harness,
+            requests,
+            BadEncoding::CommandStatus(status).into(),
+        );
+    }
+}
+
+// catches a master that rejects every command status but SUCCESS, not only one sent as another
+#[test]
+fn command_statuses_that_encode_as_themselves_are_sent() {
+    let mut master = quiet_association();
+    let mut harness = master.begin();
+
+    for (seq, status, byte) in [
+        (0, CommandStatus::Undefined, 127),
+        (1, CommandStatus::Unknown(200), 200),
+    ] {
+        let crob = Group12Var1 {
+            status,
+            ..Group12Var1::from_op_type(OpType::LatchOn)
+        };
+        let result = harness.operate_no_ack(CommandBuilder::single_header_u16(crob, 3));
+        let mut expected = latch_on_3_request(NO_ACK, seq);
+        *expected.last_mut().unwrap() = byte;
+        harness.expect_write(&expected);
+        assert_eq!(result.take(), Some(Ok(())));
     }
 }
