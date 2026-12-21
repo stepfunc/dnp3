@@ -190,12 +190,12 @@ pub(crate) struct FragmentDisplay<'a> {
 impl core::fmt::Display for FragmentDisplay<'_> {
     fn fmt(&self, f: &mut Formatter) -> core::fmt::Result {
         self.fragment.format_header(f)?;
+        if !self.level.object_headers() {
+            return Ok(());
+        }
 
         match self.fragment.objects {
             Ok(headers) => {
-                if !self.level.object_headers() {
-                    return Ok(());
-                }
                 for header in headers.iter() {
                     f.write_str("\n")?;
                     header.format(self.level.object_values(), f)?
