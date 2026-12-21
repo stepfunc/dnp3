@@ -333,7 +333,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         done: S::Sink<Result<(), TaskError>>,
     ) -> Result<(), TaskError> {
         let task = SingleReadTask::Application(request, done);
-        self.enqueue(address, Task::from(task).into())
+        self.enqueue(address, task)
     }
 
     /// Read `request`, delivering its measurements to `reader` instead of the application, and
@@ -346,7 +346,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         done: S::ReadSink<A::RequestReader>,
     ) -> Result<(), TaskError> {
         let task = SingleReadTask::Reader(request, reader.into(), done);
-        self.enqueue(address, Task::from(task).into())
+        self.enqueue(address, task)
     }
 
     /// Send `request` with `function`, expecting an empty response
@@ -358,7 +358,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         done: S::Sink<Result<(), TaskError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(EmptyResponseRequest::Generic(function, request), done);
-        self.enqueue(address, Task::from(task).into())
+        self.enqueue(address, task)
     }
 
     /// Operate the controls of `headers` at the outstation at `address`, as `mode` says
@@ -370,7 +370,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         done: S::Sink<Result<(), CommandError>>,
     ) -> Result<(), TaskError> {
         let task = CommandTask::from_mode(mode, headers, done);
-        self.enqueue(address, Task::from(task).into())
+        self.enqueue(address, task)
     }
 
     /// Operate with `DIRECT_OPERATE_NO_ACK`, which completes once it's written
@@ -381,7 +381,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         done: S::Sink<Result<(), TaskError>>,
     ) -> Result<(), TaskError> {
         let task = CommandNoAckTask::new(headers, done);
-        self.enqueue(address, Task::from(task).into())
+        self.enqueue(address, task)
     }
 
     /// Cold restart the outstation at `address`, completing with the delay it says it needs
@@ -391,7 +391,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         done: S::Sink<Result<Duration, TaskError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(RestartType::ColdRestart, done);
-        self.enqueue(address, Task::from(task).into())
+        self.enqueue(address, task)
     }
 
     /// Warm restart the outstation at `address`, completing with the delay it says it needs
@@ -401,7 +401,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         done: S::Sink<Result<Duration, TaskError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(RestartType::WarmRestart, done);
-        self.enqueue(address, Task::from(task).into())
+        self.enqueue(address, task)
     }
 
     /// Synchronize the time of the outstation at `address` with `procedure`
@@ -411,8 +411,9 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         procedure: TimeSyncProcedure,
         done: S::Sink<Result<(), TimeSyncError>>,
     ) -> Result<(), TaskError> {
-        let task = PendingTimeSync::user(procedure, done);
-        self.enqueue(address, task.into())
+        // not ready to run: it takes the time its request is based on when it starts
+        let task = QueuedTask::TimeSync(PendingTimeSync::user(procedure, done));
+        self.master().associations.enqueue(address, task)
     }
 
     /// Write the analog input dead-bands of `headers` to the outstation at `address`
@@ -423,7 +424,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         done: S::Sink<Result<(), TaskError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(EmptyResponseRequest::DeadBands(headers), done);
-        self.enqueue(address, Task::from(task).into())
+        self.enqueue(address, task)
     }
 
     /// Send a link status request, which completes when the link answers
@@ -432,7 +433,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         address: EndpointAddress,
         done: S::Sink<Result<(), TaskError>>,
     ) -> Result<(), TaskError> {
-        self.enqueue(address, Task::LinkStatus(Some(done)).into())
+        self.enqueue(address, Task::LinkStatus(Some(done)))
     }
 
     /// Get the key that authenticates `credentials` at the outstation at `address`, for opening
@@ -444,7 +445,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         done: S::Sink<Result<AuthKey, FileError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(AuthFileRequest { credentials }, done);
-        self.enqueue(address, Task::from(task).into())
+        self.enqueue(address, task)
     }
 
     /// Open a file at the outstation at `address`
@@ -455,7 +456,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         done: S::Sink<Result<OpenFile, FileError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(request, done);
-        self.enqueue(address, Task::from(task).into())
+        self.enqueue(address, task)
     }
 
     /// Write `block_data` as block `block_number` of the open file `handle` at the outstation at
@@ -479,7 +480,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
             block_number,
             block_data,
         };
-        self.enqueue(address, Task::from(OneShot::new(request, done)).into())
+        self.enqueue(address, OneShot::new(request, done))
     }
 
     /// Close the open file `handle` at the outstation at `address`
@@ -490,7 +491,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         done: S::Sink<Result<(), FileError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(CloseFileRequest { handle }, done);
-        self.enqueue(address, Task::from(task).into())
+        self.enqueue(address, task)
     }
 
     /// Get the information of the file at `file_path` at the outstation at `address`
@@ -501,7 +502,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         done: S::Sink<Result<FileInfo, FileError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(GetFileInfoRequest::new(file_path), done);
-        self.enqueue(address, Task::from(task).into())
+        self.enqueue(address, task)
     }
 
     /// Read the file at `path` into `reader`, which is told exactly once how the read ended
@@ -515,7 +516,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
     ) -> Result<(), TaskError> {
         // built before it's queued, so a refused read tells the reader why
         let task = FileReadTask::file(path, config, reader.into(), credentials);
-        self.enqueue(address, Task::from(task).into())
+        self.enqueue(address, task)
     }
 
     /// Read the listing of the directory at `path` and report it to `done`
@@ -529,16 +530,17 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
     ) -> Result<(), TaskError> {
         // built before it's queued, so a refused read tells `done` why
         let task = FileReadTask::directory(path, config, done, credentials);
-        self.enqueue(address, Task::from(task).into())
+        self.enqueue(address, task)
     }
 
-    /// Queue a user request on the association with `address`, or complete it with why it's
-    /// refused
-    fn enqueue(
+    /// Queue a user request, ready to run, on the association with `address`, or complete it
+    /// with why it's refused
+    fn enqueue<T: Into<Task<A, S>>>(
         &mut self,
         address: EndpointAddress,
-        task: QueuedTask<A, S>,
+        task: T,
     ) -> Result<(), TaskError> {
+        let task = QueuedTask::Ready(task.into());
         self.master().associations.enqueue(address, task)
     }
 
