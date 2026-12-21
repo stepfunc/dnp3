@@ -399,6 +399,7 @@ fn handler_errors_during_operate_are_echoed() {
     harness.check_events(&select_events(&headers));
 
     harness.set_control_status(3, NotSupported);
+    harness.set_control_status(259, CommandStatus::Unknown(0));
     harness.set_control_status(513, HardwareError);
     harness.test_request_response(
         &request(1, FunctionCode::Operate, &headers),
@@ -407,6 +408,7 @@ fn handler_errors_during_operate_are_echoed() {
             iin2::PARAMETER_ERROR,
             &echo(&headers, |i| match i {
                 3 => NotSupported,
+                259 => CommandStatus::Undefined,
                 513 => HardwareError,
                 _ => Success,
             }),
