@@ -340,9 +340,9 @@ impl SessionState {
             last.seq == request.header.control.seq && last.request_hash == this_hash
         });
 
-        // Before the objects are parsed: a request whose objects don't parse is the last request
-        // too, so its repeat gets the same octets (IEEE 1815-2012 6.1, Table 6-1). A repeated READ
-        // is answered anew, below.
+        // A request whose objects don't parse is the last request too, so its repeat gets the
+        // stored response before the parse error is handled (IEEE 1815-2012 6.1, Table 6-1). A
+        // repeated READ is handled below.
         if is_repeat && request.header.function != FunctionCode::Read {
             // Keep the selection only when this repeat is a retry of the SELECT itself.
             if !matches!(self.selection, Selection::Active(select) if select.request_hash() == this_hash)

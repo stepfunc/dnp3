@@ -366,6 +366,20 @@ fn repeated_malformed_non_read_in_idle_or_the_unsolicited_confirm_wait_gets_the_
     });
 }
 
+/// A broadcast with the last request's octets and sequence isn't a repeat of it. Catches the repeat
+/// check made before the broadcast check
+#[test]
+fn broadcast_of_the_last_request_is_processed_as_a_broadcast() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    probe(&mut harness, 0, iin1::RESTART);
+
+    broadcast(&mut harness, BroadcastConfirmMode::NotRequired, 0);
+    harness.check_events(&[BROADCAST_PROCESSED]);
+
+    probe(&mut harness, 1, iin1::RESTART | iin1::BROADCAST);
+}
+
 /// a mandatory broadcast makes every response ask for a confirm, so the solicited confirm wait
 /// follows non-read requests
 #[test]
