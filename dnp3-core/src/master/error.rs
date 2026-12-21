@@ -6,6 +6,7 @@
 
 use crate::app::attr::{AttrWriteError, BadAttribute};
 use crate::app::control::{CommandStatus, ControlCode};
+use crate::app::format;
 use crate::app::parse::parser::SingleHeaderError;
 use crate::app::FunctionCode;
 use crate::app::{Iin, ObjectParseError, ParseErrorCause, Shutdown, Variation};
@@ -65,6 +66,10 @@ pub(crate) enum BadEncoding {
     /// Function code whose response isn't empty, sent by a request that expects an empty one
     #[error("the response to {0:?} isn't empty")]
     EmptyResponseFunction(FunctionCode),
+    /// Count, length or offset too large for its field, such as a dead-band count past an 8-bit
+    /// index
+    #[error("a count, length or offset is too large for its field")]
+    FieldOverflow,
 }
 
 /// Errors that can occur while executing a master task
@@ -180,7 +185,7 @@ pub(crate) enum TaskErrorDetail {
     /// The response timed-out
     #[error("no response received within timeout")]
     ResponseTimeout,
-    /// Insufficient buffer space to serialize the request or data can't be encoded
+    /// Insufficient buffer space to serialize the request
     #[error("unable to serialize the task's request (insufficient buffer space)")]
     WriteError,
     /// Request data could not be encoded
@@ -454,8 +459,23 @@ impl From<AttrWriteError> for TaskErrorDetail {
 }
 
 impl From<scursor::WriteError> for TaskErrorDetail {
-    fn from(_: scursor::WriteError) -> Self {
-        TaskErrorDetail::WriteError
+    fn from(err: scursor::WriteError) -> Self {
+        match err {
+            // no buffer size can hold a value its field can't
+            scursor::WriteError::NumericOverflow => BadEncoding::FieldOverflow.into(),
+            scursor::WriteError::WriteOverflow { .. } | scursor::WriteError::BadSeek { .. } => {
+                TaskErrorDetail::WriteError
+            }
+        }
+    }
+}
+
+impl From<format::WriteError> for TaskErrorDetail {
+    fn from(err: format::WriteError) -> Self {
+        match err {
+            format::WriteError::WriteError(err) => err.into(),
+            format::WriteError::Overflow => BadEncoding::FieldOverflow.into(),
+        }
     }
 }
 
