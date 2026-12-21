@@ -31,6 +31,7 @@ const COMMAND_STATUS: &[(CommandStatus, u8)] = &[
     (CommandStatus::BlockedOtherMaster, 17),
     (CommandStatus::DownstreamFail, 18),
     (CommandStatus::NonParticipating, 126),
+    (CommandStatus::Undefined, 127),
 ];
 
 const FUNCTION_CODES: &[(FunctionCode, u8)] = &[

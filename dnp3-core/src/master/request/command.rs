@@ -333,15 +333,15 @@ impl<I: Index> CommandItems<I> {
     fn validate(&self) -> Result<(), BadEncoding> {
         match self {
             CommandItems::G12V1(items) => {
-                match items.iter().find(|(x, _)| !x.code.is_canonical()) {
-                    Some((x, _)) => Err(BadEncoding::ControlCode(x.code)),
-                    None => Ok(()),
+                if let Some((x, _)) = items.iter().find(|(x, _)| !x.code.is_canonical()) {
+                    return Err(BadEncoding::ControlCode(x.code));
                 }
+                validate_statuses(items)
             }
-            CommandItems::G41V1(_)
-            | CommandItems::G41V2(_)
-            | CommandItems::G41V3(_)
-            | CommandItems::G41V4(_) => Ok(()),
+            CommandItems::G41V1(items) => validate_statuses(items),
+            CommandItems::G41V2(items) => validate_statuses(items),
+            CommandItems::G41V3(items) => validate_statuses(items),
+            CommandItems::G41V4(items) => validate_statuses(items),
         }
     }
 
@@ -374,6 +374,18 @@ impl<I: Index> CommandItems<I> {
             }
             _ => Err(CommandResponseError::HeaderTypeMismatch),
         }
+    }
+}
+
+/// An error for the first status that would be sent as another one
+fn validate_statuses<V: CommandObject, I>(items: &[(V, I)]) -> Result<(), BadEncoding> {
+    match items
+        .iter()
+        .map(|(x, _)| x.status())
+        .find(|x| !x.is_canonical())
+    {
+        Some(status) => Err(BadEncoding::CommandStatus(status)),
+        None => Ok(()),
     }
 }
 

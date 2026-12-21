@@ -415,6 +415,42 @@ fn handler_errors_during_operate_are_echoed() {
     harness.check_events(&operate_events(&headers, OperateType::SelectBeforeOperate));
 }
 
+// catches a handler status that would be sent as another one, `Unknown(0)` sent as SUCCESS, echoed
+// as it is: the SELECT would report success and select nothing. Also catches it read as the status
+// its byte decodes to, which would select the controls, and the check made in one mode only
+#[test]
+fn a_handler_status_sent_as_another_one_is_echoed_as_undefined() {
+    let headers = [Header::pair(Object::G12V1, Width::One)];
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.set_control_status(4, CommandStatus::Unknown(0));
+    let undefined_at_4 = |i| {
+        if i == 4 {
+            CommandStatus::Undefined
+        } else {
+            Success
+        }
+    };
+
+    harness.test_request_response(
+        &request(0, FunctionCode::Select, &headers),
+        &response(0, 0, &echo(&headers, undefined_at_4)),
+    );
+    harness.check_events(&select_events(&headers));
+
+    harness.test_request_response(
+        &request(1, FunctionCode::Operate, &headers),
+        &response(1, 0, &echo(&headers, |_| NoSelect)),
+    );
+    harness.check_no_events();
+
+    harness.test_request_response(
+        &request(2, FunctionCode::DirectOperate, &headers),
+        &response(2, 0, &echo(&headers, undefined_at_4)),
+    );
+    harness.check_events(&operate_events(&headers, OperateType::DirectOperate));
+}
+
 fn limited_outstation(max: u16) -> TestOutstation {
     let mut config = get_default_config();
     config.session.max_controls_per_request = Some(max);

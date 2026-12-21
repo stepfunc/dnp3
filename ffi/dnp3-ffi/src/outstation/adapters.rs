@@ -757,6 +757,7 @@ impl From<CommandStatus> for ffi::CommandStatus {
             CommandStatus::BlockedOtherMaster => Self::BlockedOtherMaster,
             CommandStatus::DownstreamFail => Self::DownstreamFail,
             CommandStatus::NonParticipating => Self::NonParticipating,
+            CommandStatus::Undefined => Self::Undefined,
             CommandStatus::Unknown(_) => Self::Unknown,
         }
     }
@@ -785,7 +786,8 @@ impl From<ffi::CommandStatus> for CommandStatus {
             ffi::CommandStatus::BlockedOtherMaster => Self::BlockedOtherMaster,
             ffi::CommandStatus::DownstreamFail => Self::DownstreamFail,
             ffi::CommandStatus::NonParticipating => Self::NonParticipating,
-            ffi::CommandStatus::Unknown => Self::Unknown(0),
+            ffi::CommandStatus::Undefined => Self::Undefined,
+            ffi::CommandStatus::Unknown => Self::Undefined,
         }
     }
 }

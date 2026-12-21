@@ -51,7 +51,7 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> ControlTransaction<'a, A, 
         }
         let app = &mut *self.application;
         let db = &mut *self.database;
-        match mode {
+        let status = match mode {
             ControlMode::Select => match control {
                 AnyControl::Crob(c) => app.select_crob(c, index, db).await,
                 AnyControl::AnalogI32(c) => app.select_analog_output_i32(c, index, db).await,
@@ -66,6 +66,13 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> ControlTransaction<'a, A, 
                 AnyControl::AnalogF32(c) => app.operate_analog_output_f32(c, index, op, db).await,
                 AnyControl::AnalogF64(c) => app.operate_analog_output_f64(c, index, op, db).await,
             },
+        };
+        // A status sent as another one, such as `Unknown(0)` sent as `Success`, would be decided
+        // here as one thing and read on the wire as another, so it goes out as not accepted
+        if status.is_canonical() {
+            status
+        } else {
+            CommandStatus::Undefined
         }
     }
 }

@@ -13,7 +13,10 @@ use crate::master::tests::harness::AssocInfoEvent;
 
 use scursor::WriteCursor;
 
-use crate::app::control::{ControlCode, Group12Var1, Group41Var1, OpType, TripCloseCode};
+use crate::app::control::{
+    CommandStatus, ControlCode, Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4,
+    OpType, TripCloseCode,
+};
 use crate::app::format::write::start_response;
 use crate::app::{BufferSize, ControlField, FunctionCode, Iin, ResponseFunction, Sequence};
 use crate::master::association::AssociationConfig;
@@ -339,6 +342,77 @@ fn requests_containing(bad: ControlCode) -> [CommandHeaders; 7] {
         later_header_u16,
         after_analog_header,
     ]
+}
+
+/// Requests that carry `status` in each command object, and after a valid command
+fn requests_with_status(status: CommandStatus) -> [CommandHeaders; 6] {
+    let good = Group12Var1::from_op_type(OpType::LatchOn);
+    let bad = Group12Var1 { status, ..good };
+    let after_a_valid_command = {
+        let mut builder = CommandBuilder::new();
+        builder.add_u8(good, 1);
+        builder.add_u8(bad, 2);
+        builder.build()
+    };
+
+    [
+        CommandBuilder::single_header_u16(bad, 3),
+        after_a_valid_command,
+        CommandBuilder::single_header_u8(
+            Group41Var1 {
+                status,
+                ..Group41Var1::new(7)
+            },
+            3,
+        ),
+        CommandBuilder::single_header_u8(
+            Group41Var2 {
+                status,
+                ..Group41Var2::new(7)
+            },
+            3,
+        ),
+        CommandBuilder::single_header_u8(
+            Group41Var3 {
+                status,
+                ..Group41Var3::new(7.0)
+            },
+            3,
+        ),
+        CommandBuilder::single_header_u8(
+            Group41Var4 {
+                status,
+                ..Group41Var4::new(7.0)
+            },
+            3,
+        ),
+    ]
+}
+
+// catches a command status that would be sent as another one, `Unknown(0)` sent as SUCCESS, sent
+// instead of rejected, in any command object and after a valid command
+#[test]
+fn command_statuses_sent_as_another_one_are_rejected_before_anything_is_sent() {
+    let mut master = quiet_association();
+    let mut harness = master.begin();
+
+    for status in [CommandStatus::Unknown(0), CommandStatus::Unknown(4)] {
+        let expected: TaskErrorDetail = BadEncoding::CommandStatus(status).into();
+
+        for mode in [CommandMode::DirectOperate, CommandMode::SelectBeforeOperate] {
+            for headers in requests_with_status(status) {
+                let result = harness.operate(mode, headers);
+                assert_eq!(result.take(), Some(Err(expected.into())));
+                harness.expect_nothing_sent();
+            }
+        }
+
+        for headers in requests_with_status(status) {
+            let result = harness.operate_no_ack(headers);
+            assert_eq!(result.take(), Some(Err(expected.into())));
+            harness.expect_nothing_sent();
+        }
+    }
 }
 
 // catches a command whose control code doesn't survive encoding, in any header of any command

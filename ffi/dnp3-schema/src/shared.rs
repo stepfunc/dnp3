@@ -1136,7 +1136,8 @@ fn define_command_status(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
         .push("blocked_other_master", "command not accepted because another master is communicating with the outstation and has exclusive rights to operate this control point (value == 17)")?
         .push("downstream_fail", "command not accepted because the outstation is forwarding the request to another downstream device which cannot be reached or is otherwise incapable of performing the request (value == 18)")?
         .push("non_participating", "(deprecated) indicates the outstation shall not issue or perform the control operation (value == 126)")?
-        .push("unknown", "captures any value not defined in the enumeration")?
+        .push("undefined", "command not accepted for a reason that no other status describes (value == 127)")?
+        .push("unknown", "captures any value not defined in the enumeration; an outstation that returns it sends undefined")?
         .doc("Enumeration received from an outstation in response to command request")?
         .build()?;
 
