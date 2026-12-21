@@ -10,9 +10,9 @@ use scursor::WriteCursor;
 
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
-use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel};
+use crate::decode::{AppDecodeLevel, DecodeLevel};
 use crate::driver::PhysAddr;
-use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
+use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
 use crate::link::display::LinkDisplay;
 use crate::link::error::{LinkFault, LogicError};
 use crate::link::format::{format_data_frame, format_header_only, FrameData, Payload};
@@ -197,9 +197,16 @@ impl FrameFormatter {
                         SegmentDisplay::new(header, chunk, level.transport)
                     );
                 }
-                self.log_frame(link, len, level.link);
+                log_frame(LinkDisplay::segment(
+                    link,
+                    header.to_u8(),
+                    chunk,
+                    level.link,
+                ));
             }
-            Some(Formatted::HeaderOnly(link)) => self.log_frame(link, len, level.link),
+            Some(Formatted::HeaderOnly(link)) => {
+                log_frame(LinkDisplay::new(link, &[], level.link));
+            }
         }
         Ok(len)
     }
@@ -291,16 +298,6 @@ impl FrameFormatter {
     pub(crate) fn reset(&mut self) {
         self.seq.reset();
     }
-
-    fn log_frame(&self, header: LinkHeader, len: NonZeroU16, level: LinkDecodeLevel) {
-        if level.enabled() {
-            let payload = self
-                .bytes(len)
-                .get(LINK_HEADER_LENGTH..)
-                .unwrap_or_default();
-            info!("LINK TX - {}", LinkDisplay::new(header, payload, level));
-        }
-    }
 }
 
 /// The length of a frame formatted into the 292-byte buffer, which always fits and is never empty
@@ -318,5 +315,11 @@ fn log_fragment(level: AppDecodeLevel, fragment: &[u8]) {
             Ok(parsed) => info!("APP TX - {}", parsed.display(level)),
             Err(err) => error!("error decoding transmitted fragment: {err}"),
         }
+    }
+}
+
+fn log_frame(frame: LinkDisplay) {
+    if frame.enabled() {
+        info!("LINK TX - {frame}");
     }
 }

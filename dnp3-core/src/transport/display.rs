@@ -36,7 +36,7 @@ impl core::fmt::Display for SegmentDisplay<'_> {
             )?;
         }
         if self.level.payload_enabled() {
-            crate::decode::format_bytes(f, self.payload)?;
+            crate::decode::format_bytes(f, self.payload.iter().copied())?;
         }
         Ok(())
     }
