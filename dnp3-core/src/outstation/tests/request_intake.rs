@@ -348,6 +348,38 @@ fn repeated_non_read_in_idle_or_the_unsolicited_confirm_wait_gets_the_stored_oct
     });
 }
 
+/// The malformed request is the last request, so its repeat gets the stored octets too. Catches a
+/// repeat whose objects don't parse answered anew, with the IIN the outstation has now
+#[test]
+fn repeated_malformed_non_read_in_idle_or_the_unsolicited_confirm_wait_gets_the_stored_octets() {
+    in_idle_and_the_unsolicited_confirm_wait(|harness| {
+        let response = empty_response(4, iin2::PARAMETER_ERROR);
+        harness.test_request_response(&malformed_write(4), &response);
+
+        // a class 1 event sets IIN1.1 in the responses that follow
+        harness.transaction(add_binary_event);
+
+        harness.test_request_response(&malformed_write(4), &response);
+        harness.check_no_events();
+
+        probe(harness, 5, iin1::RESTART | iin1::CLASS_1);
+    });
+}
+
+/// A broadcast with the last request's octets and sequence isn't a repeat of it. Catches the repeat
+/// check made before the broadcast check
+#[test]
+fn broadcast_of_the_last_request_is_processed_as_a_broadcast() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    probe(&mut harness, 0, iin1::RESTART);
+
+    broadcast(&mut harness, BroadcastConfirmMode::NotRequired, 0);
+    harness.check_events(&[BROADCAST_PROCESSED]);
+
+    probe(&mut harness, 1, iin1::RESTART | iin1::BROADCAST);
+}
+
 /// a mandatory broadcast makes every response ask for a confirm, so the solicited confirm wait
 /// follows non-read requests
 #[test]

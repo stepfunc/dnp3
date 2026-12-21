@@ -336,6 +336,22 @@ impl SessionState {
 
         let this_hash = xxh64(request.raw_fragment, 0);
 
+        let is_repeat = self.last_valid_request.is_some_and(|last| {
+            last.seq == request.header.control.seq && last.request_hash == this_hash
+        });
+
+        // A request whose objects don't parse is the last request too, so its repeat gets the
+        // stored response before the parse error is handled (IEEE 1815-2012 6.1, Table 6-1). A
+        // repeated READ is handled below.
+        if is_repeat && request.header.function != FunctionCode::Read {
+            // Keep the selection only when this repeat is a retry of the SELECT itself.
+            if !matches!(self.selection, Selection::Active(select) if select.request_hash() == this_hash)
+            {
+                self.selection = Selection::None;
+            }
+            return Some(FragmentType::Resend);
+        }
+
         let object_headers = match request.objects {
             Ok(x) => x,
             Err(err) => {
@@ -348,10 +364,6 @@ impl SessionState {
             }
         };
 
-        let is_repeat = self.last_valid_request.is_some_and(|last| {
-            last.seq == request.header.control.seq && last.request_hash == this_hash
-        });
-
         if request.header.function == FunctionCode::Read {
             self.selection = Selection::None;
             return Some(if is_repeat {
@@ -359,15 +371,6 @@ impl SessionState {
             } else {
                 FragmentType::NewRead(this_hash, object_headers)
             });
-        }
-
-        if is_repeat {
-            // Keep the selection only when this repeat is a retry of the SELECT itself.
-            if !matches!(self.selection, Selection::Active(select) if select.request_hash() == this_hash)
-            {
-                self.selection = Selection::None;
-            }
-            return Some(FragmentType::Resend);
         }
 
         if request.header.function == FunctionCode::Select
