@@ -1822,7 +1822,8 @@ fn read_fragments(handle: &mut Database, objects: &[u8], size: usize) -> Vec<(Ve
     assert_eq!(select_read(handle, &headers), NONE);
     let mut fragments = Vec::new();
     let mut buffer = vec![0u8; size];
-    loop {
+    // more than any of these reads needs, so a database that never completes fails the test
+    for _ in 0..MAX_FRAGMENTS {
         let mut cursor = WriteCursor::new(&mut buffer);
         let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
         let written = cursor.written().to_vec();
@@ -1832,7 +1833,11 @@ fn read_fragments(handle: &mut Database, objects: &[u8], size: usize) -> Vec<(Ve
             return fragments;
         }
     }
+    panic!("the read did not complete in {MAX_FRAGMENTS} fragments");
 }
+
+/// The most fragments [`read_fragments`] takes
+const MAX_FRAGMENTS: usize = 64;
 
 /// three g2v3 events at TIME, TIME + 1 and TIME + 2, which fill 30 bytes in one header
 fn three_relative_time_events() -> Database {
