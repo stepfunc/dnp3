@@ -9,7 +9,6 @@ use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::*;
 use crate::outstation::database::config::*;
 use crate::outstation::database::variations::*;
-use crate::util::bit::bits::{BIT_6, BIT_7};
 use crate::util::float::{f64_to_f32, round_to_u16, round_to_u32};
 
 /// A measurement written as one bit of a packed variation
@@ -97,7 +96,7 @@ pub(crate) trait StaticVariation<T>: Copy + PartialEq {
 impl StaticVariation<BinaryInput> for StaticBinaryInputVariation {
     fn promote(&self, value: &BinaryInput) -> Self {
         if let StaticBinaryInputVariation::Group1Var1 = self {
-            if value.flags.without(BIT_7) == Flags::ONLINE {
+            if value.flags.without(Flags::STATE) == Flags::ONLINE {
                 *self
             } else {
                 StaticBinaryInputVariation::Group1Var2
@@ -121,7 +120,7 @@ impl StaticVariation<BinaryInput> for StaticBinaryInputVariation {
 impl StaticVariation<DoubleBitBinaryInput> for StaticDoubleBitBinaryInputVariation {
     fn promote(&self, value: &DoubleBitBinaryInput) -> Self {
         if let StaticDoubleBitBinaryInputVariation::Group3Var1 = self {
-            if value.flags.without(BIT_6 | BIT_7) == Flags::ONLINE {
+            if value.flags.without(Flags::STATE | Flags::DOUBLE_BIT_LOW) == Flags::ONLINE {
                 *self
             } else {
                 StaticDoubleBitBinaryInputVariation::Group3Var2
@@ -145,7 +144,7 @@ impl StaticVariation<DoubleBitBinaryInput> for StaticDoubleBitBinaryInputVariati
 impl StaticVariation<BinaryOutputStatus> for StaticBinaryOutputStatusVariation {
     fn promote(&self, value: &BinaryOutputStatus) -> Self {
         if let StaticBinaryOutputStatusVariation::Group10Var1 = self {
-            if value.flags.without(BIT_7) == Flags::ONLINE {
+            if value.flags.without(Flags::STATE) == Flags::ONLINE {
                 *self
             } else {
                 StaticBinaryOutputStatusVariation::Group10Var2

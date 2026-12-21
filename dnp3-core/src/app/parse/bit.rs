@@ -6,7 +6,6 @@
 
 use crate::app::measurement::DoubleBit;
 use crate::app::parse::range::Range;
-use crate::util::bit::Bitfield;
 
 use scursor::{ReadCursor, ReadError};
 
@@ -51,7 +50,7 @@ impl Packed for DoubleBit {
             _ => 6,
         };
         let bits = *bytes.get(pos / 4)? >> shift;
-        Some(DoubleBit::from(bits.bit_1(), bits.bit_0()))
+        Some(DoubleBit::from(bits & 0b10 != 0, bits & 0b01 != 0))
     }
 }
 

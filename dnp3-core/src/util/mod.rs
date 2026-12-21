@@ -8,7 +8,6 @@ pub(crate) use bad_write::*;
 pub(crate) use chunk::*;
 
 mod bad_write;
-pub(crate) mod bit;
 pub(crate) mod bounded;
 pub(crate) mod buffer;
 mod chunk;
