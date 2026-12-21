@@ -144,7 +144,13 @@ impl Header {
     fn validate(&self) -> Result<(), BadEncoding> {
         match self {
             Header::Read(x) => x.validate(),
-            Header::TimeAndInterval(_) => Ok(()),
+            Header::TimeAndInterval(x) => {
+                let (time, interval) = x.time_and_interval();
+                if FreezeInterval::new(time, interval) != *x {
+                    return Err(BadEncoding::AliasedFreezeInterval(*x));
+                }
+                Ok(())
+            }
             Header::Attribute(x) => x.check_encodable().map_err(BadEncoding::Attribute),
         }
     }

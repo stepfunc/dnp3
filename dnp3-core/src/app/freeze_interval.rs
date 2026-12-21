@@ -8,6 +8,10 @@ use crate::app::variations::Group50Var2;
 use crate::app::Timestamp;
 
 /// This object maps to the fields of g50v2
+///
+/// The master rejects a value whose time and interval decode as another variant: for example
+/// `PeriodicallyFreezeRelative(0)` would decode as `FreezeOnceImmediately`. Values built with
+/// [`FreezeInterval::new`] always decode as themselves.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum FreezeInterval {
     /// Freeze once immediately

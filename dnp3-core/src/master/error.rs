@@ -8,7 +8,7 @@ use crate::app::attr::{AttrWriteError, BadAttribute};
 use crate::app::control::{CommandStatus, ControlCode};
 use crate::app::format;
 use crate::app::parse::parser::SingleHeaderError;
-use crate::app::FunctionCode;
+use crate::app::{FreezeInterval, FunctionCode};
 use crate::app::{Iin, ObjectParseError, ParseErrorCause, Shutdown, Variation};
 use crate::link::error::LinkFault;
 use crate::link::EndpointAddress;
@@ -66,6 +66,11 @@ pub(crate) enum BadEncoding {
     /// Function code whose response isn't empty, sent by a request that expects an empty one
     #[error("the response to {0:?} isn't empty")]
     EmptyResponseFunction(FunctionCode),
+    /// Freeze interval whose time and interval decode as another one, as a zero time or interval
+    /// selects another variant: `PeriodicallyFreezeRelative(0)` would be sent as a freeze once
+    /// immediately
+    #[error("{0:?} encodes as another freeze interval")]
+    AliasedFreezeInterval(FreezeInterval),
     /// Count, length or offset too large for its field, such as a dead-band count past an 8-bit
     /// index
     #[error("a count, length or offset is too large for its field")]
