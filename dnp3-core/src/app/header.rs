@@ -9,8 +9,6 @@ use core::ops::{BitOr, BitOrAssign};
 
 use crate::app::sequence::Sequence;
 use crate::app::FunctionCode;
-use crate::util::bit::bits::*;
-use crate::util::bit::{format_bitfield, Bitfield};
 
 use scursor::*;
 
@@ -155,65 +153,70 @@ pub struct Iin {
 
 impl Iin1 {
     /// IIN1 struct with only the BROADCAST bit set
-    pub const BROADCAST: Iin1 = Iin1::new(BIT_0.value);
+    pub const BROADCAST: Iin1 = Iin1::new(0b0000_0001);
     /// IIN1 struct with only the CLASS_1_EVENTS bit set
-    pub const CLASS_1_EVENTS: Iin1 = Iin1::new(BIT_1.value);
+    pub const CLASS_1_EVENTS: Iin1 = Iin1::new(0b0000_0010);
     /// IIN1 struct with only the CLASS_2_EVENTS bit set
-    pub const CLASS_2_EVENTS: Iin1 = Iin1::new(BIT_2.value);
+    pub const CLASS_2_EVENTS: Iin1 = Iin1::new(0b0000_0100);
     /// IIN1 struct with only the CLASS_3_EVENTS bit set
-    pub const CLASS_3_EVENTS: Iin1 = Iin1::new(BIT_3.value);
+    pub const CLASS_3_EVENTS: Iin1 = Iin1::new(0b0000_1000);
     /// IIN1 struct with only the NEED_TIME bit set
-    pub const NEED_TIME: Iin1 = Iin1::new(BIT_4.value);
+    pub const NEED_TIME: Iin1 = Iin1::new(0b0001_0000);
     /// IIN1 struct with only the LOCAL_CONTROL bit set
-    pub const LOCAL_CONTROL: Iin1 = Iin1::new(BIT_5.value);
+    pub const LOCAL_CONTROL: Iin1 = Iin1::new(0b0010_0000);
     /// IIN1 struct with only the DEVICE_TROUBLE bit set
-    pub const DEVICE_TROUBLE: Iin1 = Iin1::new(BIT_6.value);
+    pub const DEVICE_TROUBLE: Iin1 = Iin1::new(0b0100_0000);
     /// IIN1 struct with only the RESTART bit set
-    pub const RESTART: Iin1 = Iin1::new(BIT_7.value);
+    pub const RESTART: Iin1 = Iin1::new(0b1000_0000);
 
     /// Construct IIN1 from its underlying value
     pub const fn new(value: u8) -> Self {
         Self { value }
     }
 
+    /// Whether any bit in `mask` is set
+    fn has(self, mask: Self) -> bool {
+        self.value & mask.value != 0
+    }
+
     /// test IIN.1 to see if the BROADCAST bit is set
     pub fn broadcast(self) -> bool {
-        self.value.bit_0()
+        self.has(Self::BROADCAST)
     }
 
     /// test IIN.1 to see if the CLASS_1_EVENTS bit is set
     pub fn class_1_events(self) -> bool {
-        self.value.bit_1()
+        self.has(Self::CLASS_1_EVENTS)
     }
 
     /// test IIN.1 to see if the CLASS_2_EVENTS bit is set
     pub fn class_2_events(self) -> bool {
-        self.value.bit_2()
+        self.has(Self::CLASS_2_EVENTS)
     }
 
     /// test IIN.1 to see if the CLASS_3_EVENTS bit is set
     pub fn class_3_events(self) -> bool {
-        self.value.bit_3()
+        self.has(Self::CLASS_3_EVENTS)
     }
 
     /// test IIN.1 to see if the NEED_TIME bit is set
     pub fn need_time(self) -> bool {
-        self.value.bit_4()
+        self.has(Self::NEED_TIME)
     }
 
     /// test IIN.1 to see if the LOCAL_CONTROL bit is set
     pub fn local_control(self) -> bool {
-        self.value.bit_5()
+        self.has(Self::LOCAL_CONTROL)
     }
 
     /// test IIN.1 to see if the DEVICE_TROUBLE bit is set
     pub fn device_trouble(self) -> bool {
-        self.value.bit_6()
+        self.has(Self::DEVICE_TROUBLE)
     }
 
     /// test IIN.1 to see if the DEVICE_RESTART bit (the `RESTART` constant) is set
     pub fn device_restart(self) -> bool {
-        self.value.bit_7()
+        self.has(Self::RESTART)
     }
 }
 
@@ -239,61 +242,70 @@ impl BitOrAssign<Iin1> for Iin1 {
 
 impl Iin2 {
     /// IIN2 struct with only the NO_FUNC_CODE_SUPPORT bit set
-    pub const NO_FUNC_CODE_SUPPORT: Iin2 = Iin2::new(BIT_0.value);
+    pub const NO_FUNC_CODE_SUPPORT: Iin2 = Iin2::new(0b0000_0001);
     /// IIN2 struct with only the OBJECT_UNKNOWN bit set
-    pub const OBJECT_UNKNOWN: Iin2 = Iin2::new(BIT_1.value);
+    pub const OBJECT_UNKNOWN: Iin2 = Iin2::new(0b0000_0010);
     /// IIN2 struct with only the PARAMETER_ERROR bit set
-    pub const PARAMETER_ERROR: Iin2 = Iin2::new(BIT_2.value);
+    pub const PARAMETER_ERROR: Iin2 = Iin2::new(0b0000_0100);
     /// IIN2 struct with only the EVENT_BUFFER_OVERFLOW bit set
-    pub const EVENT_BUFFER_OVERFLOW: Iin2 = Iin2::new(BIT_3.value);
+    pub const EVENT_BUFFER_OVERFLOW: Iin2 = Iin2::new(0b0000_1000);
     /// IIN2 struct with only the ALREADY_EXECUTING bit set
-    pub const ALREADY_EXECUTING: Iin2 = Iin2::new(BIT_4.value);
+    pub const ALREADY_EXECUTING: Iin2 = Iin2::new(0b0001_0000);
     /// IIN2 struct with only the CONFIG_CORRUPT bit set
-    pub const CONFIG_CORRUPT: Iin2 = Iin2::new(BIT_5.value);
+    pub const CONFIG_CORRUPT: Iin2 = Iin2::new(0b0010_0000);
+    /// IIN2 with only the bit that's reserved as RESERVED_2 set
+    const RESERVED_2: Iin2 = Iin2::new(0b0100_0000);
+    /// IIN2 with only the bit that's reserved as RESERVED_1 set
+    const RESERVED_1: Iin2 = Iin2::new(0b1000_0000);
 
     /// Construct IIN2 from its underlying value
     pub const fn new(value: u8) -> Self {
         Self { value }
     }
 
+    /// Whether any bit in `mask` is set
+    fn has(self, mask: Self) -> bool {
+        self.value & mask.value != 0
+    }
+
     /// test IIN.2 to see if the NO_FUNC_CODE_SUPPORT bit is set
     pub fn no_func_code_support(self) -> bool {
-        self.value.bit_0()
+        self.has(Self::NO_FUNC_CODE_SUPPORT)
     }
 
     /// test IIN.2 to see if the OBJECT_UNKNOWN bit is set
     pub fn object_unknown(self) -> bool {
-        self.value.bit_1()
+        self.has(Self::OBJECT_UNKNOWN)
     }
 
     /// test IIN.2 to see if the PARAMETER_ERROR bit is set
     pub fn parameter_error(self) -> bool {
-        self.value.bit_2()
+        self.has(Self::PARAMETER_ERROR)
     }
 
     /// test IIN.2 to see if the EVENT_BUFFER_OVERFLOW bit is set
     pub fn event_buffer_overflow(self) -> bool {
-        self.value.bit_3()
+        self.has(Self::EVENT_BUFFER_OVERFLOW)
     }
 
     /// test IIN.2 to see if the ALREADY_EXECUTING bit is set
     pub fn already_executing(self) -> bool {
-        self.value.bit_4()
+        self.has(Self::ALREADY_EXECUTING)
     }
 
     /// test IIN.2 to see if the CONFIG_CORRUPT bit is set
     pub fn config_corrupt(self) -> bool {
-        self.value.bit_5()
+        self.has(Self::CONFIG_CORRUPT)
     }
 
     /// test IIN.2 to see if the RESERVED_2 bit is set
     pub fn reserved_2(self) -> bool {
-        self.value.bit_6()
+        self.has(Self::RESERVED_2)
     }
 
     /// test IIN.2 to see if the RESERVED_1 bit is set
     pub fn reserved_1(self) -> bool {
-        self.value.bit_7()
+        self.has(Self::RESERVED_1)
     }
 }
 
@@ -414,6 +426,28 @@ impl core::fmt::Display for Iin2 {
     }
 }
 
+/// Write `name` and the names of the bits set in `value`, from bit 0
+fn format_bitfield(
+    f: &mut Formatter,
+    value: u8,
+    name: &'static str,
+    names: [&'static str; 8],
+) -> core::fmt::Result {
+    let mut prev = false;
+    write!(f, "{name}: [")?;
+    for (bit, name) in (0..8).zip(names) {
+        if value & (1 << bit) != 0 {
+            if prev {
+                f.write_str(", ")?;
+            }
+            f.write_str(name)?;
+            prev = true;
+        }
+    }
+
+    f.write_str("]")
+}
+
 impl Iin {
     /// construct an IIN from `IIN1` and `IIN2`
     pub const fn new(iin1: Iin1, iin2: Iin2) -> Self {
@@ -429,7 +463,8 @@ impl Iin {
 
     /// The IIN2.0, IIN2.1 and IIN2.2 bits, which report a problem with the request
     pub(crate) fn bad_request_errors(self) -> Iin2 {
-        Iin2::new(self.iin2.value & (BIT_0.value | BIT_1.value | BIT_2.value))
+        let errors = Iin2::NO_FUNC_CODE_SUPPORT | Iin2::OBJECT_UNKNOWN | Iin2::PARAMETER_ERROR;
+        Iin2::new(self.iin2.value & errors.value)
     }
 
     pub(crate) fn has_bad_request_error(self) -> bool {
@@ -555,6 +590,21 @@ mod test {
         }
     }
 
+    #[test]
+    fn bitfield_lists_the_names_of_the_set_bits_from_bit_0() {
+        assert_eq!(Iin1::new(0).to_string(), "iin1: []");
+        assert_eq!(Iin1::new(0b0100_0000).to_string(), "iin1: [DEVICE_TROUBLE]");
+        assert_eq!(
+            Iin1::new(0b1000_0101).to_string(),
+            "iin1: [BROADCAST, CLASS_2_EVENTS, DEVICE_RESTART]"
+        );
+        assert_eq!(
+            Iin2::new(0xFF).to_string(),
+            "iin2: [NO_FUNC_CODE_SUPPORT, OBJECT_UNKNOWN, PARAMETER_ERROR, EVENT_BUFFER_OVERFLOW, \
+             ALREADY_EXECUTING, CONFIG_CORRUPT, RESERVED_2, RESERVED_1]"
+        );
+    }
+
     type Getter<T> = fn(T) -> bool;
 
     #[test]
@@ -584,29 +634,23 @@ mod test {
 
     #[test]
     fn iin2_getters_and_constants_match_their_bits() {
-        let bits: [(Getter<Iin2>, Option<Iin2>, u8); 8] = [
-            (
-                Iin2::no_func_code_support,
-                Some(Iin2::NO_FUNC_CODE_SUPPORT),
-                0x01,
-            ),
-            (Iin2::object_unknown, Some(Iin2::OBJECT_UNKNOWN), 0x02),
-            (Iin2::parameter_error, Some(Iin2::PARAMETER_ERROR), 0x04),
+        let bits: [(Getter<Iin2>, Iin2, u8); 8] = [
+            (Iin2::no_func_code_support, Iin2::NO_FUNC_CODE_SUPPORT, 0x01),
+            (Iin2::object_unknown, Iin2::OBJECT_UNKNOWN, 0x02),
+            (Iin2::parameter_error, Iin2::PARAMETER_ERROR, 0x04),
             (
                 Iin2::event_buffer_overflow,
-                Some(Iin2::EVENT_BUFFER_OVERFLOW),
+                Iin2::EVENT_BUFFER_OVERFLOW,
                 0x08,
             ),
-            (Iin2::already_executing, Some(Iin2::ALREADY_EXECUTING), 0x10),
-            (Iin2::config_corrupt, Some(Iin2::CONFIG_CORRUPT), 0x20),
-            (Iin2::reserved_2, None, 0x40),
-            (Iin2::reserved_1, None, 0x80),
+            (Iin2::already_executing, Iin2::ALREADY_EXECUTING, 0x10),
+            (Iin2::config_corrupt, Iin2::CONFIG_CORRUPT, 0x20),
+            (Iin2::reserved_2, Iin2::RESERVED_2, 0x40),
+            (Iin2::reserved_1, Iin2::RESERVED_1, 0x80),
         ];
 
         for (getter, constant, mask) in bits {
-            if let Some(constant) = constant {
-                assert_eq!(constant, Iin2::new(mask));
-            }
+            assert_eq!(constant, Iin2::new(mask));
             for value in 0..=u8::MAX {
                 assert_eq!(
                     getter(Iin2::new(value)),

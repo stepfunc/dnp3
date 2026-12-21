@@ -14,9 +14,6 @@ use crate::app::variations::{
     Group102Var1, Group13Var1, Group13Var2, Group34Var1, Group34Var2, Group34Var3, Group43Var1,
     Group43Var2, Group43Var3, Group43Var4, Group43Var5, Group43Var6, Group43Var7, Group43Var8,
 };
-use crate::util::bit::bits;
-use crate::util::bit::BitMask;
-use crate::util::bit::Bitfield;
 
 /// Enumeration modeling two stable states and an in-transit state
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -75,25 +72,25 @@ pub struct Flags {
 
 impl Flags {
     /// Object value is 'good' / 'valid' / 'nominal'
-    pub const ONLINE: Flags = Flags::new(bits::BIT_0.value);
+    pub const ONLINE: Flags = Flags::new(0b0000_0001);
     /// Object value has not been updated since device restart
-    pub const RESTART: Flags = Flags::new(bits::BIT_1.value);
+    pub const RESTART: Flags = Flags::new(0b0000_0010);
     /// Object value represents the last value available before a communication failure occurred
-    pub const COMM_LOST: Flags = Flags::new(bits::BIT_2.value);
+    pub const COMM_LOST: Flags = Flags::new(0b0000_0100);
     /// Object value is overridden in a downstream reporting device
-    pub const REMOTE_FORCED: Flags = Flags::new(bits::BIT_3.value);
+    pub const REMOTE_FORCED: Flags = Flags::new(0b0000_1000);
     /// object value is overridden by the device reporting this flag
-    pub const LOCAL_FORCED: Flags = Flags::new(bits::BIT_4.value);
+    pub const LOCAL_FORCED: Flags = Flags::new(0b0001_0000);
     /// Object value is changing state rapidly (device dependent meaning)
-    pub const CHATTER_FILTER: Flags = Flags::new(bits::BIT_5.value);
+    pub const CHATTER_FILTER: Flags = Flags::new(0b0010_0000);
     /// Object value exceeds the measurement range of the reported variation
-    pub const OVER_RANGE: Flags = Flags::new(bits::BIT_5.value);
+    pub const OVER_RANGE: Flags = Flags::new(0b0010_0000);
     /// Obsolete flag applicable only to counter object groups
-    pub const ROLL_OVER: Flags = Flags::new(bits::BIT_5.value);
+    pub const ROLL_OVER: Flags = Flags::new(0b0010_0000);
     /// reported counter value cannot be compared against a prior value to obtain the correct count difference
-    pub const DISCONTINUITY: Flags = Flags::new(bits::BIT_6.value);
+    pub const DISCONTINUITY: Flags = Flags::new(0b0100_0000);
     /// Object value might not have the expected level of accuracy
-    pub const REFERENCE_ERR: Flags = Flags::new(bits::BIT_6.value);
+    pub const REFERENCE_ERR: Flags = Flags::new(0b0100_0000);
 
     /// Create a `Flags` struct from a `u8` bitmask
     pub const fn new(value: u8) -> Self {
@@ -499,33 +496,33 @@ impl core::ops::BitOrAssign<Flags> for Flags {
 
 // some crate only helpers
 impl Flags {
-    /// test a `Flags` struct to see if the `STATE` bit is set
+    /// The state of a binary input or a binary output status, and the high bit of a double-bit
+    /// binary input's state
+    pub(crate) const STATE: Flags = Flags::new(0b1000_0000);
+    /// The low bit of a double-bit binary input's state
+    pub(crate) const DOUBLE_BIT_LOW: Flags = Flags::new(0b0100_0000);
+
+    /// Whether the [`Self::STATE`] bit is set
     pub(crate) fn state(self) -> bool {
-        self.value.bit_7()
+        self.is_set(Self::STATE)
     }
 
-    /// extract the `DoubleBit` value from a flags struct
+    /// The state of a double-bit binary input
     pub(crate) fn double_bit_state(self) -> DoubleBit {
-        DoubleBit::from(self.value.bit_7(), self.value.bit_6())
+        DoubleBit::from(self.is_set(Self::STATE), self.is_set(Self::DOUBLE_BIT_LOW))
     }
 
-    pub(crate) fn with_bits_set_to(&self, mask: BitMask, value: bool) -> Flags {
+    /// These flags with the bits of `mask` set to `value`
+    pub(crate) fn with_bits_set_to(self, mask: Flags, value: bool) -> Flags {
         if value {
-            self.with_bits_set(mask)
+            self | mask
         } else {
-            self.with_bits_cleared(mask)
+            self.without(mask)
         }
     }
 
-    pub(crate) fn with_bits_cleared(&self, mask: BitMask) -> Flags {
-        Flags::new(self.value & !mask.value)
-    }
-
-    pub(crate) fn with_bits_set(&self, mask: BitMask) -> Flags {
-        Flags::new(self.value | mask.value)
-    }
-
-    pub(crate) fn without(&self, mask: BitMask) -> Flags {
+    /// These flags with the bits of `mask` cleared
+    pub(crate) fn without(self, mask: Flags) -> Flags {
         Flags::new(self.value & !mask.value)
     }
 }
@@ -627,10 +624,10 @@ impl core::fmt::Display for FlagFormatter {
         list.push(flags.is_set(Flags::REMOTE_FORCED), "REMOTE_FORCED", f)?;
         list.push(flags.is_set(Flags::LOCAL_FORCED), "LOCAL_FORCED", f)?;
         match self.high {
-            HighFlags::Named([bit_5, bit_6, bit_7]) => {
-                list.push(flags.value.bit_5(), bit_5, f)?;
-                list.push(flags.value.bit_6(), bit_6, f)?;
-                list.push(flags.value.bit_7(), bit_7, f)?;
+            HighFlags::Named(names) => {
+                for (bit, name) in (5..8).zip(names) {
+                    list.push(flags.value & (1 << bit) != 0, name, f)?;
+                }
             }
             HighFlags::ChatterFilterAndState => {
                 list.push(flags.is_set(Flags::CHATTER_FILTER), "CHATTER_FILTER", f)?;
