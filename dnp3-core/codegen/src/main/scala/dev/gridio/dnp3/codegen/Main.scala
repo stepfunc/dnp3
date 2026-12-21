@@ -59,6 +59,8 @@ object Main {
     (MasterExtractModule, FileSystems.getDefault.getPath("../src/master/extract/generated.rs")),
     // the outstation's static and event variation enums
     (OutstationVariationModule, databasePath.resolve("variations.rs")),
+    // the variation lists the outstation's tests use as inputs
+    (OutstationVariationListModule, databasePath.resolve("variation_lists.rs")),
     // how the outstation writes each event variation
     (EventVariationModule, databasePath.resolve("details/event/variation.rs")),
     // what the outstation selects when a READ names each variation
