@@ -35,7 +35,7 @@ impl OneShotRequest for CloseFileRequest {
     }
 
     fn parse(&self, response: Response<'_>) -> Result<(), FileErrorDetail> {
-        super::check_close_response(self.handle, response.objects?.get_only_header()?)
+        super::check_close_response(self.handle, response.get_only_object_header()?)
     }
 
     fn wrap<A: MasterApplication, S: Completions>(task: OneShotTask<Self, S>) -> NonReadTask<A, S> {

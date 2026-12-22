@@ -29,7 +29,8 @@ pub(crate) trait CoreOps: Sized {
     fn parts(&mut self) -> (&mut Stack, &Span);
 
     /// The frame the last poll offered was written at `now`. Returns true while the transmission
-    /// has frames left; after its last frame, commits it.
+    /// has frames left; after its last frame, commits it. Only tests read the result: the
+    /// next poll finds the next frame by itself.
     fn frame_written(&mut self, now: Now) -> bool;
 
     /// The core is entered at `now`, by a poll or by the write of a link-layer reply: take the

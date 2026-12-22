@@ -126,7 +126,7 @@ impl core::fmt::Display for ObjectParseError {
             }
             ObjectParseError::UnknownQualifier(q) => write!(f, "unknown qualifier: 0x{q:02X}"),
             ObjectParseError::InsufficientBytes => {
-                f.write_str("insufficient bytes for object header")
+                f.write_str("insufficient bytes for object header or its data")
             }
             ObjectParseError::InvalidRange(start, stop) => {
                 write!(f, "invalid range - start: {start} stop: {stop}")

@@ -35,7 +35,7 @@ impl OneShotRequest for AuthFileRequest {
     }
 
     fn parse(&self, response: Response<'_>) -> Result<AuthKey, FileErrorDetail> {
-        super::parse_auth_response(response.objects?.get_only_header()?)
+        super::parse_auth_response(response.get_only_object_header()?)
     }
 
     fn wrap<A: MasterApplication, S: Completions>(task: OneShotTask<Self, S>) -> NonReadTask<A, S> {

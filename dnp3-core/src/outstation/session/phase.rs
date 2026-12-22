@@ -61,10 +61,10 @@ impl Phase {
     }
 
     /// Recover a phase that a dropped `input` left in flight, then have `stack` offer the next
-    /// span of the transmission staged, if any, from the station of `ctx`.
+    /// frame of the transmission staged, if any, from the station of `ctx`.
     ///
     /// A returned [`PollOutcome::Transmit`] leaves its transmission staged, until
-    /// [`Self::written`] commits the post-send phase once its last span is written. Until then,
+    /// [`Self::written`] commits the post-send phase once its last frame is written. Until then,
     /// this offers the same transmission from where it got, unless [`Self::reset`] discards it
     /// first. Returns `None` once the phase is waiting.
     pub(super) fn offer_staged<A: OutstationApplication, D: DatabaseAccess>(
@@ -78,7 +78,7 @@ impl Phase {
     }
 
     /// Run the timers and idle work of a waiting phase, with the channel's `keep_alive`, and have
-    /// `stack` offer the first span of what that stages, as [`Self::offer_staged`] offers the
+    /// `stack` offer the first frame of what that stages, as [`Self::offer_staged`] offers the
     /// next. Returns `None` when nothing is staged.
     ///
     /// The channel has its stack process the frames read so far before this runs, so a confirm
@@ -106,7 +106,7 @@ impl Phase {
         }
     }
 
-    /// Put back the phase `active` if it's waiting; otherwise have `stack` offer the next span of
+    /// Put back the phase `active` if it's waiting; otherwise have `stack` offer the next frame of
     /// its transmission, keeping it staged, or drop it and wait if it can't be formatted
     fn offer<A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
@@ -196,8 +196,8 @@ impl Phase {
         }
     }
 
-    /// The span [`Self::offer_staged`] or [`Self::run_timers`] offered was written at `now`.
-    /// Returns true while the transmission continues; after its last span, commits the post-send
+    /// The frame [`Self::offer_staged`] or [`Self::run_timers`] offered was written at `now`.
+    /// Returns true while the transmission continues; after its last frame, commits the post-send
     /// transition, which restarts the channel's `keep_alive` after a link status request. The
     /// phase stays staged until then.
     pub(super) fn written<A: OutstationApplication, D: DatabaseAccess>(
@@ -239,7 +239,7 @@ impl Phase {
     }
 }
 
-/// A staged transmission and how far its spans have got. It stays in the phase while its spans
+/// A staged transmission and how far its frames have got. It stays in the phase while its frames
 /// are written, until [`Phase::written`] commits it after the last one.
 #[derive(Copy, Clone, Debug)]
 struct Staged {

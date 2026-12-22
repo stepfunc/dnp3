@@ -46,7 +46,7 @@ impl OneShotRequest for WriteBlockRequest {
     }
 
     fn parse(&self, response: Response<'_>) -> Result<(), FileErrorDetail> {
-        let header = response.objects?.get_only_header()?;
+        let header = response.get_only_object_header()?;
 
         let obj = match header {
             ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var6(obj)) => obj,

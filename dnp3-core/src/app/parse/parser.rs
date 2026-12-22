@@ -2085,7 +2085,7 @@ mod test {
         let expected = [
             "ctrl: [fir: true fin: true con: false uns: false seq: 3] func: Read ... (len = 4)",
             "g60v1 : Class Data - Class 0 - all objects",
-            "decoding err: insufficient bytes for object header",
+            "decoding err: insufficient bytes for object header or its data",
         ]
         .join("\n");
         assert_eq!(text, expected);
