@@ -19,6 +19,9 @@
 //! 4-9 row 2: a request whose objects don't parse is still a request, answered with IIN2.2, which
 //! replaces the last request and ends the selection (TB2016-001 4.5.11).
 //!
+//! An object whose status in the request isn't 0 is invalid (TB2014-002): it's answered with
+//! FORMAT_ERROR without reaching the handler, so a SELECT with one selects nothing.
+//!
 //! A CONFIRM keeps the selection: Table 4-2 classes it as a confirmation, not a request, so it
 //! isn't the "next request" of Rule 4. So does a fragment that isn't a valid request (FIR=0).
 //!
@@ -108,17 +111,7 @@ impl Obj {
     /// the control as the handler receives it
     fn control(self) -> Control {
         match self {
-            Obj::G41V2 {
-                index,
-                value,
-                status,
-            } => Control::G41V2(
-                Group41Var2 {
-                    value,
-                    status: CommandStatus::from(status),
-                },
-                index,
-            ),
+            Obj::G41V2 { index, value, .. } => Control::G41V2(Group41Var2::new(value), index),
             Obj::Crob { index } => Control::G12V1(
                 Group12Var1 {
                     code: ControlCode::from_tcc_and_op_type(TripCloseCode::Close, OpType::PulseOn),
@@ -420,26 +413,39 @@ impl Model {
         }
     }
 
-    fn handler_status(&self, obj: Obj) -> CommandStatus {
-        if obj.index() == STATUS_INDEX {
+    /// the status of an executed object: the handler's, unless the request's makes it invalid
+    fn executed_status(&self, obj: Obj) -> CommandStatus {
+        if obj.request_status() != 0 {
+            CommandStatus::FormatError
+        } else if obj.index() == STATUS_INDEX {
             self.handler_status
         } else {
             CommandStatus::Success
         }
     }
 
-    /// the handler executes every object, and the response echoes each with its status
+    /// the handler executes every object whose request status is 0, and the response echoes each
+    /// with its status
     fn execute(&self, set: usize, seq: u8, event: impl Fn(Control) -> Event) -> (Outcome, bool) {
         let objects = SETS[set].objects;
         let mut events = vec![Event::BeginControls];
-        events.extend(objects.iter().map(|obj| event(obj.control())));
+        events.extend(
+            objects
+                .iter()
+                .filter(|obj| obj.request_status() == 0)
+                .map(|obj| event(obj.control())),
+        );
         events.push(Event::EndControls);
+        // begin and end are called only around a control
+        if events.len() == 2 {
+            events.clear();
+        }
         let response = echo(seq, set, objects.len(), |obj| {
-            self.handler_status(obj).as_u8()
+            self.executed_status(obj).as_u8()
         });
         let success = objects
             .iter()
-            .all(|obj| self.handler_status(*obj) == CommandStatus::Success);
+            .all(|obj| self.executed_status(*obj) == CommandStatus::Success);
         (
             Outcome {
                 response: Some(response),

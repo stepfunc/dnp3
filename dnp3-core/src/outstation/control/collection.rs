@@ -385,6 +385,12 @@ impl<A: OutstationApplication, D: DatabaseAccess> Executor<'_, '_, A, D> {
             return CommandStatus::TooManyOps;
         }
 
+        // The status in a request is always 0 (IEEE 1815-2012 11.7.1, as replaced by TB2014-002),
+        // so any other makes the control invalid, and it must not be operated
+        if !control.status().is_success() {
+            return CommandStatus::FormatError;
+        }
+
         if !control.has_supported_value() {
             return CommandStatus::NotSupported;
         }

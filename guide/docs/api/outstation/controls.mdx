@@ -30,6 +30,10 @@ The outstation configuration's `maxControlsPerRequest` limits how many controls 
 operated. The controls past it are echoed with `TOO_MANY_OPS`. A `SELECT` with any of them selects nothing, so the
 `OPERATE` that follows it echoes every control with `NO_SELECT`.
 
+The status of every control in a request must be 0. A control with any other status never reaches a callback. Within
+the limit above, a `SELECT` or `DIRECT_OPERATE` echoes it with `FORMAT_ERROR`, and the callbacks for the request's other
+controls still run. A `SELECT` with such a control selects nothing.
+
 Return `NOT_SUPPORTED` for an index that doesn't exist. A callback that throws an exception answers `HARDWARE_ERROR`.
 
 ## Handling SELECT

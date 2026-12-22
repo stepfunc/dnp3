@@ -19,7 +19,7 @@ use crate::outstation::tests::harness::*;
 use crate::outstation::traits::OperateType;
 use crate::util::test_support::named_case;
 
-use CommandStatus::{HardwareError, NoSelect, NotSupported, Success, TooManyOps};
+use CommandStatus::{FormatError, HardwareError, NoSelect, NotSupported, Success, TooManyOps};
 
 #[derive(Copy, Clone, Debug)]
 enum Object {
@@ -66,7 +66,7 @@ impl Object {
     }
 
     /// the object as the control handler receives it
-    fn control(self, index: u16, status: CommandStatus) -> Control {
+    fn control(self, index: u16) -> Control {
         match self {
             Object::G12V1 => Control::G12V1(
                 Group12Var1 {
@@ -74,14 +74,14 @@ impl Object {
                     count: 1,
                     on_time: 100,
                     off_time: 200,
-                    status,
+                    status: Success,
                 },
                 index,
             ),
-            Object::G41V1 => Control::G41V1(Group41Var1 { value: -7, status }, index),
-            Object::G41V2 => Control::G41V2(Group41Var2 { value: 513, status }, index),
-            Object::G41V3 => Control::G41V3(Group41Var3 { value: 2.5, status }, index),
-            Object::G41V4 => Control::G41V4(Group41Var4 { value: 2.5, status }, index),
+            Object::G41V1 => Control::G41V1(Group41Var1::new(-7), index),
+            Object::G41V2 => Control::G41V2(Group41Var2::new(513), index),
+            Object::G41V3 => Control::G41V3(Group41Var3::new(2.5), index),
+            Object::G41V4 => Control::G41V4(Group41Var4::new(2.5), index),
         }
     }
 }
@@ -183,11 +183,9 @@ fn echo<F: FnMut(u16) -> CommandStatus>(headers: &[Header], mut status: F) -> Ve
 }
 
 fn controls(headers: &[Header]) -> impl Iterator<Item = Control> + '_ {
-    headers.iter().flat_map(|h| {
-        h.controls
-            .iter()
-            .map(|&(index, status)| h.object.control(index, status))
-    })
+    headers
+        .iter()
+        .flat_map(|h| h.controls.iter().map(|&(index, _)| h.object.control(index)))
 }
 
 fn select_events(headers: &[Header]) -> Vec<Event> {
@@ -267,31 +265,56 @@ fn operate_without_a_select_echoes_no_select_for_every_object_and_width() {
     );
 }
 
+// catches a check that misses an object type or a function, compares only the low seven bits of the
+// status, refuses the controls after the invalid one too or echoes the received status
 #[test]
-fn status_in_the_request_reaches_the_handler_and_the_echo_carries_the_handler_status() {
+fn a_control_with_a_nonzero_request_status_gets_format_error_and_the_others_are_executed() {
+    // the reserved bit alone, a status with a meaning only in responses, and the one that once
+    // asked the outstation not to operate the control
+    let invalid = [
+        CommandStatus::Unknown(0x80),
+        CommandStatus::Local,
+        CommandStatus::NonParticipating,
+    ];
     for object in OBJECTS {
         for width in WIDTHS {
-            named_case(format!("{object:?}, {width:?}"), || {
-                let headers = [Header::pair(object, width).with_status(|_| CommandStatus::Local)];
-                let second = width.indices()[1];
-                let mut outstation = TestOutstation::new(get_default_config());
-                let mut harness = outstation.begin();
-                harness.set_control_status(second, CommandStatus::Unknown(200));
+            for status in invalid {
+                named_case(format!("{object:?}, {width:?}, {status:?}"), || {
+                    let [refused, valid] = width.indices();
+                    let at_refused = |status| move |i| if i == refused { status } else { Success };
+                    let headers = [Header::pair(object, width).with_status(at_refused(status))];
+                    let echoed = echo(&headers, at_refused(FormatError));
+                    let handled = [Header::new(object, width, &[valid])];
+                    let mut outstation = TestOutstation::new(get_default_config());
+                    let mut harness = outstation.begin();
 
-                // the handler's status, not the request's LOCAL
-                let handler_status = |i| {
-                    if i == second {
-                        CommandStatus::Unknown(200)
-                    } else {
-                        Success
-                    }
-                };
-                harness.test_request_response(
-                    &request(0, FunctionCode::DirectOperate, &headers),
-                    &response(0, 0, &echo(&headers, handler_status)),
-                );
-                harness.check_events(&operate_events(&headers, OperateType::DirectOperate));
-            });
+                    harness.test_request_response(
+                        &request(0, FunctionCode::DirectOperate, &headers),
+                        &response(0, 0, &echoed),
+                    );
+                    harness.check_events(&operate_events(&handled, OperateType::DirectOperate));
+
+                    harness.send_and_process(&request(
+                        1,
+                        FunctionCode::DirectOperateNoResponse,
+                        &headers,
+                    ));
+                    harness
+                        .check_events(&operate_events(&handled, OperateType::DirectOperateNoAck));
+
+                    // the SELECT isn't recorded
+                    harness.test_request_response(
+                        &request(2, FunctionCode::Select, &headers),
+                        &response(2, 0, &echoed),
+                    );
+                    harness.check_events(&select_events(&handled));
+                    harness.test_request_response(
+                        &request(3, FunctionCode::Operate, &headers),
+                        &response(3, 0, &echo(&headers, |_| NoSelect)),
+                    );
+                    harness.check_no_events();
+                });
+            }
         }
     }
 }
@@ -331,8 +354,8 @@ fn handler_statuses_are_echoed_and_not_supported_first_sets_parameter_error() {
     // (case, the handler's status for each index that doesn't succeed, IIN2)
     let cases: [(&str, Statuses, u8); 4] = [
         (
-            "HARDWARE_ERROR, without PARAMETER_ERROR",
-            &[(4, HardwareError)],
+            "HARDWARE_ERROR and a status without a name, without PARAMETER_ERROR",
+            &[(4, HardwareError), (513, CommandStatus::Unknown(200))],
             0,
         ),
         (

@@ -653,6 +653,35 @@ fn direct_operate_passes_the_largest_finite_analog_values_to_the_handler() {
     ]);
 }
 
+// catches an invalid request status checked before the control is counted, or after the analog value,
+// and one that hides that the control is past the limit
+#[test]
+fn request_status_check_comes_after_the_control_limit_and_before_the_analog_value_check() {
+    for values in NON_FINITE {
+        named_case(format!("{values:?}"), || {
+            let mut config = get_default_config();
+            config.session.max_controls_per_request = Some(2);
+            let mut outstation = TestOutstation::new(config);
+            let mut harness = outstation.begin();
+            let invalid = status::TIMEOUT;
+
+            harness.test_request_response(
+                &with_objects(
+                    [0xC0, FunctionCode::DirectOperate.as_u8()],
+                    &analog_controls(values, [status::SUCCESS, invalid, invalid]),
+                ),
+                &analog_control_response(
+                    0,
+                    0,
+                    values,
+                    [status::SUCCESS, status::FORMAT_ERROR, status::TOO_MANY_OPS],
+                ),
+            );
+            harness.check_events(&operated(OperateType::DirectOperate));
+        });
+    }
+}
+
 #[test]
 fn control_limit_applies_before_the_analog_value_check() {
     // the limit, the statuses of g41v2, g41v3 and g41v4, and the IIN2 of the response

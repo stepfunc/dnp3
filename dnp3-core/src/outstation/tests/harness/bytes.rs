@@ -194,6 +194,7 @@ pub(crate) mod status {
     pub(crate) const SUCCESS: u8 = 0;
     pub(crate) const TIMEOUT: u8 = 1;
     pub(crate) const NO_SELECT: u8 = 2;
+    pub(crate) const FORMAT_ERROR: u8 = 3;
     pub(crate) const NOT_SUPPORTED: u8 = 4;
     pub(crate) const TOO_MANY_OPS: u8 = 8;
 }

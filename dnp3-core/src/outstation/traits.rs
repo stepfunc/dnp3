@@ -208,7 +208,8 @@ impl TypeCount {
 ///
 /// The controls of a request are called in request order, between one [`Self::begin_controls`]
 /// and one [`Self::end_controls`]. Return [`CommandStatus::NotSupported`] for an index that
-/// doesn't exist. A g41v3 or g41v4 value that is NaN or infinite never reaches the application.
+/// doesn't exist. A control whose status in the request isn't [`CommandStatus::Success`], or a g41v3
+/// or g41v4 value that is NaN or infinite, never reaches the application.
 ///
 /// If the future running the outstation is dropped mid-request, [`Self::end_controls`] may never
 /// be called.
@@ -655,8 +656,9 @@ pub trait OutstationApplication {
 /// How the outstation processed a broadcast request
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum BroadcastAction {
-    /// The outstation processed the broadcast without error. For DIRECT_OPERATE_NR, the controls
-    /// ran, whatever status they returned
+    /// The outstation processed the broadcast without error. For DIRECT_OPERATE_NR, it
+    /// executed the controls, but each may have failed, or been refused without reaching the
+    /// application
     Processed,
     /// Ignored because the configuration disables broadcasts
     IgnoredByConfiguration,
