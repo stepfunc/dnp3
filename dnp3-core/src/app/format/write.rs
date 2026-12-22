@@ -69,7 +69,7 @@ impl<'a, 'b> HeaderWriter<'a, 'b> {
         T: Index,
     {
         variation.write(self.cursor)?;
-        T::RANGE_QUALIFIER.write(self.cursor)?;
+        T::WIDTH.range_qualifier().write(self.cursor)?;
         start.write(self.cursor)?;
         stop.write(self.cursor)?;
         Ok(())
@@ -84,7 +84,7 @@ impl<'a, 'b> HeaderWriter<'a, 'b> {
         T: Index,
     {
         variation.write(self.cursor)?;
-        T::LIMITED_COUNT_QUALIFIER.write(self.cursor)?;
+        T::WIDTH.count_qualifier().write(self.cursor)?;
         count.write(self.cursor)?;
         Ok(())
     }
