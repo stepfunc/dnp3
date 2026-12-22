@@ -10,7 +10,6 @@ use crate::app::parse::bit::BitSequence;
 use crate::app::parse::count::CountSequence;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::parse::prefix::Prefix;
-use crate::app::parse::range::RangedSequence;
 use crate::app::parse::traits::{FixedSizeVariation, Index};
 use crate::app::variations::{Group34Var1, Group34Var2, Group34Var3, Group50Var1, Group50Var3};
 use crate::app::{FunctionCode, Iin2, Variation};
@@ -178,16 +177,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         DeadBandsWritten::Written(iin)
     }
 
-    fn apply_write_ranged_analog_deadbands<V>(
-        &mut self,
-        items: RangedSequence<'_, V>,
-    ) -> DeadBandsWritten
-    where
-        V: FixedSizeVariation + Into<f64>,
-    {
-        self.apply_write_analog_deadbands(items.iter().map(|(value, index)| (index, value.into())))
-    }
-
     fn apply_write_prefixed_analog_deadbands<I, V>(
         &mut self,
         items: CountSequence<'_, Prefix<I, V>>,
@@ -208,7 +197,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         V: FixedSizeVariation + Into<f64>,
     {
         match items {
-            DeadBands::Range(seq) => self.apply_write_ranged_analog_deadbands(seq),
+            DeadBands::Range(seq) => self.apply_write_analog_deadbands(
+                seq.iter().map(|(value, index)| (index, value.into())),
+            ),
             DeadBands::OneBytePrefix(seq) => self.apply_write_prefixed_analog_deadbands(seq),
             DeadBands::TwoBytePrefix(seq) => self.apply_write_prefixed_analog_deadbands(seq),
         }

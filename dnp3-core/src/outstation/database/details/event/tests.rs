@@ -769,16 +769,7 @@ fn each_class_holds_exactly_its_configured_maximum() {
 }
 
 #[test]
-fn event_classes_combine_and_class_counts_are_empty_only_at_zero() {
-    assert_eq!(
-        EventClass::Class1 | EventClass::Class3,
-        EventClasses::new(true, false, true)
-    );
-    assert_eq!(
-        EventClasses::new(true, false, false) | EventClasses::new(false, true, true),
-        EventClasses::all()
-    );
-
+fn class_counts_are_empty_only_at_zero() {
     assert!(ClassCount::default().is_empty());
     for class in CLASSES {
         let mut count = ClassCount::default();
@@ -841,7 +832,7 @@ fn can_select_events_by_class_and_write_some() {
 
     // the class 2 events stay unselected
     assert_eq!(
-        buffer.select_by_class(EventClass::Class1 | EventClass::Class3, None),
+        buffer.select_by_class(EventClasses::new(true, false, true), None),
         3
     );
 
@@ -855,11 +846,11 @@ fn can_select_events_by_class_and_write_some() {
     assert_eq!(write(&mut buffer, 24), (1, WriteProgress::Partial));
     assert_eq!(
         buffer.unwritten_classes(),
-        EventClass::Class1 | EventClass::Class2
+        EventClasses::new(true, true, false)
     );
     assert_eq!(clear(&mut buffer), [2]);
     assert_eq!(
         buffer.unwritten_classes(),
-        EventClass::Class1 | EventClass::Class2
+        EventClasses::new(true, true, false)
     );
 }
