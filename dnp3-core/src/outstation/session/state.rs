@@ -15,7 +15,7 @@ use crate::app::{
 use crate::link::header::BroadcastConfirmMode;
 use crate::link::EndpointAddress;
 use crate::outstation::control::select::Selection;
-use crate::transport::{FragmentAddr, FragmentInfo};
+use crate::transport::FragmentAddr;
 use crate::util::clock::MonotonicTime;
 
 /// A control request, with what its function needs to know about the selection.
@@ -392,7 +392,7 @@ pub(super) enum Intake<'a> {
 
 #[derive(Copy, Clone)]
 pub(super) struct Received<'a> {
-    pub(super) info: FragmentInfo,
+    pub(super) from: FragmentAddr,
     pub(super) header: RequestHeader,
     pub(super) fragment: FragmentType<'a>,
 }

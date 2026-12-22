@@ -472,9 +472,9 @@ impl Active {
                 // `Input::handle` future, which the budget test doesn't catch
                 Intake::Request(Received {
                     fragment: FragmentType::RepeatRead(..),
-                    info,
+                    from,
                     ..
-                }) => Handled::Done(Self::stage_sol(wait, info.addr)),
+                }) => Handled::Done(Self::stage_sol(wait, from)),
                 intake @ (Intake::UnknownFunction(..) | Intake::Request(_)) => {
                     ctx.application.on_solicited_confirm_wait_new_request();
                     info!("aborting solicited response due to new request");
@@ -733,7 +733,7 @@ impl Active {
                 _ => None,
             };
             if let Some((hash, objects)) = read {
-                ctx.hold_read(hash, received.header.control.seq, received.info, objects);
+                ctx.hold_read(hash, received.header.control.seq, received.from, objects);
                 return Self::unsol_wait(wait);
             }
 

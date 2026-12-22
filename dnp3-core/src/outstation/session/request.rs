@@ -19,11 +19,12 @@ use crate::app::{
     ResponseFunction, ResponseHeader, Sequence,
 };
 use crate::decode::AppDecodeLevel;
+use crate::link::header::Destination;
 use crate::outstation::control::select::Selection;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::read_log::Tracing;
 use crate::outstation::traits::OutstationApplication;
-use crate::transport::{Fragment, FragmentAddr, FragmentInfo};
+use crate::transport::{Fragment, FragmentAddr};
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// Filter and classify one incoming fragment. Every fragment from an accepted master counts
@@ -94,9 +95,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             return Some(Intake::Confirm(fragment.info.addr, request.header));
         }
 
-        let classified = self.state.classify(fragment.info, request)?;
+        let classified = self.state.classify(fragment.info.destination, request)?;
         Some(Intake::Request(Received {
-            info: fragment.info,
+            from: fragment.info.addr,
             header: request.header,
             fragment: classified,
         }))
@@ -110,7 +111,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         &mut self,
         hash: u64,
         seq: Sequence,
-        info: FragmentInfo,
+        from: FragmentAddr,
         objects: Result<HeaderCollection<'_>, Iin2>,
     ) {
         let admitted = objects.and_then(|objects| {
@@ -120,7 +121,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         });
         self.state
             .queued_read
-            .hold::<Tracing>(hash, seq, info, admitted);
+            .hold::<Tracing>(hash, seq, from, admitted);
     }
 
     /// Execute an accepted request and publish any solicited response into `sol`. A request is
@@ -147,13 +148,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                     // to a repeated READ. We deliberately answer it as a new READ instead: the
                     // fresh response carries current values, and events that were never confirmed
                     // are still buffered, so they are reported again.
-                    return self.accept_read(sol, received.info.addr, header, hash, objects);
+                    return self.accept_read(sol, received.from, header, hash, objects);
                 }
                 FragmentType::MalformedRequest(hash, err) => {
                     // IEEE 1815-2012 clause 6.1: a request whose objects don't parse is still the
                     // last request, answered with IIN2, except that a no-response function is never
                     // answered (TB2016-001 4.5.10 and 4.5.11 notes)
-                    let to = received.info.addr;
+                    let to = received.from;
                     return Answer::Rejected(self.reject(sol, to, header, hash, err.into()));
                 }
                 FragmentType::NewNonRead {
@@ -161,7 +162,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                     objects,
                     selection,
                 } => (hash, objects, selection),
-                FragmentType::Resend => return resend(sol, received.info.addr),
+                FragmentType::Resend => return resend(sol, received.from),
                 FragmentType::Broadcast(objects) => {
                     return Answer::Broadcast(self.process_broadcast(header, objects).await);
                 }
@@ -169,15 +170,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
             let Ok(objects) = self.admit(objects) else {
                 let iin2 = Iin2::PARAMETER_ERROR;
-                return Answer::Rejected(self.reject(sol, received.info.addr, header, hash, iin2));
+                return Answer::Rejected(self.reject(sol, received.from, header, hash, iin2));
             };
             let last = LastValidRequest::new(seq, hash);
             let result = self.handle_non_read(sol, last, selection, objects).await;
             self.state.last_valid_request = Some(last);
             match result {
-                Some(response) => {
-                    Answer::Respond(self.publish_solicited(received.info.addr, response))
-                }
+                Some(response) => Answer::Respond(self.publish_solicited(received.from, response)),
                 None => {
                     sol.clear();
                     Answer::Silent
@@ -255,7 +254,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         // checked before locking: an idle poll with no READ held must not take the lock
         let held = self.state.queued_read.held()?;
         info!("handling held READ request");
-        Some(self.answer_read(sol, held.info.addr, held.seq, held.hash, held.iin2))
+        Some(self.answer_read(sol, held.from, held.seq, held.hash, held.iin2))
     }
 
     /// Select the queued READ `seq` and publish the first fragment of its response, with `iin2` and
@@ -325,10 +324,10 @@ impl SessionState {
     /// and Table 4-9).
     fn classify<'a>(
         &mut self,
-        info: FragmentInfo,
+        destination: Destination,
         request: Request<'a>,
     ) -> Option<FragmentType<'a>> {
-        if let Some(mode) = info.destination.broadcast() {
+        if let Some(mode) = destination.broadcast() {
             self.selection = Selection::None;
             self.broadcast.received(mode);
             return Some(FragmentType::Broadcast(request.objects));
