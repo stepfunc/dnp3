@@ -810,6 +810,12 @@ fn event_mode_and_class_apply_to_every_type() {
                 (family.update)(db, 2, UpdateOptions::no_event()),
                 UpdateInfo::NoEvent
             );
+            // a forced event is the last event that detection compares to
+            assert_eq!((family.update)(db, 1, forced), UpdateInfo::Created(3));
+            assert_eq!(
+                (family.update)(db, 1, UpdateOptions::default()),
+                UpdateInfo::NoEvent
+            );
         });
 
         // without a class, the point never produces events
@@ -847,6 +853,12 @@ fn update_can_leave_the_static_value_unchanged() {
         );
         assert_eq!(Get::<Counter>::get(db, INDEX), Some(value(2)));
     });
+
+    // the event has the value of the update, not the static value
+    assert_eq!(
+        read(&mut handle, &[22, 1, 0x06]),
+        (NONE, vec![22, 1, 40, 1, 0, 3, 0, 1, 2, 0, 0, 0])
+    );
 }
 
 #[test]
