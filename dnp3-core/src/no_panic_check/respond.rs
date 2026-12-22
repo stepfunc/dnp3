@@ -76,7 +76,6 @@ use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
 use crate::app::EventClasses;
 use crate::app::{Iin, Iin1, Iin2, QualifierCode, Sequence, Timestamp, Variation};
 use crate::driver::PhysAddr;
-use crate::link::header::Destination;
 use crate::link::EndpointAddress;
 use crate::outstation::database::details::attrs::{write_attr_list, write_attribute};
 use crate::outstation::database::details::event::buffer::Event;
@@ -92,7 +91,7 @@ use crate::outstation::read_log::ReadLog;
 use crate::outstation::session::admission;
 use crate::outstation::session::queued::QueuedRead;
 use crate::outstation::target::Unsupported;
-use crate::transport::{FragmentAddr, FragmentInfo};
+use crate::transport::FragmentAddr;
 use crate::util::skipped::Count;
 
 use super::Source;
@@ -301,10 +300,10 @@ fn hold(
     queued: &mut QueuedRead,
     hash: u64,
     seq: Sequence,
-    info: FragmentInfo,
+    from: FragmentAddr,
     headers: HeaderCollection,
 ) {
-    queued.hold::<Quiet>(hash, seq, info, Ok(headers));
+    queued.hold::<Quiet>(hash, seq, from, Ok(headers));
     black_box(queued.held().is_some());
 }
 
@@ -631,15 +630,11 @@ fn event_class(source: &mut Source) -> EventClass {
     source.pick(&[EventClass::Class1, EventClass::Class2, EventClass::Class3])
 }
 
-fn fragment_info(source: &mut Source) -> FragmentInfo {
-    let addr = FragmentAddr {
+fn fragment_addr(source: &mut Source) -> FragmentAddr {
+    FragmentAddr {
         link: EndpointAddress::raw(source.u16()),
         phys: PhysAddr::NONE,
-    };
-    FragmentInfo::new(
-        addr,
-        Destination::Station(EndpointAddress::raw(source.u16())),
-    )
+    }
 }
 
 fn event_buffer_config(source: &mut Source) -> EventBufferConfig {
@@ -715,7 +710,7 @@ fn responses(source: &mut Source) {
                 if let Ok(fragment) = ParsedFragment::parse(parse_options(source), &request) {
                     if let Ok(headers) = fragment.objects {
                         let (hash, seq) = (source.u64(), Sequence::new(source.u8()));
-                        hold(&mut queued, hash, seq, fragment_info(source), headers);
+                        hold(&mut queued, hash, seq, fragment_addr(source), headers);
                     }
                 }
             }

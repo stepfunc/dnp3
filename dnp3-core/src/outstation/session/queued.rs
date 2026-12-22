@@ -10,7 +10,7 @@ use crate::app::{Iin2, QualifierCode, Variation};
 use crate::outstation::database::read::{DeviceValues, ReadHeader, ReadHeaders};
 use crate::outstation::database::Database;
 use crate::outstation::read_log::ReadLog;
-use crate::transport::FragmentInfo;
+use crate::transport::FragmentAddr;
 use crate::util::bounded::{BoundedQueue, Full};
 use crate::util::skipped::{Count, Skipped};
 
@@ -19,7 +19,7 @@ use crate::util::skipped::{Count, Skipped};
 pub(crate) struct HeldRead {
     pub(super) hash: u64,
     pub(super) seq: Sequence,
-    pub(super) info: FragmentInfo,
+    pub(super) from: FragmentAddr,
     pub(super) iin2: Iin2,
 }
 
@@ -75,7 +75,7 @@ impl QueuedRead {
         &mut self,
         hash: u64,
         seq: Sequence,
-        info: FragmentInfo,
+        from: FragmentAddr,
         headers: Result<HeaderCollection, Iin2>,
     ) {
         let iin2 = match headers {
@@ -88,7 +88,7 @@ impl QueuedRead {
         self.held = Some(HeldRead {
             hash,
             seq,
-            info,
+            from,
             iin2,
         });
     }
