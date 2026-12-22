@@ -180,6 +180,16 @@ where
     }
 }
 
+/// The outcome of [`StaticDatabase::update`]
+pub(crate) enum StaticUpdate<V> {
+    /// There is no point at the index
+    NoPoint,
+    /// The point exists, and there is no event to record
+    NoEvent,
+    /// The point exists, and an event of this variation and class is to be recorded
+    Event(V, EventClass),
+}
+
 pub(crate) struct PointMap<T>
 where
     T: Family,
@@ -468,28 +478,32 @@ impl StaticDatabase {
         value: &T,
         index: u16,
         options: UpdateOptions,
-    ) -> (bool, Option<(T::EventVariation, EventClass)>)
+    ) -> StaticUpdate<T::EventVariation>
     where
         T: Family,
     {
         let Some(x) = self.get_mut_map::<T>().get_mut(index) else {
-            return (false, None);
+            return StaticUpdate::NoPoint;
         };
         if options.update_static {
             x.current = value.clone();
         }
 
-        // event detection
-        let event = match options.event_mode {
-            EventMode::Suppress => None,
-            EventMode::Detect if !x.config.detector.is_event(&x.last_event, value) => None,
-            EventMode::Force | EventMode::Detect => {
-                x.last_event = value.clone();
-                x.config.class.map(|ec| (x.config.e_var, ec))
-            }
+        let is_event = match options.event_mode {
+            EventMode::Suppress => false,
+            EventMode::Detect => x.config.detector.is_event(&x.last_event, value),
+            EventMode::Force => true,
         };
+        if !is_event {
+            return StaticUpdate::NoEvent;
+        }
 
-        (true, event)
+        // later detection compares to this value, even if the point has no class
+        x.last_event = value.clone();
+        match x.config.class {
+            Some(class) => StaticUpdate::Event(x.config.e_var, class),
+            None => StaticUpdate::NoEvent,
+        }
     }
 
     pub(crate) fn write(&mut self, cursor: &mut WriteCursor) -> WriteProgress {

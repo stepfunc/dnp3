@@ -8,7 +8,9 @@ use crate::app::EventClasses;
 use crate::app::Iin2;
 use crate::outstation::database::details::event::buffer::{EventBuffer, InsertError};
 use crate::outstation::database::details::family::{Family, UpdatableFlags};
-use crate::outstation::database::details::range::static_db::{PointConfig, StaticDatabase};
+use crate::outstation::database::details::range::static_db::{
+    PointConfig, StaticDatabase, StaticUpdate,
+};
 use crate::outstation::database::read::{DeviceValues, EventTarget, ReadHeader};
 use crate::outstation::database::{
     ClassZeroConfig, EventBufferConfig, EventsInfo, ResponseInfo, UpdateFlagsType, UpdateInfo,
@@ -267,24 +269,18 @@ impl Database {
     where
         T: Family,
     {
-        let (exists, event_data) = self.static_db.update(value, index, options);
-
-        // if an event should be produced, insert it into the buffer
-        if let Some((variation, class)) = event_data {
-            // Overflow is handled in the event buffer
-            return match self.event_buffer.insert(index, class, value, variation) {
-                Ok(x) => UpdateInfo::Created(x),
-                Err(InsertError::ClassMaxIsZero) => UpdateInfo::NoEvent,
-                Err(InsertError::Overflow { created, discarded }) => {
-                    UpdateInfo::Overflow { created, discarded }
-                }
-            };
-        }
-
-        if exists {
-            UpdateInfo::NoEvent
-        } else {
-            UpdateInfo::NoPoint
+        let (variation, class) = match self.static_db.update(value, index, options) {
+            StaticUpdate::NoPoint => return UpdateInfo::NoPoint,
+            StaticUpdate::NoEvent => return UpdateInfo::NoEvent,
+            StaticUpdate::Event(variation, class) => (variation, class),
+        };
+        // Overflow is handled in the event buffer
+        match self.event_buffer.insert(index, class, value, variation) {
+            Ok(x) => UpdateInfo::Created(x),
+            Err(InsertError::ClassMaxIsZero) => UpdateInfo::NoEvent,
+            Err(InsertError::Overflow { created, discarded }) => {
+                UpdateInfo::Overflow { created, discarded }
+            }
         }
     }
 
