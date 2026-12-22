@@ -116,11 +116,8 @@ impl ChannelBuilder {
 /// One outstation of a channel: the handle to its database, which keeps the channel running
 pub type Outstation = OutstationHandle;
 
-/// Control of a running channel, and the runtime its decode level is set on
-pub struct OutstationChannel {
-    channel: ChannelHandle,
-    runtime: RuntimeHandle,
-}
+/// Control of a running channel
+pub type OutstationChannel = ChannelHandle;
 
 pub unsafe fn outstation_server_create(
     runtime: *mut Runtime,
@@ -309,7 +306,7 @@ pub unsafe fn outstation_channel_destroy(channel: *mut OutstationChannel) {
 
 pub unsafe fn outstation_channel_shutdown(channel: *mut OutstationChannel) {
     if let Some(channel) = channel.as_ref() {
-        channel.channel.shutdown();
+        channel.shutdown();
     }
 }
 
@@ -318,21 +315,19 @@ pub unsafe fn outstation_channel_set_decode_level(
     level: ffi::DecodeLevel,
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    channel
-        .runtime
-        .block_on(channel.channel.set_decode_level(level.into()))??;
+    channel.set_decode_level(level.into());
     Ok(())
 }
 
 pub unsafe fn outstation_channel_enable(channel: *mut OutstationChannel) {
     if let Some(channel) = channel.as_ref() {
-        channel.channel.enable();
+        channel.enable();
     }
 }
 
 pub unsafe fn outstation_channel_disable(channel: *mut OutstationChannel) {
     if let Some(channel) = channel.as_ref() {
-        channel.channel.disable();
+        channel.disable();
     }
 }
 
@@ -343,10 +338,7 @@ fn spawn_channel(
     task: OutstationTask<adapters::Application>,
 ) -> Result<*mut OutstationChannel, ffi::ParamError> {
     runtime.spawn(task.run())?;
-    Ok(Box::into_raw(Box::new(OutstationChannel {
-        channel,
-        runtime: runtime.clone(),
-    })))
+    Ok(Box::into_raw(Box::new(channel)))
 }
 
 pub(crate) unsafe fn outstation_builder_create() -> *mut crate::OutstationBuilder {

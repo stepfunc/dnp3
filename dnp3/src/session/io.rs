@@ -19,10 +19,8 @@ use std::future::Future;
 
 use dnp3_core::driver::{Core, MonotonicTime, Now, Read, Transmit};
 
-use crate::app::Shutdown;
 use crate::decode::PhysDecodeLevel;
 use crate::phys::{PhysLayer, PhysSettings};
-use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::RunError;
 use crate::util::run_state::RunObserver;
@@ -50,41 +48,38 @@ pub(crate) async fn transmit<C: Core>(
     }
 }
 
-/// Wait for the first of a stop, bytes to read, a handle message, the deadline and `wake`, a
-/// role's own reason to poll its core again. Returns the message, for the driver to process once
-/// the read no longer borrows the core, or nothing. A dropped read loses nothing: what was read
-/// stays in the core
+/// Wait for the first of a stop, bytes to read, `wake`, which is a role's own reason to stop
+/// reading, and the deadline. Returns what `wake` resolved to, or nothing if another arm ended the
+/// wait. A dropped read loses nothing: what was read stays in the core
 ///
 /// The order is fixed, where Tokio's unbiased `select!` would let a deadline that is due beat a
 /// readable socket at random, which no test could pin:
 ///
 /// - the stop first, so nothing that keeps another arm ready can hold off a disable;
-/// - the read before the queue, so handle traffic can't starve the peer. One queued message is
-///   taken with each read, so a peer that keeps the socket readable can't starve the handles
-///   either;
+/// - the read before `wake`, so what the handles do can't starve the peer. A role whose `wake`
+///   must not be starved in turn looks for what it waits on after a read too;
 /// - the read before the deadline, so what arrived by its deadline is read: the core processes
 ///   what was read before it runs its timers;
-/// - the deadline and `wake` last. They only wake the driver, and can't starve anything:
-///   whichever arm returns, the next poll runs what is due.
-pub(crate) async fn wait<C: Core, T, W: Future<Output = ()>>(
-    messages: &mut RequestReceiver<T>,
+/// - the deadline last. It only wakes the driver, and can't be starved: whichever arm returns, the
+///   next poll runs what is due.
+pub(crate) async fn wait<C: Core, W: Future>(
+    run: &mut RunObserver,
     io: &mut PhysLayer,
     level: PhysDecodeLevel,
     read: Read<'_, C>,
     clock: TokioClock,
     deadline: Option<MonotonicTime>,
     wake: W,
-) -> Result<Option<T>, RunError> {
+) -> Result<Option<W::Output>, RunError> {
     tokio::select! {
         biased;
-        stop = messages.run.stopped() => Err(stop.into()),
+        stop = run.stopped() => Err(stop.into()),
         res = read_into(io, level, read) => {
             res?;
-            Ok(messages.take_ready().await)
+            Ok(None)
         }
-        message = messages.queue.recv() => Ok(Some(message.ok_or(Shutdown::default())?)),
+        woken = wake => Ok(Some(woken)),
         () = clock.sleep_until(deadline) => Ok(None),
-        () = wake => Ok(None),
     }
 }
 

@@ -4,14 +4,16 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use dnp3_core::outstation::ChannelConfig;
+use std::sync::Arc;
 
-use crate::app::{BufferSize, Period, Shutdown};
+use dnp3_core::outstation::ChannelConfig;
+use tokio::sync::{watch, Notify};
+
+use crate::app::{BufferSize, Period};
 use crate::decode::DecodeLevel;
 use crate::outstation::database::{Database, DatabaseAccess, DatabaseHandle};
 use crate::phys::DEFAULT_WRITE_TIMEOUT;
-use crate::util::channel::{request_queue, RequestReceiver, RequestSender, DEFAULT_QUEUE_SIZE};
-use crate::util::run_state::RunObserver;
+use crate::util::run_state::{run_state, RunControl, RunObserver};
 
 /// Settings that the outstations of a channel share
 ///
@@ -82,8 +84,28 @@ impl OutstationChannelConfig {
 /// every [`OutstationHandle`] of the channel has been dropped.
 #[derive(Clone)]
 pub struct OutstationChannel {
-    /// the queue carries the decode levels set through the channel
-    sender: RequestSender<DecodeLevel>,
+    control: RunControl,
+    level: watch::Sender<DecodeLevel>,
+    /// wakes the task to take the level
+    changes: Arc<Notify>,
+}
+
+/// What the task of a channel observes of its handles
+pub(crate) struct ChannelObserver {
+    pub(crate) run: RunObserver,
+    level: watch::Receiver<DecodeLevel>,
+    /// notified when a decode level is set, and when a database of the channel changes through a
+    /// handle
+    pub(crate) changes: Arc<Notify>,
+}
+
+impl ChannelObserver {
+    /// The decode level last set, if one was set since the last call that returned one
+    pub(crate) fn take_level(&mut self) -> Option<DecodeLevel> {
+        // an error means that every handle is gone, which shuts the channel down
+        let set = self.level.has_changed().unwrap_or(false);
+        set.then(|| *self.level.borrow_and_update())
+    }
 }
 
 impl std::fmt::Debug for OutstationChannel {
@@ -93,15 +115,34 @@ impl std::fmt::Debug for OutstationChannel {
 }
 
 impl OutstationChannel {
-    /// Create a channel and the queue its task receives from
-    pub(crate) fn create() -> (Self, RequestReceiver<DecodeLevel>) {
-        let (sender, receiver) = request_queue(DEFAULT_QUEUE_SIZE);
-        (Self { sender }, receiver)
+    /// Create a channel and what its task observes of it
+    pub(crate) fn create() -> (Self, ChannelObserver) {
+        let (control, run) = run_state();
+        // the first value is never read: the task starts with the level of its configuration, and
+        // takes only a level set later
+        let (level, level_set) = watch::channel(DecodeLevel::nothing());
+        let changes = Arc::new(Notify::new());
+        let observer = ChannelObserver {
+            run,
+            level: level_set,
+            changes: changes.clone(),
+        };
+        let channel = Self {
+            control,
+            level,
+            changes,
+        };
+        (channel, observer)
     }
 
     /// Set the decode level of the channel
-    pub async fn set_decode_level(&self, decode_level: DecodeLevel) -> Result<(), Shutdown> {
-        self.sender.send(decode_level).await
+    ///
+    /// It replaces the level the channel was configured with, and takes effect once the channel
+    /// finishes what it's doing. The call doesn't wait for that, and has no effect
+    /// once the channel has stopped.
+    pub fn set_decode_level(&self, decode_level: DecodeLevel) {
+        self.level.send_replace(decode_level);
+        self.changes.notify_one();
     }
 
     /// Enable communications
@@ -110,7 +151,7 @@ impl OutstationChannel {
     /// the connections its server accepts for it, until it's disabled or shut down. The call
     /// doesn't wait for the task.
     pub fn enable(&self) {
-        self.sender.control().enable();
+        self.control.enable();
     }
 
     /// Disable communications
@@ -119,25 +160,23 @@ impl OutstationChannel {
     /// channel on a TCP server closes the connections it's handed while disabled. The call doesn't
     /// wait for the task.
     pub fn disable(&self) {
-        self.sender.control().disable();
+        self.control.disable();
     }
 
     /// Shut down the channel's task
     ///
-    /// Later calls that send to the task fail with [`Shutdown`], and changes made with
-    /// [`OutstationHandle::transaction`] are no longer sent. Shutdown is final:
-    /// [`OutstationChannel::enable`] and [`OutstationChannel::disable`] do nothing afterwards. The
-    /// call doesn't wait for the task.
+    /// Changes made with [`OutstationHandle::transaction`] are no longer sent. Shutdown is final:
+    /// the channel's other methods have no effect afterwards. The call doesn't wait for the task.
     ///
     /// A channel added to a TCP server stops while the server keeps running, and the server
     /// closes later connections for it.
     pub fn shutdown(&self) {
-        self.sender.control().shutdown();
+        self.control.shutdown();
     }
 
     /// An observer of the channel's run state, for a wait that isn't its task's
     pub(crate) fn observer(&self) -> RunObserver {
-        self.sender.control().observer()
+        self.control.observer()
     }
 }
 
@@ -170,8 +209,7 @@ impl OutstationHandle {
 
     /// Apply a set of changes to the outstation's database as a transaction
     ///
-    /// `func` runs with the database locked, so it must not block on
-    /// [`OutstationChannel::set_decode_level`], which can deadlock.
+    /// `func` runs with the database locked, and the channel's task waits for it meanwhile.
     pub fn transaction<F, R>(&self, func: F) -> R
     where
         F: FnOnce(&mut Database) -> R,

@@ -109,7 +109,7 @@ impl<S: RoleSession> Connection for SerialTask<S> {
     }
 
     async fn open(&mut self) -> Result<(PhysLayer, (), SessionSettings), OpenError> {
-        let stop = &self.session.messages().run;
+        let stop = self.session.run_state();
         Ok((self.port.open(stop).await?, (), SessionSettings::default()))
     }
 

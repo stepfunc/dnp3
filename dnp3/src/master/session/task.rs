@@ -10,6 +10,7 @@ use dnp3_core::driver::LinkIdentity;
 use dnp3_core::master::{Master, MasterSetup};
 
 use super::driver::{Core, Driver};
+use crate::app::Shutdown;
 use crate::link::LinkErrorMode;
 use crate::master::messages::Message;
 use crate::master::{MasterApplication, MasterChannelConfig};
@@ -17,6 +18,7 @@ use crate::phys::{PhysLayer, PhysSettings};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::RunError;
+use crate::util::run_state::RunObserver;
 
 /// Thin Tokio driver wiring [`Master`] to a [`PhysLayer`] and the handles' messages.
 pub(crate) struct MasterRunner<A: MasterApplication> {
@@ -70,14 +72,15 @@ impl<A: MasterApplication> MasterRunner<A> {
         self.driver.run(io, session).await
     }
 
-    /// The channel's run state and the handles' messages, for the waits between sessions
-    pub(crate) fn messages(&mut self) -> &mut RequestReceiver<Message<A>> {
-        self.driver.messages()
+    /// The channel's run state
+    pub(crate) fn run_state(&mut self) -> &mut RunObserver {
+        self.driver.run_state()
     }
 
-    /// Process a handle message received while there is no session
-    pub(crate) fn process_offline(&mut self, message: Message<A>) {
-        self.driver.process_offline(message, &mut self.core);
+    /// The channel's run state, and the processing of the handles' messages while there is no
+    /// session, which completes once every handle is gone
+    pub(crate) fn offline(&mut self) -> (&mut RunObserver, impl Future<Output = Shutdown> + '_) {
+        self.driver.offline(&mut self.core)
     }
 
     /// End the task for good: drain the request queue, so every queued request fails. Between

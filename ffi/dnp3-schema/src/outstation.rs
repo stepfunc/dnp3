@@ -187,7 +187,7 @@ fn define_outstation_channel(
         .define_method("shutdown", channel.clone())?
         .doc(
             doc("Shut down the channel and all of its outstations")
-                .details("A request in progress completes its callbacks, then the session ends. Later calls to {class:outstation_channel.set_decode_level()} fail with {enum:param_error.already_shutdown}, {class:outstation_channel.enable()} and {class:outstation_channel.disable()} do nothing, and {class:outstation.transaction()} still changes a database, but nothing transmits the change. Calling it again does nothing.")
+                .details("A request in progress completes its callbacks, then the session ends. Later calls to {class:outstation_channel.set_decode_level()}, {class:outstation_channel.enable()} and {class:outstation_channel.disable()} do nothing, and {class:outstation.transaction()} still changes a database, but nothing transmits the change. Calling it again does nothing.")
                 .details("A channel on an {class:outstation_server} stops while the server and its other channels keep running.")
                 .details("Shutting down doesn't free the object."),
         )?
@@ -197,7 +197,7 @@ fn define_outstation_channel(
         .define_method("set_decode_level", channel.clone())?
         .param("level", shared.decode_level.clone(), "Decode log")?
         .fails_with(shared.error_type.clone())?
-        .doc("Set decoding log level")?
+        .doc(doc("Set decoding log level").details("It takes effect once the channel finishes what it's doing. The call never waits, and has no effect if the channel was shut down."))?
         .build()?;
 
     let enable = lib

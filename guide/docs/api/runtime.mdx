@@ -94,8 +94,8 @@ wait never ends. In Java, run blocking work in the `...Async` stage variants. .N
 thread pool.
 
 :::note
-Binding methods that wait for the runtime to complete an operation, such as adding an association or a poll, or changing an
-outstation channel's decode level, can't be called from a callback running on the runtime's threads. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter error.
+Binding methods that wait for the runtime to complete an operation, such as adding an association or a poll, can't be
+called from a callback running on the runtime's threads. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter error.
 :::
 
 If you have a case where some blocking is unavoidable, set the number of worker threads to a multiple of the number of system cores, such as 2x or 3x.
@@ -116,8 +116,9 @@ If you cannot ensure a clean shutdown, use `Runtime.set_shutdown_timeout(..)` to
 use this method if you are exiting the process anyway.
 :::
 
-Objects created on the runtime outlive it, and behave as if they had been shut down: `enable`, `disable` and `shutdown`
-do nothing, and other calls that can fail return `AlreadyShutdown`, including requests that would complete through a
+Objects created on the runtime outlive it, and behave as if they had been shut down: `enable`, `disable`, `shutdown`
+and an outstation channel's `setDecodeLevel` have no effect, and other calls that can fail return `AlreadyShutdown`,
+including requests that would complete through a
 callback or a future, which are refused before they're made. An outstation's `transaction` still works. Creating a new
 channel or server fails with `RuntimeDestroyed`. An `OutstationServer` still being configured is the exception:
 `add_channel` returns a channel that never runs, and `bind` fails with `ServerBindError`. A request made at the instant

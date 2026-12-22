@@ -82,7 +82,7 @@ impl<S: RoleSession> Connection for UdpTask<S> {
     async fn disabled(&mut self) {}
 
     async fn open(&mut self) -> Result<(PhysLayer, (), SessionSettings), OpenError> {
-        let stop = &mut self.session.messages().run;
+        let stop = self.session.run_state();
         Ok((
             self.socket.open(stop).await?,
             (),
