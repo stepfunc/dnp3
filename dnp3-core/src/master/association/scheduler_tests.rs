@@ -56,21 +56,20 @@
 use alloc::collections::VecDeque;
 
 use proptest::prelude::*;
-use scursor::WriteCursor;
 
 use super::associations::*;
 
 use super::AssociationConfig;
-use crate::app::format::write::start_response;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::app::parse::parser::Response;
 use crate::app::EventClasses;
 use crate::app::Iin;
+use crate::app::ResponseHeader;
 use crate::app::RetryStrategy;
 use crate::app::Sequence;
 use crate::app::Timestamp;
-use crate::app::{ControlField, Iin1, Iin2, Period, ResponseFunction};
+use crate::app::{Iin1, Iin2, Period};
 use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::master::completion::Complete;
@@ -1026,8 +1025,8 @@ impl System {
                 if iin.has_bad_request_error() {
                     association.fail_non_read(now, task, TaskErrorDetail::RejectedByIin2(iin));
                 } else {
-                    let mut buffer = [0; 4];
-                    let response = empty_response(&mut buffer, iin);
+                    let fragment = ResponseHeader::solicited(Sequence::default(), iin).to_bytes();
+                    let response = parse_response(&fragment);
                     // the session's dispatch for the tasks here, which need no callback
                     let step = match task {
                         NonReadTask::Auto(task) => {
@@ -1052,17 +1051,9 @@ impl System {
     }
 }
 
-/// A response with `iin` and no objects, written into `buffer`
-fn empty_response(buffer: &mut [u8; 4], iin: Iin) -> Response<'_> {
-    let mut cursor = WriteCursor::new(buffer);
-    start_response(
-        ControlField::response(Sequence::default(), true, true, false),
-        ResponseFunction::Response,
-        iin,
-        &mut cursor,
-    )
-    .unwrap();
-    ParsedFragment::parse(ParseOptions::default(), buffer)
+/// The response `fragment` holds
+fn parse_response(fragment: &[u8]) -> Response<'_> {
+    ParsedFragment::parse(ParseOptions::default(), fragment)
         .unwrap()
         .to_response()
         .unwrap()

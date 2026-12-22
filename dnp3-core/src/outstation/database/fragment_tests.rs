@@ -45,6 +45,7 @@ use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, QualifierCode, ResponseHeader, Timestamp, Variation as V};
 use crate::master::extract_recorder::{extract, Value};
 use crate::master::HeaderInfo;
+use crate::outstation::database::variation_lists::*;
 use crate::outstation::database::*;
 use crate::util::test_support::select_read;
 

@@ -5,14 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use super::*;
-#[cfg(test)]
-use crate::app::format::free_format::FreeFormat;
-#[cfg(test)]
-use crate::app::format::WriteError;
-#[cfg(test)]
-use crate::app::Variation;
-#[cfg(test)]
-use scursor::WriteCursor;
 
 /// Group 70 Variation 8 - File specification string
 ///
@@ -36,18 +28,21 @@ impl<'a> Group70Var8<'a> {
 }
 
 #[cfg(test)]
-impl FreeFormat for Group70Var8<'_> {
-    const VARIATION: Variation = Variation::Group70Var8;
-
-    fn write(&self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
-        cursor.write_bytes(self.file_specification.as_bytes())?;
-        Ok(())
-    }
-}
-
-#[cfg(test)]
 mod test {
     use super::*;
+    use crate::app::format::free_format::FreeFormat;
+    use crate::app::format::WriteError;
+    use crate::app::Variation;
+    use scursor::WriteCursor;
+
+    impl FreeFormat for Group70Var8<'_> {
+        const VARIATION: Variation = Variation::Group70Var8;
+
+        fn write(&self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
+            cursor.write_bytes(self.file_specification.as_bytes())?;
+            Ok(())
+        }
+    }
 
     const OBJECT: Group70Var8 = Group70Var8 {
         file_specification: "test",
@@ -58,7 +53,7 @@ mod test {
     #[test]
     fn encodes_known_bytes() {
         let mut buffer = [0; 64];
-        let mut cursor = scursor::WriteCursor::new(&mut buffer);
+        let mut cursor = WriteCursor::new(&mut buffer);
         OBJECT.write(&mut cursor).unwrap();
         assert_eq!(cursor.written(), DATA);
 

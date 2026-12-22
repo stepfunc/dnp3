@@ -17,14 +17,14 @@ use crate::app::control::{
     CommandStatus, ControlCode, Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4,
     OpType, TripCloseCode,
 };
-use crate::app::format::write::start_response;
-use crate::app::{BufferSize, ControlField, FunctionCode, Iin, ResponseFunction, Sequence};
+use crate::app::format::write::HeaderWriter;
+use crate::app::{BufferSize, ControlField, FunctionCode, Iin, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::{BadEncoding, TaskErrorDetail};
 use crate::master::session::core_harness::{create_association, MasterHarness, TestMaster};
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::{
-    class_0, class_0_request, empty_response, latch_on_3_request,
+    class_0, class_0_request, empty_response, latch_on_3_request, response,
 };
 use crate::master::{
     CommandBuilder, CommandError, CommandHeaders, CommandMode, CommandSupport, TaskType,
@@ -47,15 +47,9 @@ fn command_response(seq: u8) -> Vec<u8> {
 fn echo(seq: u8, headers: CommandHeaders) -> Vec<u8> {
     let mut buffer = [0; 1024];
     let mut cursor = WriteCursor::new(&mut buffer);
-    let mut writer = start_response(
-        ControlField::response(Sequence::new(seq), true, true, false),
-        ResponseFunction::Response,
-        Iin::default(),
-        &mut cursor,
-    )
-    .unwrap();
-    headers.write(&mut writer).unwrap();
-    cursor.written().to_vec()
+    headers.write(&mut HeaderWriter::new(&mut cursor)).unwrap();
+    let control = ControlField::response(Sequence::new(seq), true, true, false);
+    response(control, Iin::default(), cursor.written())
 }
 
 fn quiet_association() -> TestMaster {

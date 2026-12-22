@@ -53,9 +53,4 @@ impl LinkConfig {
     pub(crate) const fn datagram_socket(self) -> bool {
         matches!(self, Self::Udp(_))
     }
-
-    #[cfg(test)]
-    pub(crate) const fn test() -> Self {
-        Self::Stream(LinkErrorMode::Close)
-    }
 }

@@ -51,8 +51,6 @@ use crate::master::{
     FileReadConfig, MasterApplication, MasterConfig, OpenFile, Request, TaskError,
 };
 use crate::transport::reader::Stack;
-#[cfg(test)]
-use crate::transport::writer::Transmission;
 use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
@@ -169,14 +167,6 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
             self.phase.settle(&mut self.associations, reason);
         }
         self.associations.end_session(reason);
-    }
-
-    /// The length of the fragment the transmission being sent carries, or none for a link status
-    /// request, and how far its frames have got, if one is being sent, and the transport sequence
-    /// number the next frame it formats takes
-    #[cfg(test)]
-    pub(crate) fn formatting(&self) -> (Option<(Option<usize>, Transmission)>, u8) {
-        (self.phase.transmission(), self.stack.next_seq())
     }
 }
 
@@ -550,25 +540,6 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
     }
 }
 
-/// What tests look at inside the master a session runs
-#[cfg(test)]
-impl<A: MasterApplication, S: Completions> Session<'_, A, S> {
-    /// [`Master::formatting`]
-    pub(crate) fn formatting(&self) -> (Option<(Option<usize>, Transmission)>, u8) {
-        self.guard.formatting()
-    }
-
-    /// The buffer a transmission's fragment is formatted into, which its frames are formatted from
-    pub(crate) fn tx_buffer(&mut self) -> &mut Buffer {
-        &mut self.master().tx
-    }
-
-    /// The master's associations
-    pub(crate) fn associations(&mut self) -> &mut AssociationMap<A, S> {
-        &mut self.master().associations
-    }
-}
-
 impl<A: MasterApplication, S: Completions> core::fmt::Debug for Session<'_, A, S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Session").finish_non_exhaustive()
@@ -639,5 +610,40 @@ impl<'a, A: MasterApplication, S: Completions> Input<'a, Master<A, S>> {
         associations.enter(now);
         let level = stack.level().application;
         phase.input(associations, stack.receiver(), *parse_options, level)
+    }
+}
+
+#[cfg(test)]
+mod test_access {
+    //! What tests look at inside a master and the session that runs it
+
+    use super::*;
+    use crate::transport::writer::Transmission;
+
+    impl<A: MasterApplication, S: Completions> Master<A, S> {
+        /// The length of the fragment the transmission being sent carries, or none for a link
+        /// status request, and how far its frames have got, if one is being sent, and the
+        /// transport sequence number the next frame it formats takes
+        pub(crate) fn formatting(&self) -> (Option<(Option<usize>, Transmission)>, u8) {
+            (self.phase.transmission(), self.stack.next_seq())
+        }
+    }
+
+    impl<A: MasterApplication, S: Completions> Session<'_, A, S> {
+        /// [`Master::formatting`]
+        pub(crate) fn formatting(&self) -> (Option<(Option<usize>, Transmission)>, u8) {
+            self.guard.formatting()
+        }
+
+        /// The buffer a transmission's fragment is formatted into, which its frames are formatted
+        /// from
+        pub(crate) fn tx_buffer(&mut self) -> &mut Buffer {
+            &mut self.master().tx
+        }
+
+        /// The master's associations
+        pub(crate) fn associations(&mut self) -> &mut AssociationMap<A, S> {
+            &mut self.master().associations
+        }
     }
 }

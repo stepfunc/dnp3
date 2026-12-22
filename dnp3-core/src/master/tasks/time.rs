@@ -362,7 +362,7 @@ mod tests {
 
     use crate::app::format::write::*;
     use crate::app::parse::options::ParseOptions;
-    use crate::app::parse::parser::ParsedFragment;
+    use crate::app::parse::parser::{ParsedFragment, Request};
     use crate::app::Sequence;
     use crate::app::*;
     use crate::link::EndpointAddress;
@@ -370,6 +370,7 @@ mod tests {
     use crate::master::test_fixtures::{
         association, null, Slot, TestCompletions, TestSink, SYSTEM_TIME,
     };
+    use crate::master::tests::harness::requests::response;
     use crate::master::{AssociationConfig, NoReader, ReadHandler};
     use crate::util::test_support::WallClockBound;
 
@@ -433,6 +434,19 @@ mod tests {
         }
     }
 
+    /// The request `task` writes, into `buffer`
+    fn request<'a>(task: &TestTask, buffer: &'a mut [u8; 20]) -> Request<'a> {
+        let mut cursor = WriteCursor::new(buffer);
+        let control = ControlField::request(Sequence::default());
+        let mut writer = start_request(control, task.function(), &mut cursor).unwrap();
+        task.write(&mut writer).unwrap();
+        let len = cursor.position();
+        ParsedFragment::parse(ParseOptions::default(), &buffer[..len])
+            .unwrap()
+            .to_request()
+            .unwrap()
+    }
+
     /// Answer `task` with a response that has this IIN and these object headers
     fn answer<A: MasterApplication>(
         task: NonReadTask<A, TestCompletions>,
@@ -441,17 +455,9 @@ mod tests {
         iin: Iin,
         objects: &[u8],
     ) -> NonReadStep<A, TestCompletions> {
-        let mut buffer = [0; 20];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        start_response(
-            ControlField::response(Sequence::default(), true, true, false),
-            ResponseFunction::Response,
-            iin,
-            &mut cursor,
-        )
-        .unwrap();
-        cursor.write_bytes(objects).unwrap();
-        let response = ParsedFragment::parse(ParseOptions::default(), cursor.written())
+        let control = ControlField::response(Sequence::default(), true, true, false);
+        let fragment = response(control, iin, objects);
+        let response = ParsedFragment::parse(ParseOptions::default(), &fragment)
             .unwrap()
             .to_response()
             .unwrap();
@@ -516,17 +522,10 @@ mod tests {
             )
             .ok()
             .unwrap();
+        let task = NonReadTask::TimeSync(task);
 
         let mut buffer = [0; 20];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        let mut writer = start_request(
-            ControlField::request(Sequence::default()),
-            task.function(),
-            &mut cursor,
-        )
-        .unwrap();
-        task.write(&mut writer).unwrap();
-        let request = writer.to_parsed().to_request().unwrap();
+        let request = request(&task, &mut buffer);
         let header = request.objects.unwrap().get_only_header().unwrap();
         let Some(CountVariation::Group50Var1(seq)) = header.count() else {
             panic!("expected g50v1");
@@ -729,18 +728,10 @@ mod tests {
             task: TestPending,
             association: &mut TestAssociation,
         ) -> TestTask {
-            let mut buffer = [0; 20];
-            let mut cursor = WriteCursor::new(&mut buffer);
             let task = association.start_time_sync(START, task).ok().unwrap();
             let task = NonReadTask::TimeSync(task);
-            let mut writer = start_request(
-                ControlField::request(Sequence::default()),
-                task.function(),
-                &mut cursor,
-            )
-            .unwrap();
-            task.write(&mut writer).unwrap();
-            let request = writer.to_parsed().to_request().unwrap();
+            let mut buffer = [0; 20];
+            let request = request(&task, &mut buffer);
 
             assert_eq!(request.header.function, FunctionCode::DelayMeasure);
             //assert!(request.raw_objects.is_empty());
@@ -766,15 +757,7 @@ mod tests {
 
         fn check_write_request(task: TestTask, system_time: Timestamp) -> TestTask {
             let mut buffer = [0; 20];
-            let mut cursor = WriteCursor::new(&mut buffer);
-            let mut writer = start_request(
-                ControlField::request(Sequence::default()),
-                task.function(),
-                &mut cursor,
-            )
-            .unwrap();
-            task.write(&mut writer).unwrap();
-            let request = writer.to_parsed().to_request().unwrap();
+            let request = request(&task, &mut buffer);
 
             assert_eq!(request.header.function, FunctionCode::Write);
             let header = request.objects.unwrap().get_only_header().unwrap();
@@ -874,18 +857,10 @@ mod tests {
             task: TestPending,
             association: &mut TestAssociation,
         ) -> TestTask {
-            let mut buffer = [0; 20];
-            let mut cursor = WriteCursor::new(&mut buffer);
             let task = association.start_time_sync(START, task).ok().unwrap();
             let task = NonReadTask::TimeSync(task);
-            let mut writer = start_request(
-                ControlField::request(Sequence::default()),
-                task.function(),
-                &mut cursor,
-            )
-            .unwrap();
-            task.write(&mut writer).unwrap();
-            let request = writer.to_parsed().to_request().unwrap();
+            let mut buffer = [0; 20];
+            let request = request(&task, &mut buffer);
 
             assert_eq!(request.header.function, FunctionCode::RecordCurrentTime);
             //assert!(request.raw_objects.is_empty());
@@ -902,15 +877,7 @@ mod tests {
 
         fn check_write_request(task: TestTask, system_time: Timestamp) -> TestTask {
             let mut buffer = [0; 20];
-            let mut cursor = WriteCursor::new(&mut buffer);
-            let mut writer = start_request(
-                ControlField::request(Sequence::default()),
-                task.function(),
-                &mut cursor,
-            )
-            .unwrap();
-            task.write(&mut writer).unwrap();
-            let request = writer.to_parsed().to_request().unwrap();
+            let request = request(&task, &mut buffer);
 
             assert_eq!(request.header.function, FunctionCode::Write);
             let header = request.objects.unwrap().get_only_header().unwrap();
@@ -932,21 +899,14 @@ mod tests {
         fn transitions_to_write_absolute_time() {
             let (task, system_time, mut association, _result) = direct_write_setup();
             let task = association.start_time_sync(START, task).ok().unwrap();
+            let task = NonReadTask::TimeSync(task);
 
             // Should have transitioned to WriteAbsoluteTime
             assert_eq!(task.function(), FunctionCode::Write);
 
             // Verify it writes g50v1 with the system time
             let mut buffer = [0; 20];
-            let mut cursor = WriteCursor::new(&mut buffer);
-            let mut writer = start_request(
-                ControlField::request(Sequence::default()),
-                task.function(),
-                &mut cursor,
-            )
-            .unwrap();
-            task.write(&mut writer).unwrap();
-            let request = writer.to_parsed().to_request().unwrap();
+            let request = request(&task, &mut buffer);
 
             let header = request.objects.unwrap().get_only_header().unwrap();
             match header.count().unwrap() {

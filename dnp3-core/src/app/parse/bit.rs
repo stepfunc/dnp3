@@ -137,7 +137,7 @@ mod tests {
     //! hand-written bytes, including each double-bit state.
 
     use super::*;
-    use crate::app::parse::range::{assert_yields_exactly, start_stop};
+    use crate::app::parse::test_support::{assert_yields_exactly, start_stop};
 
     use proptest::prelude::*;
 

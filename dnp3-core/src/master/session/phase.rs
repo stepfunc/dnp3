@@ -110,16 +110,6 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         self.state = state.without_task_span();
     }
 
-    /// The length of the fragment the transmission being sent carries, or none for a link status
-    /// request, and how far its frames have got, if one is being sent
-    #[cfg(test)]
-    pub(super) fn transmission(&self) -> Option<(Option<usize>, Transmission)> {
-        match &self.state {
-            State::Sending(sending, _) => Some((sending.fragment_len, sending.frames)),
-            State::Idle | State::Sent | State::Waiting(..) | State::Staged(..) => None,
-        }
-    }
-
     /// Have `stack` process the frames read so far, then expire a passed deadline, or start the
     /// next task, and have `stack` offer the next frame of what is staged.
     ///
@@ -1429,6 +1419,22 @@ impl<'a> Input<'a> {
             Err(err) => {
                 warn!("discarding fragment from {}: {err}", source.link);
                 Self::Malformed(source)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod test_access {
+    use super::*;
+
+    impl<A: MasterApplication, S: Completions> Phase<A, S> {
+        /// The length of the fragment the transmission being sent carries, or none for a link
+        /// status request, and how far its frames have got, if one is being sent
+        pub(crate) fn transmission(&self) -> Option<(Option<usize>, Transmission)> {
+            match &self.state {
+                State::Sending(sending, _) => Some((sending.fragment_len, sending.frames)),
+                State::Idle | State::Sent | State::Waiting(..) | State::Staged(..) => None,
             }
         }
     }

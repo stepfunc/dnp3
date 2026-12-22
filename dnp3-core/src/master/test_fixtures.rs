@@ -10,13 +10,13 @@ use alloc::rc::Rc;
 use core::cell::Cell;
 use core::time::Duration;
 
-use crate::app::Timestamp;
+use crate::app::{EventClasses, Timestamp};
 use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::master::association::{Association, AssociationConfig};
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::TaskError;
-use crate::master::{MasterApplication, NoReader, ReadHandler};
+use crate::master::{Classes, MasterApplication, NoReader, ReadHandler};
 use crate::transport::FragmentAddr;
 use crate::util::clock::MonotonicTime;
 
@@ -43,6 +43,19 @@ pub(crate) fn g50_count_of_one(variation: u8, time: u64) -> Vec<u8> {
     let mut objects = vec![50, variation, 0x07, 1];
     objects.extend_from_slice(&time.to_le_bytes()[..6]);
     objects
+}
+
+impl AssociationConfig {
+    /// A configuration with no startup integrity poll, no unsolicited setup and no automatic
+    /// scans, so tests see only the requests they make
+    pub(crate) fn quiet() -> Self {
+        Self::default()
+            .disable_unsol_classes(EventClasses::none())
+            .enable_unsol_classes(EventClasses::none())
+            .startup_integrity_classes(Classes::none())
+            .keep_alive(None)
+            .auto_integrity_scan_on_buffer_overflow(false)
+    }
 }
 
 /// The address of the outstation at `link`, with no physical address

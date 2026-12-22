@@ -247,10 +247,6 @@ impl Harness {
         self.receiver.pop().map(Item::from)
     }
 
-    pub(super) fn peek(&self) -> Option<Item> {
-        self.receiver.peek().map(Item::from)
-    }
-
     /// queue the frames, then read until something is available
     pub(super) fn deliver(&mut self, frames: &[Vec<u8>]) -> Option<Item> {
         self.queue(frames);

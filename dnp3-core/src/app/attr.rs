@@ -9,8 +9,6 @@ use crate::app::parse::parser::Width;
 use crate::app::parse::range::Range;
 use crate::app::parse::traits::Index;
 use crate::app::{ObjectParseError, Timestamp, Variation};
-#[cfg(test)]
-use crate::master::error::BadEncoding;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{Display, Formatter};
@@ -1758,6 +1756,7 @@ impl<'a> AttrValue<'a> {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::master::error::BadEncoding;
 
     #[test]
     fn each_value_reports_its_data_type() {

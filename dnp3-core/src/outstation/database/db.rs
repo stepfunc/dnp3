@@ -292,12 +292,6 @@ impl Database {
             }
         }
     }
-
-    /// The event buffer, which the no-panic check drives directly
-    #[cfg(all(test, dnp3_no_panic))]
-    pub(crate) fn event_buffer(&mut self) -> &mut EventBuffer {
-        &mut self.event_buffer
-    }
 }
 
 /// Access to an outstation's database from a callback, a transaction, or user code
@@ -481,5 +475,17 @@ impl<T: Family> Remove<T> for Database {
 impl<T: Family> Get<T> for Database {
     fn get(&self, index: u16) -> Option<T> {
         self.static_db.get::<T>(index)
+    }
+}
+
+#[cfg(all(test, dnp3_no_panic))]
+mod no_panic_access {
+    use super::*;
+
+    impl Database {
+        /// The event buffer, which the no-panic check drives directly
+        pub(crate) fn event_buffer(&mut self) -> &mut EventBuffer {
+            &mut self.event_buffer
+        }
     }
 }

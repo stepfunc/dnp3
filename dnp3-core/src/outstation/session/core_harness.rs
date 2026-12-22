@@ -66,10 +66,10 @@ use crate::outstation::tests::harness::{
 };
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::sequence::Sequence;
-use crate::transport::writer::fragment_frames;
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
+use crate::util::test_support::fragment_frames;
 use crate::util::test_support::{
     feed, fill, is_reply, poll_once, FrameCollector, Progress, Sent, WallClockBound,
 };
