@@ -101,10 +101,6 @@ where
         }
     }
 
-    fn select(&mut self, variation: T) {
-        self.selected = variation
-    }
-
     fn select_default(&mut self) {
         self.selected = self.default
     }
@@ -304,41 +300,12 @@ impl EventBuffer {
     where
         T: Family,
     {
-        match specific_variation {
-            Some(x) => self.select_specific_variation::<T>(limit, x),
-            None => self.select_default_variation::<T>(limit),
-        }
-    }
-
-    fn select_specific_variation<T>(
-        &mut self,
-        limit: Option<usize>,
-        variation: T::EventVariation,
-    ) -> usize
-    where
-        T: Family,
-    {
-        self.events
-            .select(limit, |_, event| match T::event_variation(event) {
-                Some(v) => {
-                    v.select(variation);
-                    true
-                }
-                None => false,
-            })
-    }
-
-    fn select_default_variation<T>(&mut self, limit: Option<usize>) -> usize
-    where
-        T: Family,
-    {
         self.events.select(limit, |_, event| {
-            if event.point_type() == T::POINT_TYPE {
-                event.select_default_variation();
-                true
-            } else {
-                false
-            }
+            let Some(v) = T::event_variation(event) else {
+                return false;
+            };
+            v.selected = specific_variation.unwrap_or(v.default);
+            true
         })
     }
 

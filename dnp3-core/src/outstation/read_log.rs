@@ -12,12 +12,13 @@ use crate::outstation::session::queued;
 use crate::outstation::target::{self, Unsupported};
 use crate::util::skipped::Count;
 
-/// The diagnostics that selecting and writing the response to a READ, or writing an unsolicited
-/// response, can log
+/// What the code covered by the no-panic check can log as it selects and writes the response to a
+/// READ, or writes an unsolicited response
 ///
-/// A type parameter, since an implementation is behavior without data. Each method takes the
-/// typed values of one diagnostic, so that an implementation that logs nothing formats nothing.
-/// [`Tracing`] logs each one from the module that raises it.
+/// Code the check doesn't cover logs directly. This is a type parameter, since an implementation is
+/// behavior without data. Each method takes the typed values of one diagnostic, so that an
+/// implementation that logs nothing formats nothing. [`Tracing`] logs each one from the module that
+/// raises it.
 pub(crate) trait ReadLog {
     /// The first header of the request that READ doesn't support, and how many
     fn unsupported_headers(header: Unsupported, count: Count);
