@@ -19,11 +19,12 @@ use crate::app::{
     ResponseFunction, ResponseHeader, Sequence,
 };
 use crate::decode::AppDecodeLevel;
+use crate::link::header::Destination;
 use crate::outstation::control::select::Selection;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::read_log::Tracing;
 use crate::outstation::traits::OutstationApplication;
-use crate::transport::{Fragment, FragmentAddr, FragmentInfo};
+use crate::transport::{Fragment, FragmentAddr};
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// Filter and classify one incoming fragment. Every fragment from an accepted master counts
@@ -94,7 +95,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             return Some(Intake::Confirm(fragment.info.addr, request.header));
         }
 
-        let classified = self.state.classify(fragment.info, request)?;
+        let classified = self.state.classify(fragment.info.destination, request)?;
         Some(Intake::Request(Received {
             from: fragment.info.addr,
             header: request.header,
@@ -323,10 +324,10 @@ impl SessionState {
     /// and Table 4-9).
     fn classify<'a>(
         &mut self,
-        info: FragmentInfo,
+        destination: Destination,
         request: Request<'a>,
     ) -> Option<FragmentType<'a>> {
-        if let Some(mode) = info.destination.broadcast() {
+        if let Some(mode) = destination.broadcast() {
             self.selection = Selection::None;
             self.broadcast.received(mode);
             return Some(FragmentType::Broadcast(request.objects));

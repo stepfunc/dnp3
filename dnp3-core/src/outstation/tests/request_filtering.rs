@@ -186,6 +186,25 @@ fn requests_from_another_master_are_answered_when_any_master_is_allowed() {
     }
 }
 
+/// The confirm that ends the wait comes from the configured master, so neither its source nor the
+/// configured address is where the answer goes
+#[test]
+fn a_held_read_is_answered_to_the_master_that_sent_it() {
+    let config = get_default_unsolicited_config().respond_to_any_master(true);
+    let mut outstation = TestOutstation::new(config);
+    let mut harness = outstation.begin();
+    harness.expect_response_to(MASTER, &null_unsolicited(0));
+    harness.check_events(&[Event::EnterUnsolicitedConfirmWait(0)]);
+
+    harness.send_from(OTHER_MASTER, OUTSTATION, &read_class_0(1));
+    harness.expect_nothing_sent();
+
+    harness.send_from(MASTER, OUTSTATION, &unsolicited_confirm(0));
+    harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+    harness.expect_response_to(OTHER_MASTER, &empty_response(1, 0));
+    harness.expect_nothing_sent();
+}
+
 #[test]
 fn unknown_function_is_answered_only_from_the_configured_master() {
     for level in decode_levels() {
