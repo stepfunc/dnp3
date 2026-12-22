@@ -2074,20 +2074,4 @@ mod test {
             .collect();
         assert_eq!(variations, [Variation::Group1Var2]);
     }
-
-    #[test]
-    fn request_header_log_format() {
-        let fragment = [0xC3, 0x01, 60, 1, 0x06, 60];
-        let text = parse_header(&fragment)
-            .unwrap()
-            .display(AppDecodeLevel::ObjectHeaders)
-            .to_string();
-        let expected = [
-            "ctrl: [fir: true fin: true con: false uns: false seq: 3] func: Read ... (len = 4)",
-            "g60v1 : Class Data - Class 0 - all objects",
-            "decoding err: insufficient bytes for object header or its data",
-        ]
-        .join("\n");
-        assert_eq!(text, expected);
-    }
 }

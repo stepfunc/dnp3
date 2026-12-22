@@ -202,12 +202,6 @@ impl From<TaskErrorDetail> for FileError {
     }
 }
 
-impl From<ObjectParseError> for FileError {
-    fn from(err: ObjectParseError) -> Self {
-        Self(err.into())
-    }
-}
-
 impl From<Shutdown> for FileError {
     fn from(_: Shutdown) -> Self {
         TaskErrorDetail::Shutdown.into()
@@ -461,6 +455,13 @@ pub struct OpenFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what tests write as `.into()`; production code goes through the detail types
+    impl From<ObjectParseError> for FileError {
+        fn from(err: ObjectParseError) -> Self {
+            Self(err.into())
+        }
+    }
 
     // catches an increment that stops short of the maximum, or that wraps past it
     #[test]

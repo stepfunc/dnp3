@@ -532,10 +532,13 @@ impl Reply {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::link::LinkErrorMode;
     use crate::util::test_support::{ACK_FROM_OUTSTATION, MASTER_REPLY, OUTSTATION_REPLY};
 
     const MASTER: EndpointAddress = EndpointAddress::raw(1);
     const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
+
+    const STREAM: LinkConfig = LinkConfig::Stream(LinkErrorMode::Close);
 
     const ACK_FROM_MASTER: [u8; 10] = [0x05, 0x64, 0x05, 0x80, 0x00, 0x04, 0x01, 0x00, 0x6D, 0xC7];
 
@@ -546,17 +549,12 @@ mod test {
     ];
 
     fn master() -> Layer {
-        Layer::new(
-            LinkConfig::test(),
-            2048,
-            LinkRole::Master,
-            &[Local::new(MASTER)],
-        )
+        Layer::new(STREAM, 2048, LinkRole::Master, &[Local::new(MASTER)])
     }
 
     fn outstation() -> Layer {
         Layer::new(
-            LinkConfig::test(),
+            STREAM,
             2048,
             LinkRole::Outstation,
             &[Local::new(OUTSTATION)],
@@ -628,7 +626,7 @@ mod test {
     #[test]
     fn confirmed_broadcast_without_fcv_reports_the_missing_fcv() {
         let mut layer = Layer::new(
-            LinkConfig::test(),
+            STREAM,
             2048,
             LinkRole::Outstation,
             &[
@@ -789,7 +787,7 @@ mod test {
             }
 
             fn layer(&self) -> Layer {
-                Layer::new(LinkConfig::test(), 2048, self.role, &self.locals)
+                Layer::new(STREAM, 2048, self.role, &self.locals)
             }
         }
 

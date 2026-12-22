@@ -148,18 +148,6 @@ impl SetMap {
         self.insert(variation, prop, attr)
     }
 
-    /// Define an attribute without validating its value, to test how values that can't be
-    /// encoded are handled
-    #[cfg(test)]
-    pub(super) fn define_unchecked(
-        &mut self,
-        prop: AttrProp,
-        attr: OwnedAttribute,
-    ) -> Result<(), AttrDefErrorDetail> {
-        let variation = Variation::create(attr.variation)?;
-        self.insert(variation, prop, attr)
-    }
-
     fn insert(
         &mut self,
         variation: Variation,
@@ -273,6 +261,19 @@ impl SetMap {
 mod test {
     use super::*;
     use crate::app::attr::*;
+
+    impl SetMap {
+        /// Define an attribute without validating its value, to test how values that can't be
+        /// encoded are handled
+        pub(crate) fn define_unchecked(
+            &mut self,
+            prop: AttrProp,
+            attr: OwnedAttribute,
+        ) -> Result<(), AttrDefErrorDetail> {
+            let variation = Variation::create(attr.variation)?;
+            self.insert(variation, prop, attr)
+        }
+    }
 
     #[test]
     fn can_iterate_over_defined_attributes() {

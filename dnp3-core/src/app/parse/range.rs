@@ -104,33 +104,6 @@ where
     }
 }
 
-/// a start and stop up to 32 indices apart, with the top of the index space more likely
-#[cfg(test)]
-pub(crate) fn start_stop() -> impl proptest::strategy::Strategy<Value = (u16, u16)> {
-    use proptest::prelude::*;
-
-    let start = prop_oneof![any::<u16>(), 65500..=u16::MAX];
-    (start, 0..32u16).prop_map(|(start, len)| (start, start.saturating_add(len)))
-}
-
-/// Asserts that `iter` yields `expected` in order, with an exact size hint before each item,
-/// then stays exhausted
-#[cfg(test)]
-pub(crate) fn assert_yields_exactly<I>(mut iter: I, expected: &[I::Item])
-where
-    I: Iterator,
-    I::Item: PartialEq + core::fmt::Debug,
-{
-    for (left, item) in (1..=expected.len()).rev().zip(expected) {
-        assert_eq!(iter.size_hint(), (left, Some(left)));
-        assert_eq!(iter.next().as_ref(), Some(item));
-    }
-    assert_eq!(iter.size_hint(), (0, Some(0)));
-    assert_eq!(iter.next(), None);
-    assert_eq!(iter.next(), None);
-    assert_eq!(iter.size_hint(), (0, Some(0)));
-}
-
 #[cfg(test)]
 mod tests {
     //! Property: a ranged sequence of u16 values over 1 to 32 indices (half of them near the top of
@@ -142,6 +115,7 @@ mod tests {
     //! index, trailing bytes, and a range of all 65,536 indices.
 
     use super::*;
+    use crate::app::parse::test_support::{assert_yields_exactly, start_stop};
 
     use proptest::prelude::*;
 

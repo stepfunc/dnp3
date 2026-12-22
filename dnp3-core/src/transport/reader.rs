@@ -137,12 +137,6 @@ impl Stack {
             },
         }
     }
-
-    /// The transport sequence number the next data frame takes
-    #[cfg(test)]
-    pub(crate) fn next_seq(&self) -> u8 {
-        self.formatter.next_seq()
-    }
 }
 
 /// What a core's transmit token offers
@@ -288,16 +282,6 @@ impl Receiver {
         self.assembler.pop().map(TransportData::Fragment)
     }
 
-    /// The fragment or link-layer message that is ready, if any, without taking it
-    #[cfg(test)]
-    pub(crate) fn peek(&self) -> Option<TransportData<'_>> {
-        if let Some(msg) = self.pending_link_layer_message {
-            return Some(TransportData::LinkLayerMessage(msg));
-        }
-
-        self.assembler.peek().map(TransportData::Fragment)
-    }
-
     fn has_input(&self) -> bool {
         self.pending_link_layer_message.is_some() || self.assembler.peek().is_some()
     }
@@ -339,9 +323,16 @@ mod tests {
     use crate::link::test_data;
     use crate::link::LinkConfig;
     use crate::link::{EndpointAddress, LinkReadMode, LinkRole};
-    use crate::transport::reader::{ReceiveStep, Receiver};
+    use crate::transport::reader::{ReceiveStep, Receiver, Stack};
     use crate::transport::test_support::*;
     use crate::transport::TransportData;
+
+    impl Stack {
+        /// The transport sequence number the next data frame takes
+        pub(crate) fn next_seq(&self) -> u8 {
+            self.formatter.next_seq()
+        }
+    }
 
     #[test]
     fn returns_a_fragment_assembled_from_several_segments() {
@@ -370,7 +361,7 @@ mod tests {
         let mut h = Harness::new(outstation(false));
         h.queue(&[link_status_request()]);
         assert!(h.read());
-        assert_eq!(h.peek(), Some(Item::LinkStatusRequest(MASTER)));
+        assert!(h.receiver.pending_link_layer_message.is_some());
         // nothing more to read, so a read that doesn't return at once finds nothing
         assert!(h.read());
         assert_eq!(h.pop(), Some(Item::LinkStatusRequest(MASTER)));

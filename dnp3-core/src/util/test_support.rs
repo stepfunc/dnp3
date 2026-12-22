@@ -22,11 +22,13 @@ use std::io::Write;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use scursor::WriteCursor;
+
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::Iin2;
 use crate::driver::token::{Action, Core, Input, Read};
 use crate::driver::PhysAddr;
-use crate::link::constant::LINK_HEADER_LENGTH;
+use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
 use crate::link::{test_data, EndpointAddress, LinkRole};
 use crate::master::completion::Completions;
 use crate::master::{self, Master, MasterApplication};
@@ -34,6 +36,8 @@ use crate::outstation::database::read::{DeviceValues, ReadHeaders};
 use crate::outstation::database::{Database, DatabaseAccess};
 use crate::outstation::read_log::Tracing;
 use crate::outstation::{self, Outstation, OutstationApplication};
+use crate::transport::sequence::Sequence;
+use crate::transport::writer::{format_segment, Position};
 use crate::util::clock::{MonotonicTime, Now};
 
 /// request link status from outstation 1024 to master 1, and the master's reply
@@ -444,4 +448,35 @@ pub(crate) fn select_read(db: &mut Database, headers: &HeaderCollection) -> Iin2
     let supported = read.by_ref().map(|(header, _read_with)| header);
     let selected = db.select_read(supported, DeviceValues::default());
     selected | read.finish::<Tracing>()
+}
+
+/// The link frames that carry `fragment` from `source` in `role` to `destination`, as unconfirmed
+/// user data numbered from `seq`, as a peer sends them
+pub(crate) fn fragment_frames(
+    role: LinkRole,
+    source: EndpointAddress,
+    destination: EndpointAddress,
+    seq: &mut Sequence,
+    fragment: &[u8],
+) -> Vec<u8> {
+    let mut segments: Vec<&[u8]> =
+        crate::util::chunks::<_, MAX_APP_BYTES_PER_FRAME>(fragment).collect();
+    // an empty fragment still takes a segment
+    if segments.is_empty() {
+        segments.push(&[]);
+    }
+    let last = segments.len().saturating_sub(1);
+    let mut frames = Vec::new();
+    for (index, chunk) in segments.into_iter().enumerate() {
+        let mut buffer = [0; MAX_LINK_FRAME_LENGTH];
+        let mut cursor = WriteCursor::new(&mut buffer);
+        let position = Position {
+            first: index == 0,
+            last: index == last,
+        };
+        let (_, data) =
+            format_segment(role, source, destination, seq, position, chunk, &mut cursor).unwrap();
+        frames.extend_from_slice(data.frame);
+    }
+    frames
 }

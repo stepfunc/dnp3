@@ -6,10 +6,6 @@
 
 use crate::app::attr::{AttrWriteError, OwnedAttribute};
 use crate::app::header::{ControlField, RequestHeader};
-#[cfg(test)]
-use crate::app::header::{Iin, ResponseFunction, ResponseHeader};
-#[cfg(test)]
-use crate::app::parse::parser::ParsedFragment;
 use crate::app::parse::traits::{FixedSizeVariation, Index};
 use crate::app::variations::Variation;
 use crate::app::{FunctionCode, QualifierCode};
@@ -30,18 +26,6 @@ pub(crate) fn start_request<'a, 'b>(
 ) -> Result<HeaderWriter<'a, 'b>, scursor::WriteError> {
     let header = RequestHeader::new(control, function);
     header.write(cursor)?;
-    Ok(HeaderWriter { cursor })
-}
-
-#[cfg(test)]
-pub(crate) fn start_response<'a, 'b>(
-    control: ControlField,
-    function: ResponseFunction,
-    iin: Iin,
-    cursor: &'b mut WriteCursor<'a>,
-) -> Result<HeaderWriter<'a, 'b>, scursor::WriteError> {
-    let header = ResponseHeader::new(control, function, iin);
-    cursor.write_bytes(&header.to_bytes())?;
     Ok(HeaderWriter { cursor })
 }
 
@@ -151,15 +135,6 @@ impl<'a, 'b> HeaderWriter<'a, 'b> {
         self.cursor
             .at_pos(length_pos, |cur| cur.write_u16_le(length))?;
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn to_parsed(&'a self) -> ParsedFragment<'a> {
-        ParsedFragment::parse(
-            crate::app::parse::options::ParseOptions::default(),
-            self.cursor.written(),
-        )
-        .unwrap()
     }
 }
 

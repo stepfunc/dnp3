@@ -410,18 +410,6 @@ impl From<TaskErrorDetail> for TaskError {
     }
 }
 
-impl From<ObjectParseError> for TaskError {
-    fn from(err: ObjectParseError) -> Self {
-        Self(err.into())
-    }
-}
-
-impl From<BadEncoding> for TaskError {
-    fn from(err: BadEncoding) -> Self {
-        Self(err.into())
-    }
-}
-
 impl From<PollErrorDetail> for PollError {
     fn from(kind: PollErrorDetail) -> Self {
         Self(kind)
@@ -431,12 +419,6 @@ impl From<PollErrorDetail> for PollError {
 impl From<CommandErrorDetail> for CommandError {
     fn from(kind: CommandErrorDetail) -> Self {
         Self(kind)
-    }
-}
-
-impl From<CommandResponseError> for CommandError {
-    fn from(err: CommandResponseError) -> Self {
-        Self(err.into())
     }
 }
 
@@ -605,6 +587,25 @@ mod test {
     use crate::link::error::ParseError;
     use crate::master::file::FileErrorDetail;
     use crate::master::{FileError, FileErrorKind};
+
+    // what tests write as `.into()`; production code goes through the detail types
+    impl From<ObjectParseError> for TaskError {
+        fn from(err: ObjectParseError) -> Self {
+            Self(err.into())
+        }
+    }
+
+    impl From<BadEncoding> for TaskError {
+        fn from(err: BadEncoding) -> Self {
+            Self(err.into())
+        }
+    }
+
+    impl From<CommandResponseError> for CommandError {
+        fn from(err: CommandResponseError) -> Self {
+            Self(err.into())
+        }
+    }
 
     #[test]
     fn a_task_failed_by_a_lost_connection_is_no_connection() {

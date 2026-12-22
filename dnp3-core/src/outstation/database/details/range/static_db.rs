@@ -380,11 +380,6 @@ impl StaticDatabase {
         self.selected.max()
     }
 
-    #[cfg(test)]
-    pub(crate) fn selection_count(&self) -> usize {
-        self.selected.len()
-    }
-
     pub(crate) fn reset(&mut self) {
         self.selected.clear();
     }
@@ -1657,7 +1652,7 @@ mod tests {
         );
 
         // nothing selected
-        assert_eq!(db.selection_count(), 0);
+        assert_eq!(db.selected.len(), 0);
     }
 
     #[test]
@@ -1673,7 +1668,7 @@ mod tests {
             ),
             Iin2::PARAMETER_ERROR
         );
-        assert_eq!(db.selection_count(), 0);
+        assert_eq!(db.selected.len(), 0);
     }
 
     #[test]
@@ -1791,7 +1786,7 @@ mod tests {
 
         // the binary inputs take the last selection, and the counters don't fit
         assert_eq!(db.select_class_zero(), Iin2::PARAMETER_ERROR);
-        assert_eq!(db.selection_count(), db.selection_capacity());
+        assert_eq!(db.selected.len(), db.selection_capacity());
         assert_eq!(selected(&db.binary), 3);
         assert_eq!(selected(&db.counter), 1);
     }
@@ -1862,7 +1857,7 @@ mod tests {
         );
         // a selection past the limit selects nothing
         assert_eq!(
-            db.selection_count(),
+            db.selected.len(),
             usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION)
         );
     }
@@ -1872,7 +1867,7 @@ mod tests {
         let mut db = db_with_one_counter();
         selections_until_parameter_error(&mut db);
         db.reset();
-        assert_eq!(db.selection_count(), 0);
+        assert_eq!(db.selected.len(), 0);
         assert_eq!(
             selections_until_parameter_error(&mut db),
             usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION)

@@ -34,11 +34,6 @@ impl<T> BoundedQueue<T> {
         self.slots.len()
     }
 
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
     pub(crate) fn is_full(&self) -> bool {
         self.len >= self.slots.len()
     }
@@ -98,6 +93,12 @@ impl<T> BoundedQueue<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl<T> BoundedQueue<T> {
+        pub(crate) fn len(&self) -> usize {
+            self.len
+        }
+    }
 
     #[test]
     fn holds_exactly_max_items() {

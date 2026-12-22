@@ -40,24 +40,6 @@ impl AssociationConfig {
 
     const DEFAULT_RESPONSE_TIMEOUT: Period = Period::from_secs(5);
 
-    /// A configuration with no startup integrity poll, no unsolicited setup and no automatic
-    /// scans, so tests see only the requests they make
-    #[cfg(test)]
-    pub(crate) fn quiet() -> Self {
-        Self {
-            response_timeout: Self::DEFAULT_RESPONSE_TIMEOUT,
-            disable_unsol_classes: EventClasses::none(),
-            enable_unsol_classes: EventClasses::none(),
-            startup_integrity_classes: Classes::none(),
-            auto_time_sync: None,
-            auto_tasks_retry_strategy: RetryStrategy::default(),
-            keep_alive: None,
-            auto_integrity_scan_on_buffer_overflow: false,
-            event_scan_on_events_available: EventClasses::none(),
-            max_queued_user_requests: Self::default_max_queued_user_requests(),
-        }
-    }
-
     /// Timeout for each fragment of a response (default: 5 seconds)
     ///
     /// Set it above the outstation's unsolicited confirm timeout, or the startup integrity poll

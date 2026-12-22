@@ -189,14 +189,6 @@ impl<'a, C: Core> Transmit<'a, C> {
     }
 }
 
-impl<C> Transmit<'_, C> {
-    /// The core, for tests to look at while it's borrowed
-    #[cfg(test)]
-    pub(crate) fn core(&self) -> &C {
-        self.core
-    }
-}
-
 /// All of the bytes `tx` offers were written at `now`: a link-layer reply is no longer owed, which
 /// the core takes the time of, and after the last frame of a transmission, the core commits it.
 ///
@@ -277,5 +269,17 @@ impl<C> core::fmt::Debug for Input<'_, C> {
 impl<C> core::fmt::Debug for Read<'_, C> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Read").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod test_access {
+    use super::*;
+
+    impl<C> Transmit<'_, C> {
+        /// The core, to look at while it's borrowed
+        pub(crate) fn core(&self) -> &C {
+            self.core
+        }
     }
 }

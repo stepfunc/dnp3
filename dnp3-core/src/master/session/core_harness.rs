@@ -77,12 +77,12 @@ use crate::master::{
     TimeSyncProcedure,
 };
 use crate::transport::sequence::Sequence as TransportSequence;
-use crate::transport::writer::fragment_frames;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
 use crate::util::end::EndReason;
 #[cfg(feature = "std")]
 use crate::util::end::IoFault;
+use crate::util::test_support::fragment_frames;
 use crate::util::test_support::{
     feed, fill, is_reply, poll_once, FrameCollector, Progress, Sent, WallClockBound,
 };

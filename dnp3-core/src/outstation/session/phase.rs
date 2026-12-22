@@ -51,15 +51,6 @@ impl Phase {
         }
     }
 
-    /// Where the staged transmission has got, if one is staged
-    #[cfg(test)]
-    pub(super) fn transmission(&self) -> Option<Transmission> {
-        match &self.state {
-            State::Staged(staged) => Some(staged.frames),
-            State::Waiting(_) | State::InFlight => None,
-        }
-    }
-
     /// Recover a phase that a dropped `input` left in flight, then have `stack` offer the next
     /// frame of the transmission staged, if any, from the station of `ctx`.
     ///
@@ -866,4 +857,19 @@ enum UnsolTx {
     Solicited(SolTx),
     Transient(FragmentAddr),
     Retry,
+}
+
+#[cfg(test)]
+mod test_access {
+    use super::*;
+
+    impl Phase {
+        /// Where the staged transmission has got, if one is staged
+        pub(crate) fn transmission(&self) -> Option<Transmission> {
+            match &self.state {
+                State::Staged(staged) => Some(staged.frames),
+                State::Waiting(_) | State::InFlight => None,
+            }
+        }
+    }
 }

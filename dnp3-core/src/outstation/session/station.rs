@@ -19,8 +19,6 @@ use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::reader::Stack;
-#[cfg(test)]
-use crate::transport::writer::Transmission;
 use crate::transport::Fragment;
 use crate::util::clock::MonotonicTime;
 
@@ -143,18 +141,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> Station<A, D> {
     pub(super) fn database(&mut self) -> &mut D {
         &mut self.ctx.db
     }
-
-    /// The confirm the station waits for, if any
-    #[cfg(test)]
-    pub(super) fn confirm_wait_info(&self) -> Option<ConfirmWaitInfo> {
-        self.phase.confirm_wait_info()
-    }
-
-    /// Where the staged transmission has got, if one is staged
-    #[cfg(test)]
-    pub(super) fn transmission(&self) -> Option<Transmission> {
-        self.phase.transmission()
-    }
 }
 
 /// The span a station logs in: the span of its address, created when a session begins, or within
@@ -221,5 +207,23 @@ impl StationSpan {
             }
             None => self.address.clone(),
         });
+    }
+}
+
+#[cfg(test)]
+mod test_access {
+    use super::*;
+    use crate::transport::writer::Transmission;
+
+    impl<A: OutstationApplication, D: DatabaseAccess> Station<A, D> {
+        /// The confirm the station waits for, if any
+        pub(in crate::outstation::session) fn confirm_wait_info(&self) -> Option<ConfirmWaitInfo> {
+            self.phase.confirm_wait_info()
+        }
+
+        /// Where the staged transmission has got, if one is staged
+        pub(crate) fn transmission(&self) -> Option<Transmission> {
+            self.phase.transmission()
+        }
     }
 }

@@ -7,8 +7,6 @@
 use alloc::vec::Vec;
 use core::future::Future;
 
-#[cfg(test)]
-use super::state::ConfirmWaitInfo;
 use super::state::KeepAlive;
 use super::station::Station;
 use crate::decode::DecodeLevel;
@@ -22,8 +20,6 @@ use crate::outstation::database::DatabaseAccess;
 use crate::outstation::setup::OutstationSetup;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::reader::Stack;
-#[cfg(test)]
-use crate::transport::writer::Transmission;
 use crate::transport::TransportData;
 use crate::util::clock::{MonotonicTime, Now};
 
@@ -185,31 +181,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
     }
 }
 
-/// What tests look at inside the channel a session runs
-#[cfg(test)]
-impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
-    /// The confirm the outstation at `address` waits for, if any
-    pub(super) fn confirm_wait_info(&self, address: EndpointAddress) -> Option<ConfirmWaitInfo> {
-        self.outstation
-            .stations
-            .iter()
-            .find(|x| x.address() == address)
-            .and_then(|x| x.confirm_wait_info())
-    }
-
-    /// Where the staged transmission has got, if one is staged, and the transport sequence number
-    /// the next frame it formats takes
-    pub(super) fn formatting(&self) -> (Option<Transmission>, u8) {
-        (
-            self.outstation
-                .stations
-                .iter()
-                .find_map(|x| x.transmission()),
-            self.outstation.stack.next_seq(),
-        )
-    }
-}
-
 impl<A: OutstationApplication, D: DatabaseAccess> core::fmt::Debug for Session<'_, A, D> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Session").finish_non_exhaustive()
@@ -324,6 +295,41 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>
             for station in recipients {
                 station.input(keep_alive, &fragment, level).await;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod test_access {
+    //! What tests look at inside the channel a session runs
+
+    use super::*;
+    use crate::outstation::session::state::ConfirmWaitInfo;
+    use crate::transport::writer::Transmission;
+
+    impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
+        /// The confirm the outstation at `address` waits for, if any
+        pub(in crate::outstation::session) fn confirm_wait_info(
+            &self,
+            address: EndpointAddress,
+        ) -> Option<ConfirmWaitInfo> {
+            self.outstation
+                .stations
+                .iter()
+                .find(|x| x.address() == address)
+                .and_then(|x| x.confirm_wait_info())
+        }
+
+        /// Where the staged transmission has got, if one is staged, and the transport sequence number
+        /// the next frame it formats takes
+        pub(crate) fn formatting(&self) -> (Option<Transmission>, u8) {
+            (
+                self.outstation
+                    .stations
+                    .iter()
+                    .find_map(|x| x.transmission()),
+                self.outstation.stack.next_seq(),
+            )
         }
     }
 }

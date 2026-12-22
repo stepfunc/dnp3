@@ -5,15 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use super::*;
-#[cfg(test)]
-use crate::app::format::free_format::FreeFormat;
-#[cfg(test)]
-use crate::app::format::WriteError;
-#[cfg(test)]
-use crate::app::Variation;
 use scursor::ReadCursor;
-#[cfg(test)]
-use scursor::WriteCursor;
 
 /// Group 70 Variation 6 - file transport status
 ///
@@ -51,21 +43,24 @@ impl<'a> Group70Var6<'a> {
 }
 
 #[cfg(test)]
-impl FreeFormat for Group70Var6<'_> {
-    const VARIATION: Variation = Variation::Group70Var6;
-
-    fn write(&self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
-        cursor.write_u32_le(self.file_handle)?;
-        cursor.write_u32_le(self.block_number)?;
-        cursor.write_u8(self.status_code.to_u8())?;
-        cursor.write_bytes(self.text)?;
-        Ok(())
-    }
-}
-
-#[cfg(test)]
 mod test {
     use super::*;
+    use crate::app::format::free_format::FreeFormat;
+    use crate::app::format::WriteError;
+    use crate::app::Variation;
+    use scursor::WriteCursor;
+
+    impl FreeFormat for Group70Var6<'_> {
+        const VARIATION: Variation = Variation::Group70Var6;
+
+        fn write(&self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
+            cursor.write_u32_le(self.file_handle)?;
+            cursor.write_u32_le(self.block_number)?;
+            cursor.write_u8(self.status_code.to_u8())?;
+            cursor.write_bytes(self.text)?;
+            Ok(())
+        }
+    }
 
     const OBJECT: Group70Var6 = Group70Var6 {
         file_handle: 0x01020304,
@@ -85,7 +80,7 @@ mod test {
     #[test]
     fn encodes_known_bytes() {
         let mut buffer = [0; 64];
-        let mut cursor = scursor::WriteCursor::new(&mut buffer);
+        let mut cursor = WriteCursor::new(&mut buffer);
         OBJECT.write(&mut cursor).unwrap();
         assert_eq!(cursor.written(), DATA);
 
