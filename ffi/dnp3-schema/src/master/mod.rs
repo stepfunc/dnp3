@@ -990,7 +990,7 @@ fn define_master_application(
         .push(
             "file_read",
             doc("Read a file or directory from the outstation")
-                .details("The task fails with {enum:task_error.bad_response} when a response from the outstation ends the transfer: an unsuccessful OPEN or READ status, an authentication key of 0, an unexpected object variation, or an unexpected block number. When the master ends the transfer itself, because the {interface:file_reader} aborted it or the file exceeded the configured maximum size, that doesn't by itself fail the task.")
+                .details("The task fails when a response from the outstation ends the transfer: with {enum:task_error.operation_failed} for an unsuccessful OPEN or READ status or an authentication key of 0, and with {enum:task_error.bad_response} for an unexpected object variation or an unexpected block number. When the master ends the transfer itself, because the {interface:file_reader} aborted it or the file exceeded the configured maximum size, that doesn't by itself fail the task.")
                 .details("Success therefore doesn't mean that the transfer succeeded. The {interface:file_reader} is the source of truth for the transfer."),
         )?
         .push("get_file_info", "Get information about a file")?
@@ -1017,7 +1017,7 @@ fn define_master_application(
         )?
         .push(
             "operation_failed",
-            "the outstation answered, but the operation didn't succeed, such as a command or file request it refused with a status, or a time synchronization that couldn't be completed. The error its requester receives says why",
+            "the outstation answered, but the operation didn't succeed, such as a command or file request it refused with a status, or a time synchronization that couldn't be completed",
         )?
         .add_task_errors()?
         .doc("Task error used in {interface:master_application}")?

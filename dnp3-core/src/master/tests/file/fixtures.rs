@@ -69,9 +69,10 @@ pub(crate) fn expect_failures<T, F>(
     }
 }
 
-/// What the application's diagnostics see when a file task fails with `error`: a status the
-/// outstation refused it with, or a transfer the master ended, is an operation that failed
-pub(crate) fn task_failure(error: FileError) -> TaskErrorDetail {
+/// What the application's diagnostics see when a file task fails with `error`: an operation that
+/// failed for a status the outstation refused it with or a transfer the master ended, and an
+/// unexpected response for one that doesn't match the request
+fn task_failure(error: FileError) -> TaskErrorDetail {
     match error.0 {
         FileErrorDetail::Task(err) => err,
         FileErrorDetail::BadStatus(_)

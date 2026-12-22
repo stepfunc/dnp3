@@ -118,8 +118,7 @@ pub enum TaskErrorKind {
     /// [`ReadAction::Abort`](crate::master::ReadAction::Abort)
     ReadAborted,
     /// The outstation answered, but the operation didn't succeed, such as a command or file request
-    /// it refused with a status, or a time synchronization that couldn't be completed. The error
-    /// its requester receives says why
+    /// it refused with a status, or a time synchronization that couldn't be completed
     OperationFailed,
 }
 
@@ -759,6 +758,10 @@ mod test {
                 TaskErrorKind::SystemTimeNotAvailable,
             ),
             (TaskErrorDetail::ReadAborted, TaskErrorKind::ReadAborted),
+            (
+                TaskErrorDetail::OperationFailed,
+                TaskErrorKind::OperationFailed,
+            ),
         ];
         for (detail, kind) in rows {
             assert_eq!(TaskError(detail).kind(), kind, "{detail:?}");

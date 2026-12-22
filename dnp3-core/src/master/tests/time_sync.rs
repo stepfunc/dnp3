@@ -148,7 +148,8 @@ fn auto_time_sync_completes_and_is_not_repeated() {
 }
 
 // catches an automatic time sync that gives up while the outstation still needs the time, or
-// retries before or after its 1 s backoff
+// retries before or after its 1 s backoff, and its failure reported to the application as a bad
+// response
 #[test]
 fn auto_time_sync_retries_after_the_backoff_when_the_outstation_still_needs_time() {
     let mut master = harness(Some(TimeSyncProcedure::Lan));
@@ -161,6 +162,9 @@ fn auto_time_sync_retries_after_the_backoff_when_the_outstation_still_needs_time
         &write_last_recorded_time(seq),
         &empty_response_custom_iin(seq.increment(), NEED_TIME),
     );
+    let failed =
+        AssocInfoEvent::TaskFailure(TaskType::TimeSync, TaskErrorDetail::OperationFailed.into());
+    assert_eq!(harness.assoc_events.pop().last(), Some(&failed));
 
     harness.advance(SECOND);
     harness.expect_write(&record_current_time(seq));

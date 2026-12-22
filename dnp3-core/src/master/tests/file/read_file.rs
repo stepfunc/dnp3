@@ -837,7 +837,11 @@ fn directory_read_cleanup_that_fails_keeps_the_original_error() {
                         0,
                         FileStatus::InvalidHandle,
                     ));
-                    super::task_failure(ending.error())
+                    return expect_outcome(
+                        &mut harness,
+                        FunctionCode::OpenFile,
+                        ending.outcome(operation_failed()),
+                    );
                 };
                 expect_outcome(&mut harness, FunctionCode::OpenFile, Err(err.into()));
             });

@@ -230,7 +230,12 @@ impl RequestError for CommandErrorDetail {
             CommandErrorDetail::Response(CommandResponseError::BadStatus(_)) => {
                 TaskErrorDetail::OperationFailed
             }
-            CommandErrorDetail::Response(_) => TaskErrorDetail::UnexpectedResponseHeaders,
+            CommandErrorDetail::Response(
+                CommandResponseError::HeaderCountMismatch
+                | CommandResponseError::HeaderTypeMismatch
+                | CommandResponseError::ObjectCountMismatch
+                | CommandResponseError::ObjectValueMismatch,
+            ) => TaskErrorDetail::UnexpectedResponseHeaders,
         }
     }
 }
