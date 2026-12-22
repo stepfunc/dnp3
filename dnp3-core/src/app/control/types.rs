@@ -116,6 +116,11 @@ impl CommandObject for Group12Var1 {
     fn with_status(self, status: CommandStatus) -> Self {
         Self { status, ..self }
     }
+
+    /// An operation type the standard doesn't define is not supported
+    fn has_supported_value(&self) -> bool {
+        !matches!(self.code.op_type, OpType::Unknown(_))
+    }
 }
 
 impl CommandObject for Group41Var1 {
