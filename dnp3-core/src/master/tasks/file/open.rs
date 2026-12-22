@@ -104,7 +104,7 @@ impl OneShotRequest for OpenFileRequest {
     }
 
     fn parse(&self, response: Response<'_>) -> Result<OpenFile, FileErrorDetail> {
-        super::parse_open_response(response.objects?.get_only_header()?)
+        super::parse_open_response(response.get_only_object_header()?)
     }
 
     fn wrap<A: MasterApplication, S: Completions>(task: OneShotTask<Self, S>) -> NonReadTask<A, S> {

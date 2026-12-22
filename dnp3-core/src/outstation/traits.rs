@@ -662,7 +662,8 @@ pub enum BroadcastAction {
     IgnoredByConfiguration,
     /// Ignored because the object headers couldn't be parsed
     BadObjectHeaders,
-    /// Ignored because the function isn't supported in a broadcast
+    /// Ignored because the function can't be processed in a broadcast, or this outstation doesn't
+    /// support it, as when its configuration turns the function off
     UnsupportedFunction(FunctionCode),
     /// Ignored because the request has more object headers, or asks for more work, than the
     /// outstation accepts in one request

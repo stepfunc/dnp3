@@ -52,7 +52,7 @@ impl OneShotRequest for GetFileInfoRequest {
     }
 
     fn parse(&self, response: Response<'_>) -> Result<FileInfo, FileErrorDetail> {
-        let header = response.objects?.get_only_header()?;
+        let header = response.get_only_object_header()?;
 
         match header {
             ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var7(obj)) => Ok(obj.into()),
