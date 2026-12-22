@@ -19,7 +19,7 @@ use crate::outstation::tests::harness::*;
 use crate::outstation::traits::OperateType;
 use crate::util::test_support::named_case;
 
-use CommandStatus::{HardwareError, NoSelect, NotSupported, Success, TooManyOps};
+use CommandStatus::{FormatError, HardwareError, NoSelect, NotSupported, Success, TooManyOps};
 
 #[derive(Copy, Clone, Debug)]
 enum Object {
@@ -267,33 +267,62 @@ fn operate_without_a_select_echoes_no_select_for_every_object_and_width() {
     );
 }
 
+// catches a check that misses an object type, compares only the low seven bits of the status, refuses
+// the whole request or echoes the received status
 #[test]
-fn status_in_the_request_reaches_the_handler_and_the_echo_carries_the_handler_status() {
+fn a_control_with_a_nonzero_request_status_gets_format_error_and_the_others_are_operated() {
+    // the reserved bit alone, a status with a meaning only in responses, and the one that once
+    // asked the outstation not to operate the control
+    let invalid = [
+        CommandStatus::Unknown(0x80),
+        CommandStatus::Local,
+        CommandStatus::NonParticipating,
+    ];
     for object in OBJECTS {
         for width in WIDTHS {
-            named_case(format!("{object:?}, {width:?}"), || {
-                let headers = [Header::pair(object, width).with_status(|_| CommandStatus::Local)];
-                let second = width.indices()[1];
-                let mut outstation = TestOutstation::new(get_default_config());
-                let mut harness = outstation.begin();
-                harness.set_control_status(second, CommandStatus::Unknown(200));
+            for status in invalid {
+                named_case(format!("{object:?}, {width:?}, {status:?}"), || {
+                    let [valid, refused] = width.indices();
+                    let at_refused = |status| move |i| if i == refused { status } else { Success };
+                    let headers = [Header::pair(object, width).with_status(at_refused(status))];
+                    let handled = [Header::new(object, width, &[valid])];
+                    let mut outstation = TestOutstation::new(get_default_config());
+                    let mut harness = outstation.begin();
 
-                // the handler's status, not the request's LOCAL
-                let handler_status = |i| {
-                    if i == second {
-                        CommandStatus::Unknown(200)
-                    } else {
-                        Success
-                    }
-                };
-                harness.test_request_response(
-                    &request(0, FunctionCode::DirectOperate, &headers),
-                    &response(0, 0, &echo(&headers, handler_status)),
-                );
-                harness.check_events(&operate_events(&headers, OperateType::DirectOperate));
-            });
+                    harness.test_request_response(
+                        &request(0, FunctionCode::DirectOperate, &headers),
+                        &response(0, 0, &echo(&headers, at_refused(FormatError))),
+                    );
+                    harness.check_events(&operate_events(&handled, OperateType::DirectOperate));
+                });
+            }
         }
     }
+}
+
+// catches the status checked before the control is counted
+#[test]
+fn a_control_with_a_nonzero_request_status_counts_toward_the_limit() {
+    let [first, second] = Width::One.indices();
+    let headers = [Header::pair(Object::G41V2, Width::One).with_status(|i| {
+        if i == first {
+            CommandStatus::NonParticipating
+        } else {
+            Success
+        }
+    })];
+    let echoed = echo(
+        &headers,
+        |i| if i == second { TooManyOps } else { FormatError },
+    );
+    let mut outstation = limited_outstation(1);
+    let mut harness = outstation.begin();
+
+    harness.test_request_response(
+        &request(0, FunctionCode::DirectOperate, &headers),
+        &response(0, 0, &echoed),
+    );
+    harness.check_no_events();
 }
 
 // catches a 2-byte count that wraps after 255 controls, and a control refused although it exactly
@@ -399,6 +428,8 @@ fn handler_errors_during_operate_are_echoed() {
     harness.check_events(&select_events(&headers));
 
     harness.set_control_status(3, NotSupported);
+    // a status without a name is echoed as it is
+    harness.set_control_status(4, CommandStatus::Unknown(200));
     harness.set_control_status(259, CommandStatus::Unknown(0));
     harness.set_control_status(513, HardwareError);
     harness.test_request_response(
@@ -408,6 +439,7 @@ fn handler_errors_during_operate_are_echoed() {
             iin2::PARAMETER_ERROR,
             &echo(&headers, |i| match i {
                 3 => NotSupported,
+                4 => CommandStatus::Unknown(200),
                 259 => CommandStatus::Undefined,
                 513 => HardwareError,
                 _ => Success,

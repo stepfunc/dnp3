@@ -208,7 +208,8 @@ impl TypeCount {
 ///
 /// The controls of a request are called in request order, between one [`Self::begin_controls`]
 /// and one [`Self::end_controls`]. Return [`CommandStatus::NotSupported`] for an index that
-/// doesn't exist. A g41v3 or g41v4 value that is NaN or infinite never reaches the application.
+/// doesn't exist. A control whose status in the request isn't [`CommandStatus::Success`], or a g41v3
+/// or g41v4 value that is NaN or infinite, never reaches the application.
 ///
 /// If the future running the outstation is dropped mid-request, [`Self::end_controls`] may never
 /// be called.
