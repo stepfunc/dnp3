@@ -151,29 +151,6 @@ impl<T> VecList<T> {
         None
     }
 
-    /// remove every entry matching the predicate, passing each one to `removed` once it's removed
-    pub(crate) fn remove_all<F, R>(&mut self, mut predicate: F, mut removed: R)
-    where
-        F: FnMut(&T) -> bool,
-        R: FnMut(&T),
-    {
-        let mut current = self.state.map(|x| x.head);
-        while let Some(idx) = current {
-            let Some(entry) = self.entry(idx) else {
-                return;
-            };
-            current = entry.metadata.next;
-
-            if !predicate(&entry.data) {
-                continue;
-            }
-            let Some(data) = self.unlink(idx) else {
-                return;
-            };
-            removed(&data);
-        }
-    }
-
     /// visit the entries in order, mutably, removing each one the visitor asks to, until it stops
     pub(crate) fn visit_mut<F>(&mut self, mut visit: F)
     where
@@ -288,21 +265,20 @@ mod tests {
 
     /// `VecList` against a queue model
     ///
-    /// After every generated op (add, remove_first, remove_all by value or by position, and
-    /// visit_mut removing and changing entries by position until it stops at one), the list must
-    /// hold the model's items in insertion order, forward and backward through the same slots,
-    /// with the model's ends, size and fullness. `remove_all` must call its closures in walk
-    /// order, and `visit_mut` must visit the entries in order up to the one it stops at.
+    /// After every generated op (add, remove_first, and visit_mut removing and changing entries by
+    /// position until it stops at one), the list must hold the model's items in insertion order,
+    /// forward and backward through the same slots, with the model's ends, size and fullness.
+    /// `visit_mut` must visit the entries in order up to the one it stops at.
     ///
     /// The model is independent of the list. It looks inside only to check that the list has the
     /// capacity it was created with, and that each slot is either live, on the links, or free, on
     /// the chain of free slots, exactly once; which free slot is reused first is the list's choice.
     ///
     /// The generator uses capacities 0..8, up to 64 ops, values from a small range so that
-    /// predicates match several entries, and position masks for remove_all. It is built to reach
+    /// predicates match several entries, and position masks for visit_mut. It is built to reach
     /// a full list (and capacity 0), slot reuse, remove_first at the head and further in or with
-    /// no match, and remove_all and visit_mut of none, all, adjacent, interior and both-end
-    /// entries, with visit_mut stopping at the head, further in or not at all.
+    /// no match, and visit_mut removing none, all, adjacent, interior and both-end entries, and
+    /// stopping at the head, further in or not at all.
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "the model picks entries and counts them"
@@ -311,7 +287,6 @@ mod tests {
         use super::*;
 
         use alloc::collections::VecDeque;
-        use core::cell::Cell;
 
         use proptest::prelude::*;
 
@@ -322,20 +297,10 @@ mod tests {
             value: u8,
         }
 
-        // a call from remove_all into one of its closures
-        #[derive(Copy, Clone, Debug, PartialEq)]
-        enum Call {
-            Predicate(u32),
-            Removed(u32),
-        }
-
         #[derive(Debug, Clone)]
         enum Op {
             Add(u8),
             RemoveFirst(u8),
-            RemoveAll(u8),
-            // remove_all of the live entries at the positions whose bits are set
-            RemovePositions(u8),
             // visit_mut, removing the entries at the positions whose bits are set and changing the
             // value of the others, until it stops at the position, if any
             Visit(u8, Option<usize>),
@@ -350,14 +315,12 @@ mod tests {
             prop_oneof![
                 3 => value().prop_map(Op::Add),
                 2 => value().prop_map(Op::RemoveFirst),
-                1 => value().prop_map(Op::RemoveAll),
-                2 => any::<u8>().prop_map(Op::RemovePositions),
-                2 => (any::<u8>(), prop::option::of(0usize..8)).prop_map(|(m, s)| Op::Visit(m, s)),
+                5 => (any::<u8>(), prop::option::of(0usize..8)).prop_map(|(m, s)| Op::Visit(m, s)),
             ]
         }
 
-        fn at_positions(mask: u8) -> impl Fn(usize, &Item) -> bool {
-            move |position, _| position < 8 && mask & (1 << position) != 0
+        fn at_positions(mask: u8) -> impl Fn(usize) -> bool {
+            move |position| position < 8 && mask & (1 << position) != 0
         }
 
         // the list must behave like a bounded queue of items in insertion order
@@ -398,22 +361,16 @@ mod tests {
                             None => assert_eq!(result, None),
                         }
                     }
-                    Op::RemoveAll(value) => {
-                        self.remove_all(list, |_, item| item.value == value);
-                    }
-                    Op::RemovePositions(mask) => {
-                        self.remove_all(list, at_positions(mask));
-                    }
                     Op::Visit(mask, stop) => self.visit(list, mask, stop),
                 }
             }
 
             fn visit(&mut self, list: &mut VecList<Item>, mask: u8, stop: Option<usize>) {
                 let remove = at_positions(mask);
-                let action = |position: usize, item: &Item| {
+                let action = |position: usize| {
                     if stop == Some(position) {
                         Visit::Stop
-                    } else if remove(position, item) {
+                    } else if remove(position) {
                         Visit::Remove
                     } else {
                         Visit::Keep
@@ -423,7 +380,7 @@ mod tests {
 
                 let mut visited = Vec::new();
                 list.visit_mut(|item| {
-                    let action = action(visited.len(), item);
+                    let action = action(visited.len());
                     visited.push(item.id);
                     if action == Visit::Keep {
                         item.value = next_value(item.value);
@@ -440,7 +397,7 @@ mod tests {
                         continue;
                     }
                     expected.push(item.id);
-                    match action(position, item) {
+                    match action(position) {
                         Visit::Keep => live.push_back(Item {
                             value: next_value(item.value),
                             ..*item
@@ -454,49 +411,6 @@ mod tests {
                 }
                 assert_eq!(visited, expected);
                 self.live = live;
-            }
-
-            // remove_all of the live entries `select` picks by position
-            fn remove_all<S>(&mut self, list: &mut VecList<Item>, select: S)
-            where
-                S: Fn(usize, &Item) -> bool,
-            {
-                let selected: Vec<u32> = self
-                    .live
-                    .iter()
-                    .enumerate()
-                    .filter(|(position, item)| select(*position, item))
-                    .map(|(_, item)| item.id)
-                    .collect();
-
-                // the calls expected in walk order, and the entries removed
-                let mut expected = Vec::new();
-                let mut removed = Vec::new();
-                for item in self.live.iter() {
-                    expected.push(Call::Predicate(item.id));
-                    if selected.contains(&item.id) {
-                        removed.push(item.id);
-                        expected.push(Call::Removed(item.id));
-                    }
-                }
-
-                let calls = Cell::new(Vec::new());
-                let record = |call| {
-                    let mut log = calls.take();
-                    log.push(call);
-                    calls.set(log);
-                };
-                list.remove_all(
-                    |x| {
-                        record(Call::Predicate(x.id));
-                        selected.contains(&x.id)
-                    },
-                    |x| record(Call::Removed(x.id)),
-                );
-
-                assert_eq!(calls.into_inner(), expected);
-
-                self.live.retain(|item| !removed.contains(&item.id));
             }
 
             fn check(&self, list: &VecList<Item>) {

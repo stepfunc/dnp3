@@ -173,7 +173,7 @@ impl Events {
     }
 
     /// remove every record matching the predicate, passing each one to `removed`
-    pub(super) fn remove_all<F, R>(&mut self, predicate: F, mut removed: R)
+    pub(super) fn remove_all<F, R>(&mut self, mut predicate: F, mut removed: R)
     where
         F: FnMut(&EventRecord) -> bool,
         R: FnMut(&EventRecord),
@@ -182,9 +182,13 @@ impl Events {
         let types = &mut self.types;
         let selected = &mut self.selected;
         let written = &mut self.written;
-        self.list.remove_all(predicate, |record| {
+        self.list.visit_mut(|record| {
+            if !predicate(record) {
+                return Visit::Keep;
+            }
             Self::uncount(total, types, selected, written, record);
             removed(record);
+            Visit::Remove
         });
     }
 
