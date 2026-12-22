@@ -73,7 +73,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         // First validate that attribute can be written.
         if let Err(err) = self
             .db
-            .with_database(|db| db.inner.get_attr_map().can_write(attr))
+            .with_database(|db| db.get_attr_map().can_write(attr))
         {
             return selector.refuse(Refusal::Attribute(err));
         }
@@ -87,10 +87,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }
 
         // This can't fail today: nothing removes an attribute or changes its type once defined.
-        if let Err(err) = self
-            .db
-            .with_database(|db| db.inner.get_attr_map().write(attr))
-        {
+        if let Err(err) = self.db.with_database(|db| db.get_attr_map().write(attr)) {
             error!("Unable to store the WRITE of an attribute: {err}");
             return Iin2::PARAMETER_ERROR;
         }
@@ -170,7 +167,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         let iin = self.db.with_database(|db| {
             let mut iin2 = Iin2::default();
             for (index, deadband) in items.by_ref() {
-                match db.inner.set_analog_deadband(index, deadband) {
+                match db.set_analog_deadband(index, deadband) {
                     Some(deadband) => self.application.write_analog_dead_band(index, deadband),
                     None => iin2 |= Iin2::PARAMETER_ERROR,
                 }

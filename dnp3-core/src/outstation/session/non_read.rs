@@ -161,7 +161,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }
         if let Err(iin2) = self
             .db
-            .with_database(|db| db.inner.assign_classes(&object_headers))
+            .with_database(|db| db.assign_classes(&object_headers))
         {
             return iin2;
         }

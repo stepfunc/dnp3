@@ -340,7 +340,7 @@ pub(super) struct SessionState {
 }
 
 impl SessionState {
-    pub(super) fn new(max_read_headers: u16, unsolicited: bool) -> Self {
+    pub(super) fn new(max_read_headers: usize, unsolicited: bool) -> Self {
         Self {
             enabled_unsolicited_classes: EventClasses::none(),
             restart_iin_asserted: true,

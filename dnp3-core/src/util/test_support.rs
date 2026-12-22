@@ -442,8 +442,6 @@ mod tests {
 pub(crate) fn select_read(db: &mut Database, headers: &HeaderCollection) -> Iin2 {
     let mut read = ReadHeaders::new(headers);
     let supported = read.by_ref().map(|(header, _read_with)| header);
-    let selected = db
-        .inner
-        .select_read::<Tracing>(supported, DeviceValues::default());
+    let selected = db.select_read(supported, DeviceValues::default());
     selected | read.finish::<Tracing>()
 }
