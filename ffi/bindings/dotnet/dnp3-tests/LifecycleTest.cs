@@ -206,7 +206,7 @@ namespace dnp3_tests
             // the outstation channel, and its outstation
             station.Channel.Enable();
             station.Channel.Disable();
-            AssertParamError(ParamError.AlreadyShutdown, () => station.Channel.SetDecodeLevel(DecodeLevel.Nothing()));
+            station.Channel.SetDecodeLevel(DecodeLevel.Nothing());
             AddBinaryInput(station.Outstation);
 
             // nothing new can be created

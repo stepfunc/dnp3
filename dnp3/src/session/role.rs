@@ -4,18 +4,17 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::future::Future;
+use std::future::{pending, ready, Future};
 
-use crate::decode::DecodeLevel;
+use crate::app::Shutdown;
 use crate::link::EndpointAddress;
-use crate::master::messages::Message;
 use crate::master::session::task::MasterRunner;
 use crate::master::MasterApplication;
 use crate::outstation::session::task::OutstationRunner;
 use crate::outstation::OutstationApplication;
 use crate::phys::PhysLayer;
-use crate::util::channel::RequestReceiver;
 use crate::util::lifecycle::RunError;
+use crate::util::run_state::RunObserver;
 
 /// What a connection supplies for the session it opens, apart from the physical layer
 #[derive(Default, Copy, Clone, Debug)]
@@ -26,17 +25,14 @@ pub(crate) struct SessionSettings {
 
 /// What the shared connection code needs from a master or outstation session
 pub(crate) trait RoleSession {
-    /// What the role's handles send its task
-    type Message;
+    /// The channel's run state
+    fn run_state(&mut self) -> &mut RunObserver;
 
-    /// The channel's run state and the handles' messages, for the waits between sessions: a wait
-    /// races a stop, or the channel being enabled, with whatever else it waits on, and takes the
-    /// messages meanwhile
-    fn messages(&mut self) -> &mut RequestReceiver<Self::Message>;
-
-    /// Process a handle message received while there is no session: a request is refused, and
-    /// anything else applies
-    fn process_offline(&mut self, message: Self::Message);
+    /// The channel's run state, and the work of a role that has no session, for the waits between
+    /// sessions, which race the two: processing the messages of the role's handles. A request is
+    /// refused, and anything else applies. It completes only if the handles are gone, which shuts
+    /// the channel down, and dropping it loses no message
+    fn offline(&mut self) -> (&mut RunObserver, impl Future<Output = Shutdown>);
 
     /// Run a session on the physical layer `io` that a connection opened with `settings`
     fn run(
@@ -50,14 +46,12 @@ pub(crate) trait RoleSession {
 }
 
 impl<A: MasterApplication> RoleSession for MasterRunner<A> {
-    type Message = Message<A>;
-
-    fn messages(&mut self) -> &mut RequestReceiver<Message<A>> {
-        self.messages()
+    fn run_state(&mut self) -> &mut RunObserver {
+        self.run_state()
     }
 
-    fn process_offline(&mut self, message: Message<A>) {
-        self.process_offline(message);
+    fn offline(&mut self) -> (&mut RunObserver, impl Future<Output = Shutdown>) {
+        self.offline()
     }
 
     fn run(
@@ -77,14 +71,13 @@ impl<A: MasterApplication> RoleSession for MasterRunner<A> {
 }
 
 impl<A: OutstationApplication> RoleSession for OutstationRunner<A> {
-    type Message = DecodeLevel;
-
-    fn messages(&mut self) -> &mut RequestReceiver<DecodeLevel> {
-        self.messages()
+    fn run_state(&mut self) -> &mut RunObserver {
+        self.run_state()
     }
 
-    fn process_offline(&mut self, level: DecodeLevel) {
-        self.process_offline(level);
+    // an outstation's handles send its task nothing
+    fn offline(&mut self) -> (&mut RunObserver, impl Future<Output = Shutdown>) {
+        (self.run_state(), pending())
     }
 
     fn run(
@@ -96,6 +89,6 @@ impl<A: OutstationApplication> RoleSession for OutstationRunner<A> {
     }
 
     fn finish(self) -> impl Future<Output = ()> {
-        self.finish()
+        ready(())
     }
 }

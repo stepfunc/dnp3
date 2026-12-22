@@ -62,7 +62,7 @@ pub(crate) enum OpenError {
 pub(crate) async fn run_connection<C: Connection>(connection: &mut C) {
     // a shutdown already requested ends the task without reporting `Disabled` first, and without
     // waiting on that callback to drain the queue
-    if connection.session().messages().run.stop() == Some(StopReason::Shutdown) {
+    if connection.session().run_state().stop() == Some(StopReason::Shutdown) {
         return;
     }
     loop {
@@ -86,7 +86,7 @@ async fn admitted<C: Connection>(connection: &mut C) -> Result<(), Shutdown> {
     loop {
         wait_for_enabled(connection.session()).await?;
         // a shutdown found here is final, so the next wait fails with it
-        if connection.session().messages().run.stop().is_none() {
+        if connection.session().run_state().stop().is_none() {
             return Ok(());
         }
     }
@@ -115,7 +115,7 @@ async fn run_enabled<C: Connection>(connection: &mut C) -> Result<!, StopReason>
         }
         // before opening again: a failed session can be followed by no wait, and a serial port
         // opens synchronously
-        if let Some(reason) = connection.session().messages().run.stop() {
+        if let Some(reason) = connection.session().run_state().stop() {
             return Err(reason);
         }
     }

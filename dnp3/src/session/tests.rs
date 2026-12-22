@@ -13,8 +13,10 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkErrorMode};
+use crate::master::messages::RequestMsg;
+use crate::master::promise::Promise;
 use crate::master::session::task::MasterRunner;
-use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
+use crate::master::{AssociationHandle, MasterChannel, MasterChannelConfig, MasterConfig};
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::{wait_for_retry, SessionSettings};
@@ -73,6 +75,31 @@ async fn a_call_made_during_a_retry_wait_is_answered_before_it_ends() {
     .await;
 }
 
+// catches a wait that takes the next message before it looks for a stop: the request behind the one
+// whose callback shuts the channel down would be refused as one made between connections, instead
+// of failing with the shutdown
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_made_by_a_refused_request_fails_the_request_behind_it() {
+    watchdog(async {
+        let (channel, mut session) = master();
+        let address = EndpointAddress::try_new(1024).unwrap();
+        let association = AssociationHandle::new(address, channel.inner().clone());
+        let shut_down = Promise::callback(move |_| channel.shutdown());
+        let (behind, result) = Promise::one_shot();
+        for promise in [shut_down, behind] {
+            let request = RequestMsg::CheckLinkStatus(promise);
+            association.send_request(request).await.unwrap();
+        }
+
+        let wait = wait_for_retry(&mut session, Duration::from_secs(60)).await;
+        assert_eq!(wait, Err(StopReason::Shutdown));
+        session.finish().await;
+        // dropped unanswered, which the handle reports as the shutdown
+        result.await.unwrap_err();
+    })
+    .await;
+}
+
 /// A connection that never opens, whose channel is disabled as soon as its task looks at the
 /// session and finds itself allowed to run: after it was admitted, and before it has attempted
 /// anything. It reports what would reach a listener
@@ -88,7 +115,7 @@ impl Connection for DisabledOnceAdmitted {
     type Peer = ();
 
     fn session(&mut self) -> &mut Self::Role {
-        if self.session.messages().run.stop().is_none() {
+        if self.session.run_state().stop().is_none() {
             if let Some(channel) = self.channel.take() {
                 channel.disable();
             }

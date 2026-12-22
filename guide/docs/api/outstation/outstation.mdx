@@ -40,5 +40,5 @@ collector finds them unreachable, so keep the channel or one of its outstations 
 and call `shutdown` to stop it at a known time. A channel on an `OutstationServer` is also kept running by the server.
 
 `shutdown` stops a channel at any time. One on a server stops while the server and its other channels keep running,
-and the server closes later connections for it. Afterwards, `enable` and `disable` do nothing, and `setDecodeLevel`
-fails with `AlreadyShutdown` (Rust: `Shutdown`). Transactions still work: their updates are stored, but nothing sends them.
+and the server closes later connections for it. Afterwards, `enable`, `disable` and `setDecodeLevel` have no
+effect. Transactions still work: their updates are stored, but nothing sends them.

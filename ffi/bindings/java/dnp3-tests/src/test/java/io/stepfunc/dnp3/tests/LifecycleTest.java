@@ -14,8 +14,10 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import io.stepfunc.dnp3.*;
 import io.stepfunc.dnp3.Runtime;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -157,25 +159,6 @@ class LifecycleTest {
     }
   }
 
-  // retries until a blocking call fails with a shutdown error
-  static void awaitStopped(Executable call) throws Exception {
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
-    while (true) {
-      try {
-        call.execute();
-      } catch (ParamException e) {
-        assertEquals(ParamError.ALREADY_SHUTDOWN, e.error);
-        return;
-      } catch (Throwable e) {
-        throw new RuntimeException(e);
-      }
-      if (System.nanoTime() > deadline) {
-        fail("the call still succeeds");
-      }
-      Thread.sleep(50);
-    }
-  }
-
   static class FileReaderRecorder implements FileReader {
     final AtomicInteger aborts = new AtomicInteger();
     volatile FileError error;
@@ -291,14 +274,11 @@ class LifecycleTest {
     // the outstation channel, and its outstation
     station.channel.enable();
     station.channel.disable();
-    assertParamError(
-        ParamError.ALREADY_SHUTDOWN, () -> station.channel.setDecodeLevel(DecodeLevel.nothing()));
+    station.channel.setDecodeLevel(DecodeLevel.nothing());
     addBinaryInput(station.outstation);
 
     // a configuring server accepts a channel that never runs, and can't bind
-    Station dead = addChannel(configuring, OUTSTATION_ADDRESS, AddressFilter.any());
-    assertParamError(
-        ParamError.ALREADY_SHUTDOWN, () -> dead.channel.setDecodeLevel(DecodeLevel.nothing()));
+    addChannel(configuring, OUTSTATION_ADDRESS, AddressFilter.any());
     assertParamError(ParamError.SERVER_BIND_ERROR, configuring::bind);
 
     // nothing new can be created
@@ -432,8 +412,12 @@ class LifecycleTest {
       server.bind();
 
       stopped.channel.shutdown();
-      assertParamError(
-          ParamError.ALREADY_SHUTDOWN, () -> stopped.channel.setDecodeLevel(DecodeLevel.nothing()));
+      // the server closes a connection for it: an enabled outstation would keep it open
+      InetAddress local = InetAddress.getByName("127.0.0.2");
+      try (Socket socket = new Socket(InetAddress.getByName("127.0.0.1"), 20116, local, 0)) {
+        socket.setSoTimeout((int) TimeUnit.SECONDS.toMillis(WAIT_SECONDS));
+        assertEquals(-1, socket.getInputStream().read());
+      }
 
       Connected listener = new Connected();
       MasterChannel channel = channel(runtime, endpoint(20116), listener);
@@ -543,19 +527,16 @@ class LifecycleTest {
     }
   }
 
-  // catches a shutdown of a configuring server that leaves its channels waiting forever
+  // catches a shutdown that a server still being configured ignores
   @Test
   @Timeout(60)
-  void shuttingDownAConfiguringServerStopsItsChannels() throws Exception {
+  void aServerShutDownWhileConfiguringCannotBind() throws Exception {
     Runtime runtime = runtime(2);
     try {
       OutstationServer server =
           OutstationServer.create(runtime, new TcpServer(endpoint(20121)), LinkErrorMode.CLOSE);
-      Station station = addChannel(server, OUTSTATION_ADDRESS, AddressFilter.any());
-
       server.shutdown();
-
-      awaitStopped(() -> station.channel.setDecodeLevel(DecodeLevel.nothing()));
+      assertParamError(ParamError.CONSUMED, server::bind);
     } finally {
       runtime.shutdown();
     }

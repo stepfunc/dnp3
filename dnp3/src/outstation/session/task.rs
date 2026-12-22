@@ -5,24 +5,22 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
-use std::sync::Arc;
 
 use dnp3_core::outstation::database::Database;
 use dnp3_core::outstation::{Outstation, OutstationSetup, OutstationTransport};
-use tokio::sync::Notify;
 
 use super::driver::Driver;
-use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::outstation::database::{DatabaseHandle, SilentDatabase};
+use crate::outstation::handle::ChannelObserver;
 use crate::outstation::{
     OutstationApplication, OutstationChannel, OutstationChannelConfig, OutstationConfig,
     OutstationError,
 };
 use crate::phys::{PhysLayer, PhysSettings};
-use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::RunError;
+use crate::util::run_state::RunObserver;
 
 /// The core the driver runs, over the database its handles share
 pub(super) type Core<A> = Outstation<A, SilentDatabase>;
@@ -36,27 +34,24 @@ pub(crate) struct OutstationRunner<A: OutstationApplication> {
     driver: Driver,
 }
 
-/// What an outstation channel's task is built from: its settings, its outstations, the
-/// notification that every database of the channel shares, and the queue its handles send to
+/// What an outstation channel's task is built from: its settings, its outstations, and
+/// what it observes of its handles
 pub(crate) struct ChannelSetup<A: OutstationApplication> {
     /// read only when the task is built, so the builder can change it until then
     pub(in crate::outstation) config: OutstationChannelConfig,
     outstations: OutstationSetup<A, SilentDatabase>,
-    /// notified of the changes made through the handles of every database of the channel
-    database_changes: Arc<Notify>,
-    messages: RequestReceiver<DecodeLevel>,
+    observer: ChannelObserver,
 }
 
 impl<A: OutstationApplication> ChannelSetup<A> {
     /// The setup of a channel with `config`'s settings and no outstations yet, and the handle that
     /// controls it
     pub(crate) fn new(config: OutstationChannelConfig) -> (Self, OutstationChannel) {
-        let (channel, messages) = OutstationChannel::create();
+        let (channel, observer) = OutstationChannel::create();
         let setup = Self {
             config,
             outstations: OutstationSetup::new(),
-            database_changes: Arc::new(Notify::new()),
-            messages,
+            observer,
         };
         (setup, channel)
     }
@@ -76,7 +71,7 @@ impl<A: OutstationApplication> ChannelSetup<A> {
         database: Database,
         application: F,
     ) -> Result<DatabaseHandle, OutstationError> {
-        let handle = DatabaseHandle::with_notify(database, self.database_changes.clone());
+        let handle = DatabaseHandle::with_notify(database, self.observer.changes.clone());
         let application = application(&handle);
         self.outstations
             .add_outstation(config, handle.silent(), application)?;
@@ -98,26 +93,15 @@ impl<A: OutstationApplication> ChannelSetup<A> {
             level: self.config.decode_level.physical,
             write_timeout: self.config.write_timeout,
         };
-        let driver = Driver::new(clock, self.database_changes, self.messages, phys);
+        let driver = Driver::new(clock, self.observer, phys);
         OutstationRunner { core, driver }
     }
 }
 
 impl<A: OutstationApplication> OutstationRunner<A> {
-    /// The channel's run state and the decode levels the handles set, for the waits between
-    /// sessions
-    pub(crate) fn messages(&mut self) -> &mut RequestReceiver<DecodeLevel> {
-        self.driver.messages()
-    }
-
-    /// Apply a decode level received while there is no session
-    pub(crate) fn process_offline(&mut self, level: DecodeLevel) {
-        self.driver.set_decode_level(level, self.core.manage());
-    }
-
-    /// Close and drain the request queue once the task has stopped for good
-    pub(crate) async fn finish(self) {
-        self.driver.close_and_drain().await;
+    /// The channel's run state
+    pub(crate) fn run_state(&mut self) -> &mut RunObserver {
+        self.driver.run_state()
     }
 
     /// Run the outstation task asynchronously until a `RunError` occurs, with `master` as in
@@ -152,5 +136,18 @@ impl<A: OutstationApplication> OutstationRunner<A> {
         // run dropped
         let session = core.begin_session(master);
         driver.run(io, session, cancel).await
+    }
+}
+
+#[cfg(test)]
+mod test_access {
+    use super::*;
+    use crate::decode::PhysDecodeLevel;
+
+    impl<A: OutstationApplication> OutstationRunner<A> {
+        /// The level physical I/O logs at
+        pub(crate) fn phys_level(&self) -> PhysDecodeLevel {
+            self.driver.phys_level()
+        }
     }
 }

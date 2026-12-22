@@ -6,7 +6,7 @@
 
 //! The waits of a channel that has no session: while it's disabled, and before it tries again
 //!
-//! Both take the handles' messages offline meanwhile, so a call that waits for the task, such as
+//! Both process a master's handle messages meanwhile, so a call that waits for the task, such as
 //! adding an association, returns while the channel is disabled or between connections, and a
 //! request is refused instead of being held.
 
@@ -20,15 +20,12 @@ use crate::util::lifecycle::StopReason;
 /// Wait until the channel of `session` is enabled, which allows it to run, or fail if it's shut
 /// down meanwhile
 pub(crate) async fn wait_for_enabled<S: RoleSession>(session: &mut S) -> Result<(), Shutdown> {
-    loop {
-        let messages = session.messages();
-        // biased, so an enable isn't held up by the messages queued behind it
-        let message = tokio::select! {
-            biased;
-            res = messages.run.enabled() => return res,
-            message = messages.queue.recv() => message.ok_or(Shutdown::default())?,
-        };
-        session.process_offline(message);
+    let (run, offline) = session.offline();
+    // biased, so an enable isn't held up by the messages queued behind it
+    tokio::select! {
+        biased;
+        res = run.enabled() => res,
+        shutdown = offline => Err(shutdown),
     }
 }
 
@@ -38,17 +35,13 @@ pub(crate) async fn wait_for_retry<S: RoleSession>(
     duration: Duration,
 ) -> Result<(), StopReason> {
     let deadline = deadline(tokio::time::Instant::now(), duration);
-
-    loop {
-        let messages = session.messages();
-        // biased: the deadline fires once, so ahead of the queue it can't starve it, while
-        // handle calls that keep the queue ready would hold off a deadline behind it
-        let message = tokio::select! {
-            biased;
-            stop = messages.run.stopped() => return Err(stop),
-            () = tokio::time::sleep_until(deadline) => return Ok(()),
-            message = messages.queue.recv() => message.ok_or(Shutdown::default())?,
-        };
-        session.process_offline(message);
+    let (run, offline) = session.offline();
+    // biased: the deadline fires once, so ahead of the messages it can't starve them, while
+    // handle calls that keep the queue ready would hold off a deadline behind it
+    tokio::select! {
+        biased;
+        stop = run.stopped() => Err(stop),
+        () = tokio::time::sleep_until(deadline) => Ok(()),
+        shutdown = offline => Err(shutdown.into()),
     }
 }

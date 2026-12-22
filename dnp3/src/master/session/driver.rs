@@ -12,7 +12,9 @@ use std::mem::DropGuard;
 use dnp3_core::driver::Action;
 use dnp3_core::master::{Complete, EmptyResponseFunction, Management, Master};
 use tokio::task::coop::consume_budget;
+use tokio::task::yield_now;
 
+use crate::app::Shutdown;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
@@ -24,6 +26,7 @@ use crate::session::io::{transmit, wait};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{RunError, StopReason};
+use crate::util::run_state::RunObserver;
 
 /// The core the driver runs, whose requesters wait on promises
 pub(super) type Core<A> = Master<A, PromiseFamily>;
@@ -53,9 +56,33 @@ impl<A: MasterApplication> Driver<A> {
         }
     }
 
-    /// The channel's run state and the handles' messages, for the waits between sessions
-    pub(super) fn messages(&mut self) -> &mut RequestReceiver<Message<A>> {
-        &mut self.messages
+    /// The channel's run state
+    pub(super) fn run_state(&mut self) -> &mut RunObserver {
+        &mut self.messages.run
+    }
+
+    /// The channel's run state, and the work of `master` while it has no session: processing each
+    /// handle message at the time it's received, until every handle is gone. A request is refused,
+    /// and anything else applies to the master
+    pub(super) fn offline<'a>(
+        &'a mut self,
+        master: &'a mut Core<A>,
+    ) -> (&'a mut RunObserver, impl Future<Output = Shutdown> + 'a) {
+        let Self {
+            clock,
+            messages: RequestReceiver { run, queue },
+            phys,
+        } = self;
+        let work = async move {
+            while let Some(message) = queue.recv().await {
+                process(message, Target::Offline(master), *clock, phys);
+                // the caller looks at what it races this with before the next message, so that a
+                // callback's shutdown leaves the messages behind it to fail with `Shutdown`
+                yield_now().await;
+            }
+            Shutdown::default()
+        };
+        (run, work)
     }
 
     /// Run `session` until an error or a stop ends it, then end it: settle the task in progress, as
@@ -130,62 +157,66 @@ impl<A: MasterApplication> Driver<A> {
             // with, doesn't include the time taken to parse it
             Action::Input { input, .. } => input.handle(self.clock.read()).await,
             Action::Wait { read, deadline, .. } => {
-                // nothing but the deadline wakes a master that has nothing to read
-                let wake = std::future::pending();
                 let (level, clock) = (self.phys.level, self.clock);
+                let RequestReceiver { run, queue } = &mut self.messages;
                 let message =
-                    wait(&mut self.messages, io, level, read, clock, deadline, wake).await?;
+                    match wait(run, io, level, read, clock, deadline, queue.recv()).await? {
+                        Some(message) => Some(message.ok_or(Shutdown::default())?),
+                        // a queued message is taken with each read, so a peer that keeps the
+                        // socket readable can't starve the handles
+                        None => self.messages.take_ready().await,
+                    };
                 // otherwise the next poll runs what was due, or processes what was read
                 if let Some(message) = message {
-                    self.process(message, Target::Online(session));
+                    process(message, Target::Online(session), clock, &mut self.phys);
                 }
             }
             Action::Close { fault, .. } => return Err(fault.into()),
         }
         Ok(())
     }
+}
 
-    /// Process a handle message while there is no session, at the time it's received: a request
-    /// is refused, and anything else applies to the master
-    pub(super) fn process_offline(&mut self, message: Message<A>, master: &mut Core<A>) {
-        self.process(message, Target::Offline(master));
+/// Process a handle message at the time `clock` reads. `phys` holds the physical part of the
+/// decode level
+fn process<A: MasterApplication>(
+    message: Message<A>,
+    target: Target<'_, '_, A>,
+    clock: TokioClock,
+    phys: &mut PhysSettings,
+) {
+    match message {
+        Message::Master(msg) => process_master_message(msg, target.manage(), clock, phys),
+        Message::Request(address, request) => match target {
+            Target::Online(session) => process_request(session, address, request),
+            Target::Offline(master) => request.refuse(address, master.refusal(address)),
+        },
+        Message::Poll(msg) => process_poll_message(msg, target.manage(), clock),
     }
+}
 
-    /// Process a handle message
-    fn process(&mut self, message: Message<A>, target: Target<'_, '_, A>) {
-        match message {
-            Message::Master(msg) => self.process_master_message(msg, target.manage()),
-            Message::Request(address, request) => match target {
-                Target::Online(session) => process_request(session, address, request),
-                Target::Offline(master) => request.refuse(address, master.refusal(address)),
-            },
-            Message::Poll(msg) => process_poll_message(msg, target.manage(), self.clock),
+fn process_master_message<A: MasterApplication>(
+    msg: MasterMsg<A>,
+    mut manage: Management<'_, A, PromiseFamily>,
+    clock: TokioClock,
+    phys: &mut PhysSettings,
+) {
+    match msg {
+        MasterMsg::AddAssociation(address, destination, config, app, promise) => {
+            let added = manage.add_association(address, destination, config, *app, clock.now());
+            promise.complete(added.map(|_| ()));
         }
-    }
-
-    fn process_master_message(
-        &mut self,
-        msg: MasterMsg<A>,
-        mut manage: Management<'_, A, PromiseFamily>,
-    ) {
-        match msg {
-            MasterMsg::AddAssociation(address, destination, config, app, promise) => {
-                let now = self.clock.now();
-                let added = manage.add_association(address, destination, config, *app, now);
-                promise.complete(added.map(|_| ()));
-            }
-            MasterMsg::RemoveAssociation(address) => {
-                // the driver has no use for the application
-                drop(manage.remove_association(address));
-            }
-            MasterMsg::SetDecodeLevel(level) => {
-                self.phys.level = level.physical;
-                manage.set_decode_level(level.core());
-            }
-            MasterMsg::GetDecodeLevel(promise) => {
-                let core = manage.decode_level();
-                promise.complete(Ok(DecodeLevel::from_parts(core, self.phys.level)));
-            }
+        MasterMsg::RemoveAssociation(address) => {
+            // the driver has no use for the application
+            drop(manage.remove_association(address));
+        }
+        MasterMsg::SetDecodeLevel(level) => {
+            phys.level = level.physical;
+            manage.set_decode_level(level.core());
+        }
+        MasterMsg::GetDecodeLevel(promise) => {
+            let core = manage.decode_level();
+            promise.complete(Ok(DecodeLevel::from_parts(core, phys.level)));
         }
     }
 }
@@ -288,7 +319,6 @@ impl<'b, A: MasterApplication> Target<'_, 'b, A> {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroUsize;
 
     use dnp3_core::decode::DecodeLevel as CoreDecodeLevel;
     use dnp3_core::master::MasterSetup;
@@ -299,7 +329,6 @@ mod tests {
     use crate::master::tests::harness::link::{endpoint, MASTER};
     use crate::master::MasterConfig;
     use crate::phys::DEFAULT_WRITE_TIMEOUT;
-    use crate::util::channel::request_queue;
     use crate::util::test_support::{NullHandler, WallClockBound};
 
     /// A master on a stream with no associations
@@ -308,22 +337,15 @@ mod tests {
         Core::stream(&config, MasterSetup::new(), LinkErrorMode::Close)
     }
 
-    /// A driver of a master that logs no physical I/O, taking `messages`
-    fn driver(messages: RequestReceiver<Message<NullHandler>>) -> Driver<NullHandler> {
-        let phys = PhysSettings {
-            level: PhysDecodeLevel::Nothing,
-            write_timeout: DEFAULT_WRITE_TIMEOUT,
-        };
-        Driver::new(TokioClock::new(), messages, phys)
-    }
-
     // catches a decode level set while the master runs that the driver reports but doesn't pass
     // to the core, which would go on logging what it sends at the old level
     #[test]
     fn a_decode_level_set_while_running_reaches_the_core() {
         let _bound = WallClockBound::new();
-        let (_sender, messages) = request_queue(NonZeroUsize::MIN);
-        let mut driver = driver(messages);
+        let mut phys = PhysSettings {
+            level: PhysDecodeLevel::Nothing,
+            write_timeout: DEFAULT_WRITE_TIMEOUT,
+        };
         let mut core = core();
         let mut session = core.begin_session(None);
         let level = DecodeLevel::new(
@@ -334,7 +356,8 @@ mod tests {
         );
 
         let set = Message::Master(MasterMsg::SetDecodeLevel(level));
-        driver.process(set, Target::Online(&mut session));
+        let target = Target::Online(&mut session);
+        process(set, target, TokioClock::new(), &mut phys);
 
         assert_eq!(
             session.manage().decode_level(),

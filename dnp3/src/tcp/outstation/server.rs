@@ -1219,15 +1219,16 @@ mod tests {
             .unwrap();
     }
 
-    // catches an outstation task that needs its server, or its handle, to finish
+    // catches a server that, dropped before it's bound, leaves its outstations waiting forever for
+    // a connection
     #[tokio::test]
-    async fn an_outstation_task_ends_without_its_server_once_its_handle_is_dropped() {
+    async fn dropping_an_unbound_server_ends_its_outstations() {
         watchdog(async {
             let mut server = Server::new(
                 TcpServer::new("127.0.0.1:0".parse().unwrap()),
                 LinkErrorMode::Close,
             );
-            let (handle, future) = add_outstation_no_spawn(
+            let (_handle, future) = add_outstation_no_spawn(
                 &mut server,
                 outstation_config(),
                 NullApplication,
@@ -1235,7 +1236,6 @@ mod tests {
                 AddressFilter::Any,
             )
             .unwrap();
-            drop(handle);
             drop(server);
             tokio::spawn(future).await.unwrap();
         })
@@ -1247,7 +1247,6 @@ mod tests {
     /// after a sleep the server and the outstation have processed everything sent before it.
     mod sessions {
         use super::*;
-        use crate::decode::DecodeLevel;
         use crate::tcp::accept::test_util::assert_closed;
         use crate::util::test_support::{
             segment_frame, transport_header, Timeline, MASTER_USER_DATA, OUTSTATION_USER_DATA,
@@ -1465,25 +1464,6 @@ mod tests {
                 let closed = tokio::time::timeout(SETTLE, assert_closed(&mut peer)).await;
                 assert_eq!(closed, Ok(()));
                 release.send(()).unwrap();
-            })
-            .await;
-        }
-
-        // catches an outstation that leaves its handle's queue unread while it waits for a
-        // connection: the call that found the queue full would wait for one
-        #[tokio::test(start_paused = true)]
-        async fn an_idle_outstation_takes_the_decode_levels_its_handle_sets() {
-            watchdog(async {
-                let fixture = spawn();
-                let set_levels = async {
-                    for _ in 0..64 {
-                        let level = DecodeLevel::nothing();
-                        fixture.channel.set_decode_level(level).await.unwrap();
-                    }
-                };
-                // far more than the queue holds
-                let set = tokio::time::timeout(SETTLE, set_levels).await;
-                assert_eq!(set, Ok(()));
             })
             .await;
         }

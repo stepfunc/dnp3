@@ -22,10 +22,10 @@ Access the database in a transaction two ways:
 2. The control and freeze callbacks of `OutstationApplication` provide a `DatabaseHandle` (Rust: `DatabaseAccess`, whose
    `with_database` works the same way) with an identical `transaction` method.
 
-The database stays locked while a transaction runs, so the transaction must not wait for space in the channel's
-request queue, as `setDecodeLevel` can; the channel's own `enable`, `disable` and `shutdown` never wait. For the
-same reason, `OutstationApplication.eventCleared` and `OutstationApplication.writeAnalogDeadBand`, which run with
-the database locked, must not start a transaction on the same outstation.
+The database stays locked while a transaction runs, so the channel can't use it until the transaction ends. The
+channel's own methods never wait, so a transaction can call them. `OutstationApplication.eventCleared` and
+`OutstationApplication.writeAnalogDeadBand`, which run with the database locked, must not start a transaction on the
+same outstation.
 
 :::tip
 Structure any common update code to operate on the `Database` type and not depend on `Outstation` or `DatabaseHandle`.

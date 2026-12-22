@@ -15,12 +15,10 @@ use crate::tcp::{
     TcpClient,
 };
 use crate::util::deadline;
-use crate::util::lifecycle::StopReason;
 use crate::util::run_state::RunObserver;
 use dnp3_core::driver::EndReason;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpSocket, TcpStream};
@@ -273,28 +271,21 @@ impl<S: RoleSession> Connection for ClientTask<S> {
 ///
 /// A disable or a shutdown cancels resolving, connecting and any TLS handshake. The handler's
 /// callbacks are synchronous, so none is interrupted, and a cancelled attempt is not a failed
-/// one: the handler hears nothing more of it. The connect future is pinned once and kept across
-/// the messages. Biased: the connect resolves once, so ahead of the queue it can't starve it,
+/// one: the handler hears nothing more of it. Biased: the connect resolves once, so ahead of the queue it can't starve it,
 /// while handle calls that keep the queue ready would hold off a connect behind it. So a request
 /// queued as the connect completes is taken by the session, and runs.
 async fn connect_taking_messages<S: RoleSession>(
     session: &mut S,
     link: &mut ClientLink,
 ) -> Result<Connected, OpenError> {
-    // a copy for the check after the handler answers, which the pinned future keeps
-    let stop = session.messages().run.clone();
-    let mut connecting = pin!(link.connect_loop(&stop));
-    loop {
-        let messages = session.messages();
-        let message = tokio::select! {
-            biased;
-            reason = messages.run.stopped() => return Err(OpenError::Stop(reason)),
-            res = connecting.as_mut() => return res,
-            message = messages.queue.recv() => {
-                message.ok_or(OpenError::Stop(StopReason::Shutdown))?
-            }
-        };
-        session.process_offline(message);
+    let (run, offline) = session.offline();
+    // a copy for the check after the handler answers
+    let stop = run.clone();
+    tokio::select! {
+        biased;
+        reason = run.stopped() => Err(OpenError::Stop(reason)),
+        res = link.connect_loop(&stop) => res,
+        shutdown = offline => Err(OpenError::Stop(shutdown.into())),
     }
 }
 
@@ -348,6 +339,8 @@ impl ClientLink {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::pin;
+
     use super::*;
     use crate::app::NullListener;
     use crate::link::EndpointAddress;
@@ -355,6 +348,7 @@ mod tests {
     use crate::master::session::task::MasterRunner;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
     use crate::tcp::Endpoint;
+    use crate::util::lifecycle::StopReason;
     use crate::util::test_support::NullHandler;
     use crate::util::test_support::{longest_delay_from, poll_once, watchdog, Timeline};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
