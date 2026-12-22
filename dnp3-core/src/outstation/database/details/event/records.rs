@@ -173,9 +173,9 @@ impl Events {
     }
 
     /// remove every record matching the predicate, passing each one to `removed`
-    pub(super) fn remove_all<F, R>(&mut self, mut predicate: F, mut removed: R)
+    pub(super) fn remove_all<F, R>(&mut self, predicate: F, mut removed: R)
     where
-        F: FnMut(&EventRecord) -> bool,
+        F: Fn(&EventRecord) -> bool,
         R: FnMut(&EventRecord),
     {
         let total = &mut self.total;
