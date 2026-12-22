@@ -111,17 +111,7 @@ impl Obj {
     /// the control as the handler receives it
     fn control(self) -> Control {
         match self {
-            Obj::G41V2 {
-                index,
-                value,
-                status,
-            } => Control::G41V2(
-                Group41Var2 {
-                    value,
-                    status: CommandStatus::from(status),
-                },
-                index,
-            ),
+            Obj::G41V2 { index, value, .. } => Control::G41V2(Group41Var2::new(value), index),
             Obj::Crob { index } => Control::G12V1(
                 Group12Var1 {
                     code: ControlCode::from_tcc_and_op_type(TripCloseCode::Close, OpType::PulseOn),

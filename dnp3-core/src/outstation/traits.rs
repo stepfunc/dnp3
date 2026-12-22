@@ -656,8 +656,9 @@ pub trait OutstationApplication {
 /// How the outstation processed a broadcast request
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum BroadcastAction {
-    /// The outstation processed the broadcast without error. For DIRECT_OPERATE_NR, the controls
-    /// ran, whatever status they returned
+    /// The outstation processed the broadcast without error. For DIRECT_OPERATE_NR, it
+    /// executed the controls, but each may have failed, or been refused without reaching the
+    /// application
     Processed,
     /// Ignored because the configuration disables broadcasts
     IgnoredByConfiguration,

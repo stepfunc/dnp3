@@ -1119,7 +1119,7 @@ fn define_command_status(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
         .push("success", "command was accepted, initiated, or queued (value == 0)")?
         .push("timeout", "command timed out before completing (value == 1)")?
         .push("no_select", "command requires being selected before operate, configuration issue (value == 2)")?
-        .push("format_error", "bad control code or timing values (value == 3)")?
+        .push("format_error", "a formatting error in the control request, such as a bad control code, timing value or status (value == 3)")?
         .push("not_supported", "command is not implemented (value == 4)")?
         .push("already_active", "command is all ready in progress or its all ready in that mode (value == 5)")?
         .push("hardware_error", "something is stopping the command, often a local/remote interlock (value == 6)")?

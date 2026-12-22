@@ -24,7 +24,7 @@ object CommandStatus extends EnumModel {
     EnumValue("Success", 0, "command was accepted, initiated, or queued"),
     EnumValue("Timeout", 1, "command timed out before completing"),
     EnumValue("NoSelect", 2, "command requires being selected before operate, configuration issue"),
-    EnumValue("FormatError", 3, "bad control code or timing values"),
+    EnumValue("FormatError", 3, "a formatting error in the control request, such as a bad control code, timing value or status"),
     EnumValue("NotSupported", 4, "command is not implemented"),
     EnumValue("AlreadyActive", 5, "command is already in progress or the point is already in that mode"),
     EnumValue("HardwareError", 6, "something is stopping the command, often a local/remote interlock"),

@@ -108,6 +108,7 @@ the ARMv6hf library.
 | `keep_alive_timeout` | `keep_alive` |
 | `max_read_request_headers` | `max_read_selection`, in the database configuration |
 | A buffer size below the minimum is rejected | It's raised to the minimum |
+| An outstation ignores the status in a control request | It refuses a control whose status isn't 0 with `FORMAT_ERROR` |
 | `end_fragment` of a read returns nothing | It returns whether to keep reading |
 
 In Rust, timeouts and delays take a `Period`, callbacks that could wait return a future (write them as `async fn`),

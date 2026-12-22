@@ -109,7 +109,7 @@ pub enum CommandStatus {
     Timeout,
     ///  command requires being selected before operate, configuration issue (value == 2)
     NoSelect,
-    ///  bad control code or timing values (value == 3)
+    ///  a formatting error in the control request, such as a bad control code, timing value or status (value == 3)
     FormatError,
     ///  command is not implemented (value == 4)
     NotSupported,
