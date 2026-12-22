@@ -42,7 +42,8 @@ impl Debug for FileCredentials {
 /// Information about a file or directory returned from the outstation
 #[derive(Clone, Debug)]
 pub struct FileInfo {
-    /// Name of the file or directory
+    /// Name of the file or directory, as the outstation returned it: for a request about one file,
+    /// it may differ from the name requested
     pub name: String,
     /// File or directory
     pub file_type: FileType,

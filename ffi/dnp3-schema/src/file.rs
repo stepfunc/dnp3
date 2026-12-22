@@ -30,7 +30,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, nothing: EnumHandle) -> BackTrace
             doc("Information about a file or directory returned from the outstation")
                 .details("This is a user-facing representation of Group 70 Variation 7")
         )?
-        .add("file_name", StringType, "Name of the file or directory")?
+        .add("file_name", StringType, doc("Name of the file or directory, as the outstation returned it").details("For a request about one file, it may differ from the name requested."))?
         .add("file_type", file_type, "Simple file or directory")?
         .add("size", Primitive::U32, doc("Size of the file in bytes").details("If a directory, this represents the number of files and directories contained within."))?
         .add("time_created", Primitive::U64, doc("DNP3 timestamp").details("Milliseconds since January 1st, 1970 UTC. Only the lower 48-bits are used"))?
