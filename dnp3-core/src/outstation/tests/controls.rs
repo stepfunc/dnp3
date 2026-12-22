@@ -5,11 +5,11 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::util::test_support::named_case;
-use core::ops::RangeInclusive;
 use core::time::Duration;
 
 use crate::app::control::{
     CommandStatus, ControlCode, Group12Var1, Group41Var2, Group41Var3, Group41Var4, OpType,
+    TripCloseCode,
 };
 use crate::app::{BufferSize, FunctionCode};
 use crate::link::header::BroadcastConfirmMode;
@@ -515,111 +515,101 @@ fn select_whose_request_hashes_to_zero_can_be_retried_and_operated() {
     ]);
 }
 
-/// a g12v1 at each index of `op_types`, whose operation type is the index, with `status` for each
-fn op_type_controls<F: Fn(u8) -> u8>(op_types: RangeInclusive<u8>, status: F) -> Vec<u8> {
-    let mut objects = vec![12, 1, 0x17, u8::try_from(op_types.clone().count()).unwrap()];
-    for op_type in op_types {
-        objects.extend([
-            op_type,
-            op_type,
-            1,
-            100,
-            0,
-            0,
-            0,
-            200,
-            0,
-            0,
-            0,
-            status(op_type),
-        ]);
+/// g12v1 controls at the indices 0, 1, 2 ..., from pairs of a control code and a status
+fn crobs(controls: &[(u8, u8)]) -> Vec<u8> {
+    let mut objects = vec![12, 1, 0x17, u8::try_from(controls.len()).unwrap()];
+    for (index, (code, status)) in (0u8..).zip(controls) {
+        objects.extend([index, *code, 1]);
+        objects.extend(100u32.to_le_bytes());
+        objects.extend(200u32.to_le_bytes());
+        objects.push(*status);
     }
     objects
 }
 
-/// the controls with a defined operation type, as the handler receives them
-fn defined_op_types() -> [Control; 5] {
+/// control codes with every defined operation type, and undefined ones between them, each with the
+/// status that answers it
+const MIXED_OP_TYPES: [(u8, u8); 8] = [
+    (0x00, status::SUCCESS),
+    (0x05, status::NOT_SUPPORTED),
+    (0x41, status::SUCCESS),
+    (0x45, status::NOT_SUPPORTED),
+    (0x02, status::SUCCESS),
+    (0x03, status::SUCCESS),
+    (0x0F, status::NOT_SUPPORTED),
+    (0xA4, status::SUCCESS),
+];
+
+/// the events of a request with [`MIXED_OP_TYPES`], with `event` for each control handed over
+fn mixed_op_type_events<F: Fn(Control) -> Event>(event: F) -> [Event; 7] {
+    let control = |tcc, op_type, clear, index| {
+        let code = ControlCode::new(tcc, op_type, clear);
+        event(Control::G12V1(Group12Var1::new(code, 1, 100, 200), index))
+    };
     [
-        (OpType::Nul, 0),
-        (OpType::PulseOn, 1),
-        (OpType::PulseOff, 2),
-        (OpType::LatchOn, 3),
-        (OpType::LatchOff, 4),
+        Event::BeginControls,
+        control(TripCloseCode::Nul, OpType::Nul, false, 0),
+        control(TripCloseCode::Close, OpType::PulseOn, false, 2),
+        control(TripCloseCode::Nul, OpType::PulseOff, false, 4),
+        control(TripCloseCode::Nul, OpType::LatchOn, false, 5),
+        control(TripCloseCode::Trip, OpType::LatchOff, true, 7),
+        Event::EndControls,
     ]
-    .map(|(op_type, index)| {
-        Control::G12V1(
-            Group12Var1::new(ControlCode::from_op_type(op_type), 1, 100, 200),
-            index,
-        )
-    })
 }
 
-/// the events of a request that hands `event` of each defined control to the handler
-fn between_begin_and_end<F: Fn(Control) -> Event>(event: F) -> Vec<Event> {
-    let mut events = vec![Event::BeginControls];
-    events.extend(defined_op_types().map(event));
-    events.push(Event::EndControls);
-    events
-}
-
-// catches an undefined operation type passed to the handler, a defined one at either end of the
-// range (NUL, LATCH_OFF) refused, the refusal missing from a function, and the controls after an
+// catches an undefined operation type passed to the handler, whatever the other bits of its control
+// code, a defined one refused, the refusal missing from a function, and the controls after an
 // undefined one refused with it
 #[test]
 fn undefined_operation_types_get_not_supported_and_the_defined_ones_are_executed() {
     let request = |seq: u8, function: FunctionCode| {
-        with_objects(
-            [0xC0 | seq, function.as_u8()],
-            &op_type_controls(0..=15, |_| status::SUCCESS),
-        )
+        let controls = MIXED_OP_TYPES.map(|(code, _)| (code, status::SUCCESS));
+        with_objects([0xC0 | seq, function.as_u8()], &crobs(&controls))
     };
-    let executed = |op_type| {
-        if op_type <= 4 {
-            status::SUCCESS
-        } else {
-            status::NOT_SUPPORTED
-        }
-    };
-    let echoed = |seq| {
+    let response = |seq| {
         with_objects(
             empty_response(seq, iin2::PARAMETER_ERROR),
-            &op_type_controls(0..=15, executed),
+            &crobs(&MIXED_OP_TYPES),
         )
     };
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
 
-    harness.test_request_response(&request(0, FunctionCode::DirectOperate), &echoed(0));
-    harness.check_events(&between_begin_and_end(|c| {
+    harness.test_request_response(&request(0, FunctionCode::Select), &response(0));
+    harness.check_events(&mixed_op_type_events(Event::Select));
+
+    harness.test_request_response(&request(1, FunctionCode::DirectOperate), &response(1));
+    harness.check_events(&mixed_op_type_events(|c| {
         Event::Operate(c, OperateType::DirectOperate)
     }));
 
-    harness.send_and_process(&request(1, FunctionCode::DirectOperateNoResponse));
-    harness.check_events(&between_begin_and_end(|c| {
+    harness.send_and_process(&request(2, FunctionCode::DirectOperateNoResponse));
+    harness.check_events(&mixed_op_type_events(|c| {
         Event::Operate(c, OperateType::DirectOperateNoAck)
     }));
+}
 
-    // the SELECT isn't recorded
-    harness.test_request_response(&request(2, FunctionCode::Select), &echoed(2));
-    harness.check_events(&between_begin_and_end(Event::Select));
-    harness.test_request_response(
-        &request(3, FunctionCode::Operate),
-        &with_objects(
-            empty_response(3, 0),
-            &op_type_controls(0..=15, |_| status::NO_SELECT),
-        ),
-    );
-    harness.check_no_events();
+// catches a refusal after the handler was told that controls follow, and an operation type checked
+// before the status in the request or the limit
+#[test]
+fn a_request_of_undefined_operation_types_is_answered_without_the_handler() {
+    let mut config = get_default_config();
+    config.session.max_controls_per_request = Some(2);
+    let mut outstation = TestOutstation::new(config);
+    let mut harness = outstation.begin();
 
-    // without a control for the handler, it isn't told of any
     harness.test_request_response(
         &with_objects(
-            [0xC4, FunctionCode::DirectOperate.as_u8()],
-            &op_type_controls(5..=15, |_| status::SUCCESS),
+            [0xC0, FunctionCode::DirectOperate.as_u8()],
+            &crobs(&[(0x05, 0), (0x05, 1), (0x05, 0)]),
         ),
         &with_objects(
-            empty_response(4, iin2::PARAMETER_ERROR),
-            &op_type_controls(5..=15, |_| status::NOT_SUPPORTED),
+            empty_response(0, iin2::PARAMETER_ERROR),
+            &crobs(&[
+                (0x05, status::NOT_SUPPORTED),
+                (0x05, status::FORMAT_ERROR),
+                (0x05, status::TOO_MANY_OPS),
+            ]),
         ),
     );
     harness.check_no_events();

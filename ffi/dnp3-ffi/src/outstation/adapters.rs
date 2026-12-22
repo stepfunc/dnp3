@@ -303,15 +303,14 @@ impl OutstationApplication for Application {
         index: u16,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        let Some(control) = ffi_control(control) else {
-            return ready(CommandStatus::NotSupported);
-        };
-        let status = ffi::OutstationApplication::select_g12v1(
-            &self.app,
-            control,
-            index,
-            &mut self.database as *mut _,
-        );
+        let status = ffi_control(control).and_then(|control| {
+            ffi::OutstationApplication::select_g12v1(
+                &self.app,
+                control,
+                index,
+                &mut self.database as *mut _,
+            )
+        });
         ready(command_status(status))
     }
 
@@ -322,16 +321,15 @@ impl OutstationApplication for Application {
         op_type: OperateType,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        let Some(control) = ffi_control(control) else {
-            return ready(CommandStatus::NotSupported);
-        };
-        let status = ffi::OutstationApplication::operate_g12v1(
-            &self.app,
-            control,
-            index,
-            op_type.into(),
-            &mut self.database as *mut _,
-        );
+        let status = ffi_control(control).and_then(|control| {
+            ffi::OutstationApplication::operate_g12v1(
+                &self.app,
+                control,
+                index,
+                op_type.into(),
+                &mut self.database as *mut _,
+            )
+        });
         ready(command_status(status))
     }
 
@@ -642,13 +640,14 @@ impl From<FunctionCode> for ffi::FunctionCode {
     }
 }
 
-/// The status a control callback returned, or NOT_SUPPORTED if the application doesn't have it
+/// The status a control callback returned, or NOT_SUPPORTED if none was called: the application
+/// doesn't have it, or the bindings can't represent the control
 fn command_status(returned: Option<ffi::CommandStatus>) -> CommandStatus {
     returned.map_or(CommandStatus::NotSupported, |status| status.into())
 }
 
 /// The binding's control, or `None` for a control code the bindings can't represent, which the
-/// library answers with NOT_SUPPORTED before it calls the application
+/// library never passes to the application
 fn ffi_control(control: Group12Var1) -> Option<ffi::Group12Var1> {
     let tcc = match control.code.tcc {
         TripCloseCode::Nul => ffi::TripCloseCode::Nul,
