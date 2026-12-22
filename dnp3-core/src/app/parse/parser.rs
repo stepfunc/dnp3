@@ -229,14 +229,14 @@ pub(crate) enum Width {
 }
 
 impl Width {
-    fn range_qualifier(self) -> QualifierCode {
+    pub(crate) fn range_qualifier(self) -> QualifierCode {
         match self {
             Width::One => QualifierCode::Range8,
             Width::Two => QualifierCode::Range16,
         }
     }
 
-    fn count_qualifier(self) -> QualifierCode {
+    pub(crate) fn count_qualifier(self) -> QualifierCode {
         match self {
             Width::One => QualifierCode::Count8,
             Width::Two => QualifierCode::Count16,

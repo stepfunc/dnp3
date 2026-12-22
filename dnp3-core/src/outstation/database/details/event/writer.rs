@@ -5,8 +5,9 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::format::patch::Patch;
+use crate::app::format::write::HeaderWriter;
 use crate::app::measurement::*;
-use crate::app::parse::traits::{FixedSize, FixedSizeVariation};
+use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::{Group51Var1, Group51Var2, Variation};
 use crate::app::QualifierCode;
 use crate::outstation::database::details::event::traits::{Encoder, EventVariation};
@@ -229,23 +230,13 @@ impl<T> Encoder<T> for StartHeader<'_, T> {
 }
 
 fn write_cto_header(cursor: &mut WriteCursor, cto: Time) -> Result<(), WriteError> {
+    let mut writer = HeaderWriter::new(cursor);
     let time = cto.timestamp();
     if cto.is_synchronized() {
-        write_cto_object(cursor, &Group51Var1 { time })
+        writer.write_count_of_one(Group51Var1 { time })
     } else {
-        write_cto_object(cursor, &Group51Var2 { time })
+        writer.write_count_of_one(Group51Var2 { time })
     }
-}
-
-fn write_cto_object<C>(cursor: &mut WriteCursor, cto: &C) -> Result<(), WriteError>
-where
-    C: FixedSize + FixedSizeVariation,
-{
-    C::VARIATION.write(cursor)?;
-    cursor.write_u8(QualifierCode::Count8.as_u8())?;
-    cursor.write_u8(1)?;
-    cto.write(cursor)?;
-    Ok(())
 }
 
 /// write an event as the first in the header it started
