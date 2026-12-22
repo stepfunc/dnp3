@@ -125,12 +125,12 @@ fn select(db: &mut Database, headers: &HeaderCollection, max_non_read_headers: u
     // selection doesn't depend on the check, so it's covered whatever the check decides
     black_box(admission::check(headers, max_non_read_headers).err());
 
-    db.inner.reset();
+    db.reset();
     let mut headers = ReadHeaders::new(headers);
     let mut iin2 = Iin2::default();
     for (header, _read_with) in headers.by_ref() {
         if let ReadHeader::Event(target, limit) = header {
-            iin2 |= db.inner.select_events(target, limit);
+            iin2 |= db.select_events(target, limit);
         }
     }
     iin2 | headers.finish::<Quiet>()
@@ -139,10 +139,10 @@ fn select(db: &mut Database, headers: &HeaderCollection, max_non_read_headers: u
 #[no_panic::no_panic]
 fn respond(db: &mut Database, buffer: &mut [u8]) {
     let mut cursor = WriteCursor::new(buffer);
-    let (num_events, progress) = db.inner.write_events::<Quiet>(&mut cursor);
+    let (num_events, progress) = db.write_events::<Quiet>(&mut cursor);
     black_box((num_events, progress == WriteProgress::Complete));
     black_box(cursor.written());
-    black_box(db.inner.report_overflow());
+    black_box(db.report_overflow());
 }
 
 #[no_panic::no_panic]
@@ -243,7 +243,7 @@ fn static_points(points: &Points, range: IndexRange, buffer: &mut [u8]) {
 #[no_panic::no_panic]
 fn unsolicited(db: &mut Database, classes: EventClasses, buffer: &mut [u8]) {
     let mut cursor = WriteCursor::new(buffer);
-    black_box(db.inner.unwritten_events(classes));
+    black_box(db.unwritten_events(classes));
     let (num_events, progress) = db.write_unsolicited::<Quiet>(classes, &mut cursor);
     black_box((num_events, progress == WriteProgress::Complete));
     black_box(cursor.written());
@@ -264,7 +264,7 @@ enum NewEvent {
 
 #[no_panic::no_panic]
 fn insert(db: &mut Database, index: u16, class: EventClass, event: NewEvent) {
-    let buffer = db.inner.event_buffer();
+    let buffer = db.event_buffer();
     let result = match event {
         NewEvent::Binary(value, variation) => buffer.insert(index, class, &value, variation),
         NewEvent::DoubleBitBinary(value, variation) => {
@@ -287,7 +287,7 @@ fn insert(db: &mut Database, index: u16, class: EventClass, event: NewEvent) {
 
 #[no_panic::no_panic]
 fn confirm(db: &mut Database) {
-    let remaining = db.inner.event_buffer().clear_written(|id| {
+    let remaining = db.event_buffer().clear_written(|id| {
         black_box(id);
     });
     black_box(remaining);
@@ -295,7 +295,7 @@ fn confirm(db: &mut Database) {
 
 #[no_panic::no_panic]
 fn discard(db: &mut Database, classes: EventClasses) {
-    black_box(db.inner.event_buffer().remove_unselected_by_class(classes));
+    black_box(db.event_buffer().remove_unselected_by_class(classes));
 }
 
 #[no_panic::no_panic]
@@ -677,7 +677,7 @@ fn responses(source: &mut Source) {
         class_zero_config(source),
         event_buffer_config(source),
     );
-    let mut queued = QueuedRead::new(source.u16());
+    let mut queued = QueuedRead::new(source.u16().into());
     let ops = source.len();
     for _ in 0..ops {
         match source.u8() % 13 {

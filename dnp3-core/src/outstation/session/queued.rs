@@ -9,7 +9,7 @@ use crate::app::Sequence;
 use crate::app::{Iin2, QualifierCode, Variation};
 use crate::outstation::database::read::{DeviceValues, ReadHeader, ReadHeaders};
 use crate::outstation::database::Database;
-use crate::outstation::read_log::{ReadLog, Tracing};
+use crate::outstation::read_log::ReadLog;
 use crate::transport::FragmentInfo;
 use crate::util::bounded::{BoundedQueue, Full};
 use crate::util::skipped::{Count, Skipped};
@@ -33,10 +33,10 @@ pub(crate) struct QueuedRead {
 }
 
 impl QueuedRead {
-    pub(crate) fn new(max_headers: u16) -> Self {
+    pub(crate) fn new(max_headers: usize) -> Self {
         Self {
             held: None,
-            headers: BoundedQueue::new(max_headers.into()),
+            headers: BoundedQueue::new(max_headers),
         }
     }
 
@@ -106,9 +106,7 @@ impl QueuedRead {
     /// Select the queued headers, with the internal indications and time reporting `device`, and
     /// empty the queue, returning the IIN2 bits of the headers it can't select
     pub(super) fn select(&mut self, db: &mut Database, device: DeviceValues) -> Iin2 {
-        let iin2 = db
-            .inner
-            .select_read::<Tracing>(self.headers.iter().copied(), device);
+        let iin2 = db.select_read(self.headers.iter().copied(), device);
         self.clear();
         iin2
     }

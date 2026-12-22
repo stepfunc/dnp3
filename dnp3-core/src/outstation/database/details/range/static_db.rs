@@ -375,7 +375,7 @@ impl StaticDatabase {
         Some(deadband)
     }
 
-    #[cfg(test)]
+    /// The number of object headers a READ may select
     pub(crate) fn selection_capacity(&self) -> usize {
         self.selected.max()
     }

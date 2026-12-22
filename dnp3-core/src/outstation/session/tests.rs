@@ -281,7 +281,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
             .manage()
             .database(OUTSTATION)
             .unwrap()
-            .with_database(|db| db.inner.unwritten_classes())
+            .with_database(|db| db.unwritten_classes())
             .class1
     );
 
@@ -686,7 +686,7 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
             .manage()
             .database(OUTSTATION)
             .unwrap()
-            .with_database(|db| db.inner.unwritten_classes())
+            .with_database(|db| db.unwritten_classes())
             .class1
     );
 
@@ -706,7 +706,7 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
             .manage()
             .database(OUTSTATION)
             .unwrap()
-            .with_database(|db| db.inner.unwritten_classes())
+            .with_database(|db| db.unwritten_classes())
             .class1
     );
     assert_eq!(session.confirm_wait_info(OUTSTATION), None);
@@ -859,7 +859,7 @@ fn dropping_a_session_re_arms_an_event_sent_but_not_confirmed() {
         manage
             .database(OUTSTATION)
             .unwrap()
-            .with_database(|db| db.inner.unwritten_classes())
+            .with_database(|db| db.unwritten_classes())
             .class1
     };
     // READ class 1 (g60v2, qualifier 0x06), whose response carries the event and awaits a confirm

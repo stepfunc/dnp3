@@ -177,7 +177,7 @@ fn an_unsolicited_selection_of_classes_without_events_unselects_the_leftovers() 
         (1, WriteProgress::Partial)
     );
     let mut cleared = Vec::new();
-    db.inner.clear_written_events(|id| cleared.push(id));
+    db.clear_written_events(|id| cleared.push(id));
     assert_eq!(cleared, [0]);
 
     let mut fragment = [0u8; 8];

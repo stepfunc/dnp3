@@ -1116,7 +1116,7 @@ fn analog_deadband_written_to_the_database_applies_to_detection() {
             db.update(INDEX, &analog(10.0), options),
             UpdateInfo::Created(0)
         );
-        assert_eq!(db.inner.set_analog_deadband(INDEX, 2.0), Some(2.0));
+        assert_eq!(db.set_analog_deadband(INDEX, 2.0), Some(2.0));
         assert_eq!(
             db.update(INDEX, &analog(12.0), options),
             UpdateInfo::NoEvent
@@ -1170,7 +1170,7 @@ fn octet_strings_detect_any_change_in_their_bytes() {
 
 fn confirm(handle: &mut Database) -> (Vec<u64>, BufferState) {
     let mut cleared = Vec::new();
-    let remaining = handle.with_database(|db| db.inner.clear_written_events(|id| cleared.push(id)));
+    let remaining = handle.with_database(|db| db.clear_written_events(|id| cleared.push(id)));
     (cleared, remaining)
 }
 
