@@ -600,7 +600,10 @@ fn define_read_type_enum(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
         .push("startup_integrity", "Startup integrity poll")?
         .push("unsolicited", "Unsolicited message")?
         .push("single_poll", "Single poll requested by the user")?
-        .push("periodic_poll", "Periodic poll configured by the user")?
+        .push(
+            "periodic_poll",
+            "Periodic poll configured by the user, or an automatic event scan",
+        )?
         .doc("Describes the source of a read event")?
         .build()?;
 

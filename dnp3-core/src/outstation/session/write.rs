@@ -13,17 +13,13 @@ use crate::app::parse::prefix::Prefix;
 use crate::app::parse::range::RangedSequence;
 use crate::app::parse::traits::{FixedSizeVariation, Index};
 use crate::app::variations::{Group34Var1, Group34Var2, Group34Var3, Group50Var1, Group50Var3};
-use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence, Variation};
+use crate::app::{FunctionCode, Iin2, Variation};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::target::{DeadBands, Refusal, Selector, WriteHeader, WriteTarget};
 use crate::outstation::traits::OutstationApplication;
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
-    pub(super) async fn handle_write(
-        &mut self,
-        seq: Sequence,
-        object_headers: HeaderCollection<'_>,
-    ) -> ResponseHeader {
+    pub(super) async fn handle_write(&mut self, object_headers: HeaderCollection<'_>) -> Iin2 {
         let mut iin2 = Iin2::default();
         let mut empty = true;
         let mut selector = Selector::new(FunctionCode::Write);
@@ -41,7 +37,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             warn!("empty WRITE request");
         }
 
-        ResponseHeader::solicited(seq, Iin::default() | iin2)
+        iin2
     }
 
     async fn handle_single_write_header(

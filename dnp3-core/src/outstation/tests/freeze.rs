@@ -190,7 +190,8 @@ fn freeze_at_time_without_one_time_and_interval_sets_parameter_error() {
 }
 
 /// Counters are frozen with the schedule before them: those after an invalid schedule aren't
-/// frozen, with an earlier schedule or at all, and each valid schedule replaces the one before it
+/// frozen, with an earlier schedule or at all, and each valid schedule replaces the one before it.
+/// The response reports the errors of all the headers
 #[test]
 fn freeze_at_time_freezes_each_schedules_counters_with_its_own_schedule() {
     let mut outstation = TestOutstation::new(get_default_config());
@@ -205,6 +206,7 @@ fn freeze_at_time_freezes_each_schedules_counters_with_its_own_schedule() {
             &[
                 &first,
                 &counters(0, 1),
+                ALL_COUNTER_EVENTS,
                 &invalid,
                 &counters(2, 3),
                 &third,
@@ -213,7 +215,7 @@ fn freeze_at_time_freezes_each_schedules_counters_with_its_own_schedule() {
                 &counters(6, 7),
             ],
         ),
-        &empty_response(0, iin2::PARAMETER_ERROR),
+        &empty_response(0, iin2::OBJECT_UNKNOWN | iin2::PARAMETER_ERROR),
     );
 
     harness.check_events(&[

@@ -9,7 +9,9 @@
 use super::queued::QueuedRead;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::EventClasses;
-use crate::app::{Iin1, ObjectParseError, Period, RequestHeader, ResponseHeader, Sequence};
+use crate::app::{
+    Iin1, ObjectParseError, Period, RequestHeader, ResponseFunction, ResponseHeader, Sequence,
+};
 use crate::link::header::BroadcastConfirmMode;
 use crate::link::EndpointAddress;
 use crate::outstation::control::select::Selection;
@@ -251,12 +253,6 @@ enum PendingBroadcast {
     },
 }
 
-#[derive(Copy, Clone)]
-pub(super) enum ResponseKind {
-    Solicited,
-    Unsolicited,
-}
-
 /// IIN1.0 for the last broadcast received. It ends with the first response that reports it, or,
 /// when the broadcast requires a confirm, once the master confirms a response that reported it.
 #[derive(Default)]
@@ -285,7 +281,7 @@ impl BroadcastIin {
 
     /// Report the broadcast in a response: IIN1.0, and in a solicited response, CON if the
     /// broadcast requires a confirm.
-    pub(super) fn report(&mut self, header: &mut ResponseHeader, kind: ResponseKind) {
+    pub(super) fn report(&mut self, header: &mut ResponseHeader) {
         let Some(pending) = &mut self.0 else {
             return;
         };
@@ -301,18 +297,18 @@ impl BroadcastIin {
             return;
         };
 
-        match kind {
-            ResponseKind::Solicited => {
+        match header.function {
+            ResponseFunction::Response => {
                 header.control.con = true;
                 *solicited_reported = true;
             }
-            ResponseKind::Unsolicited => *unsolicited_reported = true,
+            ResponseFunction::UnsolicitedResponse => *unsolicited_reported = true,
         }
     }
 
-    /// The master confirmed a response of this kind, which ends the IIN1.0 if such a response
+    /// The master confirmed a response of this function, which ends the IIN1.0 if such a response
     /// reported it.
-    pub(super) fn confirmed(&mut self, kind: ResponseKind) {
+    pub(super) fn confirmed(&mut self, function: ResponseFunction) {
         let Some(PendingBroadcast::Mandatory {
             solicited_reported,
             unsolicited_reported,
@@ -320,9 +316,9 @@ impl BroadcastIin {
         else {
             return;
         };
-        let reported = match kind {
-            ResponseKind::Solicited => solicited_reported,
-            ResponseKind::Unsolicited => unsolicited_reported,
+        let reported = match function {
+            ResponseFunction::Response => solicited_reported,
+            ResponseFunction::UnsolicitedResponse => unsolicited_reported,
         };
         if reported {
             self.0 = None;
