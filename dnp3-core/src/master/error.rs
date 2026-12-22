@@ -117,6 +117,9 @@ pub enum TaskErrorKind {
     /// The read handler ended the read by returning
     /// [`ReadAction::Abort`](crate::master::ReadAction::Abort)
     ReadAborted,
+    /// The outstation answered, but the operation didn't succeed, such as a command or file request
+    /// it refused with a status, or a time synchronization that couldn't be completed
+    OperationFailed,
 }
 
 impl TaskError {
@@ -152,6 +155,7 @@ impl TaskErrorDetail {
             Self::RejectedByIin2(_) => TaskErrorKind::IinError,
             Self::SystemTimeNotAvailable => TaskErrorKind::SystemTimeNotAvailable,
             Self::ReadAborted => TaskErrorKind::ReadAborted,
+            Self::OperationFailed => TaskErrorKind::OperationFailed,
         }
     }
 }
@@ -181,6 +185,9 @@ pub(crate) enum TaskErrorDetail {
     /// The response contains unexpected or invalid headers or data that don't match the request
     #[error("response contains headers that don't match the request")]
     UnexpectedResponseHeaders,
+    /// The outstation answered, but the operation didn't succeed
+    #[error("the operation failed")]
+    OperationFailed,
     /// Non-final response not requesting confirmation
     #[error("outstation responses with FIN == 0 must request confirmation")]
     NonFinWithoutCon,
@@ -751,6 +758,10 @@ mod test {
                 TaskErrorKind::SystemTimeNotAvailable,
             ),
             (TaskErrorDetail::ReadAborted, TaskErrorKind::ReadAborted),
+            (
+                TaskErrorDetail::OperationFailed,
+                TaskErrorKind::OperationFailed,
+            ),
         ];
         for (detail, kind) in rows {
             assert_eq!(TaskError(detail).kind(), kind, "{detail:?}");

@@ -148,7 +148,8 @@ fn auto_time_sync_completes_and_is_not_repeated() {
 }
 
 // catches an automatic time sync that gives up while the outstation still needs the time, or
-// retries before or after its 1 s backoff
+// retries before or after its 1 s backoff, and its failure reported to the application as a bad
+// response
 #[test]
 fn auto_time_sync_retries_after_the_backoff_when_the_outstation_still_needs_time() {
     let mut master = harness(Some(TimeSyncProcedure::Lan));
@@ -161,6 +162,9 @@ fn auto_time_sync_retries_after_the_backoff_when_the_outstation_still_needs_time
         &write_last_recorded_time(seq),
         &empty_response_custom_iin(seq.increment(), NEED_TIME),
     );
+    let failed =
+        AssocInfoEvent::TaskFailure(TaskType::TimeSync, TaskErrorDetail::OperationFailed.into());
+    assert_eq!(harness.assoc_events.pop().last(), Some(&failed));
 
     harness.advance(SECOND);
     harness.expect_write(&record_current_time(seq));
@@ -274,7 +278,8 @@ fn non_lan_time_sync_fails_without_a_write_if_the_delay_is_not_one_g52v2() {
 }
 
 // catches a non-LAN time sync whose system time plus the propagation delay is past the largest
-// 48-bit time writing a wrapped, saturated or unadjusted time instead of failing
+// 48-bit time writing a wrapped, saturated or unadjusted time instead of failing, and the failure
+// reported to the application as a bad response
 #[test]
 fn non_lan_time_sync_fails_without_a_write_when_the_time_to_write_overflows() {
     let time = TestTime::At(Timestamp::max());
@@ -289,6 +294,17 @@ fn non_lan_time_sync_fails_without_a_write_when_the_time_to_write_overflows() {
     harness.process_response(&delay_measure_response(seq, 0));
 
     assert_eq!(sync.take(), Some(Err(TimeSyncErrorDetail::Overflow.into())));
+    // the outstation answered, so the application sees an operation that failed
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [
+            AssocInfoEvent::TaskStart(TaskType::TimeSync, FunctionCode::DelayMeasure, seq),
+            AssocInfoEvent::TaskFailure(
+                TaskType::TimeSync,
+                TaskErrorDetail::OperationFailed.into()
+            ),
+        ]
+    );
     harness.expect_silence_for(QUIET);
 }
 
@@ -359,7 +375,7 @@ fn user_time_sync_that_still_needs_time_fails_and_starts_the_auto_time_sync() {
             ),
             AssocInfoEvent::TaskFailure(
                 TaskType::TimeSync,
-                TaskErrorDetail::UnexpectedResponseHeaders.into()
+                TaskErrorDetail::OperationFailed.into()
             ),
             AssocInfoEvent::TaskStart(
                 TaskType::TimeSync,

@@ -7,6 +7,7 @@
 use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var5, Group70Var6, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
+use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::{create_association, MasterHarness, TestMaster};
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::{empty_response, free_format, free_format_response};
@@ -59,12 +60,28 @@ pub(crate) fn expect_failures<T, F>(
             let result = request(&mut harness, &response);
 
             assert_eq!(result.take().map(|x| x.map(|_| ())), Some(Err(error)));
-            let failed = Err(TaskErrorDetail::UnexpectedResponseHeaders.into());
+            let failed = Err(task_failure(error).into());
             assert_eq!(
                 harness.assoc_events.pop(),
                 task_events(task, function, failed)
             );
         });
+    }
+}
+
+/// What the application's diagnostics see when a file task fails with `error`: an operation that
+/// failed for a status the outstation refused it with or a transfer the master ended, and an
+/// unexpected response for one that doesn't match the request
+fn task_failure(error: FileError) -> TaskErrorDetail {
+    match error.0 {
+        FileErrorDetail::Task(err) => err,
+        FileErrorDetail::BadStatus(_)
+        | FileErrorDetail::NoPermission
+        | FileErrorDetail::AbortByUser
+        | FileErrorDetail::MaxLengthExceeded => TaskErrorDetail::OperationFailed,
+        FileErrorDetail::WrongHandle
+        | FileErrorDetail::BadBlockNum
+        | FileErrorDetail::BadBlockSize => TaskErrorDetail::UnexpectedResponseHeaders,
     }
 }
 

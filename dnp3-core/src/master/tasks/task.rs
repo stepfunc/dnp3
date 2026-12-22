@@ -14,8 +14,8 @@ use crate::app::ResponseHeader;
 use crate::master::association::{Association, ReadSchedule};
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{
-    CommandError, CommandErrorDetail, TaskError, TaskErrorDetail, TimeSyncError,
-    TimeSyncErrorDetail,
+    CommandError, CommandErrorDetail, CommandResponseError, TaskError, TaskErrorDetail,
+    TimeSyncError, TimeSyncErrorDetail,
 };
 use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
 use crate::master::file::{FileError, FileErrorDetail};
@@ -227,7 +227,15 @@ impl RequestError for CommandErrorDetail {
     fn task_error(self) -> TaskErrorDetail {
         match self {
             CommandErrorDetail::Task(err) => err,
-            CommandErrorDetail::Response(_) => TaskErrorDetail::UnexpectedResponseHeaders,
+            CommandErrorDetail::Response(CommandResponseError::BadStatus(_)) => {
+                TaskErrorDetail::OperationFailed
+            }
+            CommandErrorDetail::Response(
+                CommandResponseError::HeaderCountMismatch
+                | CommandResponseError::HeaderTypeMismatch
+                | CommandResponseError::ObjectCountMismatch
+                | CommandResponseError::ObjectValueMismatch,
+            ) => TaskErrorDetail::UnexpectedResponseHeaders,
         }
     }
 }
@@ -238,10 +246,12 @@ impl RequestError for TimeSyncErrorDetail {
     fn task_error(self) -> TaskErrorDetail {
         match self {
             TimeSyncErrorDetail::Task(err) => err,
+            TimeSyncErrorDetail::BadOutstationTimeDelay(_) => {
+                TaskErrorDetail::UnexpectedResponseHeaders
+            }
             TimeSyncErrorDetail::ClockRollback
-            | TimeSyncErrorDetail::BadOutstationTimeDelay(_)
             | TimeSyncErrorDetail::Overflow
-            | TimeSyncErrorDetail::StillNeedsTime => TaskErrorDetail::UnexpectedResponseHeaders,
+            | TimeSyncErrorDetail::StillNeedsTime => TaskErrorDetail::OperationFailed,
         }
     }
 }
@@ -252,13 +262,13 @@ impl RequestError for FileErrorDetail {
     fn task_error(self) -> TaskErrorDetail {
         match self {
             FileErrorDetail::Task(err) => err,
-            FileErrorDetail::BadStatus(_)
-            | FileErrorDetail::WrongHandle
-            | FileErrorDetail::NoPermission
+            FileErrorDetail::WrongHandle
             | FileErrorDetail::BadBlockNum
-            | FileErrorDetail::BadBlockSize
+            | FileErrorDetail::BadBlockSize => TaskErrorDetail::UnexpectedResponseHeaders,
+            FileErrorDetail::BadStatus(_)
+            | FileErrorDetail::NoPermission
             | FileErrorDetail::AbortByUser
-            | FileErrorDetail::MaxLengthExceeded => TaskErrorDetail::UnexpectedResponseHeaders,
+            | FileErrorDetail::MaxLengthExceeded => TaskErrorDetail::OperationFailed,
         }
     }
 }

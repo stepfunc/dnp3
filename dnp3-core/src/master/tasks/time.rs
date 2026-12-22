@@ -669,7 +669,7 @@ mod tests {
             let task = check_write_request(task, system_time);
             assert_eq!(
                 respond(task, &mut association, START, NEED_TIME, &[]).err(),
-                Some(TaskErrorDetail::UnexpectedResponseHeaders)
+                Some(TaskErrorDetail::OperationFailed)
             );
             assert_eq!(
                 result.take().unwrap(),

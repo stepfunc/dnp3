@@ -141,6 +141,11 @@ fn unexpected() -> Outcome {
     Err(TaskErrorDetail::UnexpectedResponseHeaders.into())
 }
 
+/// The outcome of a read the outstation refused with a status
+fn operation_failed() -> Outcome {
+    Err(TaskErrorDetail::OperationFailed.into())
+}
+
 /// The outcome of a read failed by a response that doesn't parse
 fn unparseable() -> Outcome {
     Err(UNPARSEABLE.into())
@@ -248,11 +253,8 @@ impl OpenFailure {
     /// How the application's diagnostics see the task end
     fn outcome(self) -> Outcome {
         match self {
-            Self::NoPermission
-            | Self::AuthVariation
-            | Self::OpenStatus
-            | Self::OpenVariation
-            | Self::NoObjectHeader => unexpected(),
+            Self::NoPermission | Self::OpenStatus => operation_failed(),
+            Self::AuthVariation | Self::OpenVariation | Self::NoObjectHeader => unexpected(),
             Self::AuthUnparseable | Self::OpenUnparseable => unparseable(),
         }
     }
@@ -470,7 +472,7 @@ fn close_responses(seq: u8) -> [(&'static str, Vec<u8>, Outcome); 6] {
         (
             "close with a bad status",
             super::file_status_response(seq, HANDLE, 0, 0, FileStatus::InvalidHandle),
-            unexpected(),
+            operation_failed(),
         ),
         (
             "close of the wrong handle",
@@ -643,7 +645,7 @@ fn error_status_ends_the_read_with_the_status_without_a_close() {
             open_file(&mut harness, &reader);
             harness.process_response(&response);
             assert_eq!(reader.pop(), [ReaderEvent::Aborted(error)]);
-            expect_outcome(&mut harness, FunctionCode::OpenFile, unexpected());
+            expect_outcome(&mut harness, FunctionCode::OpenFile, operation_failed());
             harness.expect_nothing_sent();
 
             let mut master = super::quiet_association();
@@ -835,7 +837,11 @@ fn directory_read_cleanup_that_fails_keeps_the_original_error() {
                         0,
                         FileStatus::InvalidHandle,
                     ));
-                    TaskErrorDetail::UnexpectedResponseHeaders
+                    return expect_outcome(
+                        &mut harness,
+                        FunctionCode::OpenFile,
+                        ending.outcome(operation_failed()),
+                    );
                 };
                 expect_outcome(&mut harness, FunctionCode::OpenFile, Err(err.into()));
             });
