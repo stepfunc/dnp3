@@ -27,7 +27,8 @@
 //!   `Database::select_read` does
 //! - [`respond`]: the event writers for solicited responses, every variation, with and without
 //!   CTO, the removal of an event that can't fit before any other is written, the progress that
-//!   decides whether a fragment continues, and the overflow the response reports
+//!   decides whether a fragment continues, and the IIN bits the response reports for the overflow
+//!   and the classes with unwritten events
 //! - [`unsolicited`]: `unwritten_events`, which counts the events an unsolicited hold waits for,
 //!   and `write_unsolicited`, which selects from a reset and writes the events with the progress
 //!   that decides whether a hold's batch continues
@@ -57,9 +58,10 @@
 //! selection (class 0 and static headers, including snapshot copying, class 0 configuration and
 //! the push of each selected range), `StaticDatabase::write`'s walk and its loop over the
 //! selected ranges, and attribute selection and the attribute writer's loop over the selection.
-//! Also not checked: `select_read`, `write_response_headers` and `QueuedRead::select` as wholes, since they reach those maps, and `Database::update`, which finds the point in its map
-//! before inserting the event; allocating an octet string event's bytes; the database mutex and
-//! its notification; the session's assembly of READ responses and its logging; clocks; the
+//! Also not checked: `select_read`, `write_response_headers` and `QueuedRead::select` as wholes,
+//! since they reach those maps, and `Database::update`, which finds the point in its map before
+//! inserting the event; allocating an octet string event's bytes; the database mutex and its
+//! notification; the session's assembly of READ responses and its logging; clocks; the
 //! application, information and control callbacks; the transport and I/O; and the `Tracing`
 //! log.
 
@@ -103,10 +105,6 @@ impl ReadLog for Quiet {
         black_box((header, count));
     }
 
-    fn attr_selection_full(max: usize, refused: usize) {
-        black_box((max, refused));
-    }
-
     fn attr_not_encodable(err: BadAttribute) {
         black_box(err);
     }
@@ -142,7 +140,7 @@ fn respond(db: &mut Database, buffer: &mut [u8]) {
     let (num_events, progress) = db.write_events::<Quiet>(&mut cursor);
     black_box((num_events, progress == WriteProgress::Complete));
     black_box(cursor.written());
-    black_box(db.report_overflow());
+    black_box(db.events_info_for_response().iin());
 }
 
 #[no_panic::no_panic]

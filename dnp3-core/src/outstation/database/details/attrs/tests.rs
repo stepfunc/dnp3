@@ -10,7 +10,6 @@ use crate::app::attr::{AttrItem, AttrSet};
 use crate::app::Iin2;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::read::{AttrHeader, InEverySet};
-use crate::outstation::read_log::Tracing;
 use scursor::ReadCursor;
 use scursor::WriteCursor;
 
@@ -82,10 +81,7 @@ fn attribute_that_cannot_be_encoded_is_skipped_without_a_partial_header() {
 
     let mut buffer = [0; 64];
     let mut cursor = WriteCursor::new(&mut buffer);
-    assert_eq!(
-        handler.write::<Tracing>(&mut cursor),
-        WriteProgress::Complete
-    );
+    assert_eq!(handler.write(&mut cursor), WriteProgress::Complete);
 
     let mut expected = encode_string(var::DEVICE_SERIAL_NUMBER, "serial");
     expected.extend(encode_string(var::PRODUCT_NAME_AND_MODEL, "product"));

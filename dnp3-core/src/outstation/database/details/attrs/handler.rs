@@ -9,11 +9,11 @@ use crate::app::Iin2;
 use crate::outstation::database::details::attrs::map::SetMap;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::read::{AttrHeader, InEverySet};
-use crate::outstation::read_log::ReadLog;
+use crate::outstation::read_log::Tracing;
 use crate::util::bounded::{BoundedQueue, Full};
 use scursor::WriteCursor;
 
-use super::{write_attr_list, write_attribute};
+use super::{log_selection_full, write_attr_list, write_attribute};
 
 /// A single selection
 #[derive(Debug)]
@@ -77,10 +77,10 @@ impl Selection {
         }
     }
 
-    fn write_all<L: ReadLog>(&mut self, cursor: &mut WriteCursor, map: &SetMap) -> WriteProgress {
+    fn write_all(&mut self, cursor: &mut WriteCursor, map: &SetMap) -> WriteProgress {
         while let Some(item) = self.selected.front_mut() {
             let (set, var) = item.current();
-            if Self::write_one::<L>(set, var, cursor, map) == WriteProgress::Partial {
+            if Self::write_one(set, var, cursor, map) == WriteProgress::Partial {
                 return WriteProgress::Partial;
             }
             if item.advance() {
@@ -90,12 +90,7 @@ impl Selection {
         WriteProgress::Complete
     }
 
-    fn write_one<L: ReadLog>(
-        set: AttrSet,
-        var: u8,
-        cursor: &mut WriteCursor,
-        map: &SetMap,
-    ) -> WriteProgress {
+    fn write_one(set: AttrSet, var: u8, cursor: &mut WriteCursor, map: &SetMap) -> WriteProgress {
         if var == crate::app::attr::var::LIST_OF_ATTRIBUTE_VARIATIONS {
             let Some((count, vars)) = map.variations(set) else {
                 return WriteProgress::Complete;
@@ -106,7 +101,7 @@ impl Selection {
         let Ok(attr) = map.get(set, var) else {
             return WriteProgress::Complete;
         };
-        write_attribute::<L>(cursor, attr)
+        write_attribute::<Tracing>(cursor, attr)
     }
 
     fn clear(&mut self) {
@@ -138,8 +133,8 @@ impl AttrHandler {
         &mut self.map
     }
 
-    pub(crate) fn write<L: ReadLog>(&mut self, cursor: &mut WriteCursor) -> WriteProgress {
-        self.selection.write_all::<L>(cursor, &self.map)
+    pub(crate) fn write(&mut self, cursor: &mut WriteCursor) -> WriteProgress {
+        self.selection.write_all(cursor, &self.map)
     }
 
     pub(crate) fn reset(&mut self) {
@@ -192,10 +187,10 @@ impl AttrHandler {
     }
 
     /// Log the selections refused since the selection was cleared, because it was full
-    pub(crate) fn log_refused<L: ReadLog>(&self) {
+    pub(crate) fn log_refused(&self) {
         let refused = self.selection.refused;
         if refused > 0 {
-            L::attr_selection_full(self.selection.selected.max(), refused);
+            log_selection_full(self.selection.selected.max(), refused);
         }
     }
 }

@@ -21,8 +21,6 @@ use crate::util::skipped::Count;
 pub(crate) trait ReadLog {
     /// The first header of the request that READ doesn't support, and how many
     fn unsupported_headers(header: Unsupported, count: Count);
-    /// The attribute selections of a READ refused because they exceed the maximum per request
-    fn attr_selection_full(max: usize, refused: usize);
     /// An attribute that can't be encoded, which the response skips
     fn attr_not_encodable(err: BadAttribute);
     /// The first header of a READ that doesn't fit the header limit, and how many
@@ -37,10 +35,6 @@ pub(crate) struct Tracing;
 impl ReadLog for Tracing {
     fn unsupported_headers(header: Unsupported, count: Count) {
         target::log_unsupported(crate::app::FunctionCode::Read, header, count);
-    }
-
-    fn attr_selection_full(max: usize, refused: usize) {
-        attrs::log_selection_full(max, refused);
     }
 
     fn attr_not_encodable(err: BadAttribute) {

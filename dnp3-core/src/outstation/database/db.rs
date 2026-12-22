@@ -130,7 +130,7 @@ impl Database {
         let iin2 = headers.fold(Iin2::default(), |iin2, header| {
             iin2 | self.select_by_header(header)
         });
-        self.attrs.log_refused::<Tracing>();
+        self.attrs.log_refused();
         iin2
     }
 
@@ -197,7 +197,7 @@ impl Database {
         let (num_events, progress) = self.write_events::<Tracing>(cursor);
         let progress = progress
             .then(|| self.static_db.write(cursor))
-            .then(|| self.attrs.write::<Tracing>(cursor));
+            .then(|| self.attrs.write(cursor));
 
         ResponseInfo {
             has_events: num_events > 0,
@@ -232,7 +232,7 @@ impl Database {
     pub(crate) fn events_info_for_response(&mut self) -> EventsInfo {
         EventsInfo {
             unwritten_classes: self.unwritten_classes(),
-            is_overflown: self.report_overflow(),
+            is_overflown: self.event_buffer.report_overflow(),
         }
     }
 
@@ -243,11 +243,6 @@ impl Database {
     /// The number of events in `classes` that no response awaiting a confirm carries
     pub(crate) fn unwritten_events(&self, classes: EventClasses) -> usize {
         self.event_buffer.unwritten_events(classes)
-    }
-
-    /// Whether the buffer has overflowed, for a response that reports it, which can end it
-    pub(crate) fn report_overflow(&mut self) -> bool {
-        self.event_buffer.report_overflow()
     }
 
     /// Clear the events a confirmed response carried, calling `cleared` with each event's id, and
