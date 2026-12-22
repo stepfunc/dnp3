@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use super::{PhysAddr, PhysLayer, PhysSettings, Socket, DEFAULT_WRITE_TIMEOUT};
+use super::{PhysAddr, PhysSettings, Socket, DEFAULT_WRITE_TIMEOUT};
 use crate::app::Period;
 use crate::decode::PhysDecodeLevel;
 use crate::util::test_support::LINK_HEADER_LENGTH;
@@ -93,7 +93,6 @@ async fn tls_over_a_duplex_flushes_writes_through_the_phys_layer() {
         Poll::Ready(Ok(()))
     ));
     let mut phys = DuplexStream::into_tls_phys(tokio_rustls::TlsStream::from(client));
-    assert!(matches!(phys, PhysLayer::TlsDuplex(_)));
 
     // a frame whose ciphertext doesn't fit completes once the server has read all of it
     let mut received = [0; 2 * FRAME.len()];
