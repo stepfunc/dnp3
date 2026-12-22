@@ -219,6 +219,11 @@ fn unexpected() -> TaskError {
     TaskErrorDetail::UnexpectedResponseHeaders.into()
 }
 
+/// the outstation refused a request with a status
+fn operation_failed() -> TaskError {
+    TaskErrorDetail::OperationFailed.into()
+}
+
 fn error(err: FileErrorDetail) -> FileError {
     err.into()
 }
@@ -307,7 +312,7 @@ impl Model<'_> {
             Some(AuthAnswer::Zero) => {
                 let answer = Some(auth_response(self.seq, 0));
                 let err = error(FileErrorDetail::NoPermission);
-                return self.fail(AUTH_REQUEST.to_vec(), answer, err, unexpected());
+                return self.fail(AUTH_REQUEST.to_vec(), answer, err, operation_failed());
             }
             Some(AuthAnswer::Silent) => {
                 return self.fail(AUTH_REQUEST.to_vec(), None, timeout().into(), timeout());
@@ -335,7 +340,7 @@ impl Model<'_> {
             OpenAnswer::Status(status) => {
                 let answer = Some(file_status_response(self.seq, 0, 0, 0, status));
                 let err = error(FileErrorDetail::BadStatus(status));
-                return self.fail(request, answer, err, unexpected());
+                return self.fail(request, answer, err, operation_failed());
             }
             OpenAnswer::Silent => return self.fail(request, None, timeout().into(), timeout()),
         };
@@ -405,7 +410,7 @@ impl Model<'_> {
                     // the outstation closed the file, whatever block number it reports; handle 0
                     // is the invalid handle (IEEE 1815-2012 4.4.17.1.1)
                     let err = error(FileErrorDetail::BadStatus(*status));
-                    Err((vec![err], Cleanup::Fail(unexpected())))
+                    Err((vec![err], Cleanup::Fail(operation_failed())))
                 } else {
                     // an error for another file
                     Err((vec![wrong_handle], Cleanup::CloseAndFail))
@@ -457,7 +462,7 @@ impl Model<'_> {
             }
             CloseAnswer::Status(status) => {
                 let answer = file_status_response(seq, handle, 0, 0, status);
-                (Some(answer), Err(unexpected()))
+                (Some(answer), Err(operation_failed()))
             }
             CloseAnswer::OtherHandle => {
                 let other = handle.wrapping_add(1);
@@ -466,11 +471,13 @@ impl Model<'_> {
             }
             CloseAnswer::Silent => (None, Err(timeout())),
         };
+        let answered = answer.is_some();
         self.exchange(request, answer, vec![], None);
-        match closed {
-            Ok(_) if fails => Err(unexpected()),
-            closed => closed,
+        if fails && answered {
+            // once the outstation answers the CLOSE, the error that ended the transfer decides
+            return Err(unexpected());
         }
+        closed
     }
 }
 

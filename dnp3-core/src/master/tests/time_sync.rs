@@ -274,7 +274,8 @@ fn non_lan_time_sync_fails_without_a_write_if_the_delay_is_not_one_g52v2() {
 }
 
 // catches a non-LAN time sync whose system time plus the propagation delay is past the largest
-// 48-bit time writing a wrapped, saturated or unadjusted time instead of failing
+// 48-bit time writing a wrapped, saturated or unadjusted time instead of failing, and the failure
+// reported to the application as a bad response
 #[test]
 fn non_lan_time_sync_fails_without_a_write_when_the_time_to_write_overflows() {
     let time = TestTime::At(Timestamp::max());
@@ -289,6 +290,17 @@ fn non_lan_time_sync_fails_without_a_write_when_the_time_to_write_overflows() {
     harness.process_response(&delay_measure_response(seq, 0));
 
     assert_eq!(sync.take(), Some(Err(TimeSyncErrorDetail::Overflow.into())));
+    // the outstation answered, so the application sees an operation that failed
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [
+            AssocInfoEvent::TaskStart(TaskType::TimeSync, FunctionCode::DelayMeasure, seq),
+            AssocInfoEvent::TaskFailure(
+                TaskType::TimeSync,
+                TaskErrorDetail::OperationFailed.into()
+            ),
+        ]
+    );
     harness.expect_silence_for(QUIET);
 }
 
@@ -359,7 +371,7 @@ fn user_time_sync_that_still_needs_time_fails_and_starts_the_auto_time_sync() {
             ),
             AssocInfoEvent::TaskFailure(
                 TaskType::TimeSync,
-                TaskErrorDetail::UnexpectedResponseHeaders.into()
+                TaskErrorDetail::OperationFailed.into()
             ),
             AssocInfoEvent::TaskStart(
                 TaskType::TimeSync,

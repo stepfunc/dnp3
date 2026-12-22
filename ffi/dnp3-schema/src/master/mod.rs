@@ -1015,6 +1015,10 @@ fn define_master_application(
             "system_time_not_available",
             "the master had no system time to synchronize the outstation with, because {interface:master_application.get_current_time()} returned an invalid timestamp",
         )?
+        .push(
+            "operation_failed",
+            "the outstation answered, but the operation didn't succeed, such as a command or file request it refused with a status, or a time synchronization that couldn't be completed. The error its requester receives says why",
+        )?
         .add_task_errors()?
         .doc("Task error used in {interface:master_application}")?
         .build()?;

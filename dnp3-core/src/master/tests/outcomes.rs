@@ -955,11 +955,10 @@ fn every_task_settles_with_its_final_responses_outcome_when_its_confirm_is_left_
                 let mut response = echo(&started.request);
                 *response.last_mut().unwrap() = CommandStatus::NotSupported.as_u8();
                 let status = CommandResponseError::BadStatus(CommandStatus::NotSupported);
-                let unexpected = TaskErrorDetail::UnexpectedResponseHeaders;
                 (
                     response,
                     Reply::Command(Err(status.into())),
-                    kind.failure_event(unexpected),
+                    kind.failure_event(TaskErrorDetail::OperationFailed),
                 )
             });
         }
