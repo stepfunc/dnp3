@@ -14,27 +14,37 @@
 use crate::app::Shutdown;
 #[cfg(feature = "tls")]
 use std::future::Future;
+use std::mem;
 use std::sync::{Arc, Weak};
 
 use tokio::sync::watch;
 
 use crate::tcp::server_task::NewSession;
 
+/// What the two sides share, changed only under the channel's lock, so a connection is either
+/// offered before the outstation goes, and closed with it, or refused
+enum Slot {
+    /// The outstation is there to take the connection offered, if any
+    Open(Option<NewSession>),
+    /// The outstation is gone
+    Closed,
+}
+
 /// The server's side: offers connections
 pub(crate) struct SessionOffer {
-    slot: Arc<watch::Sender<Option<NewSession>>>,
+    slot: Arc<watch::Sender<Slot>>,
 }
 
 /// The outstation's side: takes the newest connection offered
 pub(crate) struct SessionInbox {
     // weak, so that the server dropping its side ends `next`
-    slot: Weak<watch::Sender<Option<NewSession>>>,
-    changes: watch::Receiver<Option<NewSession>>,
+    slot: Weak<watch::Sender<Slot>>,
+    changes: watch::Receiver<Slot>,
 }
 
 /// An empty slot, and its two sides
 pub(crate) fn session_slot() -> (SessionOffer, SessionInbox) {
-    let (sender, changes) = watch::channel(None);
+    let (sender, changes) = watch::channel(Slot::Open(None));
     let slot = Arc::new(sender);
     let inbox = SessionInbox {
         slot: Arc::downgrade(&slot),
@@ -47,12 +57,22 @@ impl SessionOffer {
     /// Offer `session`, closing one the outstation hasn't taken yet. Fails, closing `session`, if
     /// the outstation is gone.
     pub(crate) fn offer(&self, session: NewSession) -> Result<(), Shutdown> {
-        if self.slot.is_closed() {
-            return Err(Shutdown::default());
+        // the connection to close: this one, unless the slot takes it in exchange for the one it held
+        let mut unwanted = Some(session);
+        let accepted = self.slot.send_if_modified(|slot| match slot {
+            Slot::Open(offered) => {
+                mem::swap(offered, &mut unwanted);
+                true
+            }
+            Slot::Closed => false,
+        });
+        // closed here, outside the channel's lock
+        drop(unwanted);
+        if accepted {
+            Ok(())
+        } else {
+            Err(Shutdown::default())
         }
-        // the connection replaced, if any, is dropped here
-        drop(self.slot.send_replace(Some(session)));
-        Ok(())
     }
 
     /// True once the outstation has dropped its side
@@ -89,8 +109,10 @@ impl SessionInbox {
         let mut session = None;
         // taking isn't a change anyone waits for, so it doesn't wake the inbox; an offer made since
         // the inbox last looked still does, which can only wake it once more to an empty slot
-        slot.send_if_modified(|offered| {
-            session = offered.take();
+        slot.send_if_modified(|slot| {
+            if let Slot::Open(offered) = slot {
+                session = offered.take();
+            }
             false
         });
         session
@@ -100,7 +122,9 @@ impl SessionInbox {
 impl Drop for SessionInbox {
     /// A connection offered but not taken is closed with the outstation that would have taken it
     fn drop(&mut self) {
-        drop(self.take());
+        if let Some(slot) = self.slot.upgrade() {
+            drop(slot.send_replace(Slot::Closed));
+        }
     }
 }
 
@@ -108,7 +132,11 @@ impl Drop for SessionInbox {
 mod tests {
     use super::*;
 
+    use std::future::Future;
     use std::net::SocketAddr;
+    use std::pin::pin;
+    use std::sync::Mutex;
+    use std::task::{Context, Wake, Waker};
 
     use tokio::io::{AsyncReadExt, DuplexStream};
 
@@ -163,22 +191,88 @@ mod tests {
         .await;
     }
 
-    // catches a server that keeps offering to an outstation that is gone, and a connection left open
-    // after the outstation that would have taken it is gone
+    // catches a server that keeps offering to an outstation that is gone, and an outstation that
+    // closes the slot only when a connection is in it
     #[tokio::test]
     async fn the_offer_side_sees_the_outstation_go() {
         watchdog(async {
             let (offer, inbox) = session_slot();
             assert!(!offer.is_closed());
-            let (pending, mut pending_far) = session(1);
-            offer.offer(pending).unwrap();
             drop(inbox);
-            // the connection offered but never taken closes with the outstation
-            assert_closed(&mut pending_far).await;
             assert!(offer.is_closed());
-            let (refused, mut far) = session(2);
+            let (refused, mut far) = session(1);
             assert_eq!(offer.offer(refused), Err(Shutdown::default()));
             assert_closed(&mut far).await;
+        })
+        .await;
+    }
+
+    /// Offers a session when it's woken, and checks the result
+    struct OfferOnWake {
+        offer: Arc<SessionOffer>,
+        session: Mutex<Option<NewSession>>,
+        expected: Result<(), Shutdown>,
+    }
+
+    impl Wake for OfferOnWake {
+        fn wake(self: Arc<Self>) {
+            if let Some(session) = self.session.lock().unwrap().take() {
+                assert_eq!(self.offer.offer(session), self.expected);
+            }
+        }
+    }
+
+    /// Offer `session` as soon as the connection with the far end `far` closes, before the code
+    /// closing it goes on
+    fn offer_on_close(
+        far: &mut DuplexStream,
+        offer: &Arc<SessionOffer>,
+        session: NewSession,
+        expected: Result<(), Shutdown>,
+    ) {
+        let waker = Waker::from(Arc::new(OfferOnWake {
+            offer: offer.clone(),
+            session: Mutex::new(Some(session)),
+            expected,
+        }));
+        let mut buffer = [0; 1];
+        let read = pin!(far.read(&mut buffer));
+        assert!(read.poll(&mut Context::from_waker(&waker)).is_pending());
+    }
+
+    // catches an offer that closes the connection it replaces while it holds the channel's lock,
+    // which deadlocks when that makes another offer
+    #[tokio::test]
+    async fn a_connection_offered_while_a_replaced_one_closes_is_the_newest() {
+        watchdog(async {
+            let (offer, mut inbox) = session_slot();
+            let offer = Arc::new(offer);
+            let (first, mut first_far) = session(1);
+            offer.offer(first).unwrap();
+            offer_on_close(&mut first_far, &offer, session(3).0, Ok(()));
+            offer.offer(session(2).0).unwrap();
+            assert_eq!(inbox.next().await.unwrap().id, 3);
+        })
+        .await;
+    }
+
+    // catches an inbox that closes the connection it hadn't taken but leaves the slot open to
+    // offers meanwhile, and a connection left open after the outstation that would have taken it is
+    // gone
+    #[tokio::test]
+    async fn a_connection_offered_while_the_outstation_goes_is_refused() {
+        watchdog(async {
+            let (offer, inbox) = session_slot();
+            let (pending, mut pending_far) = session(1);
+            let (late, mut late_far) = session(2);
+            offer.offer(pending).unwrap();
+
+            let refused = Err(Shutdown::default());
+            offer_on_close(&mut pending_far, &Arc::new(offer), late, refused);
+            drop(inbox);
+
+            assert_closed(&mut pending_far).await;
+            assert_closed(&mut late_far).await;
         })
         .await;
     }
