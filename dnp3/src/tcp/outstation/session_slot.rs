@@ -135,7 +135,7 @@ mod tests {
     use std::future::Future;
     use std::net::SocketAddr;
     use std::pin::pin;
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::Mutex;
     use std::task::{Context, Wake, Waker};
 
     use tokio::io::{AsyncReadExt, DuplexStream};
@@ -191,43 +191,74 @@ mod tests {
         .await;
     }
 
-    // catches a server that keeps offering to an outstation that is gone, and a connection left open
-    // after the outstation that would have taken it is gone
+    // catches a server that keeps offering to an outstation that is gone, and an outstation that
+    // closes the slot only when a connection is in it
     #[tokio::test]
     async fn the_offer_side_sees_the_outstation_go() {
         watchdog(async {
             let (offer, inbox) = session_slot();
             assert!(!offer.is_closed());
-            let (pending, mut pending_far) = session(1);
-            offer.offer(pending).unwrap();
             drop(inbox);
-            // the connection offered but never taken closes with the outstation
-            assert_closed(&mut pending_far).await;
             assert!(offer.is_closed());
-            let (refused, mut far) = session(2);
+            let (refused, mut far) = session(1);
             assert_eq!(offer.offer(refused), Err(Shutdown::default()));
             assert_closed(&mut far).await;
         })
         .await;
     }
 
-    /// Offers a session when it's woken, and keeps the result
+    /// Offers a session when it's woken, and checks the result
     struct OfferOnWake {
-        offer: SessionOffer,
+        offer: Arc<SessionOffer>,
         session: Mutex<Option<NewSession>>,
-        result: OnceLock<Result<(), Shutdown>>,
+        expected: Result<(), Shutdown>,
     }
 
     impl Wake for OfferOnWake {
         fn wake(self: Arc<Self>) {
             if let Some(session) = self.session.lock().unwrap().take() {
-                self.result.set(self.offer.offer(session)).unwrap();
+                assert_eq!(self.offer.offer(session), self.expected);
             }
         }
     }
 
-    // catches an inbox that takes the pending connection before it closes the slot: one offered in
-    // between is stored where nobody will take it, and stays open
+    /// Offer `session` as soon as the connection with the far end `far` closes, before the code
+    /// closing it goes on
+    fn offer_on_close(
+        far: &mut DuplexStream,
+        offer: &Arc<SessionOffer>,
+        session: NewSession,
+        expected: Result<(), Shutdown>,
+    ) {
+        let waker = Waker::from(Arc::new(OfferOnWake {
+            offer: offer.clone(),
+            session: Mutex::new(Some(session)),
+            expected,
+        }));
+        let mut buffer = [0; 1];
+        let read = pin!(far.read(&mut buffer));
+        assert!(read.poll(&mut Context::from_waker(&waker)).is_pending());
+    }
+
+    // catches an offer that closes the connection it replaces while it holds the channel's lock,
+    // which deadlocks when that makes another offer
+    #[tokio::test]
+    async fn a_connection_offered_while_a_replaced_one_closes_is_the_newest() {
+        watchdog(async {
+            let (offer, mut inbox) = session_slot();
+            let offer = Arc::new(offer);
+            let (first, mut first_far) = session(1);
+            offer.offer(first).unwrap();
+            offer_on_close(&mut first_far, &offer, session(3).0, Ok(()));
+            offer.offer(session(2).0).unwrap();
+            assert_eq!(inbox.next().await.unwrap().id, 3);
+        })
+        .await;
+    }
+
+    // catches an inbox that closes the connection it hadn't taken but leaves the slot open to
+    // offers meanwhile, and a connection left open after the outstation that would have taken it is
+    // gone
     #[tokio::test]
     async fn a_connection_offered_while_the_outstation_goes_is_refused() {
         watchdog(async {
@@ -235,26 +266,12 @@ mod tests {
             let (pending, mut pending_far) = session(1);
             let (late, mut late_far) = session(2);
             offer.offer(pending).unwrap();
-            let late_offer = Arc::new(OfferOnWake {
-                offer,
-                session: Mutex::new(Some(late)),
-                result: OnceLock::new(),
-            });
 
-            // closing the pending connection wakes the read of its far end, which makes the offer
-            // while the inbox is being dropped
-            {
-                let waker = Waker::from(late_offer.clone());
-                let mut buffer = [0; 1];
-                let mut read = pin!(pending_far.read(&mut buffer));
-                assert!(read
-                    .as_mut()
-                    .poll(&mut Context::from_waker(&waker))
-                    .is_pending());
-                drop(inbox);
-            }
+            let refused = Err(Shutdown::default());
+            offer_on_close(&mut pending_far, &Arc::new(offer), late, refused);
+            drop(inbox);
 
-            assert_eq!(late_offer.result.get(), Some(&Err(Shutdown::default())));
+            assert_closed(&mut pending_far).await;
             assert_closed(&mut late_far).await;
         })
         .await;
