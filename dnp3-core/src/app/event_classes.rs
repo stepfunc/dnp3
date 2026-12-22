@@ -4,10 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::ops::BitAnd;
+use core::ops::{BitAnd, BitOr};
 
 /// struct recording which event classes are enabled
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventClasses {
     /// enable Class 1
     pub class1: bool,
@@ -60,5 +60,31 @@ impl BitAnd for EventClasses {
             self.class2 && rhs.class2,
             self.class3 && rhs.class3,
         )
+    }
+}
+
+impl BitOr for EventClasses {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self::new(
+            self.class1 || rhs.class1,
+            self.class2 || rhs.class2,
+            self.class3 || rhs.class3,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // catches a union that takes a class from only one side, or from another class
+    #[test]
+    fn a_union_has_the_classes_of_both() {
+        assert_eq!(
+            EventClasses::new(true, false, false) | EventClasses::new(false, true, false),
+            EventClasses::new(true, true, false)
+        );
     }
 }

@@ -6,7 +6,6 @@
 
 use alloc::boxed::Box;
 use core::fmt::Debug;
-use core::ops::BitOr;
 
 use crate::app::measurement::{self};
 use crate::app::EventClasses;
@@ -24,54 +23,6 @@ use crate::outstation::database::details::WriteProgress;
 use crate::outstation::read_log::ReadLog;
 use crate::outstation::{BufferState, ClassCount, PointType};
 use scursor::WriteCursor;
-
-impl From<EventClass> for EventClasses {
-    fn from(x: EventClass) -> Self {
-        match x {
-            EventClass::Class1 => EventClasses::new(true, false, false),
-            EventClass::Class2 => EventClasses::new(false, true, false),
-            EventClass::Class3 => EventClasses::new(false, false, true),
-        }
-    }
-}
-
-impl BitOr<EventClass> for EventClass {
-    type Output = EventClasses;
-
-    fn bitor(self, rhs: EventClass) -> Self::Output {
-        let lhs: EventClasses = self.into();
-        let rhs: EventClasses = rhs.into();
-        lhs | rhs
-    }
-}
-
-impl EventClasses {
-    pub(super) fn matches(&self, class: EventClass) -> bool {
-        match class {
-            EventClass::Class1 => self.class1,
-            EventClass::Class2 => self.class2,
-            EventClass::Class3 => self.class3,
-        }
-    }
-}
-
-impl BitOr<EventClasses> for EventClasses {
-    type Output = EventClasses;
-
-    fn bitor(self, rhs: EventClasses) -> Self::Output {
-        EventClasses::new(
-            self.class1 | rhs.class1,
-            self.class2 | rhs.class2,
-            self.class3 | rhs.class3,
-        )
-    }
-}
-
-impl Default for EventClasses {
-    fn default() -> Self {
-        Self::new(false, false, false)
-    }
-}
 
 pub(super) fn increment(count: &mut usize) {
     *count = count.saturating_add(1);
