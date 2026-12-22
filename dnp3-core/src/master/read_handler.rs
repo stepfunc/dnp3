@@ -269,6 +269,6 @@ pub enum ReadType {
     Unsolicited,
     /// Single poll requested by the user
     SinglePoll,
-    /// Periodic poll configured by the user
+    /// Periodic poll configured by the user, or an automatic event scan
     PeriodicPoll,
 }

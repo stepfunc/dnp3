@@ -10,7 +10,6 @@ use scursor::{WriteCursor, WriteError};
 
 use super::context::SessionContext;
 use super::phase::SolTx;
-use super::state::ResponseKind;
 use crate::app::*;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::read::{DeviceValues, ReadHeader};
@@ -195,18 +194,16 @@ impl ResponseSlot {
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) fn publish_solicited(&mut self, to: FragmentAddr, response: Prepared<'_>) -> SolTx {
-        let header = self.publish(response, ResponseKind::Solicited);
+        let header = self.publish(response);
         SolTx::new(to, header)
     }
 
     pub(super) fn publish_unsolicited(&mut self, response: Prepared<'_>) -> Sequence {
-        self.publish(response, ResponseKind::Unsolicited)
-            .control
-            .seq
+        self.publish(response).control.seq
     }
 
-    fn publish(&mut self, mut response: Prepared<'_>, kind: ResponseKind) -> ResponseHeader {
-        self.finish_header(response.header_mut(), kind);
+    fn publish(&mut self, mut response: Prepared<'_>) -> ResponseHeader {
+        self.finish_header(response.header_mut());
         let header = response.header();
         response.publish();
         header
@@ -218,13 +215,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         transient: &mut [u8; ResponseHeader::LENGTH],
         mut header: ResponseHeader,
     ) {
-        self.finish_header(&mut header, ResponseKind::Solicited);
+        self.finish_header(&mut header);
         *transient = header.to_bytes();
     }
 
-    fn finish_header(&mut self, header: &mut ResponseHeader, kind: ResponseKind) {
+    fn finish_header(&mut self, header: &mut ResponseHeader) {
         header.iin |= self.get_response_iin();
-        self.state.broadcast.report(header, kind);
+        self.state.broadcast.report(header);
     }
 
     fn get_response_iin(&mut self) -> Iin {

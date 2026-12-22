@@ -9,11 +9,11 @@ use core::future::Future;
 use super::context::SessionContext;
 use super::response::Slots;
 use super::state::{
-    ConfirmWaitInfo, ExpectedConfirm, FragmentType, Intake, KeepAlive, Received, ResponseKind,
-    ResponseSeries, SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
+    ConfirmWaitInfo, ExpectedConfirm, FragmentType, Intake, KeepAlive, Received, ResponseSeries,
+    SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
 };
 use super::station::StationSpan;
-use crate::app::{FunctionCode, RequestHeader, ResponseHeader, Sequence};
+use crate::app::{FunctionCode, RequestHeader, ResponseFunction, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
 use crate::fmt::Instrument;
@@ -619,7 +619,7 @@ impl Active {
         }
 
         ctx.application.on_solicited_confirmed(wait.series.ecsn);
-        ctx.state.broadcast.confirmed(ResponseKind::Solicited);
+        ctx.state.broadcast.confirmed(ResponseFunction::Response);
         ctx.clear_written_events().await;
 
         if wait.series.fin {
@@ -673,7 +673,7 @@ impl Active {
                 .take_if(|expected| expected.ecsn == seq)
                 .is_some()
             {
-                ctx.state.broadcast.confirmed(ResponseKind::Solicited);
+                ctx.state.broadcast.confirmed(ResponseFunction::Response);
             } else {
                 warn!("ignoring solicited confirm with seq: {}", seq.value());
             }
@@ -687,7 +687,9 @@ impl Active {
             return Self::unsol_wait(wait);
         }
 
-        ctx.state.broadcast.confirmed(ResponseKind::Unsolicited);
+        ctx.state
+            .broadcast
+            .confirmed(ResponseFunction::UnsolicitedResponse);
         ctx.application.on_unsolicited_confirmed(seq);
         match wait.kind {
             // the state the response left: the leftovers of its batch keep the batch's deadline
