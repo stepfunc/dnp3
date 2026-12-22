@@ -303,17 +303,16 @@ impl OutstationApplication for Application {
         index: u16,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
+        let Ok(control) = ffi::Group12Var1::try_from(control) else {
+            return ready(CommandStatus::NotSupported);
+        };
         let status = ffi::OutstationApplication::select_g12v1(
             &self.app,
-            control.into(),
+            control,
             index,
             &mut self.database as *mut _,
         );
-        ready(
-            status
-                .map(|e| e.into())
-                .unwrap_or(CommandStatus::NotSupported),
-        )
+        ready(command_status(status))
     }
 
     fn operate_crob(
@@ -323,18 +322,17 @@ impl OutstationApplication for Application {
         op_type: OperateType,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
+        let Ok(control) = ffi::Group12Var1::try_from(control) else {
+            return ready(CommandStatus::NotSupported);
+        };
         let status = ffi::OutstationApplication::operate_g12v1(
             &self.app,
-            control.into(),
+            control,
             index,
             op_type.into(),
             &mut self.database as *mut _,
         );
-        ready(
-            status
-                .map(|e| e.into())
-                .unwrap_or(CommandStatus::NotSupported),
-        )
+        ready(command_status(status))
     }
 
     fn select_analog_output_i32(
@@ -349,11 +347,7 @@ impl OutstationApplication for Application {
             index,
             &mut self.database as *mut _,
         );
-        ready(
-            status
-                .map(|e| e.into())
-                .unwrap_or(CommandStatus::NotSupported),
-        )
+        ready(command_status(status))
     }
 
     fn operate_analog_output_i32(
@@ -370,11 +364,7 @@ impl OutstationApplication for Application {
             op_type.into(),
             &mut self.database as *mut _,
         );
-        ready(
-            status
-                .map(|e| e.into())
-                .unwrap_or(CommandStatus::NotSupported),
-        )
+        ready(command_status(status))
     }
 
     fn select_analog_output_i16(
@@ -389,11 +379,7 @@ impl OutstationApplication for Application {
             index,
             &mut self.database as *mut _,
         );
-        ready(
-            status
-                .map(|e| e.into())
-                .unwrap_or(CommandStatus::NotSupported),
-        )
+        ready(command_status(status))
     }
 
     fn operate_analog_output_i16(
@@ -410,11 +396,7 @@ impl OutstationApplication for Application {
             op_type.into(),
             &mut self.database as *mut _,
         );
-        ready(
-            status
-                .map(|e| e.into())
-                .unwrap_or(CommandStatus::NotSupported),
-        )
+        ready(command_status(status))
     }
 
     fn select_analog_output_f32(
@@ -429,11 +411,7 @@ impl OutstationApplication for Application {
             index,
             &mut self.database as *mut _,
         );
-        ready(
-            status
-                .map(|e| e.into())
-                .unwrap_or(CommandStatus::NotSupported),
-        )
+        ready(command_status(status))
     }
 
     fn operate_analog_output_f32(
@@ -450,11 +428,7 @@ impl OutstationApplication for Application {
             op_type.into(),
             &mut self.database as *mut _,
         );
-        ready(
-            status
-                .map(|e| e.into())
-                .unwrap_or(CommandStatus::NotSupported),
-        )
+        ready(command_status(status))
     }
 
     fn select_analog_output_f64(
@@ -469,11 +443,7 @@ impl OutstationApplication for Application {
             index,
             &mut self.database as *mut _,
         );
-        ready(
-            status
-                .map(|e| e.into())
-                .unwrap_or(CommandStatus::NotSupported),
-        )
+        ready(command_status(status))
     }
 
     fn operate_analog_output_f64(
@@ -490,11 +460,7 @@ impl OutstationApplication for Application {
             op_type.into(),
             &mut self.database as *mut _,
         );
-        ready(
-            status
-                .map(|e| e.into())
-                .unwrap_or(CommandStatus::NotSupported),
-        )
+        ready(command_status(status))
     }
 
     fn on_request_from_idle(&mut self, header: RequestHeader) {
@@ -676,50 +642,66 @@ impl From<FunctionCode> for ffi::FunctionCode {
     }
 }
 
-impl From<Group12Var1> for ffi::Group12Var1 {
-    fn from(from: Group12Var1) -> Self {
-        ffi::Group12Var1Fields {
-            code: from.code.into(),
+/// The status a control callback returned, or NOT_SUPPORTED if the application doesn't have it
+fn command_status(returned: Option<ffi::CommandStatus>) -> CommandStatus {
+    returned.map_or(CommandStatus::NotSupported, |status| status.into())
+}
+
+/// A control code with a value the standard doesn't define, which the bindings can't represent
+pub struct UndefinedControlCode;
+
+impl TryFrom<Group12Var1> for ffi::Group12Var1 {
+    type Error = UndefinedControlCode;
+
+    fn try_from(from: Group12Var1) -> Result<Self, Self::Error> {
+        Ok(ffi::Group12Var1Fields {
+            code: from.code.try_into()?,
             count: from.count,
             on_time: from.on_time,
             off_time: from.off_time,
-        }
+        })
     }
 }
 
-impl From<ControlCode> for ffi::ControlCode {
-    fn from(from: ControlCode) -> Self {
-        ffi::ControlCodeFields {
-            tcc: from.tcc.into(),
+impl TryFrom<ControlCode> for ffi::ControlCode {
+    type Error = UndefinedControlCode;
+
+    fn try_from(from: ControlCode) -> Result<Self, Self::Error> {
+        Ok(ffi::ControlCodeFields {
+            tcc: from.tcc.try_into()?,
             clear: from.clear,
             queue: from.queue,
-            op_type: from.op_type.into(),
+            op_type: from.op_type.try_into()?,
         }
-        .into()
+        .into())
     }
 }
 
-impl From<TripCloseCode> for ffi::TripCloseCode {
-    fn from(from: TripCloseCode) -> Self {
+impl TryFrom<TripCloseCode> for ffi::TripCloseCode {
+    type Error = UndefinedControlCode;
+
+    fn try_from(from: TripCloseCode) -> Result<Self, Self::Error> {
         match from {
-            TripCloseCode::Nul => Self::Nul,
-            TripCloseCode::Close => Self::Close,
-            TripCloseCode::Trip => Self::Trip,
-            TripCloseCode::Reserved => Self::Reserved,
-            TripCloseCode::Unknown(_) => Self::Nul,
+            TripCloseCode::Nul => Ok(Self::Nul),
+            TripCloseCode::Close => Ok(Self::Close),
+            TripCloseCode::Trip => Ok(Self::Trip),
+            TripCloseCode::Reserved => Ok(Self::Reserved),
+            TripCloseCode::Unknown(_) => Err(UndefinedControlCode),
         }
     }
 }
 
-impl From<OpType> for ffi::OpType {
-    fn from(from: OpType) -> Self {
+impl TryFrom<OpType> for ffi::OpType {
+    type Error = UndefinedControlCode;
+
+    fn try_from(from: OpType) -> Result<Self, Self::Error> {
         match from {
-            OpType::Nul => Self::Nul,
-            OpType::PulseOn => Self::PulseOn,
-            OpType::PulseOff => Self::PulseOff,
-            OpType::LatchOn => Self::LatchOn,
-            OpType::LatchOff => Self::LatchOff,
-            OpType::Unknown(_) => Self::Nul,
+            OpType::Nul => Ok(Self::Nul),
+            OpType::PulseOn => Ok(Self::PulseOn),
+            OpType::PulseOff => Ok(Self::PulseOff),
+            OpType::LatchOn => Ok(Self::LatchOn),
+            OpType::LatchOff => Ok(Self::LatchOff),
+            OpType::Unknown(_) => Err(UndefinedControlCode),
         }
     }
 }
