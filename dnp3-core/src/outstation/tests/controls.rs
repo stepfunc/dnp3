@@ -5,10 +5,11 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::util::test_support::named_case;
+use core::ops::RangeInclusive;
 use core::time::Duration;
 
 use crate::app::control::{
-    CommandStatus, ControlCode, Group12Var1, Group41Var2, Group41Var3, Group41Var4,
+    CommandStatus, ControlCode, Group12Var1, Group41Var2, Group41Var3, Group41Var4, OpType,
 };
 use crate::app::{BufferSize, FunctionCode};
 use crate::link::header::BroadcastConfirmMode;
@@ -512,6 +513,116 @@ fn select_whose_request_hashes_to_zero_can_be_retried_and_operated() {
         Event::Operate(g12v1_index_7(), OperateType::SelectBeforeOperate),
         Event::EndControls,
     ]);
+}
+
+/// a g12v1 at each index of `op_types`, whose operation type is the index, with `status` for each
+fn op_type_controls<F: Fn(u8) -> u8>(op_types: RangeInclusive<u8>, status: F) -> Vec<u8> {
+    let mut objects = vec![12, 1, 0x17, u8::try_from(op_types.clone().count()).unwrap()];
+    for op_type in op_types {
+        objects.extend([
+            op_type,
+            op_type,
+            1,
+            100,
+            0,
+            0,
+            0,
+            200,
+            0,
+            0,
+            0,
+            status(op_type),
+        ]);
+    }
+    objects
+}
+
+/// the controls with a defined operation type, as the handler receives them
+fn defined_op_types() -> [Control; 5] {
+    [
+        (OpType::Nul, 0),
+        (OpType::PulseOn, 1),
+        (OpType::PulseOff, 2),
+        (OpType::LatchOn, 3),
+        (OpType::LatchOff, 4),
+    ]
+    .map(|(op_type, index)| {
+        Control::G12V1(
+            Group12Var1::new(ControlCode::from_op_type(op_type), 1, 100, 200),
+            index,
+        )
+    })
+}
+
+/// the events of a request that hands `event` of each defined control to the handler
+fn between_begin_and_end<F: Fn(Control) -> Event>(event: F) -> Vec<Event> {
+    let mut events = vec![Event::BeginControls];
+    events.extend(defined_op_types().map(event));
+    events.push(Event::EndControls);
+    events
+}
+
+// catches an undefined operation type passed to the handler, a defined one at either end of the
+// range (NUL, LATCH_OFF) refused, the refusal missing from a function, and the controls after an
+// undefined one refused with it
+#[test]
+fn undefined_operation_types_get_not_supported_and_the_defined_ones_are_executed() {
+    let request = |seq: u8, function: FunctionCode| {
+        with_objects(
+            [0xC0 | seq, function.as_u8()],
+            &op_type_controls(0..=15, |_| status::SUCCESS),
+        )
+    };
+    let executed = |op_type| {
+        if op_type <= 4 {
+            status::SUCCESS
+        } else {
+            status::NOT_SUPPORTED
+        }
+    };
+    let echoed = |seq| {
+        with_objects(
+            empty_response(seq, iin2::PARAMETER_ERROR),
+            &op_type_controls(0..=15, executed),
+        )
+    };
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+
+    harness.test_request_response(&request(0, FunctionCode::DirectOperate), &echoed(0));
+    harness.check_events(&between_begin_and_end(|c| {
+        Event::Operate(c, OperateType::DirectOperate)
+    }));
+
+    harness.send_and_process(&request(1, FunctionCode::DirectOperateNoResponse));
+    harness.check_events(&between_begin_and_end(|c| {
+        Event::Operate(c, OperateType::DirectOperateNoAck)
+    }));
+
+    // the SELECT isn't recorded
+    harness.test_request_response(&request(2, FunctionCode::Select), &echoed(2));
+    harness.check_events(&between_begin_and_end(Event::Select));
+    harness.test_request_response(
+        &request(3, FunctionCode::Operate),
+        &with_objects(
+            empty_response(3, 0),
+            &op_type_controls(0..=15, |_| status::NO_SELECT),
+        ),
+    );
+    harness.check_no_events();
+
+    // without a control for the handler, it isn't told of any
+    harness.test_request_response(
+        &with_objects(
+            [0xC4, FunctionCode::DirectOperate.as_u8()],
+            &op_type_controls(5..=15, |_| status::SUCCESS),
+        ),
+        &with_objects(
+            empty_response(4, iin2::PARAMETER_ERROR),
+            &op_type_controls(5..=15, |_| status::NOT_SUPPORTED),
+        ),
+    );
+    harness.check_no_events();
 }
 
 const NON_FINITE: [(f32, f64); 3] = [

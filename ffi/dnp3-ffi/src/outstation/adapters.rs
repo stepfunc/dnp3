@@ -303,7 +303,7 @@ impl OutstationApplication for Application {
         index: u16,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        let Ok(control) = ffi::Group12Var1::try_from(control) else {
+        let Some(control) = ffi_control(control) else {
             return ready(CommandStatus::NotSupported);
         };
         let status = ffi::OutstationApplication::select_g12v1(
@@ -322,7 +322,7 @@ impl OutstationApplication for Application {
         op_type: OperateType,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        let Ok(control) = ffi::Group12Var1::try_from(control) else {
+        let Some(control) = ffi_control(control) else {
             return ready(CommandStatus::NotSupported);
         };
         let status = ffi::OutstationApplication::operate_g12v1(
@@ -647,63 +647,36 @@ fn command_status(returned: Option<ffi::CommandStatus>) -> CommandStatus {
     returned.map_or(CommandStatus::NotSupported, |status| status.into())
 }
 
-/// A control code with a value the standard doesn't define, which the bindings can't represent
-pub struct UndefinedControlCode;
-
-impl TryFrom<Group12Var1> for ffi::Group12Var1 {
-    type Error = UndefinedControlCode;
-
-    fn try_from(from: Group12Var1) -> Result<Self, Self::Error> {
-        Ok(ffi::Group12Var1Fields {
-            code: from.code.try_into()?,
-            count: from.count,
-            on_time: from.on_time,
-            off_time: from.off_time,
-        })
-    }
-}
-
-impl TryFrom<ControlCode> for ffi::ControlCode {
-    type Error = UndefinedControlCode;
-
-    fn try_from(from: ControlCode) -> Result<Self, Self::Error> {
-        Ok(ffi::ControlCodeFields {
-            tcc: from.tcc.try_into()?,
-            clear: from.clear,
-            queue: from.queue,
-            op_type: from.op_type.try_into()?,
+/// The binding's control, or `None` for a control code the bindings can't represent, which the
+/// library answers with NOT_SUPPORTED before it calls the application
+fn ffi_control(control: Group12Var1) -> Option<ffi::Group12Var1> {
+    let tcc = match control.code.tcc {
+        TripCloseCode::Nul => ffi::TripCloseCode::Nul,
+        TripCloseCode::Close => ffi::TripCloseCode::Close,
+        TripCloseCode::Trip => ffi::TripCloseCode::Trip,
+        TripCloseCode::Reserved => ffi::TripCloseCode::Reserved,
+        TripCloseCode::Unknown(_) => return None,
+    };
+    let op_type = match control.code.op_type {
+        OpType::Nul => ffi::OpType::Nul,
+        OpType::PulseOn => ffi::OpType::PulseOn,
+        OpType::PulseOff => ffi::OpType::PulseOff,
+        OpType::LatchOn => ffi::OpType::LatchOn,
+        OpType::LatchOff => ffi::OpType::LatchOff,
+        OpType::Unknown(_) => return None,
+    };
+    Some(ffi::Group12Var1Fields {
+        code: ffi::ControlCodeFields {
+            tcc,
+            clear: control.code.clear,
+            queue: control.code.queue,
+            op_type,
         }
-        .into())
-    }
-}
-
-impl TryFrom<TripCloseCode> for ffi::TripCloseCode {
-    type Error = UndefinedControlCode;
-
-    fn try_from(from: TripCloseCode) -> Result<Self, Self::Error> {
-        match from {
-            TripCloseCode::Nul => Ok(Self::Nul),
-            TripCloseCode::Close => Ok(Self::Close),
-            TripCloseCode::Trip => Ok(Self::Trip),
-            TripCloseCode::Reserved => Ok(Self::Reserved),
-            TripCloseCode::Unknown(_) => Err(UndefinedControlCode),
-        }
-    }
-}
-
-impl TryFrom<OpType> for ffi::OpType {
-    type Error = UndefinedControlCode;
-
-    fn try_from(from: OpType) -> Result<Self, Self::Error> {
-        match from {
-            OpType::Nul => Ok(Self::Nul),
-            OpType::PulseOn => Ok(Self::PulseOn),
-            OpType::PulseOff => Ok(Self::PulseOff),
-            OpType::LatchOn => Ok(Self::LatchOn),
-            OpType::LatchOff => Ok(Self::LatchOff),
-            OpType::Unknown(_) => Err(UndefinedControlCode),
-        }
-    }
+        .into(),
+        count: control.count,
+        on_time: control.on_time,
+        off_time: control.off_time,
+    })
 }
 
 impl From<OperateType> for ffi::OperateType {
