@@ -40,19 +40,3 @@ impl Socket for tokio::net::TcpStream {
         PhysLayer::tls(stream)
     }
 }
-
-#[cfg(test)]
-impl Socket for tokio::io::DuplexStream {
-    fn set_nodelay(&self, _: bool) -> std::io::Result<()> {
-        Ok(())
-    }
-
-    fn into_phys(self) -> PhysLayer {
-        PhysLayer::duplex(self)
-    }
-
-    #[cfg(feature = "tls")]
-    fn into_tls_phys(stream: tokio_rustls::TlsStream<Self>) -> PhysLayer {
-        PhysLayer::TlsDuplex(Box::new(stream))
-    }
-}
