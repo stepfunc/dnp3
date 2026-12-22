@@ -438,14 +438,17 @@ impl Model {
     /// with its status
     fn execute(&self, set: usize, seq: u8, event: impl Fn(Control) -> Event) -> (Outcome, bool) {
         let objects = SETS[set].objects;
-        let mut events: Vec<Event> = objects
-            .iter()
-            .filter(|obj| obj.request_status() == 0)
-            .map(|obj| event(obj.control()))
-            .collect();
-        if !events.is_empty() {
-            events.insert(0, Event::BeginControls);
-            events.push(Event::EndControls);
+        let mut events = vec![Event::BeginControls];
+        events.extend(
+            objects
+                .iter()
+                .filter(|obj| obj.request_status() == 0)
+                .map(|obj| event(obj.control())),
+        );
+        events.push(Event::EndControls);
+        // begin and end are called only around a control
+        if events.len() == 2 {
+            events.clear();
         }
         let response = echo(seq, set, objects.len(), |obj| {
             self.executed_status(obj).as_u8()
