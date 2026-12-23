@@ -10,41 +10,32 @@ use crate::link::error::LinkFault;
 
 /// Why a master's communication session ended, which your I/O code passes to
 /// [`Session::end`](crate::master::Session::end)
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum EndReason {
     /// The connection was lost, without an I/O error to say why, as when a read returns no bytes
+    #[error("disconnected")]
     Disconnected,
     /// Communication was disabled
+    #[error("disabled")]
     Disabled,
     /// Communication was shut down. A dropped [`Session`](crate::master::Session) reports this
+    #[error("shutdown")]
     Shutdown,
     /// The link layer failed
+    #[error(transparent)]
     Link(LinkFault),
     /// A read or a write on the underlying channel failed
+    #[error(transparent)]
     Io(IoFault),
 }
-
-impl core::fmt::Display for EndReason {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        match self {
-            EndReason::Disconnected => f.write_str("disconnected"),
-            EndReason::Disabled => f.write_str("disabled"),
-            EndReason::Shutdown => f.write_str("shutdown"),
-            EndReason::Link(fault) => write!(f, "{fault}"),
-            EndReason::Io(fault) => write!(f, "{fault}"),
-        }
-    }
-}
-
-// the fault a link or I/O failure carries is in the text, so it isn't also a source
-impl core::error::Error for EndReason {}
 
 /// An I/O failure of the underlying channel
 ///
 /// Built from a `std::io::ErrorKind` with the `std` feature. Without it, report a lost connection
 /// as [`EndReason::Disconnected`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
 pub struct IoFault(IoRepr);
 
 /// What an [`IoFault`] holds: the kind of the I/O error
@@ -54,24 +45,6 @@ type IoRepr = std::io::ErrorKind;
 /// What an [`IoFault`] holds: nothing, since only `std` has I/O errors
 #[cfg(not(feature = "std"))]
 type IoRepr = !;
-
-#[cfg(feature = "std")]
-// both builds have a `Display`, so this one gets no feature badge
-#[cfg_attr(docsrs, doc(auto_cfg = false))]
-impl core::fmt::Display for IoFault {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-#[cfg(not(feature = "std"))]
-impl core::fmt::Display for IoFault {
-    fn fmt(&self, _: &mut core::fmt::Formatter) -> core::fmt::Result {
-        match self.0 {}
-    }
-}
-
-impl core::error::Error for IoFault {}
 
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]

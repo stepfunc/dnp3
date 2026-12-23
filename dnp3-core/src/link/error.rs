@@ -8,13 +8,16 @@ use crate::util::BadWrite;
 
 /// Errors that should never occur, but are preferable to functions that could panic. If one ever
 /// happens, it indicates a bug in the library itself
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub(crate) enum LogicError {
     /// A read was out of bounds
+    #[error("read operation was out-of-bounds")]
     Read,
     /// A write was out of bounds
+    #[error("writer operation was out-of-bounds")]
     Write,
     /// A size was out of bounds
+    #[error("size was out-of-bounds")]
     Size,
 }
 
@@ -22,21 +25,27 @@ pub(crate) enum LogicError {
 /// [`LinkErrorMode`](crate::link::LinkErrorMode): with `Close`, these errors percolate up to the
 /// main master/outstation task and close the communication session; with `Discard`, the bad data
 /// is discarded. Serial and UDP always discard.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub(crate) enum FrameError {
     /// The first start byte wasn't 0x05
+    #[error("bad frame start1: {0} != 0x05")]
     UnexpectedStart1(u8),
     /// The second start byte wasn't 0x64
+    #[error("bad frame start2: {0} != 0x64")]
     UnexpectedStart2(u8),
     /// The length field was less than the minimum of 5
+    #[error("bad frame length: {0}")]
     BadLength(u8),
     /// The CRC of the frame header didn't match
+    #[error("bad CRC value in frame header")]
     BadHeaderCrc,
     /// The CRC of a block of the frame payload didn't match
+    #[error("bad CRC value in frame payload")]
     BadBodyCrc,
 }
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, thiserror::Error)]
+#[error(transparent)]
 pub(crate) enum ParseError {
     BadFrame(FrameError),
     BadLogic(LogicError),
@@ -44,21 +53,11 @@ pub(crate) enum ParseError {
 
 /// A link-layer failure that ends a session: a malformed frame with
 /// [`LinkErrorMode::Close`](crate::link::LinkErrorMode::Close), or a bug in the library
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, thiserror::Error)]
+#[error(transparent)]
 pub struct LinkFault {
     kind: ParseError,
 }
-
-impl core::fmt::Display for LinkFault {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        match self.kind {
-            ParseError::BadFrame(err) => write!(f, "{err}"),
-            ParseError::BadLogic(err) => write!(f, "{err}"),
-        }
-    }
-}
-
-impl core::error::Error for LinkFault {}
 
 impl From<ParseError> for LinkFault {
     fn from(kind: ParseError) -> Self {
@@ -81,27 +80,5 @@ impl From<LogicError> for LinkFault {
 impl From<BadWrite> for LinkFault {
     fn from(_: BadWrite) -> Self {
         LogicError::Write.into()
-    }
-}
-
-impl core::fmt::Display for FrameError {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        match self {
-            FrameError::BadBodyCrc => f.write_str("bad CRC value in frame payload"),
-            FrameError::BadLength(x) => write!(f, "bad frame length: {x}"),
-            FrameError::BadHeaderCrc => f.write_str("bad CRC value in frame header"),
-            FrameError::UnexpectedStart1(x) => write!(f, "bad frame start1: {x} != 0x05"),
-            FrameError::UnexpectedStart2(x) => write!(f, "bad frame start2: {x} != 0x64"),
-        }
-    }
-}
-
-impl core::fmt::Display for LogicError {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        match self {
-            LogicError::Read => f.write_str("read operation was out-of-bounds"),
-            LogicError::Size => f.write_str("size was out-of-bounds"),
-            LogicError::Write => f.write_str("writer operation was out-of-bounds"),
-        }
     }
 }

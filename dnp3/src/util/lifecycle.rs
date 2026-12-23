@@ -11,25 +11,19 @@ use dnp3_core::driver::LinkFault;
 use dnp3_core::driver::{EndReason, IoFault};
 
 /// Communication sessions might be stopped due to being disabled, or due to being shutdown permanently
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum StopReason {
     /// Communication channel is temporarily disabled
+    #[error("disabled")]
     Disable,
     /// Communication channel is permanently shut down
+    #[error("shutdown")]
     Shutdown,
 }
 
-impl std::fmt::Display for StopReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            StopReason::Disable => write!(f, "disabled"),
-            StopReason::Shutdown => write!(f, "shutdown"),
-        }
-    }
-}
-
 /// Why a session run ended: stopped by the user, or failed at the link layer or in I/O
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, thiserror::Error)]
+#[error(transparent)]
 pub(crate) enum RunError {
     /// Stopped by the user
     Stop(StopReason),
@@ -37,16 +31,6 @@ pub(crate) enum RunError {
     Link(LinkFault),
     /// The underlying channel failed or closed
     Io(IoFault),
-}
-
-impl std::fmt::Display for RunError {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            RunError::Stop(err) => write!(f, "{err}"),
-            RunError::Link(fault) => write!(f, "{fault}"),
-            RunError::Io(fault) => write!(f, "{fault}"),
-        }
-    }
 }
 
 impl From<Shutdown> for StopReason {

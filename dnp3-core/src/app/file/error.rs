@@ -6,42 +6,20 @@
 
 use core::str::Utf8Error;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ReadError {
     /// No more data
+    #[error("Insufficient bytes to represent file data")]
     NoMoreBytes,
     /// Field has a bad offset in the encoding
+    #[error("Expected an offset of {expected} but received {actual} in file data")]
     BadOffset { expected: u16, actual: u16 },
     /// The encoding is bad because it requires that a value overflows the u16 representation
+    #[error("An overflow occurred while parsing file data indicating a bad encoding")]
     Overflow,
     /// A string is not UTF8 encoded
+    #[error("File data data expected to be a string contains is not UTF-8 encoded: {0}")]
     BadString(Utf8Error),
-}
-
-impl core::fmt::Display for ReadError {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        match self {
-            ReadError::NoMoreBytes => f.write_str("Insufficient bytes to represent file data"),
-            ReadError::BadOffset { expected, actual } => {
-                write!(
-                    f,
-                    "Expected an offset of {expected} but received {actual} in file data"
-                )
-            }
-            ReadError::Overflow => {
-                write!(
-                    f,
-                    "An overflow occurred while parsing file data indicating a bad encoding"
-                )
-            }
-            ReadError::BadString(err) => {
-                write!(
-                    f,
-                    "File data data expected to be a string contains is not UTF-8 encoded: {err}"
-                )
-            }
-        }
-    }
 }
 
 impl From<scursor::ReadError> for ReadError {
