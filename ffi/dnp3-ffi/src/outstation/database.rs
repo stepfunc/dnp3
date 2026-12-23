@@ -309,14 +309,17 @@ pub(crate) unsafe fn database_update_octet_string_2(
     value: *mut crate::OctetStringValue,
     options: ffi::UpdateOptions,
 ) -> ffi::UpdateInfo {
-    if let Some(database) = database.as_mut() {
-        if let Some(value) = value.as_ref() {
-            if let Some(value) = value.into() {
-                return database.update(index, &value, options.into()).into();
-            }
+    let Some(database) = database.as_mut() else {
+        return ffi::UpdateInfoFields::default().into();
+    };
+    let Some(value) = value.as_ref().and_then(OctetStringValue::into) else {
+        return ffi::UpdateInfoFields {
+            result: ffi::UpdateResult::BadValue,
+            ..Default::default()
         }
-    }
-    ffi::UpdateInfoFields::default().into()
+        .into();
+    };
+    database.update(index, &value, options.into()).into()
 }
 
 pub(crate) unsafe fn database_define_string_attr(
@@ -413,7 +416,7 @@ where
     F: FnOnce() -> OwnedAttrValue,
 {
     let db = match instance.as_mut() {
-        None => return ffi::AttrDefError::Ok,
+        None => return ffi::AttrDefError::BadValue,
         Some(x) => x,
     };
 
