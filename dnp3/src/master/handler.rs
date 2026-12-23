@@ -29,11 +29,10 @@ use crate::master::promise::Promise;
 use crate::master::{AssociationError, CommandError, PollError, TaskError, TimeSyncError};
 use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
-    FileReadConfig, OpenFile, OpenMode, Request,
+    FileReadConfig, OpenFile, OpenFileRequest, Request,
 };
 use crate::phys::DEFAULT_WRITE_TIMEOUT;
 use crate::util::channel::{RequestReceiver, RequestSender};
-use dnp3_core::master::OpenFileRequest;
 
 /// Handle to a master task on a stream-based channel (TCP, TLS or serial)
 ///
@@ -619,21 +618,10 @@ impl<A: MasterApplication> AssociationHandle<A> {
             .await
     }
 
-    /// Open a file on the outstation with the requested parameters
-    pub async fn open_file<T: ToString>(
-        &self,
-        file_name: T,
-        auth_key: AuthKey,
-        permissions: Permissions,
-        file_size: u32,
-        file_mode: OpenMode,
-        max_block_size: u16,
-    ) -> Result<OpenFile, FileError> {
-        let request = OpenFileRequest::new(file_name.to_string(), file_mode)
-            .auth_key(auth_key)
-            .permissions(permissions)
-            .file_size(file_size)
-            .max_block_size(max_block_size);
+    /// Open a file on the outstation, to write blocks to it with [`Self::write_file_block`]
+    ///
+    /// To read a file, use [`Self::read_file`], which opens and closes it.
+    pub async fn open_file(&self, request: OpenFileRequest) -> Result<OpenFile, FileError> {
         self.request(move |promise| RequestMsg::OpenFile(request, promise))
             .await
     }

@@ -10,7 +10,7 @@ use crate::master::OpenMode;
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
 use crate::master::tests::harness::requests::{open_file_request, OpenFields};
-use crate::master::{AuthKey, FileHandle, OpenFile, TaskType};
+use crate::master::{AuthKey, FileHandle, OpenFile, OpenFileRequest, TaskType};
 
 // catches a request that misplaces any of its fields, and an open file taken from the wrong fields
 // of the response
@@ -19,12 +19,11 @@ fn open_sends_every_field_and_returns_the_open_file() {
     let mut master = super::quiet_association();
     let mut harness = master.begin();
     let open = harness.open_file(
-        "f.txt",
-        AuthKey::new(0x01020304),
-        Permissions::same(PermissionSet::all()),
-        0x0A0B0C0D,
-        OpenMode::Append,
-        0x0E0F,
+        OpenFileRequest::new("f.txt", OpenMode::Append)
+            .auth_key(AuthKey::new(0x01020304))
+            .permissions(Permissions::same(PermissionSet::all()))
+            .file_size(0x0A0B0C0D)
+            .max_block_size(0x0E0F),
     );
     harness.expect_write_and_respond(
         &[
@@ -56,6 +55,33 @@ fn open_sends_every_field_and_returns_the_open_file() {
     );
 }
 
+// catches a default size of 0 for a file to write or append to, which says that nothing will be
+// written, so that an outstation may fail the transfer; and an unknown size for a file to read
+#[test]
+fn open_says_the_size_is_unknown_unless_it_reads() {
+    const UNKNOWN: u32 = 0xFFFF_FFFF;
+    for (file_mode, mode, file_size) in [
+        (OpenMode::Read, 1, 0),
+        (OpenMode::Write, 2, UNKNOWN),
+        (OpenMode::Append, 3, UNKNOWN),
+    ] {
+        let mut master = super::quiet_association();
+        let mut harness = master.begin();
+        let _open = harness.open_file(OpenFileRequest::new("f.txt", file_mode));
+        let fields = OpenFields {
+            auth_key: 0,
+            file_size,
+            mode,
+            max_block_size: u16::MAX,
+            permissions: 0,
+        };
+        harness.expect_write_and_respond(
+            &open_file_request(0, "f.txt", fields),
+            &super::file_status_response(0, 1, 0, 128, FileStatus::Success),
+        );
+    }
+}
+
 // catches an open that succeeds with a status other than success, or with a response of another
 // variation; and, with other fields than the test above, a request that writes a fixed mode or
 // size
@@ -84,12 +110,9 @@ fn open_fails_on_a_bad_status_or_an_unexpected_variation() {
         cases,
         |harness, response| {
             let open = harness.open_file(
-                "test.txt",
-                AuthKey::none(),
-                Permissions::default(),
-                42,
-                OpenMode::Write,
-                512,
+                OpenFileRequest::new("test.txt", OpenMode::Write)
+                    .file_size(42)
+                    .max_block_size(512),
             );
             harness.expect_write_and_respond(&write_request(), response);
             open
