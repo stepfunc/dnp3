@@ -18,7 +18,7 @@ use crate::transport::assembler::{Assembler, Discard};
 use crate::transport::display::display_segment;
 use crate::transport::header::Header;
 use crate::transport::writer::{Chunk, FrameFormatter, Transmission};
-use crate::transport::{LinkLayerMessage, LinkLayerMessageType, Outbound, TransportData};
+use crate::transport::{LinkLayerMessage, Outbound, TransportData};
 
 /// What [`Receiver::step`] reports, which [`Event::log`] logs
 #[derive(Copy, Clone)]
@@ -298,16 +298,10 @@ impl Receiver {
                 }
                 [] => log(Event::NoTransportHeader),
             },
-            FrameType::LinkStatusRequest => {
+            FrameType::Message(message) => {
                 self.pending_link_layer_message = Some(LinkLayerMessage {
                     source: info.source,
-                    message: LinkLayerMessageType::LinkStatusRequest,
-                });
-            }
-            FrameType::LinkStatusResponse => {
-                self.pending_link_layer_message = Some(LinkLayerMessage {
-                    source: info.source,
-                    message: LinkLayerMessageType::LinkStatusResponse,
+                    message,
                 });
             }
         }

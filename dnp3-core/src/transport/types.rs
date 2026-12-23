@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::driver::PhysAddr;
-use crate::link::header::Destination;
+use crate::link::header::{Destination, LinkLayerMessageType};
 use crate::link::EndpointAddress;
 
 /// What a sans-I/O core wants its I/O loop to transmit
@@ -68,10 +68,4 @@ pub(crate) enum TransportData<'a> {
 pub(crate) struct LinkLayerMessage {
     pub(crate) source: EndpointAddress,
     pub(crate) message: LinkLayerMessageType,
-}
-
-#[derive(Debug, Copy, Clone, PartialEq)]
-pub(crate) enum LinkLayerMessageType {
-    LinkStatusRequest,
-    LinkStatusResponse,
 }

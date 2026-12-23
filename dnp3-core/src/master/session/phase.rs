@@ -20,6 +20,7 @@ use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
 use crate::fmt::{Instrument, Span};
 use crate::link::error::{LinkFault, LogicError};
+use crate::link::header::LinkLayerMessageType;
 use crate::link::EndpointAddress;
 use crate::master::association::{AssociationMap, Next as Scheduled, StartFailed};
 use crate::master::completion::Completions;
@@ -33,9 +34,7 @@ use crate::master::tasks::{
 use crate::master::{MasterApplication, TaskType};
 use crate::transport::reader::{Frame, Receiver, Stack};
 use crate::transport::writer::Transmission;
-use crate::transport::{
-    FragmentAddr, LinkLayerMessage, LinkLayerMessageType, Outbound, TransportData,
-};
+use crate::transport::{FragmentAddr, LinkLayerMessage, Outbound, TransportData};
 use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicTime, Now};
 

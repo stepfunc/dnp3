@@ -15,6 +15,7 @@ use crate::link::format::header_bytes;
 use crate::link::function::Function;
 use crate::link::header::{
     AnyAddress, BroadcastConfirmMode, ControlField, Destination, FrameInfo, FrameType, Header,
+    LinkLayerMessageType,
 };
 use crate::link::parser::FramePayload;
 use crate::link::reader::{log_frame, log_partial_datagram, Reader, Step};
@@ -344,11 +345,19 @@ impl Target<'_> {
             }
             (Function::PriRequestLinkStatus, Self::Entry(entry)) => {
                 let reply = Reply::new(entry.local.address, source, Function::SecLinkStatus);
-                (Some(info(FrameType::LinkStatusRequest)), Some(reply))
+                (
+                    Some(info(FrameType::Message(
+                        LinkLayerMessageType::LinkStatusRequest,
+                    ))),
+                    Some(reply),
+                )
             }
-            (Function::SecLinkStatus, Self::Entry(_)) => {
-                (Some(info(FrameType::LinkStatusResponse)), None)
-            }
+            (Function::SecLinkStatus, Self::Entry(_)) => (
+                Some(info(FrameType::Message(
+                    LinkLayerMessageType::LinkStatusResponse,
+                ))),
+                None,
+            ),
             (Function::PriTestLinkStates, Self::Entry(entry)) => {
                 (None, entry.test_link_states(control, source, ignore))
             }
@@ -590,7 +599,7 @@ mod test {
         FrameInfo::new(
             source,
             Destination::Station(destination),
-            FrameType::LinkStatusRequest,
+            FrameType::Message(LinkLayerMessageType::LinkStatusRequest),
             PhysAddr::NONE,
         )
     }
@@ -1165,12 +1174,12 @@ mod test {
                         }
                     }
                     (Function::PriRequestLinkStatus, Some(local)) => Expected {
-                        info: info(FrameType::LinkStatusRequest),
+                        info: info(FrameType::Message(LinkLayerMessageType::LinkStatusRequest)),
                         reply: Some((local, source, Function::SecLinkStatus)),
                         reasons,
                     },
                     (Function::SecLinkStatus, _) => Expected {
-                        info: info(FrameType::LinkStatusResponse),
+                        info: info(FrameType::Message(LinkLayerMessageType::LinkStatusResponse)),
                         reply: None,
                         reasons,
                     },

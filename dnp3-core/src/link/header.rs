@@ -182,7 +182,14 @@ impl FrameInfo {
 
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub(crate) enum FrameType {
+    /// a segment for the transport layer
     Data,
+    /// a message of the link layer itself, which carries no data
+    Message(LinkLayerMessageType),
+}
+
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub(crate) enum LinkLayerMessageType {
     LinkStatusRequest,
     LinkStatusResponse,
 }
