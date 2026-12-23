@@ -52,7 +52,7 @@ mod write_dead_band_request;
 pub mod ffi;
 
 // The config classes: each holds its Rust value, copied into whatever it configures
-pub type MasterChannelConfig = slot::Config<ChannelSettings>;
+pub type MasterChannelConfig = slot::Config<dnp3::master::MasterChannelConfig>;
 pub type AssociationConfig = slot::Config<dnp3::master::AssociationConfig>;
 pub type LinkIdConfig = slot::Config<dnp3::tcp::LinkIdConfig>;
 pub type OutstationConfig = slot::Config<dnp3::outstation::OutstationConfig>;
