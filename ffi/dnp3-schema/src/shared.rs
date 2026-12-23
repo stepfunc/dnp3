@@ -78,7 +78,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             "param_exception",
             ExceptionType::UncheckedException,
         )?
-        .add_error("null_parameter", "Null parameter")?
+        .add_null_error("null_parameter", "Null parameter")?
         .add_error("string_not_utf8", "Provided string argument is not UTF-8")?
         .add_error(
             "no_support",
@@ -522,6 +522,7 @@ fn define_endpoint_list(
 
     let constructor = lib.define_constructor(endpoint_list.clone())?
         .param("main_endpoint", StringType, "Main endpoint")?
+        .fails_with(error_type.clone())?
         .doc(doc("Create a new list of IP endpoints.").details("You can write IP addresses or DNS names and the port to connect to. e.g. \"127.0.0.1:20000\" or \"dnp3.myorg.com:20000\"."))?
         .build()?;
 
@@ -532,7 +533,7 @@ fn define_endpoint_list(
 
     let add_method = lib.define_method("add", endpoint_list.clone())?
         .param("endpoint", StringType, "Endpoint to add to the list")?
-
+        .fails_with(error_type.clone())?
         .doc(doc("Add an IP endpoint to the list.").details("You can write IP addresses or DNS names and the port to connect to. e.g. \"127.0.0.1:20000\" or \"dnp3.myorg.com:20000\"."))?
         .build()?;
 

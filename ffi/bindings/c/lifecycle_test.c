@@ -343,20 +343,32 @@ static bool enable_master(dnp3_master_channel_t *channel)
     return true;
 }
 
+// a client of `endpoint` that reports its states to `state`
+static dnp3_param_error_t create_tcp_client(const char *endpoint, state_t *state, dnp3_tcp_client_t **client)
+{
+    dnp3_endpoint_list_t *endpoints = NULL;
+    dnp3_param_error_t err = dnp3_endpoint_list_create(endpoint, &endpoints);
+    if (!err) {
+        err = dnp3_tcp_client_create(endpoints, client);
+    }
+    if (!err) {
+        dnp3_client_state_listener_t listener = {.on_change = &on_client_state, .ctx = state};
+        dnp3_tcp_client_set_listener(*client, listener);
+    }
+    dnp3_endpoint_list_destroy(endpoints);
+    return err;
+}
+
 static dnp3_param_error_t create_master_with_config(dnp3_runtime_t *runtime, const char *endpoint, state_t *state,
                                                     dnp3_master_channel_config_t *config, dnp3_read_handler_t read_handler,
                                                     dnp3_master_channel_t **channel, dnp3_association_id_t *association)
 {
-    dnp3_client_state_listener_t listener = {.on_change = &on_client_state, .ctx = state};
-    dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
     dnp3_tcp_client_t *client = NULL;
-    dnp3_param_error_t err = dnp3_tcp_client_create(endpoints, &client);
+    dnp3_param_error_t err = create_tcp_client(endpoint, state, &client);
     if (!err) {
-        dnp3_tcp_client_set_listener(client, listener);
         err = dnp3_master_channel_start_tcp_client(runtime, config, client, channel);
     }
     dnp3_tcp_client_destroy(client);
-    dnp3_endpoint_list_destroy(endpoints);
     if (err) {
         return err;
     }
@@ -431,19 +443,15 @@ static bool server_closes_the_connection(dnp3_connection_handler_t handler, cons
         ok = check_param(err, DNP3_PARAM_ERROR_OK, "start the master server");
     }
     if (ok) {
-        dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
         dnp3_tcp_client_t *client = NULL;
         dnp3_outstation_builder_t *builder = create_builder(true, &outstation);
-        dnp3_client_state_listener_t listener = {.on_change = &on_client_state, .ctx = &state};
-        dnp3_param_error_t err = dnp3_tcp_client_create(endpoints, &client);
+        dnp3_param_error_t err = create_tcp_client(endpoint, &state, &client);
         if (!err) {
-            dnp3_tcp_client_set_listener(client, listener);
             err = dnp3_outstation_builder_start_tcp_client(builder, runtime, client, &channel);
         }
         ok = check_param(err, DNP3_PARAM_ERROR_OK, "start the outstation");
         dnp3_outstation_builder_destroy(builder);
         dnp3_tcp_client_destroy(client);
-        dnp3_endpoint_list_destroy(endpoints);
     }
     if (ok) {
         dnp3_outstation_channel_enable(channel);
@@ -490,19 +498,15 @@ static bool a_channel_runs_until_its_last_wrapper_is_destroyed(void)
         ok = check_param(err, DNP3_PARAM_ERROR_OK, "start the master server");
     }
     if (ok) {
-        dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
         dnp3_tcp_client_t *client = NULL;
         dnp3_outstation_builder_t *builder = create_builder(false, &outstation);
-        dnp3_client_state_listener_t listener = {.on_change = &on_client_state, .ctx = &state};
-        dnp3_param_error_t err = dnp3_tcp_client_create(endpoints, &client);
+        dnp3_param_error_t err = create_tcp_client(endpoint, &state, &client);
         if (!err) {
-            dnp3_tcp_client_set_listener(client, listener);
             err = dnp3_outstation_builder_start_tcp_client(builder, runtime, client, &channel);
         }
         ok = check_param(err, DNP3_PARAM_ERROR_OK, "start the outstation");
         dnp3_outstation_builder_destroy(builder);
         dnp3_tcp_client_destroy(client);
-        dnp3_endpoint_list_destroy(endpoints);
     }
     if (ok) {
         dnp3_outstation_channel_enable(channel);

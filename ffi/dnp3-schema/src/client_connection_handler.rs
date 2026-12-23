@@ -91,10 +91,7 @@ fn define_connection_info(
             StringType,
             "Endpoint to connect to (hostname or IP:port)",
         )?
-        .returns(
-            shared.error_type.clone_enum(),
-            "Error status - Ok if successful",
-        )?
+        .fails_with(shared.error_type.clone())?
         .doc(doc("Set the endpoint to connect to").details(
             "This method must be called before passing the ConnectionInfo to connect_to()",
         ))?
@@ -120,10 +117,7 @@ fn define_connection_info(
             StringType,
             "Local address to bind to",
         )?
-        .returns(
-            shared.error_type.clone_enum(),
-            "Error status - Ok if successful",
-        )?
+        .fails_with(shared.error_type.clone())?
         .doc(
             doc("Set the local endpoint to bind to")
                 .details("Optional: If not called, the OS will select the network adapter based on the routing table for the destination address, and assign an ephemeral port.")
@@ -140,10 +134,7 @@ fn define_connection_info(
     let set_master_address = lib
         .define_method("set_master_address", connection_info.clone())?
         .param("address", Primitive::U16, "Master link-layer address")?
-        .returns(
-            shared.error_type.clone_enum(),
-            "Error status - Ok if successful",
-        )?
+        .fails_with(shared.error_type.clone())?
         .doc(
             doc("Change the master address for this and all subsequent connections")
                 .details("Optional: The master address change is persistent and remains active across reconnections until explicitly changed again.")
@@ -191,20 +182,14 @@ fn define_next_endpoint_action(
             connection_info.declaration(),
             "Connection information including endpoint and optional parameters",
         )?
-        .returns(
-            shared.error_type.clone_enum(),
-            "Error status - Ok if successful",
-        )?
+        .fails_with(shared.error_type.clone())?
         .doc("Specify the next endpoint to attempt connection to")?
         .build()?;
 
     let sleep_for = lib
         .define_method("sleep_for", next_endpoint_action.clone())?
         .param("duration", DurationType::Milliseconds, "Duration to sleep")?
-        .returns(
-            shared.error_type.clone_enum(),
-            "Error status - Ok if successful",
-        )?
+        .fails_with(shared.error_type.clone())?
         .doc("Indicate that the connection task should sleep for the specified duration")?
         .build()?;
 

@@ -383,9 +383,12 @@ static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_ch
                          dnp3_association_id_t *second)
 {
     dnp3_client_state_listener_t listener = {.on_change = &on_client_state, .ctx = state};
-    dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(ENDPOINT);
+    dnp3_endpoint_list_t *endpoints = NULL;
     dnp3_tcp_client_t *client = NULL;
-    dnp3_param_error_t err = dnp3_tcp_client_create(endpoints, &client);
+    dnp3_param_error_t err = dnp3_endpoint_list_create(ENDPOINT, &endpoints);
+    if (!err) {
+        err = dnp3_tcp_client_create(endpoints, &client);
+    }
     dnp3_endpoint_list_destroy(endpoints);
     if (!check_param(err, "create the client")) {
         return false;
@@ -548,8 +551,28 @@ static bool invalid_utf8_is_refused(dnp3_outstation_t *outstation)
         dnp3_request_add_string_attribute(request, DNP3_ATTRIBUTE_VARIATIONS_USER_ASSIGNED_LOCATION, 0, "Z\xFCrich");
     dnp3_request_destroy(request);
 
-    return check(defined == DNP3_ATTR_DEF_ERROR_BAD_VALUE, "an attribute that isn't UTF-8 isn't defined") &&
+    dnp3_endpoint_list_t *endpoints = NULL;
+    dnp3_param_error_t created = dnp3_endpoint_list_create("z\xFCrich:20000", &endpoints);
+    dnp3_endpoint_list_destroy(endpoints);
+    endpoints = NULL;
+    dnp3_endpoint_list_create(ENDPOINT, &endpoints);
+    dnp3_param_error_t appended = dnp3_endpoint_list_add(endpoints, "z\xFCrich:20000");
+    dnp3_endpoint_list_destroy(endpoints);
+
+    return check(created == DNP3_PARAM_ERROR_STRING_NOT_UTF8, "an endpoint list isn't created from an endpoint that isn't UTF-8") &&
+           check(appended == DNP3_PARAM_ERROR_STRING_NOT_UTF8, "an endpoint that isn't UTF-8 isn't added to a list") &&
+           check(defined == DNP3_ATTR_DEF_ERROR_BAD_VALUE, "an attribute that isn't UTF-8 isn't defined") &&
            check(added == DNP3_PARAM_ERROR_STRING_NOT_UTF8, "an attribute that isn't UTF-8 isn't added to a request");
+}
+
+// catches an error type without its null error: the call would crash
+static bool null_is_refused(void)
+{
+    dnp3_endpoint_list_t *endpoints = NULL;
+    dnp3_param_error_t err = dnp3_endpoint_list_create(NULL, &endpoints);
+    bool ok = check(err == DNP3_PARAM_ERROR_NULL_PARAMETER, "a null endpoint is refused");
+    dnp3_endpoint_list_destroy(endpoints);
+    return ok;
 }
 
 int main(void)
@@ -582,7 +605,8 @@ int main(void)
               start_master(runtime, &state, &channel, &association, &second_association) &&
               wait_for(&state, &is_connected, "the master to connect") && read_class0(channel, association, &state, &first_points) &&
               read_class0(channel, second_association, &state, &second_points) && direct_operate(channel, association, &state) &&
-              assign_class_is_refused(channel, association, &state) && invalid_utf8_is_refused(first);
+              assign_class_is_refused(channel, association, &state) && invalid_utf8_is_refused(first) &&
+              null_is_refused();
 
     // the destroy functions accept NULL
     dnp3_master_channel_destroy(channel);

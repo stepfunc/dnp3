@@ -659,19 +659,18 @@ public:
         std::cout << "connection handler: connecting to " << target.endpoint << " (endpoint " << (current_endpoint + 1) << " of "
                   << endpoints.size() << ")" << std::endl;
         ConnectionInfo info;
-        if (info.set_endpoint(target.endpoint) != ParamError::ok) {
-            std::cout << "connection handler: invalid endpoint: " << target.endpoint << std::endl;
-            action.sleep_for(std::chrono::seconds(5));
-            return;
-        }
-        // give each endpoint its own master address to demonstrate per-connection overrides
-        if (info.set_master_address(target.master_address) != ParamError::ok) {
-            std::cout << "connection handler: invalid master address: " << target.master_address << std::endl;
-            action.sleep_for(std::chrono::seconds(5));
-            return;
-        }
         info.set_timeout(std::chrono::seconds(10));
-        action.connect_to(info);
+        try {
+            info.set_endpoint(target.endpoint);
+            // give each endpoint its own master address to demonstrate per-connection overrides
+            info.set_master_address(target.master_address);
+            action.connect_to(info);
+        }
+        catch (const ParamException &ex) {
+            std::cout << "connection handler: can't connect to " << target.endpoint << ": " << ex.what() << std::endl;
+            action.sleep_for(std::chrono::seconds(5));
+            return;
+        }
 
         // round-robin through the endpoints
         current_endpoint = (current_endpoint + 1) % endpoints.size();

@@ -29,27 +29,33 @@ pub type SerialPort = Slot<dnp3::serial::SerialPort>;
 #[cfg(not(feature = "serial"))]
 pub struct SerialPort(!);
 
-// the list refuses no endpoint: one that isn't a socket address is a host name, which the client
-// resolves when it connects, so invalid UTF-8 is replaced here and in `endpoint_list_add`
-pub(crate) unsafe fn endpoint_list_create(main_endpoint: &CStr) -> *mut EndpointList {
-    Config::create(dnp3::tcp::EndpointList::new(
-        main_endpoint.to_string_lossy(),
-    ))
+// the list refuses no valid string: one that isn't a socket address is a host name, which the client
+// resolves when it connects
+pub(crate) unsafe fn endpoint_list_create(
+    main_endpoint: &CStr,
+) -> Result<*mut EndpointList, ParamError> {
+    Ok(Config::create(dnp3::tcp::EndpointList::new(
+        main_endpoint.to_str()?,
+    )))
 }
 
 pub(crate) unsafe fn endpoint_list_destroy(list: *mut EndpointList) {
     Config::destroy(list)
 }
 
-pub(crate) unsafe fn endpoint_list_add(list: *mut EndpointList, endpoint: &CStr) {
-    // returns nothing, so a null list is ignored, here and in the other setters without a result
-    let _ = Config::update(list, |x| x.add_endpoint(endpoint.to_string_lossy()));
+pub(crate) unsafe fn endpoint_list_add(
+    list: *mut EndpointList,
+    endpoint: &CStr,
+) -> Result<(), ParamError> {
+    let endpoint = endpoint.to_str()?;
+    Config::update(list, |x| x.add_endpoint(endpoint))
 }
 
 pub(crate) unsafe fn endpoint_list_set_connect_strategy(
     list: *mut EndpointList,
     value: ffi::ConnectStrategy,
 ) {
+    // returns nothing, so a null list is ignored, here and in the other setters without a result
     let _ = Config::update(list, |x| x.connect_strategy(value.into()));
 }
 

@@ -866,7 +866,11 @@ pub(crate) fn define_database(
             "True if the attribute may be written",
         )?
         .param("variation", Primitive::U8, "The variation of the attribute")?
-        .param("value", StringType, "The value of the attribute")?
+        .param(
+            "value",
+            StringType,
+            "The value of the attribute, which can't be {null}",
+        )?
         .returns(
             attr_def_error.clone(),
             "Enumeration indicating if the operation was successful",
