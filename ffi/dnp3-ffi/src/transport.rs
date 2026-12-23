@@ -16,82 +16,59 @@ use dnp3::app::Period;
 use crate::client_connection_handler::ClientConnectionHandlerAdapter;
 use crate::ffi;
 use crate::ffi::ParamError;
-use crate::slot::Slot;
+use crate::slot::{Config, Slot};
 
 pub type TcpClient = Slot<dnp3::tcp::TcpClient>;
 pub type TcpServer = Slot<dnp3::tcp::TcpServer>;
 pub type UdpEndpoint = Slot<dnp3::udp::UdpEndpoint>;
+/// Copied into each client created from it
+pub type EndpointList = Config<dnp3::tcp::EndpointList>;
 #[cfg(feature = "serial")]
 pub type SerialPort = Slot<dnp3::serial::SerialPort>;
 /// Never created: the library was built without serial support
 #[cfg(not(feature = "serial"))]
 pub struct SerialPort(!);
 
-/// A list of endpoints with their connection settings, copied into each client created from it
-pub struct EndpointList {
-    // always present: an option only so the consuming setters can replace it in place
-    list: Option<dnp3::tcp::EndpointList>,
-}
-
-impl EndpointList {
-    /// Replace the list with what `change` makes of it
-    fn update(&mut self, change: impl FnOnce(dnp3::tcp::EndpointList) -> dnp3::tcp::EndpointList) {
-        self.list = self.list.take().map(change);
-    }
-}
-
-// the list doesn't check its endpoints, which are resolved when the client connects, so invalid UTF-8
-// is replaced here and in `endpoint_list_add` rather than refused
+// the list refuses no endpoint: one that isn't a socket address is a host name, which the client
+// resolves when it connects, so invalid UTF-8 is replaced here and in `endpoint_list_add`
 pub(crate) unsafe fn endpoint_list_create(main_endpoint: &CStr) -> *mut EndpointList {
-    let list = dnp3::tcp::EndpointList::new(main_endpoint.to_string_lossy().to_string());
-    Box::into_raw(Box::new(EndpointList { list: Some(list) }))
+    Config::create(dnp3::tcp::EndpointList::new(
+        main_endpoint.to_string_lossy(),
+    ))
 }
 
 pub(crate) unsafe fn endpoint_list_destroy(list: *mut EndpointList) {
-    if !list.is_null() {
-        drop(Box::from_raw(list));
-    }
+    Config::destroy(list)
 }
 
 pub(crate) unsafe fn endpoint_list_add(list: *mut EndpointList, endpoint: &CStr) {
-    if let Some(list) = list.as_mut() {
-        let endpoint = endpoint.to_string_lossy().to_string();
-        list.update(|x| x.add_endpoint(endpoint));
-    }
+    // returns nothing, so a null list is ignored, here and in the other setters without a result
+    let _ = Config::update(list, |x| x.add_endpoint(endpoint.to_string_lossy()));
 }
 
 pub(crate) unsafe fn endpoint_list_set_connect_strategy(
     list: *mut EndpointList,
     value: ffi::ConnectStrategy,
 ) {
-    if let Some(list) = list.as_mut() {
-        list.update(|x| x.connect_strategy(value.into()));
-    }
+    let _ = Config::update(list, |x| x.connect_strategy(value.into()));
 }
 
 pub(crate) unsafe fn endpoint_list_set_local_endpoint(
     list: *mut EndpointList,
     endpoint: &CStr,
 ) -> Result<(), ParamError> {
-    let list = list.as_mut().ok_or(ParamError::NullParameter)?;
     let addr: SocketAddr = endpoint.to_str()?.parse()?;
-    list.update(|x| x.local_endpoint(addr));
-    Ok(())
+    Config::update(list, |x| x.local_endpoint(addr))
 }
 
 pub(crate) unsafe fn endpoint_list_set_connect_timeout(list: *mut EndpointList, timeout: Duration) {
-    if let Some(list) = list.as_mut() {
-        list.update(|x| x.connect_timeout(Period::saturating(timeout)));
-    }
+    let _ = Config::update(list, |x| x.connect_timeout(Period::saturating(timeout)));
 }
 
 pub(crate) unsafe fn tcp_client_create(
     endpoints: *mut EndpointList,
 ) -> Result<*mut TcpClient, ParamError> {
-    let list = endpoints
-        .as_ref()
-        .and_then(|x| x.list.clone())
-        .ok_or(ParamError::NullParameter)?;
+    let list = Config::copy(endpoints)?;
     Ok(Slot::create(dnp3::tcp::TcpClient::new(list)))
 }
 

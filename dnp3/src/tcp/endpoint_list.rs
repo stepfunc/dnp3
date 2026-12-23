@@ -17,21 +17,17 @@ use crate::tcp::{ClientConnectionHandler, Endpoint};
 /// then the others in the order they were added.
 #[derive(Clone, Debug)]
 pub struct EndpointList {
-    pub(crate) endpoints: Vec<String>,
+    pub(crate) endpoints: Vec<Endpoint>,
     pub(crate) connect_strategy: ConnectStrategy,
     pub(crate) local_endpoint: Option<SocketAddr>,
     pub(crate) connect_timeout: Option<Period>,
 }
 
 impl EndpointList {
-    pub(crate) fn endpoints(self) -> Vec<Endpoint> {
-        self.endpoints.into_iter().map(Endpoint::from).collect()
-    }
-
     /// Create a list with a main endpoint
     pub fn new(addr: impl Into<String>) -> Self {
         Self {
-            endpoints: vec![addr.into()],
+            endpoints: vec![Endpoint::from(addr.into())],
             connect_strategy: ConnectStrategy::default(),
             local_endpoint: None,
             connect_timeout: None,
@@ -41,7 +37,7 @@ impl EndpointList {
     /// Add a fail-over endpoint, tried after those already in the list
     #[must_use]
     pub fn add_endpoint(mut self, addr: impl Into<String>) -> Self {
-        self.endpoints.push(addr.into());
+        self.endpoints.push(Endpoint::from(addr.into()));
         self
     }
 
