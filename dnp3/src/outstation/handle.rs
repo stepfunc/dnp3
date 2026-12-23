@@ -243,6 +243,6 @@ mod tests {
 
         handle.with_database(|_| {});
         let wake = pin!(observer.changes.notified());
-        assert!(matches!(poll_once(wake), Poll::Ready(())));
+        assert_eq!(poll_once(wake), Poll::Ready(()));
     }
 }

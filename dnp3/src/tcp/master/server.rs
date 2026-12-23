@@ -164,7 +164,7 @@ impl MasterServerTask {
         let task = self.into_accept_task(handler);
         async move {
             tracing::info!("accepting connections");
-            let shutdown = task.run().await;
+            let Err(shutdown) = task.run().await;
             tracing::info!("shutdown");
             shutdown
         }
@@ -411,13 +411,11 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
 
     // an `async fn` would hold `self` twice: 224 more bytes with the tests' `Handler`, 168 with
     // `AcceptAll`
-    fn run(mut self) -> impl Future<Output = Shutdown> {
+    fn run(mut self) -> impl Future<Output = Result<!, Shutdown>> {
         async move {
             loop {
-                match self.next_event().await {
-                    Ok(event) => self.process_event(event).await,
-                    Err(shutdown) => return shutdown,
-                }
+                let event = self.next_event().await?;
+                self.process_event(event).await;
             }
         }
     }
@@ -655,6 +653,7 @@ async fn read_link_identity(
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::mem::DropGuard;
     use std::pin::pin;
     use std::sync::Mutex;
@@ -926,10 +925,10 @@ mod tests {
                 crate::master::ReadRequest::new().add_classes(crate::master::Classes::class0());
             association.read(request).await
         });
-        assert!(matches!(
+        assert_matches!(
             io_handle.next_event().await,
             sfio_tokio_mock_io::Event::Write(_)
-        ));
+        );
 
         // a response with sequence 0, holding g110v0 with indexes 0 to 0
         let response = [0xC0, 0x81, 0x00, 0x00, 110, 0, 0x00, 0, 0];
@@ -1209,10 +1208,10 @@ mod tests {
         let mut fixture = Fixture::spawn(false, true).await;
         fixture.expect_event(Event::Accept).await;
         fixture.expect_closed_without_identity().await;
-        assert!(matches!(
-            fixture.channels.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty)
-        ));
+        assert_eq!(
+            fixture.channels.try_recv().unwrap_err(),
+            mpsc::error::TryRecvError::Empty
+        );
 
         // rejected by `accept_link_id`
         let mut fixture = Fixture::spawn(true, true).await;
@@ -1220,15 +1219,15 @@ mod tests {
         fixture.stream.write_all(&OUTSTATION_REQUEST).await.unwrap();
         fixture.expect_event(Event::AcceptLinkId(1024, 1)).await;
         fixture.expect_closed_without_identity().await;
-        assert!(matches!(
-            fixture.channels.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty)
-        ));
+        assert_eq!(
+            fixture.channels.try_recv().unwrap_err(),
+            mpsc::error::TryRecvError::Empty
+        );
     }
 
     struct FaultyServer {
         handle: ServerHandle,
-        task: tokio::task::JoinHandle<Shutdown>,
+        task: tokio::task::JoinHandle<Result<!, Shutdown>>,
         events: mpsc::UnboundedReceiver<Event>,
         channels: mpsc::UnboundedReceiver<MasterChannel<NullHandler>>,
     }
@@ -1361,7 +1360,7 @@ mod tests {
             assert!(!server.task.is_finished());
 
             drop(server.handle);
-            server.task.await.unwrap();
+            let Err(Shutdown { .. }) = server.task.await.unwrap();
             assert!(failed_at.elapsed() < ACCEPT_ERROR_DELAY);
             assert_eq!(peers.attempts.recv().await, None);
         })
@@ -1375,7 +1374,7 @@ mod tests {
             let (listener, _peers) = FaultyListener::new(&[]);
             let server = FaultyServer::spawn(listener, false);
             server.handle.shutdown();
-            let Shutdown { .. } = server.task.await.unwrap();
+            let Err(Shutdown { .. }) = server.task.await.unwrap();
         })
         .await;
     }
@@ -1389,7 +1388,7 @@ mod tests {
 
             peers.attempts.recv().await.unwrap();
             drop(server.handle);
-            server.task.await.unwrap();
+            let Err(Shutdown { .. }) = server.task.await.unwrap();
             let mut count = 1;
             while peers.attempts.recv().await.is_some() {
                 count += 1;
@@ -1616,7 +1615,7 @@ mod tests {
             assert_eq!(server.events.recv().await, Some(Event::Accept));
 
             drop(server.handle);
-            let Shutdown { .. } = server.task.await.unwrap();
+            let Err(Shutdown { .. }) = server.task.await.unwrap();
             assert_closed(&mut first).await;
             assert_closed(&mut second).await;
             // closed by the shutdown, not by the identification timeout
@@ -1643,10 +1642,7 @@ mod tests {
             drop(first);
             // the session has seen the connection close
             tokio::time::sleep(Duration::from_millis(1)).await;
-            assert!(matches!(
-                channel.get_decode_level().await,
-                Err(Shutdown { .. })
-            ));
+            assert_eq!(channel.get_decode_level().await, Err(Shutdown::default()));
 
             let (mut second, _) = peers.connect(LOOPBACK);
             assert_eq!(server.events.recv().await, Some(Event::Accept));

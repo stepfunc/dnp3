@@ -359,6 +359,7 @@ mod tls {
     use super::*;
     use crate::tcp::tls::MinTlsVersion;
     use crate::util::test_support::tls::{client_config, server_config};
+    use std::assert_matches;
 
     async fn accept_tls(peer: &Peer) -> PhysLayer {
         server_config(MinTlsVersion::V12)
@@ -386,7 +387,7 @@ mod tls {
         channel.enable();
         expect(&mut states, ClientState::Connecting).await;
         let mut phys = accept_tls(&peer).await;
-        assert!(matches!(phys, PhysLayer::Tls(_)));
+        assert_matches!(phys, PhysLayer::Tls(_));
         expect(&mut states, ClientState::Connected).await;
         exchange(&mut phys, &OUTSTATION_REQUEST, &MASTER_REPLY).await;
         drop(channel);

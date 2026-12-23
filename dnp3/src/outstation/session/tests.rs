@@ -8,6 +8,7 @@
 //! it from inside a session, and the session's races (stalled writes and replies, a disable or a
 //! shutdown, decode levels, deadlines, connection replacement), on duplex streams and UDP sockets
 
+use std::assert_matches;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::pin::pin;
@@ -476,7 +477,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     exchange_ok(&mut session, &clock, &[0xCE, 0x18]);
     exchange_ok(&mut session, &clock, &[0xCF, 0x01, 60, 2, 0x06]);
     clock.advance(Duration::from_secs(2));
-    assert!(matches!(session.poll(clock.now()), Action::Wait { .. }));
+    assert_matches!(session.poll(clock.now()), Action::Wait { .. });
 
     // 8. READ g50v1, the time.
     exchange_ok(&mut session, &clock, &[0xC0, 0x01, 50, 1, 0x07, 0x01]);

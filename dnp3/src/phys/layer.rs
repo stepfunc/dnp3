@@ -13,7 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::app::Period;
 use crate::decode::PhysDecodeLevel;
-use crate::phys::display::PhysDisplay;
+use crate::phys::display::display_phys;
 use crate::phys::udp::UdpLayer;
 use crate::phys::PhysAddr;
 use crate::util::deadline::timeout;
@@ -110,7 +110,7 @@ impl PhysLayer {
 
         if level.enabled() {
             if let Some(x) = buffer.get(0..length) {
-                tracing::info!("PHYS RX - {}", PhysDisplay::new(level, x))
+                tracing::info!("PHYS RX - {}", display_phys(level, x))
             }
         }
 
@@ -133,7 +133,7 @@ impl PhysLayer {
         settings: PhysSettings,
     ) -> impl Future<Output = Result<(), std::io::Error>> + 'a {
         if settings.level.enabled() {
-            tracing::info!("PHYS TX - {}", PhysDisplay::new(settings.level, frame));
+            tracing::info!("PHYS TX - {}", display_phys(settings.level, frame));
         }
 
         // a peer that stops reading would otherwise hold the session in this write for as long

@@ -4,8 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::future::Future;
-
 use tokio::time::Sleep;
 
 /// How long a TLS handshake may take, on either side of the connection, so that a peer that stalls
@@ -47,10 +45,9 @@ pub(super) fn handshake_timeout() -> Sleep {
 /// It takes the function that begins the handshake, not the handshake's future: a future passed
 /// in would be held twice while it runs, as the argument and in the race, which adds about 1,000
 /// bytes to the future of every channel that can use TLS.
-pub(super) async fn handshake<S, F, H>(timeout: Sleep, start: H) -> Result<S, HandshakeError>
+pub(super) async fn handshake<S, H>(timeout: Sleep, start: H) -> Result<S, HandshakeError>
 where
-    F: Future<Output = std::io::Result<S>>,
-    H: FnOnce() -> F,
+    H: AsyncFnOnce() -> std::io::Result<S>,
 {
     tokio::select! {
         biased;

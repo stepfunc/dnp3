@@ -8,6 +8,7 @@ use super::{PhysAddr, PhysSettings, Socket, DEFAULT_WRITE_TIMEOUT};
 use crate::app::Period;
 use crate::decode::PhysDecodeLevel;
 use crate::util::test_support::LINK_HEADER_LENGTH;
+use std::assert_matches;
 
 use std::future::Future;
 use std::pin::pin;
@@ -39,10 +40,10 @@ async fn write_all_alone_can_leave_ciphertext_buffered() {
     let (mut client, _server) = bounded_duplex().await;
 
     // the server isn't reading, yet the write completes immediately
-    assert!(matches!(
+    assert_matches!(
         poll_once(pin!(client.write_all(&FRAME))),
         Poll::Ready(Ok(()))
-    ));
+    );
     assert!(client.get_ref().1.wants_write());
 }
 
@@ -88,10 +89,10 @@ async fn a_tls_flush_that_outlasts_the_write_timeout_fails_as_timed_out() {
 async fn tls_over_a_duplex_flushes_writes_through_the_phys_layer() {
     let (mut client, mut server) = bounded_duplex().await;
     // ciphertext the server hasn't read fills the duplex
-    assert!(matches!(
+    assert_matches!(
         poll_once(pin!(client.write_all(&FRAME))),
         Poll::Ready(Ok(()))
-    ));
+    );
     let mut phys = DuplexStream::into_tls_phys(tokio_rustls::TlsStream::from(client));
 
     // a frame whose ciphertext doesn't fit completes once the server has read all of it

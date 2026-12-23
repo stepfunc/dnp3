@@ -11,7 +11,7 @@ use crate::app::Shutdown;
 use crate::util::run_state::{run_state, RunControl, RunObserver};
 
 /// How many requests a queue holds unless configured otherwise
-pub(crate) const DEFAULT_QUEUE_SIZE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(15);
+pub(crate) const DEFAULT_QUEUE_SIZE: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 
 /// Create a queue from API handles to a task, with the run state of the channel, which starts
 /// disabled

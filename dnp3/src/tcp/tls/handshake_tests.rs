@@ -7,6 +7,7 @@
 //! Handshakes over an in-memory pipe that pin how the client and server configurations apply
 //! each certificate mode, the subject name and the minimum TLS version
 
+use std::assert_matches;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -395,7 +396,7 @@ async fn self_signed_server_rejects_a_client_that_sends_intermediates() {
         )
         .await;
 
-        assert!(matches!(tls_error(server), rustls::Error::General(_)));
+        assert_matches!(tls_error(server), rustls::Error::General(_));
     })
     .await;
 }

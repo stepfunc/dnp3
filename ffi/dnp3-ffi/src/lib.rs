@@ -71,9 +71,7 @@ pub(crate) unsafe fn runtime_handle(
         .handle()?)
 }
 
-lazy_static::lazy_static! {
-    static ref VERSION: std::ffi::CString = version_c_string();
-}
+static VERSION: std::sync::LazyLock<std::ffi::CString> = std::sync::LazyLock::new(version_c_string);
 
 #[expect(clippy::expect_used, reason = "the crate version is a constant")]
 fn version_c_string() -> std::ffi::CString {

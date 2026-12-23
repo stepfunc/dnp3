@@ -131,6 +131,7 @@ mod tests {
     use crate::tcp::tls::TLS_HANDSHAKE_TIMEOUT;
     use crate::util::test_support::tls::server_config;
     use crate::util::test_support::watchdog;
+    use std::assert_matches;
 
     #[tokio::test(start_paused = true)]
     async fn tls_handshake_that_never_starts_times_out() {
@@ -142,7 +143,7 @@ mod tests {
 
             let start = tokio::time::Instant::now();
             let result = config.handle_connection(socket).await;
-            assert!(matches!(result, Err(HandshakeError::Timeout)));
+            assert_matches!(result, Err(HandshakeError::Timeout));
             assert_eq!(start.elapsed(), TLS_HANDSHAKE_TIMEOUT);
         })
         .await;
@@ -160,7 +161,7 @@ mod tests {
             let start = tokio::time::Instant::now();
             let handshake = config.handle_connection(socket);
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            assert!(matches!(handshake.await, Err(HandshakeError::Timeout)));
+            assert_matches!(handshake.await, Err(HandshakeError::Timeout));
             assert_eq!(start.elapsed(), TLS_HANDSHAKE_TIMEOUT);
         })
         .await;

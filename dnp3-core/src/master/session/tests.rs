@@ -13,6 +13,7 @@ use crate::master::session::core_harness::link_status_request_from;
 use crate::master::session::core_harness::stream_master;
 use crate::master::MasterSetup;
 use alloc::rc::Rc;
+use core::assert_matches;
 use core::cell::Cell;
 use core::future::Future;
 use core::marker::PhantomData;
@@ -219,7 +220,7 @@ fn receive_frames<A: MasterApplication, S: Completions>(
 ) {
     let input = read_input(session, now, frames).expect("the frames held no input");
     let fut = pin!(input.handle(now));
-    assert!(matches!(poll_once(fut), Poll::Ready(())));
+    assert_eq!(poll_once(fut), Poll::Ready(()));
 }
 
 /// Pass the outstation's fragment to the core at `now`, which handles it in one poll
@@ -2570,7 +2571,7 @@ fn a_session_that_ends_mid_request_fails_it_and_the_next_session_starts_over() {
     let rx = queue_forty_crobs(&mut session);
     assert!(write_frame(&mut session, START).1);
     // the second frame offered, not written
-    assert!(matches!(session.poll(START), Action::Transmit { .. }));
+    assert_matches!(session.poll(START), Action::Transmit { .. });
 
     #[cfg(feature = "std")]
     let lost = EndReason::Io(std::io::ErrorKind::ConnectionReset.into());
@@ -2684,10 +2685,7 @@ fn an_owed_reply_goes_before_the_scheduler_and_its_input_before_a_request_queued
     let Action::Input { input, .. } = session.poll(START) else {
         panic!("the link status request was lost with an unpolled future");
     };
-    assert!(matches!(
-        poll_once(pin!(input.handle(START))),
-        Poll::Ready(())
-    ));
+    assert_eq!(poll_once(pin!(input.handle(START))), Poll::Ready(()));
     // only then the READ, with sequence 0, class 0
     assert_eq!(
         send(&mut session, START),
@@ -2718,10 +2716,7 @@ fn a_request_that_cannot_be_formatted_fails_once_an_owed_reply_is_written() {
     let Action::Input { input, .. } = session.poll(START) else {
         panic!("the link status request was lost");
     };
-    assert!(matches!(
-        poll_once(pin!(input.handle(START))),
-        Poll::Ready(())
-    ));
+    assert_eq!(poll_once(pin!(input.handle(START))), Poll::Ready(()));
     assert_eq!(poll(&mut session, START), due(START));
     let undefined = BadEncoding::UndefinedVariation(Variation::Group0(0));
     assert_eq!(rx.try_recv(), Ok(Err(undefined.into())));
@@ -2780,10 +2775,7 @@ fn a_response_held_behind_its_acks_completes_its_read_though_its_deadline_passed
     let Action::Input { input, .. } = session.poll(late) else {
         panic!("expected the response, not its timeout");
     };
-    assert!(matches!(
-        poll_once(pin!(input.handle(late))),
-        Poll::Ready(())
-    ));
+    assert_eq!(poll_once(pin!(input.handle(late))), Poll::Ready(()));
     assert_eq!(rx.try_recv(), Ok(Ok(())));
     assert_eq!(poll(&mut session, late), Polled::Wait(None));
 }
@@ -2813,10 +2805,7 @@ fn a_response_read_before_its_deadline_completes_its_read_at_a_poll_that_comes_a
     let Action::Input { input, .. } = session.poll(late) else {
         panic!("expected the response");
     };
-    assert!(matches!(
-        poll_once(pin!(input.handle(late))),
-        Poll::Ready(())
-    ));
+    assert_eq!(poll_once(pin!(input.handle(late))), Poll::Ready(()));
     assert_eq!(rx.try_recv(), Ok(Ok(())));
 }
 
@@ -2902,10 +2891,7 @@ fn a_periodic_poll_counts_its_next_run_from_the_entry_that_offers_an_owed_reply(
     .concat();
     let read = after(Duration::from_secs(11));
     let input = read_input(&mut session, read, &frames).expect("the response");
-    assert!(matches!(
-        poll_once(pin!(input.handle(read))),
-        Poll::Ready(())
-    ));
+    assert_eq!(poll_once(pin!(input.handle(read))), Poll::Ready(()));
 
     // the first entry after the READ's callbacks offers the reply, which is written 5 s later
     let offered = after(Duration::from_secs(12));
@@ -2917,10 +2903,7 @@ fn a_periodic_poll_counts_its_next_run_from_the_entry_that_offers_an_owed_reply(
     let Action::Input { input, .. } = session.poll(written) else {
         panic!("the link status request was lost");
     };
-    assert!(matches!(
-        poll_once(pin!(input.handle(written))),
-        Poll::Ready(())
-    ));
+    assert_eq!(poll_once(pin!(input.handle(written))), Poll::Ready(()));
 
     assert_eq!(
         poll(&mut session, written),
@@ -2962,10 +2945,7 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
     let Action::Input { input, .. } = session.poll(START) else {
         panic!("the link status request was lost");
     };
-    assert!(matches!(
-        poll_once(pin!(input.handle(START))),
-        Poll::Ready(())
-    ));
+    assert_eq!(poll_once(pin!(input.handle(START))), Poll::Ready(()));
     let Action::Transmit { tx, .. } = session.poll(START) else {
         panic!("nothing to transmit");
     };
@@ -3036,10 +3016,7 @@ fn a_udp_unsolicited_confirm_goes_to_the_sender_of_the_response() {
         &unsol_null(unsolicited, false),
     );
     let input = feed(&mut session, START, &frames, sender).expect("the frames held no input");
-    assert!(matches!(
-        poll_once(pin!(input.handle(START))),
-        Poll::Ready(())
-    ));
+    assert_eq!(poll_once(pin!(input.handle(START))), Poll::Ready(()));
 
     let Action::Transmit { tx, .. } = session.poll(START) else {
         panic!("expected the confirm");
