@@ -468,7 +468,7 @@ fn define_tls_types(lib: &mut LibraryBuilder) -> BackTraced<TlsTypes> {
     let tls_client_config = lib.declare_function_argument_struct("tls_client_config")?;
     let tls_client_config = lib.define_function_argument_struct(tls_client_config)?
         .add("dns_name", StringType,
-             doc("Subject name which is verified in the presented server certificate, from the SAN extension or in the common name field.")
+             doc("Subject name which is verified against the SAN extension of the presented server certificate. If the certificate has no SAN extension, a DNS name must match its Common Name exactly, and an IP address is rejected.")
                  .warning("This argument is only used when used with {enum:certificate_mode.authority_based}"))?
         .add(
             "peer_cert_path",
@@ -766,7 +766,7 @@ fn define_certificate_mode(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
         .push("authority_based",
               doc("Validates the peer certificate against one or more configured trust anchors")
                   .details("This mode uses the default certificate verifier in `rustls` to ensure that the chain of certificates presented by the peer is valid against one of the configured trust anchors.")
-                  .details("The name verification is relaxed to allow for certificates that do not contain the SAN extension. In these cases the name is verified using the Common Name instead.")
+                  .details("The name verification is relaxed to allow for certificates that do not contain the SAN extension. In these cases a DNS name is verified using the Common Name instead.")
         )?
         .push(
             "self_signed",

@@ -1539,7 +1539,7 @@ fn define_tls_server_config(
     let tls_server_config = lib.declare_function_argument_struct("tls_server_config")?;
     let tls_server_config = lib.define_function_argument_struct(tls_server_config)?
         .add("dns_name", StringType,
-             doc("Subject name which is verified in the presented client certificate, from the SAN extension or in the common name field.")
+             doc("Subject name which is verified against the SAN extension of the presented client certificate. If the certificate has no SAN extension, a DNS name must match its Common Name exactly, and an IP address is rejected.")
             .warning("This argument is only used when used with {enum:certificate_mode.authority_based} "))?
         .add(
             "peer_cert_path",

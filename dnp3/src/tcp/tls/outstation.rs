@@ -31,8 +31,9 @@ impl TlsServerConfig {
     /// Create a TLS server configuration that expects a full PKI with an authority, and possibly
     /// intermediate CA certificates.
     ///
-    /// If `client_subject_name` is specified, then the server checks that the name is present in the
-    /// SAN extension or in the Common Name of the client certificate.
+    /// If `client_subject_name` is specified, then the server checks it against the SAN extension of
+    /// the client's certificate. If the certificate has no SAN extension, a DNS name must match its
+    /// Common Name exactly, and an IP address is rejected.
     ///
     /// If `client_subject_name` is set to None, then no client name validation is performed, and
     /// any authenticated client is allowed.

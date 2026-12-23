@@ -28,7 +28,7 @@ audited, and already used with DNP3 in production.
 
 - TLS v1.2 and v1.3
 - The cipher suites, key exchange groups, and signature schemes are the rustls defaults for its [aws-lc-rs](https://crates.io/crates/aws-lc-rs) cryptography provider.
-- Client and server name validation through the Subject Alternative Name (SAN) extension or the Common Name.
+- Client and server name validation through the Subject Alternative Name (SAN) extension or, for a DNS name, the Common Name of a certificate without one.
 - Self-signed certificates (with a special configuration).
 
 ## Configuration
@@ -45,7 +45,7 @@ In the bindings, pass an empty string, not `null`, as the password of a private 
 
 In `AuthorityBased` mode, the name is matched against the certificate's Subject Alternative Name (SAN) entries, ignoring
 case, and wildcards are allowed. An IP address is matched against the SAN's IP entries. If the certificate has no SAN,
-its Common Name must match exactly.
+a DNS name must match its Common Name exactly, and an IP address is rejected.
 
 :::tip
 New certificates should always include the SAN extension. Performing name verification using the `Common Name`

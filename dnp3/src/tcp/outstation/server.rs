@@ -357,7 +357,8 @@ fn handshake<S: Socket>(
     id: u64,
     addr: SocketAddr,
 ) -> impl Future<Output = Handshake> + Send + 'static {
-    let handshake = config.handle_connection(stream);
+    // boxed because the `async` block would hold it twice, about 1,700 more bytes
+    let handshake = Box::pin(config.handle_connection(stream));
     // a disabled outstation still takes its connections, to close them, so only a shutdown counts
     let mut outstation = route.run.clone();
     let adapter_gone = route.sender.closed();
