@@ -174,7 +174,7 @@ fn define_accept_method(
         .doc("Accept the connection and create a master channel")?
         .param("error_mode", shared.link_error_mode.clone(), "Error mode to use for the link-layer. This should typically be {enum:link_error_mode.close}")?
         .param("config", master_channel_config, "Configuration of the channel")?
-        .returns(shared.error_type.clone_enum(), "Enumeration describing the result of the operation")?
+        .fails_with(shared.error_type.clone())?
         .build()?;
 
     Ok(accept)
@@ -195,7 +195,7 @@ fn define_accept_handler(
             doc("Request that server attempt to identify the outstation by reading a link-layer header from the physical layer within a timeout.")
                 .details("This header is typically the beginning of an unsolicited fragment from the outstation. An outstation built with this library sends one when it connects only if unsolicited responses are turned on, which they aren't by default.")
         )?
-        .returns(shared.error_type.clone_enum(), "Enumeration describing the result of the operation")?
+        .fails_with(shared.error_type.clone())?
         .build()?;
 
     let handler = lib

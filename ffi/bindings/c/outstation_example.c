@@ -176,9 +176,12 @@ int run_tcp_client(dnp3_runtime_t *runtime, const char *endpoint)
     dnp3_outstation_t *outstation = NULL;
     dnp3_outstation_builder_t *builder = create_outstation_builder(&outstation);
     dnp3_outstation_channel_t *channel = NULL;
-    dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
+    dnp3_endpoint_list_t *endpoints = NULL;
     dnp3_tcp_client_t *client = NULL;
-    dnp3_param_error_t err = dnp3_tcp_client_create(endpoints, &client);
+    dnp3_param_error_t err = dnp3_endpoint_list_create(endpoint, &endpoints);
+    if (!err) {
+        err = dnp3_tcp_client_create(endpoints, &client);
+    }
     if (!err) {
         dnp3_tcp_client_set_listener(client, get_client_state_listener());
         err = dnp3_outstation_builder_start_tcp_client(builder, runtime, client, &channel);

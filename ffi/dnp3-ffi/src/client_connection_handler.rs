@@ -9,7 +9,6 @@ use dnp3::app::Period;
 use dnp3::link::EndpointAddress;
 use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
-use std::str::FromStr;
 use std::time::Duration;
 
 pub struct ConnectionInfo {
@@ -29,13 +28,12 @@ impl ConnectionInfo {
         }
     }
 
-    pub(crate) fn set_endpoint(&mut self, endpoint: String) -> ParamError {
+    pub(crate) fn set_endpoint(&mut self, endpoint: &str) -> Result<(), ParamError> {
         if endpoint.is_empty() {
-            tracing::warn!("set_endpoint called with empty endpoint string");
-            return ParamError::InvalidSocketAddress;
+            return Err(ParamError::InvalidSocketAddress);
         }
-        self.endpoint = Some(dnp3::tcp::Endpoint::from(endpoint));
-        ParamError::Ok
+        self.endpoint = Some(dnp3::tcp::Endpoint::from(endpoint.to_string()));
+        Ok(())
     }
 
     pub(crate) fn set_timeout(&mut self, timeout: Duration) {
@@ -54,27 +52,16 @@ impl ConnectionInfo {
         self.local_endpoint = None;
     }
 
-    pub(crate) fn set_master_address(&mut self, address: u16) -> ParamError {
-        match EndpointAddress::try_new(address) {
-            Ok(addr) => {
-                self.master_address = Some(addr);
-                ParamError::Ok
-            }
-            Err(_) => {
-                tracing::warn!(
-                    "set_master_address called with invalid address: {}",
-                    address
-                );
-                ParamError::InvalidDnp3Address
-            }
-        }
+    pub(crate) fn set_master_address(&mut self, address: u16) -> Result<(), ParamError> {
+        self.master_address = Some(EndpointAddress::try_new(address)?);
+        Ok(())
     }
 
     pub(crate) fn build(&self) -> Result<dnp3::tcp::ConnectionInfo, ParamError> {
-        let endpoint = self.endpoint.clone().ok_or_else(|| {
-            tracing::warn!("ConnectionInfo used without calling set_endpoint()");
-            ParamError::InvalidSocketAddress
-        })?;
+        let endpoint = self
+            .endpoint
+            .clone()
+            .ok_or(ParamError::InvalidSocketAddress)?;
 
         let mut info = dnp3::tcp::ConnectionInfo::new(endpoint);
 
@@ -105,26 +92,9 @@ pub(crate) unsafe fn connection_info_destroy(instance: *mut ConnectionInfo) {
 pub(crate) unsafe fn connection_info_set_endpoint(
     instance: *mut ConnectionInfo,
     endpoint: &CStr,
-) -> ParamError {
-    let info = match instance.as_mut() {
-        Some(x) => x,
-        None => {
-            tracing::warn!("connection_info_set_endpoint called with null ConnectionInfo instance");
-            return ParamError::NullParameter;
-        }
-    };
-
-    let endpoint_str = match endpoint.to_str() {
-        Ok(s) => s.to_string(),
-        Err(_) => {
-            tracing::warn!(
-                "connection_info_set_endpoint called with invalid UTF-8 endpoint string"
-            );
-            return ParamError::StringNotUtf8;
-        }
-    };
-
-    info.set_endpoint(endpoint_str)
+) -> Result<(), ParamError> {
+    let info = instance.as_mut().ok_or(ParamError::NullParameter)?;
+    info.set_endpoint(endpoint.to_str()?)
 }
 
 pub(crate) unsafe fn connection_info_set_timeout(instance: *mut ConnectionInfo, timeout: Duration) {
@@ -146,38 +116,10 @@ pub(crate) unsafe fn connection_info_clear_timeout(instance: *mut ConnectionInfo
 pub(crate) unsafe fn connection_info_set_local_endpoint(
     instance: *mut ConnectionInfo,
     local_endpoint: &CStr,
-) -> ParamError {
-    let info = match instance.as_mut() {
-        Some(x) => x,
-        None => {
-            tracing::warn!(
-                "connection_info_set_local_endpoint called with null ConnectionInfo instance"
-            );
-            return ParamError::NullParameter;
-        }
-    };
-
-    let local_addr = match local_endpoint.to_str() {
-        Ok(s) => match SocketAddr::from_str(s) {
-            Ok(addr) => addr,
-            Err(_) => {
-                tracing::warn!(
-                    "connection_info_set_local_endpoint called with invalid local endpoint address: {}",
-                    s
-                );
-                return ParamError::InvalidSocketAddress;
-            }
-        },
-        Err(_) => {
-            tracing::warn!(
-                "connection_info_set_local_endpoint called with invalid UTF-8 local endpoint string"
-            );
-            return ParamError::StringNotUtf8;
-        }
-    };
-
-    info.set_local_endpoint(local_addr);
-    ParamError::Ok
+) -> Result<(), ParamError> {
+    let info = instance.as_mut().ok_or(ParamError::NullParameter)?;
+    info.set_local_endpoint(local_endpoint.to_str()?.parse()?);
+    Ok(())
 }
 
 pub(crate) unsafe fn connection_info_clear_local_endpoint(instance: *mut ConnectionInfo) {
@@ -193,86 +135,47 @@ pub(crate) unsafe fn connection_info_clear_local_endpoint(instance: *mut Connect
 pub(crate) unsafe fn connection_info_set_master_address(
     instance: *mut ConnectionInfo,
     address: u16,
-) -> ParamError {
-    match instance.as_mut() {
-        Some(info) => info.set_master_address(address),
-        None => {
-            tracing::warn!(
-                "connection_info_set_master_address called with null ConnectionInfo instance"
-            );
-            ParamError::NullParameter
-        }
-    }
+) -> Result<(), ParamError> {
+    let info = instance.as_mut().ok_or(ParamError::NullParameter)?;
+    info.set_master_address(address)
 }
 
 pub struct NextEndpointAction {
-    pub(crate) action: Option<NextEndpointActionType>,
-}
-
-pub(crate) enum NextEndpointActionType {
-    ConnectTo(dnp3::tcp::ConnectionInfo),
-    SleepFor(Duration),
+    /// where to connect, or how long to wait
+    action: Result<dnp3::tcp::ConnectionInfo, Duration>,
 }
 
 impl NextEndpointAction {
-    pub(crate) fn new() -> Self {
-        Self { action: None }
+    /// Waits 5 seconds unless the callback chooses something else
+    fn new() -> Self {
+        Self {
+            action: Err(Duration::from_secs(5)),
+        }
     }
 }
 
 pub(crate) unsafe fn next_endpoint_action_connect_to(
     instance: *mut NextEndpointAction,
     info: *const ConnectionInfo,
-) -> ParamError {
-    let action = match instance.as_mut() {
-        Some(x) => x,
-        None => {
-            tracing::warn!(
-                "next_endpoint_action_connect_to called with null NextEndpointAction instance"
-            );
-            return ParamError::NullParameter;
-        }
-    };
-
-    let connection_info = match info.as_ref() {
-        Some(x) => x,
-        None => {
-            tracing::warn!(
-                "next_endpoint_action_connect_to called with null ConnectionInfo instance"
-            );
-            return ParamError::NullParameter;
-        }
-    };
-
-    match connection_info.build() {
-        Ok(info) => {
-            action.action = Some(NextEndpointActionType::ConnectTo(info));
-            ParamError::Ok
-        }
-        Err(err) => err,
-    }
+) -> Result<(), ParamError> {
+    let action = instance.as_mut().ok_or(ParamError::NullParameter)?;
+    let info = info.as_ref().ok_or(ParamError::NullParameter)?;
+    action.action = Ok(info.build()?);
+    Ok(())
 }
 
 pub(crate) unsafe fn next_endpoint_action_sleep_for(
     instance: *mut NextEndpointAction,
     duration: Duration,
-) -> ParamError {
-    let action = match instance.as_mut() {
-        Some(x) => x,
-        None => {
-            tracing::warn!(
-                "next_endpoint_action_sleep_for called with null NextEndpointAction instance"
-            );
-            return ParamError::NullParameter;
-        }
-    };
+) -> Result<(), ParamError> {
+    let action = instance.as_mut().ok_or(ParamError::NullParameter)?;
 
     if duration.is_zero() {
         tracing::warn!("next_endpoint_action_sleep_for called with zero duration");
     }
 
-    action.action = Some(NextEndpointActionType::SleepFor(duration));
-    ParamError::Ok
+    action.action = Err(duration);
+    Ok(())
 }
 
 pub struct ClientConnectionHandlerAdapter {
@@ -308,12 +211,7 @@ impl dnp3::tcp::ClientConnectionHandler for ClientConnectionHandlerAdapter {
     fn next(&mut self) -> Result<dnp3::tcp::ConnectionInfo, Duration> {
         let mut action = NextEndpointAction::new();
         self.callback.next(&mut action);
-
-        match action.action {
-            Some(NextEndpointActionType::ConnectTo(info)) => Ok(info),
-            Some(NextEndpointActionType::SleepFor(duration)) => Err(duration),
-            None => Err(Duration::from_secs(5)), // fallback if no action was set
-        }
+        action.action
     }
 
     fn connecting(&mut self, addr: SocketAddr, hostname: Option<&str>) {

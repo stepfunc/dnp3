@@ -196,6 +196,8 @@ typedef enum my_error_t
 my_error_t parse_string(const char* string, int* out);
 ```
 
+A function that returns `dnp3_param_error_t` refuses a NULL string, a NULL string in a config struct and a NULL out parameter with `DNP3_PARAM_ERROR_NULL_PARAMETER`.
+
 When a function that can fail needs to return a value, it always does so using an out parameter as the last argument. Your code should always check for returned error values:
 
 ```c

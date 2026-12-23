@@ -173,9 +173,12 @@ dnp3_master_channel_t *create_tcp_channel(dnp3_runtime_t *runtime, const char *e
     // ANCHOR: create_tcp_channel
     dnp3_master_channel_t *channel = NULL;
     dnp3_master_channel_config_t *config = get_master_channel_config();
-    dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
+    dnp3_endpoint_list_t *endpoints = NULL;
     dnp3_tcp_client_t *client = NULL;
-    dnp3_param_error_t err = dnp3_tcp_client_create(endpoints, &client);
+    dnp3_param_error_t err = dnp3_endpoint_list_create(endpoint, &endpoints);
+    if (!err) {
+        err = dnp3_tcp_client_create(endpoints, &client);
+    }
     if (!err) {
         dnp3_tcp_client_set_listener(client, get_client_state_listener());
         err = dnp3_master_channel_start_tcp_client(runtime, config, client, &channel);
@@ -239,9 +242,12 @@ dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *e
     // ANCHOR: create_tls_channel
     dnp3_master_channel_t *channel = NULL;
     dnp3_master_channel_config_t *config = get_master_channel_config();
-    dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
+    dnp3_endpoint_list_t *endpoints = NULL;
     dnp3_tcp_client_t *client = NULL;
-    dnp3_param_error_t err = dnp3_tcp_client_create(endpoints, &client);
+    dnp3_param_error_t err = dnp3_endpoint_list_create(endpoint, &endpoints);
+    if (!err) {
+        err = dnp3_tcp_client_create(endpoints, &client);
+    }
     if (!err) {
         dnp3_tcp_client_set_listener(client, get_client_state_listener());
         err = dnp3_tcp_client_set_tls(client, tls_config);
