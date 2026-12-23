@@ -94,10 +94,15 @@ fn define_open_file(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructHandl
 fn define_file_mode(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
     let value = lib
         .define_enum("file_mode")?
-        .doc("Different modes in which files may be opened")?
-        .push("read", "Specifies that an existing file is to be opened for reading")?
-        .push("write", "Specifies that the file is to be opened for writing, truncating any existing file to length 0")?
-        .push("append", "Specifies that the file is to be opened for writing, appending to the end of the file")?
+        .doc("How a file is opened for writing")?
+        .push(
+            "write",
+            "Create the file, or truncate an existing one to length 0",
+        )?
+        .push(
+            "append",
+            "Append to the end of an existing file, or create it",
+        )?
         .build()?;
 
     Ok(value)

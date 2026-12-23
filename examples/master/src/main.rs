@@ -610,10 +610,16 @@ impl CliHandler {
                 // ANCHOR: write_file
                 let line = "hello world\n".as_bytes();
 
+                // everyone may read and write the file
+                let permissions = Permissions::same(PermissionSet {
+                    read: true,
+                    write: true,
+                    execute: false,
+                });
                 let file = self
                     .association
                     .open_file(
-                        OpenFileRequest::new("hello_world.txt", OpenMode::Write)
+                        OpenFileRequest::new("hello_world.txt", OpenMode::Write, permissions)
                             .max_block_size(512),
                     )
                     .await?;

@@ -462,9 +462,8 @@ fn permissions(source: &mut Source) -> Permissions {
 }
 
 fn open_mode(source: &mut Source) -> OpenMode {
-    match source.u8() % 3 {
-        0 => OpenMode::Read,
-        1 => OpenMode::Write,
+    match source.u8() % 2 {
+        0 => OpenMode::Write,
         _ => OpenMode::Append,
     }
 }
@@ -557,10 +556,9 @@ fn encoders(source: &mut Source) {
     let file_size = source.u32();
     let mode = open_mode(source);
     let permissions = permissions(source);
-    let open = OpenFileRequest::new(file_name, mode)
+    let open = OpenFileRequest::new(file_name, mode, permissions)
         .auth_key(auth_key)
         .file_size(file_size)
-        .permissions(permissions)
         .max_block_size(source.u16());
     one_shot(&open, &mut source.buffer());
     let close = CloseFileRequest {

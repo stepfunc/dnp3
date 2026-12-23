@@ -392,14 +392,12 @@ fn make(
             max_block_size,
         } => {
             let mode = match mode {
-                OpenModeCase::Read => OpenMode::Read,
                 OpenModeCase::Write => OpenMode::Write,
                 OpenModeCase::Append => OpenMode::Append,
             };
-            let request = OpenFileRequest::new(name.clone(), mode)
+            let request = OpenFileRequest::new(name.clone(), mode, permissions(*bits))
                 .auth_key(AuthKey::new(*auth_key))
                 .file_size(*size)
-                .permissions(permissions(*bits))
                 .max_block_size(*max_block_size);
             session.open_file(address, request, sink(station, record))
         }

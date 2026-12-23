@@ -1270,8 +1270,20 @@ void on_write_file_opened(dnp3_open_file_t file, void *context)
 // open hello_world.txt for writing: the callbacks above write it and close it
 void start_write_file(dnp3_master_channel_t *channel, dnp3_association_id_t association_id)
 {
+    // everyone may read and write the file
+    dnp3_permission_set_t read_write = {.read = true, .write = true};
+    dnp3_permissions_t permissions = {.world = read_write, .group = read_write, .owner = read_write};
+    dnp3_open_file_request_t *request = NULL;
+    dnp3_param_error_t err = dnp3_open_file_request_create("hello_world.txt", DNP3_FILE_MODE_WRITE, permissions, &request);
+    if (err) {
+        print_write_file_error(err);
+        return;
+    }
+    dnp3_open_file_request_set_max_block_size(request, 512);
+
     write_file_t *state = new_write_file(channel, association_id, 0);
     if (state == NULL) {
+        dnp3_open_file_request_destroy(request);
         return;
     }
     dnp3_file_open_callback_t cb = {
@@ -1280,18 +1292,8 @@ void start_write_file(dnp3_master_channel_t *channel, dnp3_association_id_t asso
         .on_destroy = &free,
         .ctx = state,
     };
-    dnp3_param_error_t err = dnp3_master_channel_open_file(
-        channel,
-        association_id,
-        "hello_world.txt",
-        0, // no authentication key
-        dnp3_permissions_none(),
-        0xFFFFFFFF, // indicate that we don't know the size
-        DNP3_FILE_MODE_WRITE,
-        512, // maximum block size
-        cb
-    );
-    print_write_file_error(err);
+    print_write_file_error(dnp3_master_channel_open_file(channel, association_id, request, cb));
+    dnp3_open_file_request_destroy(request);
 }
 // ANCHOR_END: write_file
 

@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+pub(crate) mod open_file_request;
 pub(crate) mod read_handler;
 pub(crate) mod request;
 pub(crate) mod server;
@@ -24,6 +25,7 @@ pub(crate) fn define(
 
     let master_channel_class = lib.declare_class("master_channel")?;
 
+    let open_file_request = crate::master::open_file_request::define(lib, shared)?;
     let write_dead_band_request = crate::master::write_dead_band_request::define(lib)?;
     let empty_response_callback = define_empty_response_callback(lib, shared.nothing.clone())?;
 
@@ -477,18 +479,13 @@ pub(crate) fn define(
             association_id.clone(),
             "Id of the association",
         )?
-        .param("file_name", StringType, "Complete path to the remote file")?
-        .param("auth_key", Primitive::U32, "Optional authentication key (0 == None)")?
-        .param("permissions", shared.file.permissions.clone(), "Permissions sent in the file open request")?
-        .param(
-            "file_size",
-            Primitive::U32,
-            "File size sent in the request (zero when reading). When writing use the actual file size or 0xFFFFFFFF to indicate the size is unknown"
-        )?
-        .param("file_mode", shared.file.file_mode.clone(), "Mode used to open the file")?
-        .param("max_block_size", Primitive::U16, "Requested maximum block size")?
+        .param("request", open_file_request.declaration(), "How to open the file")?
         .fails_with(shared.error_type.clone())?
-        .doc("Asynchronously open a file")?
+        .doc(
+            doc("Open a file to write blocks to it with {class:master_channel.write_file_block()}")
+                .details("The request is copied, so it may be changed or destroyed afterwards.")
+                .details("To read a file, use {class:master_channel.read_file()}, which opens and closes it."),
+        )?
         .build()?;
 
     let write_file_block_async = lib

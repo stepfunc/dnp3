@@ -432,15 +432,13 @@ public class MasterExample {
       case "wf":
       {
         // ANCHOR: write_file
-        OpenFile file = channel.openFile(
-                association,
-                "hello_world.txt",
-                uint(0), // no authentication key
-                Permissions.none(),
-                uint(0xFFFFFFFFL), // indicate that we don't know the size
-                FileMode.WRITE,
-                ushort(512)
-        ).toCompletableFuture().get();
+        // everyone may read and write the file
+        PermissionSet readWrite = new PermissionSet().withRead(true).withWrite(true);
+        Permissions permissions = new Permissions(readWrite, readWrite, readWrite);
+
+        OpenFileRequest request = new OpenFileRequest("hello_world.txt", FileMode.WRITE, permissions);
+        request.setMaxBlockSize(ushort(512));
+        OpenFile file = channel.openFile(association, request).toCompletableFuture().get();
 
         List<UByte> line = new ArrayList<>();
         for (byte b : "hello world\n".getBytes(StandardCharsets.UTF_8)) {

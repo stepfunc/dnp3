@@ -456,7 +456,6 @@ pub(crate) struct FileReadCase {
 
 #[derive(Arbitrary, Debug, Copy, Clone)]
 pub(crate) enum OpenModeCase {
-    Read,
     Write,
     Append,
 }

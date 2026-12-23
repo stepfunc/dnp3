@@ -19,11 +19,14 @@ fn open_sends_every_field_and_returns_the_open_file() {
     let mut master = super::quiet_association();
     let mut harness = master.begin();
     let open = harness.open_file(
-        OpenFileRequest::new("f.txt", OpenMode::Append)
-            .auth_key(AuthKey::new(0x01020304))
-            .permissions(Permissions::same(PermissionSet::all()))
-            .file_size(0x0A0B0C0D)
-            .max_block_size(0x0E0F),
+        OpenFileRequest::new(
+            "f.txt",
+            OpenMode::Append,
+            Permissions::same(PermissionSet::all()),
+        )
+        .auth_key(AuthKey::new(0x01020304))
+        .file_size(0x0A0B0C0D)
+        .max_block_size(0x0E0F),
     );
     harness.expect_write_and_respond(
         &[
@@ -55,22 +58,21 @@ fn open_sends_every_field_and_returns_the_open_file() {
     );
 }
 
-// catches a default size of 0 for a file to write or append to, which says that nothing will be
-// written, so that an outstation may fail the transfer; and an unknown size for a file to read
+// catches a default size of 0, which says that nothing will be written, so that an outstation may
+// fail the transfer
 #[test]
-fn open_says_the_size_is_unknown_unless_it_reads() {
-    const UNKNOWN: u32 = 0xFFFF_FFFF;
-    for (file_mode, mode, file_size) in [
-        (OpenMode::Read, 1, 0),
-        (OpenMode::Write, 2, UNKNOWN),
-        (OpenMode::Append, 3, UNKNOWN),
-    ] {
+fn open_says_by_default_that_the_size_is_unknown() {
+    for (file_mode, mode) in [(OpenMode::Write, 2), (OpenMode::Append, 3)] {
         let mut master = super::quiet_association();
         let mut harness = master.begin();
-        let _open = harness.open_file(OpenFileRequest::new("f.txt", file_mode));
+        let _open = harness.open_file(OpenFileRequest::new(
+            "f.txt",
+            file_mode,
+            Permissions::default(),
+        ));
         let fields = OpenFields {
             auth_key: 0,
-            file_size,
+            file_size: 0xFFFF_FFFF,
             mode,
             max_block_size: u16::MAX,
             permissions: 0,
@@ -110,7 +112,7 @@ fn open_fails_on_a_bad_status_or_an_unexpected_variation() {
         cases,
         |harness, response| {
             let open = harness.open_file(
-                OpenFileRequest::new("test.txt", OpenMode::Write)
+                OpenFileRequest::new("test.txt", OpenMode::Write, Permissions::default())
                     .file_size(42)
                     .max_block_size(512),
             );

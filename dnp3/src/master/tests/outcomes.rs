@@ -1041,9 +1041,8 @@ impl Kind {
                 Kind::OpenFile => Reply::Open(
                     association
                         .open_file(
-                            OpenFileRequest::new(OPEN_PATH, OpenMode::Append)
+                            OpenFileRequest::new(OPEN_PATH, OpenMode::Append, open_permissions())
                                 .auth_key(AuthKey::new(OPEN_AUTH_KEY))
-                                .permissions(open_permissions())
                                 .file_size(OPEN_FILE_SIZE)
                                 .max_block_size(OPEN_MAX_BLOCK_SIZE),
                         )

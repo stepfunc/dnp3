@@ -1035,16 +1035,15 @@ void write_hello_world_block(dnp3::MasterChannel &channel, dnp3::AssociationId a
 
 void start_write_file(dnp3::MasterChannel &channel, dnp3::AssociationId assoc)
 {
-    channel.open_file(
-        assoc,
-        "hello_world.txt",
-        0, // no authentication key
-        dnp3::Permissions::none(),
-        0xFFFFFFFF, // indicate that we don't know the size
-        dnp3::FileMode::write,
-        512, // maximum block size
-        std::make_unique<WriteFileOpened>(channel, assoc)
-    );
+    // everyone may read and write the file
+    dnp3::PermissionSet read_write;
+    read_write.read = true;
+    read_write.write = true;
+    const dnp3::Permissions permissions(read_write, read_write, read_write);
+
+    dnp3::OpenFileRequest request("hello_world.txt", dnp3::FileMode::write, permissions);
+    request.set_max_block_size(512);
+    channel.open_file(assoc, request, std::make_unique<WriteFileOpened>(channel, assoc));
 }
 // ANCHOR_END: write_file
 
