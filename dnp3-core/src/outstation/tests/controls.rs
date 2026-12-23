@@ -590,30 +590,35 @@ fn unsupported_control_codes_get_not_supported_and_the_others_are_executed() {
     }));
 }
 
-// catches a refusal after the handler was told that controls follow, and an operation type checked
-// before the status in the request or the limit
+// catches a refusal after the handler was told that controls follow, one that depends on the other
+// bits of the control code, and a control code checked before the status in the request or the limit
 #[test]
-fn a_request_of_undefined_operation_types_is_answered_without_the_handler() {
-    let mut config = get_default_config();
-    config.session.max_controls_per_request = Some(2);
-    let mut outstation = TestOutstation::new(config);
-    let mut harness = outstation.begin();
+fn a_request_of_unsupported_control_codes_is_answered_without_the_handler() {
+    // an undefined operation type, the queue bit with every other field set, and both
+    for code in [0x05, 0x71, 0x15] {
+        named_case(format!("{code:#04X}"), || {
+            let mut config = get_default_config();
+            config.session.max_controls_per_request = Some(2);
+            let mut outstation = TestOutstation::new(config);
+            let mut harness = outstation.begin();
 
-    harness.test_request_response(
-        &with_objects(
-            [0xC0, FunctionCode::DirectOperate.as_u8()],
-            &crobs(&[(0x05, 0), (0x05, 1), (0x05, 0)]),
-        ),
-        &with_objects(
-            empty_response(0, iin2::PARAMETER_ERROR),
-            &crobs(&[
-                (0x05, status::NOT_SUPPORTED),
-                (0x05, status::FORMAT_ERROR),
-                (0x05, status::TOO_MANY_OPS),
-            ]),
-        ),
-    );
-    harness.check_no_events();
+            harness.test_request_response(
+                &with_objects(
+                    [0xC0, FunctionCode::DirectOperate.as_u8()],
+                    &crobs(&[(code, 0), (code, 1), (code, 0)]),
+                ),
+                &with_objects(
+                    empty_response(0, iin2::PARAMETER_ERROR),
+                    &crobs(&[
+                        (code, status::NOT_SUPPORTED),
+                        (code, status::FORMAT_ERROR),
+                        (code, status::TOO_MANY_OPS),
+                    ]),
+                ),
+            );
+            harness.check_no_events();
+        });
+    }
 }
 
 const NON_FINITE: [(f32, f64); 3] = [

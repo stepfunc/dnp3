@@ -18,7 +18,8 @@ pub struct ControlCode {
     /// Remove pending commands for the point and stop any operation in progress. Outstations
     /// need not support it.
     pub clear: bool,
-    /// Obsolete: a master leaves it false, and the outstation refuses a control that sets it
+    /// Obsolete: leave it false. The master sends it as it's set, and the outstation refuses a
+    /// control that sets it.
     pub queue: bool,
     /// Operation type, which with `tcc` specifies the operation
     pub op_type: OpType,
