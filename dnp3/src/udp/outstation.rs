@@ -67,8 +67,11 @@ impl OutstationUdpConfig {
 
     pub(crate) fn factory(&self) -> UdpFactory {
         match self.socket_mode {
-            UdpSocketMode::OneToOne => UdpFactory::connected(self.local, self.remote),
-            UdpSocketMode::OneToMany => UdpFactory::bound(self.local),
+            UdpSocketMode::OneToOne => UdpFactory::Connected {
+                local: self.local,
+                remote: self.remote,
+            },
+            UdpSocketMode::OneToMany => UdpFactory::Bound(self.local),
         }
     }
 

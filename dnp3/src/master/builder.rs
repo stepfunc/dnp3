@@ -313,7 +313,7 @@ impl PhysLayerKind {
             Self::Udp(endpoint) => {
                 let session = setup.into_udp(endpoint.read_mode);
                 let span = tracing::info_span!("dnp3-master-udp", "endpoint" = ?endpoint.local);
-                UdpTask::new(session, UdpFactory::bound(endpoint.local), endpoint.retry)
+                UdpTask::new(session, UdpFactory::Bound(endpoint.local), endpoint.retry)
                     .run()
                     .instrument(span)
                     .await
