@@ -230,8 +230,8 @@ move-construct the channel into its new owner, for example `std::make_unique<dnp
 before returning. In C, a server whose `start` callback is left unset closes each accepted connection.
 
 The server doesn't track the channels it has created. When an outstation reconnects, it gets a new channel, so shut down
-the old one. Both examples keep their channels, or in Rust the association handles made from them, in a map keyed by the
-outstation's address and replace the old entry.
+the old one. Both examples keep their channels in a map keyed by the outstation's address, and shut down the one a new
+channel replaces: the Rust example as soon as the new session starts, the Java example once the new channel is set up.
 
 ## Shutting down
 

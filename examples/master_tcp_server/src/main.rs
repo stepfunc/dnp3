@@ -7,7 +7,6 @@
 //! Example of running a master as a TCP server
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
 
 use tokio_stream::StreamExt;
 use tokio_util::codec::{FramedRead, LinesCodec};
@@ -31,8 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let (_server, task) = server.bind().await?;
     tokio::spawn(task.run(ConnectionHandler {
-        sessions: Default::default(),
-        starts: 0,
+        channels: HashMap::new(),
     }));
     // ANCHOR_END: create_master_tcp_server
 
@@ -47,29 +45,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// The latest session of each outstation, by its link address
-struct Session {
-    /// which start it was, to tell it from a session it replaced
-    start: u64,
-    /// set once the session's channel is set up
-    association: Option<AssociationHandle<NullApplication>>,
-}
-
-/// A session that replaces another from the same address drops the old one's handle, which ends it
-type Sessions = Arc<Mutex<HashMap<u16, Session>>>;
-
 struct ConnectionHandler {
-    sessions: Sessions,
-    /// how many sessions have started
-    starts: u64,
+    /// the channel of each outstation's latest session, by its link address: holding it keeps the
+    /// session running
+    channels: HashMap<u16, MasterChannel<NullApplication>>,
 }
 
 // ANCHOR: start_channel
 async fn setup_channel(
-    channel: MasterChannel<NullApplication>,
+    channel: &MasterChannel<NullApplication>,
     source: u16,
-) -> Result<AssociationHandle<NullApplication>, Box<dyn std::error::Error>> {
-    let association = channel
+) -> Result<(), Box<dyn std::error::Error>> {
+    channel
         .add_association(
             EndpointAddress::try_new(source)?,
             AssociationConfig::default(),
@@ -77,7 +64,7 @@ async fn setup_channel(
         )
         .await?;
     channel.enable();
-    Ok(association)
+    Ok(())
 }
 // ANCHOR_END: start_channel
 
@@ -122,33 +109,17 @@ impl dnp3::tcp::ConnectionHandler for ConnectionHandler {
     ) {
         tracing::info!("start with source = {source} dest = {destination}");
 
-        // recorded here, in the order sessions start, since their setups can finish in any order
-        self.starts += 1;
-        let start = self.starts;
-        self.sessions.lock().unwrap().insert(
-            source,
-            Session {
-                start,
-                association: None,
-            },
-        );
+        // a new session replaces the outstation's previous one
+        if let Some(previous) = self.channels.insert(source, channel.clone()) {
+            previous.shutdown();
+        }
 
-        // the session runs first: setting up its channel waits for it
+        // setting up the channel waits for the session to process its request, so both are spawned
         tokio::spawn(session.run());
-        let sessions = self.sessions.clone();
         tokio::spawn(async move {
-            match setup_channel(channel, source).await {
-                Ok(association) => {
-                    // a session that a newer one replaced while it was set up is dropped
-                    if let Some(latest) = sessions.lock().unwrap().get_mut(&source) {
-                        if latest.start == start {
-                            latest.association = Some(association);
-                        }
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!("channel setup failed: {err}");
-                }
+            if let Err(err) = setup_channel(&channel, source).await {
+                tracing::warn!("channel setup failed: {err}");
+                channel.shutdown();
             }
         });
     }
