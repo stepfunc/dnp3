@@ -62,24 +62,7 @@ object FixedSizeField {
   val unsignedByte = FixedSizeField("value", UInt8Field, Some(FieldAttribute.Value))
 }
 
-object VariableFields {
-  val challengeData = VariableField("challengeData")
-  val hmac = VariableField("hmacValue")
-  val keyWrapData = VariableField("keyWrapData")
-  val errorText = VariableField("errorText")
-  val certificate = VariableField("certificate")
-  val userName = VariableField("userName")
-  val userPublicKey = VariableField("userPublicKey")
-  val certificationData = VariableField("certificationData")
-  val encryptedUpdateKey = VariableField("encryptedUpdateKey")
-  val signature = VariableField("digitalSignature")
-}
-
-sealed trait Field {
-  def name: String
-}
-
-sealed case class FixedSizeField(name: String, typ: FixedSizeFieldType, attr: Option[FieldAttribute] = None) extends Field {
+sealed case class FixedSizeField(name: String, typ: FixedSizeFieldType, attr: Option[FieldAttribute] = None) {
   def isRelativeTime : Boolean = {
     attr match {
       case Some(FieldAttribute.Timestamp16) => true
@@ -109,7 +92,3 @@ sealed case class FixedSizeField(name: String, typ: FixedSizeFieldType, attr: Op
     }
   }
 }
-
-sealed case class VariableField(name: String) extends Field
-
-
