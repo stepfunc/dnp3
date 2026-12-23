@@ -260,40 +260,62 @@ async fn expect_a_stalled_write_to_end_the_run_after(config: MasterChannelConfig
     );
 }
 
-// catches a session that fails the task in progress, or a queued request, with its connection
-// still open: a requester whose callback is slow would keep the peer from seeing the close
-#[tokio::test(start_paused = true)]
-async fn a_failed_session_closes_its_connection_before_its_requests_fail() {
-    watchdog(async {
-        let (channel, mut task) = master::<NullHandler>();
-        let (io, peer) = connection(1024);
-        let driver = tokio::spawn(async move { task.run(io, None).await });
-        let association = channel
-            .add_association(endpoint(OUTSTATION), quiet(), null())
-            .await
-            .unwrap();
-        let peer = Arc::new(Mutex::new(peer));
-        let (seen, mut closed) = tokio::sync::mpsc::unbounded_channel();
-        for _ in 0..2 {
-            let (peer, seen) = (peer.clone(), seen.clone());
-            let promise = Promise::callback(move |result: Result<(), TaskError>| {
-                seen.send((result.is_err(), sees_close(&peer))).unwrap();
-            });
-            let read = RequestMsg::Read(class_0(), promise);
-            association.send_request(read).await.unwrap();
-        }
-        // the master writes the first READ, and queues the second
-        tokio::time::sleep(Duration::from_millis(10)).await;
+/// How a running session is ended
+#[derive(Copy, Clone, Debug)]
+enum Ending {
+    /// the peer sends something that isn't a link frame
+    LinkFault,
+    /// the peer finishes writing, and still reads
+    EndOfFile,
+    Disable,
+    Shutdown,
+}
 
-        // not a link frame
-        let malformed = poll_once(pin!(peer.lock().unwrap().write_all(&[0; 10])));
-        assert!(malformed.is_ready());
-        assert!(matches!(driver.await.unwrap(), RunError::Link(_)));
-        for _ in 0..2 {
-            assert_eq!(closed.try_recv(), Ok((true, true)));
-        }
-    })
-    .await;
+// catches a session that, however it ends, fails the task in progress or a queued request with its
+// connection still open: a slow callback would keep the peer from seeing the close
+#[tokio::test(start_paused = true)]
+async fn a_session_closes_its_connection_before_its_requests_fail() {
+    use Ending::{Disable, EndOfFile, LinkFault, Shutdown};
+    for ending in [LinkFault, EndOfFile, Disable, Shutdown] {
+        watchdog(async move {
+            let (channel, mut task) = master::<NullHandler>();
+            let (io, peer) = connection(1024);
+            let driver = tokio::spawn(async move { task.run(io, None).await });
+            let association = channel
+                .add_association(endpoint(OUTSTATION), quiet(), null())
+                .await
+                .unwrap();
+            let peer = Arc::new(Mutex::new(peer));
+            let (seen, mut closed) = tokio::sync::mpsc::unbounded_channel();
+            for _ in 0..2 {
+                let (peer, seen) = (peer.clone(), seen.clone());
+                let promise = Promise::callback(move |result: Result<(), TaskError>| {
+                    seen.send((result.is_err(), sees_close(&peer))).unwrap();
+                });
+                let read = RequestMsg::Read(class_0(), promise);
+                association.send_request(read).await.unwrap();
+            }
+            // the master writes the first READ, and queues the second
+            tokio::time::sleep(Duration::from_millis(10)).await;
+
+            match ending {
+                LinkFault => {
+                    let sent = poll_once(pin!(peer.lock().unwrap().write_all(&[0; 10])));
+                    assert!(sent.is_ready());
+                }
+                EndOfFile => {
+                    assert!(poll_once(pin!(peer.lock().unwrap().shutdown())).is_ready());
+                }
+                Disable => channel.disable(),
+                Shutdown => channel.shutdown(),
+            }
+            driver.await.unwrap();
+            for _ in 0..2 {
+                assert_eq!(closed.try_recv(), Ok((true, true)), "{ending:?}");
+            }
+        })
+        .await;
+    }
 }
 
 // catches a write timeout that covers a whole transmission instead of each write: here the three

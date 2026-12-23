@@ -80,13 +80,14 @@ impl<A: MasterApplication> MasterRunner<A> {
             drop(io);
             session.end(err.into());
             match err {
+                RunError::Link(_) | RunError::Io(_)
+                    if self.run_state().stop() == Some(StopReason::Shutdown) =>
+                {
+                    RunError::Stop(StopReason::Shutdown)
+                }
                 // what stopped the session is reported as it is: after a disable the listener
                 // hears `Disabled`, and the wait to be enabled then sees the shutdown
-                RunError::Stop(_) => err,
-                RunError::Link(_) | RunError::Io(_) => match self.run_state().stop() {
-                    Some(StopReason::Shutdown) => RunError::Stop(StopReason::Shutdown),
-                    _ => err,
-                },
+                _ => err,
             }
         }
     }

@@ -346,18 +346,10 @@ pub(crate) fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
 }
 
-/// Read what `peer` has received, and return whether the other side has closed the connection. It
+/// Whether the other side has closed the connection of `peer`, after reading what it received. It
 /// doesn't wait, so a callback can look
 pub(crate) fn sees_close(peer: &Mutex<DuplexStream>) -> bool {
-    let mut peer = peer.lock().unwrap();
-    let mut buffer = [0; 1024];
-    loop {
-        match poll_once(pin!(peer.read(&mut buffer))) {
-            Poll::Ready(Ok(0)) => return true,
-            Poll::Ready(read) => assert_ne!(read.unwrap(), 0),
-            Poll::Pending => return false,
-        }
-    }
+    poll_once(pin!(peer.lock().unwrap().read_to_end(&mut Vec::new()))).is_ready()
 }
 
 /// The longest delay that can be added to `now`, found by binary search since the latest instant
