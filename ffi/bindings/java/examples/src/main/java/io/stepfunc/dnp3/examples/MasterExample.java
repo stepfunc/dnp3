@@ -437,6 +437,7 @@ public class MasterExample {
         Permissions permissions = new Permissions(readWrite, readWrite, readWrite);
 
         OpenFileRequest request = new OpenFileRequest("hello_world.txt", FileMode.WRITE, permissions);
+        request.setTimeCreated(ulong(System.currentTimeMillis()));
         request.setMaxBlockSize(ushort(512));
         OpenFile file = channel.openFile(association, request).toCompletableFuture().get();
 

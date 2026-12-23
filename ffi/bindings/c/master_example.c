@@ -1279,6 +1279,7 @@ void start_write_file(dnp3_master_channel_t *channel, dnp3_association_id_t asso
         print_write_file_error(err);
         return;
     }
+    dnp3_open_file_request_set_time_created(request, now_ms());
     dnp3_open_file_request_set_max_block_size(request, 512);
 
     write_file_t *state = new_write_file(channel, association_id, 0);
@@ -1330,6 +1331,7 @@ void print_file_info(dnp3_file_info_t info)
            info.permissions.owner.execute ? 'x' : '-');
 }
 
+// ANCHOR: now_ms
 // current time in milliseconds since the UNIX epoch
 uint64_t now_ms(void)
 {
@@ -1337,6 +1339,7 @@ uint64_t now_ms(void)
     timespec_get(&ts, TIME_UTC);
     return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 }
+// ANCHOR_END: now_ms
 
 // read one line without its line ending, returns false at the end of input
 bool read_line(char *line, size_t size)

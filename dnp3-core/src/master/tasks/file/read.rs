@@ -18,7 +18,7 @@ use crate::master::tasks::file::directory::{DirectoryReader, DirectoryResult};
 use crate::master::tasks::{NonReadTask, ResponseTask, SolicitedTask, Step, Task};
 use crate::master::TaskType;
 use crate::master::{AuthKey, FileCredentials, FileHandle};
-use crate::master::{FileAction, FileMode, FileReadConfig, FileReader, MasterApplication};
+use crate::master::{FileAction, FileReadConfig, FileReader, MasterApplication};
 use alloc::boxed::Box;
 use alloc::string::String;
 use core::future::Future;
@@ -336,12 +336,9 @@ impl<F: FileReader, D: Complete<DirectoryResult>> ResponseTask for FileReadTask<
     fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         let result = match &self.state {
             State::GetAuth(auth) => write_auth(auth, writer),
-            State::Open(auth) => write_open(
+            State::Open(auth) => write_open_read(
                 &self.settings.name,
                 *auth,
-                Permissions::default(),
-                0,
-                FileMode::Read,
                 self.settings.max_block_size,
                 writer,
             ),

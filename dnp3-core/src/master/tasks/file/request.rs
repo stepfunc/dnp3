@@ -27,21 +27,19 @@ pub(crate) fn write_auth(
     writer.write_free_format(&obj)
 }
 
-pub(crate) fn write_open(
+/// an OPEN to read `file_name`, which says nothing about the file
+pub(crate) fn write_open_read(
     file_name: &str,
     auth_key: AuthKey,
-    permissions: Permissions,
-    file_size: u32,
-    mode: FileMode,
     max_block_size: u16,
     writer: &mut HeaderWriter,
 ) -> Result<(), WriteError> {
     let obj = Group70Var3 {
         time_of_creation: Timestamp::zero(),
-        permissions,
+        permissions: Permissions::default(),
         auth_key: auth_key.into(),
-        file_size,
-        mode,
+        file_size: 0,
+        mode: FileMode::Read,
         max_block_size,
         request_id: REQUEST_ID,
         file_name,

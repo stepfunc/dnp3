@@ -67,12 +67,12 @@ use crate::master::tasks::file::close::CloseFileRequest;
 use crate::master::tasks::file::get_info::GetFileInfoRequest;
 use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::tasks::file::write_block::WriteBlockRequest;
-use crate::master::tasks::file::{write_auth, write_close, write_open, write_read};
+use crate::master::tasks::file::{write_auth, write_close, write_open_read, write_read};
 use crate::master::tasks::restart::RestartType;
 use crate::master::tasks::OneShotRequest;
 use crate::master::{
     AuthKey, BlockNumber, Classes, CommandBuilder, CommandHeaders, CommandSupport, DeadBandHeader,
-    EmptyResponseFunction, FileCredentials, FileHandle, FileMode, OpenMode, ReadRequest, Request,
+    EmptyResponseFunction, FileCredentials, FileHandle, OpenMode, ReadRequest, Request,
 };
 use crate::transport::writer::{Formatted, FrameFormatter, Transmission};
 use crate::transport::{FragmentAddr, Outbound};
@@ -234,15 +234,7 @@ fn file_read(state: &FileReadState, buffer: &mut [u8]) {
             name,
             auth_key,
             max_block_size,
-        } => write_open(
-            name,
-            *auth_key,
-            Permissions::default(),
-            0,
-            FileMode::Read,
-            *max_block_size,
-            writer,
-        ),
+        } => write_open_read(name, *auth_key, *max_block_size, writer),
         FileReadState::Read(handle, block) => write_read(*handle, *block, writer),
         FileReadState::Close(handle) => write_close(*handle, writer),
     });
@@ -559,6 +551,7 @@ fn encoders(source: &mut Source) {
     let open = OpenFileRequest::new(file_name, mode, permissions)
         .auth_key(auth_key)
         .file_size(file_size)
+        .time_created(Timestamp::new(source.u64()))
         .max_block_size(source.u16());
     one_shot(&open, &mut source.buffer());
     let close = CloseFileRequest {

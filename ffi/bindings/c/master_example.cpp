@@ -1042,6 +1042,8 @@ void start_write_file(dnp3::MasterChannel &channel, dnp3::AssociationId assoc)
     const dnp3::Permissions permissions(read_write, read_write, read_write);
 
     dnp3::OpenFileRequest request("hello_world.txt", dnp3::FileMode::write, permissions);
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    request.set_time_created(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
     request.set_max_block_size(512);
     channel.open_file(assoc, request, std::make_unique<WriteFileOpened>(channel, assoc));
 }
