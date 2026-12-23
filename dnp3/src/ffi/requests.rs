@@ -28,8 +28,8 @@ use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::promise::Promise;
 use crate::master::{
     AuthKey, BlockNumber, CommandHeaders, CommandMode, DeadBandHeader, FileCredentials, FileError,
-    FileHandle, FileInfo, FileReadConfig, MasterApplication, OpenFile, ReadRequest, Request,
-    TimeSyncProcedure,
+    FileHandle, FileInfo, FileReadConfig, MasterApplication, OpenFile, OpenFileRequest,
+    ReadRequest, Request, TimeSyncProcedure,
 };
 use crate::master::{CommandError, TaskError, TimeSyncError};
 
@@ -237,9 +237,6 @@ pub fn get_file_auth_key<A: MasterApplication, C: Completion<Result<AuthKey, Fil
         RequestMsg::GetFileAuthKey(credentials, promise(callback))
     })
 }
-
-/// The request [`open_file`] makes
-pub use dnp3_core::master::{OpenFileRequest, OpenMode};
 
 /// See [`AssociationHandle::open_file`](crate::master::AssociationHandle::open_file)
 pub fn open_file<A: MasterApplication, C: Completion<Result<OpenFile, FileError>>>(

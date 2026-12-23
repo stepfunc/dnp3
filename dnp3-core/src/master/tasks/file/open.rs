@@ -15,6 +15,9 @@ use crate::master::MasterApplication;
 use crate::master::{AuthKey, OpenFile, OpenMode, TaskType};
 use alloc::string::String;
 
+/// The file size that says it's unknown (IEEE 1815-2012 A.27.3)
+const UNKNOWN_FILE_SIZE: u32 = 0xFFFF_FFFF;
+
 /// A request to open a file on the outstation
 #[derive(Clone, Debug)]
 pub struct OpenFileRequest {
@@ -29,13 +32,17 @@ pub struct OpenFileRequest {
 impl OpenFileRequest {
     /// Open the file `file_name` in `file_mode`
     ///
-    /// By default it has no authentication key, a file it creates has no permissions and a size
-    /// of 0, and it accepts the largest block size the outstation offers.
-    pub fn new(file_name: String, file_mode: OpenMode) -> Self {
+    /// By default the request has no authentication key, says that how much will be written is
+    /// unknown, and allows blocks of any size. It gives a file opened to write or append no
+    /// permissions, so set them with [`Self::permissions`].
+    pub fn new<N: Into<String>>(file_name: N, file_mode: OpenMode) -> Self {
         Self {
-            file_name,
+            file_name: file_name.into(),
             auth_key: AuthKey::none(),
-            file_size: 0,
+            file_size: match file_mode {
+                OpenMode::Read => 0,
+                OpenMode::Write | OpenMode::Append => UNKNOWN_FILE_SIZE,
+            },
             file_mode,
             permissions: Permissions::default(),
             max_block_size: u16::MAX,
@@ -51,7 +58,10 @@ impl OpenFileRequest {
         }
     }
 
-    /// The size of a file the request creates
+    /// The total number of bytes that will be written to a file opened to write or append
+    ///
+    /// Set it if you know it: an outstation may refuse an unknown size. It may also fail a
+    /// transfer that writes more than this. Leave it unset when reading.
     #[must_use]
     pub fn file_size(self, value: u32) -> Self {
         Self {
@@ -60,7 +70,10 @@ impl OpenFileRequest {
         }
     }
 
-    /// The permissions of a file the request creates
+    /// The permissions the outstation gives a file opened to write or append
+    ///
+    /// They replace those of an existing file, even when appending. Without any, the outstation may
+    /// refuse the request, or leave a file that nobody can access. Leave them unset when reading.
     #[must_use]
     pub fn permissions(self, value: Permissions) -> Self {
         Self {
@@ -69,7 +82,11 @@ impl OpenFileRequest {
         }
     }
 
-    /// The largest block size to use
+    /// The largest block size to use, which the outstation may lower
+    ///
+    /// When writing, a block and its 16 bytes of headers must also fit the master's transmit buffer
+    /// ([`MasterConfig::tx_buffer_size`](crate::master::MasterConfig::tx_buffer_size)): 2032 bytes
+    /// with the default buffer.
     #[must_use]
     pub fn max_block_size(self, value: u16) -> Self {
         Self {

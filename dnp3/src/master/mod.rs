@@ -11,9 +11,9 @@ pub use dnp3_core::master::{
     CommandBuilder, CommandError, CommandErrorKind, CommandHeaders, CommandMode, CommandSupport,
     DeadBandHeader, FailedBlockIncrement, FileAction, FileCredentials, FileError, FileErrorKind,
     FileHandle, FileInfo, FileReadConfig, FileReader, HeaderInfo, MasterApplication, MasterConfig,
-    NoReader, OpenFile, OpenMode, PollError, PollErrorKind, ReadAction, ReadHandler, ReadRequest,
-    ReadType, Request, TaskError, TaskErrorKind, TaskType, TimeSyncError, TimeSyncErrorKind,
-    TimeSyncProcedure,
+    NoReader, OpenFile, OpenFileRequest, OpenMode, PollError, PollErrorKind, ReadAction,
+    ReadHandler, ReadRequest, ReadType, Request, TaskError, TaskErrorKind, TaskType, TimeSyncError,
+    TimeSyncErrorKind, TimeSyncProcedure,
 };
 
 pub use builder::*;

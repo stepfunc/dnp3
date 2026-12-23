@@ -244,6 +244,16 @@ values={[
 Writing a file opens it for writing, writes its data one block at a time, and closes it. The last block is marked as the
 last one, so that the outstation knows the file is complete. The examples write two lines of text to `hello_world.txt`.
 
+If you know how many bytes you'll write, pass that as the file size when you open the file. The examples say that the size
+is unknown, which an outstation may refuse. In Rust that's the default; in the other languages, it's a file size of
+`0xFFFFFFFF`.
+
+Opening a file to write or append also sets its permissions, replacing those of an existing file. Set the ones the file needs:
+the examples set none, which an outstation may refuse or which may leave a file that nobody can access.
+
+Keep each block within the block size that the outstation returns when it opens the file. A block and its 16 bytes of
+headers must also fit the master's transmit buffer, which leaves 2032 bytes for a block by default.
+
 <Tabs
 groupId="language"
 defaultValue="Rust"
@@ -296,5 +306,5 @@ values={[
 An outstation can require a user name and password before it opens a file. To read a file or a directory with them,
 call `readFileWithAuth` or `readDirectoryWithAuth` (Rust: pass `Some(FileCredentials)` as the `credentials` of
 `read_file` or `read_directory`); the master gets an authentication key before it opens the file. To write a file, get
-the key yourself with `getFileAuthKey` and pass it to `openFile`. The examples use no credentials: they read with
-`readFile`, and write with a key of 0 (Rust: `AuthKey::none`).
+the key yourself with `getFileAuthKey` and pass it to `openFile` (Rust: set it with `OpenFileRequest::auth_key`). The
+examples use no credentials: they read with `readFile`, and write with a key of 0, which is Rust's default.

@@ -47,6 +47,7 @@ use crate::master::FileError;
 use crate::master::FileHandle;
 use crate::master::FileReadConfig;
 use crate::master::OpenFile;
+use crate::master::OpenFileRequest;
 use crate::master::OpenMode;
 use crate::master::ReadAction;
 use crate::master::ReadRequest;
@@ -242,12 +243,11 @@ impl Kind {
             }),
             Kind::OpenFile => Pending::new(
                 harness.open_file(
-                    OPEN_PATH,
-                    AuthKey::new(OPEN_AUTH_KEY),
-                    open_permissions(),
-                    OPEN_FILE_SIZE,
-                    OpenMode::Append,
-                    OPEN_MAX_BLOCK_SIZE,
+                    OpenFileRequest::new(OPEN_PATH, OpenMode::Append)
+                        .auth_key(AuthKey::new(OPEN_AUTH_KEY))
+                        .permissions(open_permissions())
+                        .file_size(OPEN_FILE_SIZE)
+                        .max_block_size(OPEN_MAX_BLOCK_SIZE),
                 ),
                 Reply::Open,
             ),

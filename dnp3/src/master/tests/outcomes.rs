@@ -34,8 +34,9 @@ use crate::master::tests::harness::{
 use crate::master::{
     AssociationErrorKind, AssociationHandle, AuthKey, BlockNumber, Channel, CommandError,
     CommandMode, DeadBandHeader, FileCredentials, FileError, FileHandle, FileReadConfig,
-    MasterChannel, MasterChannelConfig, MasterConfig, OpenFile, OpenMode, PollErrorKind,
-    ReadRequest, Request, TaskError, TaskErrorKind, TaskType, TimeSyncError, TimeSyncProcedure,
+    MasterChannel, MasterChannelConfig, MasterConfig, OpenFile, OpenFileRequest, OpenMode,
+    PollErrorKind, ReadRequest, Request, TaskError, TaskErrorKind, TaskType, TimeSyncError,
+    TimeSyncProcedure,
 };
 use crate::phys::PhysLayer;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
@@ -1040,12 +1041,11 @@ impl Kind {
                 Kind::OpenFile => Reply::Open(
                     association
                         .open_file(
-                            OPEN_PATH,
-                            AuthKey::new(OPEN_AUTH_KEY),
-                            open_permissions(),
-                            OPEN_FILE_SIZE,
-                            OpenMode::Append,
-                            OPEN_MAX_BLOCK_SIZE,
+                            OpenFileRequest::new(OPEN_PATH, OpenMode::Append)
+                                .auth_key(AuthKey::new(OPEN_AUTH_KEY))
+                                .permissions(open_permissions())
+                                .file_size(OPEN_FILE_SIZE)
+                                .max_block_size(OPEN_MAX_BLOCK_SIZE),
                         )
                         .await,
                 ),

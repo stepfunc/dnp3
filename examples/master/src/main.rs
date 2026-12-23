@@ -613,12 +613,8 @@ impl CliHandler {
                 let file = self
                     .association
                     .open_file(
-                        "hello_world.txt",
-                        AuthKey::none(),
-                        Permissions::default(),
-                        0xFFFFFFFF, // indicate that we don't know the size
-                        OpenMode::Write,
-                        512,
+                        OpenFileRequest::new("hello_world.txt", OpenMode::Write)
+                            .max_block_size(512),
                     )
                     .await?;
 

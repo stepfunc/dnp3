@@ -42,14 +42,13 @@ use crate::link::LinkErrorMode;
 use crate::master::AssociationError;
 use crate::master::EmptyResponseFunction;
 use crate::master::MasterSetup;
-use crate::master::OpenMode;
 use crate::master::PollError;
 use alloc::collections::VecDeque;
 use core::pin::pin;
 use core::time::Duration;
 
 use super::core::{Master, Session};
-use crate::app::{BufferSize, Period, Permissions, Sequence, Timestamp};
+use crate::app::{BufferSize, Period, Sequence, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::driver::token::{commit, Action, Input};
 use crate::driver::PhysAddr;
@@ -424,18 +423,8 @@ impl<'a> MasterHarness<'a> {
 
     pub(crate) fn open_file(
         &mut self,
-        file_name: &str,
-        auth_key: AuthKey,
-        permissions: Permissions,
-        file_size: u32,
-        file_mode: OpenMode,
-        max_block_size: u16,
+        request: OpenFileRequest,
     ) -> Slot<Result<OpenFile, FileError>> {
-        let request = OpenFileRequest::new(file_name.to_string(), file_mode)
-            .auth_key(auth_key)
-            .file_size(file_size)
-            .permissions(permissions)
-            .max_block_size(max_block_size);
         self.request(|core, address, done| core.open_file(address, request, done))
     }
 

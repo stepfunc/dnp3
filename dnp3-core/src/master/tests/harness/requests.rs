@@ -165,7 +165,7 @@ pub(crate) fn open_file_request(seq: u8, name: &str, open: OpenFields) -> Vec<u8
 pub(crate) struct OpenFields {
     pub(crate) auth_key: u32,
     pub(crate) file_size: u32,
-    /// 1 to read, 2 to write
+    /// 1 to read, 2 to write, 3 to append
     pub(crate) mode: u16,
     pub(crate) max_block_size: u16,
     /// 0x01FF for every permission

@@ -845,7 +845,7 @@ pub(crate) unsafe fn master_channel_open_file(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let file_name = file_name.to_str()?.to_string();
-    let request = requests::OpenFileRequest::new(file_name, open_mode(file_mode))
+    let request = OpenFileRequest::new(file_name, open_mode(file_mode))
         .auth_key(AuthKey::new(auth_key))
         .permissions(permissions.into())
         .file_size(file_size)
@@ -1068,11 +1068,11 @@ impl From<ffi::SerialSettings> for SerialSettings {
     }
 }
 
-fn open_mode(value: ffi::FileMode) -> requests::OpenMode {
+fn open_mode(value: ffi::FileMode) -> OpenMode {
     match value {
-        ffi::FileMode::Read => requests::OpenMode::Read,
-        ffi::FileMode::Write => requests::OpenMode::Write,
-        ffi::FileMode::Append => requests::OpenMode::Append,
+        ffi::FileMode::Read => OpenMode::Read,
+        ffi::FileMode::Write => OpenMode::Write,
+        ffi::FileMode::Append => OpenMode::Append,
     }
 }
 
