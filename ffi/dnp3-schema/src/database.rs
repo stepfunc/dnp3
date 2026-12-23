@@ -388,12 +388,15 @@ pub(crate) fn define(
 pub(crate) fn define_update_info(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructHandle> {
     let update_result = lib
         .define_enum("update_result")?
-        .doc("Defines what occurred during an update operation and which fields of {struct:update_info} are valid")?
+        .doc(
+            doc("Defines what occurred during an update operation and which fields of {struct:update_info} are valid")
+                .details("The update failed if this is {enum:update_result.no_point} or {enum:update_result.bad_value}, and succeeded otherwise."),
+        )?
         .push("no_point", "No point exists for this type and index")?
-        .push("bad_value", "The point was not updated because the octet string is longer than 255 bytes or, in C, null")?
+        .push("bad_value", "The octet string is longer than 255 bytes or, in C, null")?
         .push("no_event", "The point exists, but the update did not create an event")?
         .push("created", "An event was created with the specified id")?
-        .push("overflow", "An event was created with the specified, but inserting it caused an event to be discarded")?
+        .push("overflow", "An event was created with the specified id, but its class was full, so the oldest event of that class was discarded")?
         .build()?;
 
     let update_info = lib.declare_universal_struct("update_info")?;
@@ -471,21 +474,6 @@ pub(crate) fn define_database(
         )?
         .param("options", update_options.clone(), "Update options")?
         .returns(
-            Primitive::Bool,
-            "True if the point was successfully updated, false otherwise",
-        )?
-        .doc("Update a BinaryInput point")?
-        .build()?;
-
-    let update_binary_2 = lib
-        .define_method("update_binary_input_2", database.clone())?
-        .param(
-            "value",
-            shared_def.binary_point.clone(),
-            "New value of the point",
-        )?
-        .param("options", update_options.clone(), "Update options")?
-        .returns(
             update_info.clone(),
             "Provides detailed information about what occurred during the update operation",
         )?
@@ -527,21 +515,6 @@ pub(crate) fn define_database(
 
     let update_double_bit_binary = lib
         .define_method("update_double_bit_binary_input", database.clone())?
-        .param(
-            "value",
-            shared_def.double_bit_binary_point.clone(),
-            "New value of the point",
-        )?
-        .param("options", update_options.clone(), "Update options")?
-        .returns(
-            Primitive::Bool,
-            "True if the point was successfully updated, false otherwise",
-        )?
-        .doc("Update a Double-Bit Binary Input point")?
-        .build()?;
-
-    let update_double_bit_binary_2 = lib
-        .define_method("update_double_bit_binary_input_2", database.clone())?
         .param(
             "value",
             shared_def.double_bit_binary_point.clone(),
@@ -600,21 +573,6 @@ pub(crate) fn define_database(
         )?
         .param("options", update_options.clone(), "Update options")?
         .returns(
-            Primitive::Bool,
-            "True if the point was successfully updated, false otherwise",
-        )?
-        .doc("Update a Binary Output Status point")?
-        .build()?;
-
-    let update_binary_output_status_2 = lib
-        .define_method("update_binary_output_status_2", database.clone())?
-        .param(
-            "value",
-            shared_def.binary_output_status_point.clone(),
-            "New value of the point",
-        )?
-        .param("options", update_options.clone(), "Update options")?
-        .returns(
             update_info.clone(),
             "Provides detailed information about what occurred during the update operation",
         )?
@@ -666,21 +624,6 @@ pub(crate) fn define_database(
         )?
         .param("options", update_options.clone(), "Update options")?
         .returns(
-            Primitive::Bool,
-            "True if the point was successfully updated, false otherwise",
-        )?
-        .doc("Update a Counter point")?
-        .build()?;
-
-    let update_counter_2 = lib
-        .define_method("update_counter_2", database.clone())?
-        .param(
-            "value",
-            shared_def.counter_point.clone(),
-            "New value of the point",
-        )?
-        .param("options", update_options.clone(), "Update options")?
-        .returns(
             update_info.clone(),
             "Provides detailed information about what occurred during the update operation",
         )?
@@ -722,21 +665,6 @@ pub(crate) fn define_database(
 
     let update_frozen_counter = lib
         .define_method("update_frozen_counter", database.clone())?
-        .param(
-            "value",
-            shared_def.frozen_counter_point.clone(),
-            "New value of the point",
-        )?
-        .param("options", update_options.clone(), "Update options")?
-        .returns(
-            Primitive::Bool,
-            "True if the point was successfully updated, false otherwise",
-        )?
-        .doc("Update an Frozen Counter point")?
-        .build()?;
-
-    let update_frozen_counter_2 = lib
-        .define_method("update_frozen_counter_2", database.clone())?
         .param(
             "value",
             shared_def.frozen_counter_point.clone(),
@@ -798,21 +726,6 @@ pub(crate) fn define_database(
         )?
         .param("options", update_options.clone(), "Update options")?
         .returns(
-            Primitive::Bool,
-            "True if the point was successfully updated, false otherwise",
-        )?
-        .doc("Update a AnalogInput point")?
-        .build()?;
-
-    let update_analog_2 = lib
-        .define_method("update_analog_input_2", database.clone())?
-        .param(
-            "value",
-            shared_def.analog_point.clone(),
-            "New value of the point",
-        )?
-        .param("options", update_options.clone(), "Update options")?
-        .returns(
             update_info.clone(),
             "Provides detailed information about what occurred during the update operation",
         )?
@@ -863,21 +776,6 @@ pub(crate) fn define_database(
         )?
         .param("options", update_options.clone(), "Update options")?
         .returns(
-            Primitive::Bool,
-            "True if the point was successfully updated, false otherwise",
-        )?
-        .doc("Update a Analog Output Status point")?
-        .build()?;
-
-    let update_analog_output_status_2 = lib
-        .define_method("update_analog_output_status_2", database.clone())?
-        .param(
-            "value",
-            shared_def.analog_output_status_point.clone(),
-            "New value of the point",
-        )?
-        .param("options", update_options.clone(), "Update options")?
-        .returns(
             update_info.clone(),
             "Provides detailed information about what occurred during the update operation",
         )?
@@ -921,18 +819,6 @@ pub(crate) fn define_database(
 
     let update_octet_string = lib
         .define_method("update_octet_string", database.clone())?
-        .param("index", Primitive::U16, "Index of the octet string")?
-        .param("value", octet_string.clone(), "New value of the point")?
-        .param("options", update_options.clone(), "Update options")?
-        .returns(
-            Primitive::Bool,
-            "True if the point was successfully updated, false otherwise",
-        )?
-        .doc("Update an Octet String point")?
-        .build()?;
-
-    let update_octet_string_2 = lib
-        .define_method("update_octet_string_2", database.clone())?
         .param("index", Primitive::U16, "Index of the octet string")?
         .param("value", octet_string, "New value of the point")?
         .param("options", update_options, "Update options")?
@@ -1155,49 +1041,41 @@ pub(crate) fn define_database(
         .method(add_binary)?
         .method(remove_binary)?
         .method(update_binary)?
-        .method(update_binary_2)?
         .method(get_binary)?
         // double-bit binary methods
         .method(add_double_bit_binary)?
         .method(remove_double_bit_binary)?
         .method(update_double_bit_binary)?
-        .method(update_double_bit_binary_2)?
         .method(get_double_bit_binary)?
         // binary output status methods
         .method(add_binary_output_status)?
         .method(remove_binary_output_status)?
         .method(update_binary_output_status)?
-        .method(update_binary_output_status_2)?
         .method(get_binary_output_status)?
         // counter methods
         .method(add_counter)?
         .method(remove_counter)?
         .method(update_counter)?
-        .method(update_counter_2)?
         .method(get_counter)?
         // frozen-counter methods
         .method(add_frozen_counter)?
         .method(remove_frozen_counter)?
         .method(update_frozen_counter)?
-        .method(update_frozen_counter_2)?
         .method(get_frozen_counter)?
         // analog methods
         .method(add_analog)?
         .method(remove_analog)?
         .method(update_analog)?
-        .method(update_analog_2)?
         .method(get_analog)?
         // analog output status methods
         .method(add_analog_output_status)?
         .method(remove_analog_output_status)?
         .method(update_analog_output_status)?
-        .method(update_analog_output_status_2)?
         .method(get_analog_output_status)?
         // octet-string methods
         .method(add_octet_string)?
         .method(remove_octet_string)?
         .method(update_octet_string)?
-        .method(update_octet_string_2)?
         // device attributes
         .method(define_string_attr)?
         .method(define_int_attr)?

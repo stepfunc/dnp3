@@ -113,7 +113,8 @@ the ARMv6hf library.
 | An outstation passes the application a CROB with the obsolete queue bit, or with an undefined operation type (`nul` in the bindings) | It refuses the control with `NOT_SUPPORTED` |
 | A TCP, TLS or serial connection whose session failed stays open until the retry delay ends | It closes at once, before `disconnected` and the state listener are called |
 | In the bindings, `link_status_error` has `unexpected_response` | It's gone, since nothing ever reported it: handle `bad_response` |
-| In the bindings, `update_octet_string_2` returns `no_point` for more than 255 bytes | It returns `bad_value` |
+| `update_binary_input` and the methods that update the other point types (Rust: `update`) return a boolean, and their second forms, such as `update_binary_input_2` (Rust: `update2`), an `UpdateInfo` | The plain names return the `UpdateInfo`, and the second forms are gone. An update failed if the result is `no_point` or `bad_value`. In Java, `Boolean.TRUE.equals(..)` of the result still compiles but is always false |
+| In the bindings, `update_octet_string_2` returns `no_point` for more than 255 bytes, or for null in C | `update_octet_string` returns `bad_value` |
 | In C and C++, some calls alter a string that isn't UTF-8 | They fail. In C, `add_string_attribute` of a request now returns an error. See [Strings](../languages/bindings.mdx#strings), also for Java |
 | `open_file` takes six arguments | It takes an `OpenFileRequest`, made from the file's name, its mode (an `OpenMode` in Rust) and its permissions. The size is unknown unless you set it. See [Write a file](../api/master/file_transfer.mdx#write-a-file) |
 | `open_file` can open a file to read | It can't, since nothing could read from it: use `read_file` |

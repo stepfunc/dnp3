@@ -248,7 +248,6 @@ The example master can `WRITE` the User-Assigned Location attribute of the examp
 ## Event confirmations
 
 When the master confirms events, `beginConfirm` starts the report, `eventCleared` reports each event delivered, by the
-ID its update returned, and `endConfirm` ends it with a `BufferState`: the events left in the buffer, by class and by
-type. In the bindings, only `updateFlags` and the `update*2` methods, such as `updateBinaryInput2`, return the ID of the
-event an update creates. Most applications don't need these callbacks; they help when the source of the events wants to
-know which ones have been delivered.
+ID in the `UpdateInfo` its update returned, and `endConfirm` ends it with a `BufferState`: the events left in the buffer,
+by class and by type. Most applications don't need these callbacks; they help when the source of the events wants to know
+which ones have been delivered.
