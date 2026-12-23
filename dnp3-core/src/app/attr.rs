@@ -11,7 +11,7 @@ use crate::app::parse::traits::Index;
 use crate::app::{ObjectParseError, Timestamp, Variation};
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::fmt::{Display, Formatter};
+use core::fmt::Formatter;
 use core::num::NonZeroU8;
 use core::str::Utf8Error;
 use scursor::{ReadCursor, ReadError, WriteCursor, WriteError};
@@ -1030,29 +1030,16 @@ impl OwnedAttrValue {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 /// Ways in which attribute encoding can fail
 pub(crate) enum BadAttribute {
     /// length of the string attribute exceeds what's encodable (max 255)
+    #[error("Data length {0} can not be encoded in a device attribute (max = 255)")]
     BadLength(usize),
     /// variation can't be written as an attribute value: 0 doesn't exist, 254 is the request for
     /// all attributes and 255 is the list of attribute variations, which only an outstation sends
+    #[error("Variation {0} can not be written as a device attribute value (0, 254 and 255 are reserved)")]
     BadVariation(u8),
-}
-
-impl Display for BadAttribute {
-    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        match self {
-            BadAttribute::BadLength(x) => write!(
-                f,
-                "Data length {x} can not be encoded in a device attribute (max = 255)"
-            ),
-            BadAttribute::BadVariation(x) => write!(
-                f,
-                "Variation {x} can not be written as a device attribute value (0, 254 and 255 are reserved)"
-            ),
-        }
-    }
 }
 
 pub(crate) enum AttrWriteError {

@@ -65,25 +65,16 @@ impl core::fmt::Display for EndpointAddress {
 }
 
 /// Error returned when parsing an [`EndpointAddress`] from a string
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(transparent)]
 pub struct ParseEndpointAddressError(pub(crate) ParseEndpointAddressErrorKind);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(transparent)]
 pub(crate) enum ParseEndpointAddressErrorKind {
     ParseInt(core::num::ParseIntError),
     SpecialAddress(SpecialAddressError),
 }
-
-impl core::fmt::Display for ParseEndpointAddressError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match &self.0 {
-            ParseEndpointAddressErrorKind::ParseInt(err) => core::fmt::Display::fmt(err, f),
-            ParseEndpointAddressErrorKind::SpecialAddress(err) => core::fmt::Display::fmt(err, f),
-        }
-    }
-}
-
-impl core::error::Error for ParseEndpointAddressError {}
 
 /// Parses a decimal `u16` and rejects the special DNP3 addresses (`0xFFF0` to `0xFFFF`).
 impl core::str::FromStr for EndpointAddress {

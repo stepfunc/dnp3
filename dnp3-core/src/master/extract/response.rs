@@ -96,26 +96,14 @@ impl<'a> ProcessableResponse<'a> {
 }
 
 /// Why the master discards a response without processing or confirming it
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum InvalidResponse {
     /// the objects failed to parse
+    #[error("malformed objects: {0}")]
     Malformed(ObjectParseError),
     /// an object with relative time has no common time of occurrence before it in the fragment
+    #[error("{0} without a preceding common time of occurrence")]
     RelativeTimeWithoutCto(Variation),
-}
-
-impl core::fmt::Display for InvalidResponse {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Malformed(err) => write!(f, "malformed objects: {err}"),
-            Self::RelativeTimeWithoutCto(variation) => {
-                write!(
-                    f,
-                    "{variation} without a preceding common time of occurrence"
-                )
-            }
-        }
-    }
 }
 
 impl From<InvalidResponse> for TaskErrorDetail {
