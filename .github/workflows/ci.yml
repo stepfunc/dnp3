@@ -1,7 +1,6 @@
 # While 2.0 is in development, pull requests skip the feature matrix and the MSRV check, and pull
 # requests into 2.0 skip the no-panic links (run locally instead); manual runs and tags run
-# everything. The full configuration is kept in
-# .github/ci-full/ci.yml.
+# everything. To restore full CI, do what each `TEMPORARY(2.0)` comment says and delete this one.
 name: CI
 on:
   push:
@@ -64,6 +63,7 @@ jobs:
         run: cargo clippy -p dnp3-core --all-targets --features std,log -- -D warnings
   # Build the workspace with the feature permutations not built by default
   features:
+    # TEMPORARY(2.0): remove this condition
     if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
@@ -99,6 +99,7 @@ jobs:
           cargo build --release -p dnp3-core --features log
   # Check the workspace with the minimum supported Rust version declared in Cargo.toml
   msrv:
+    # TEMPORARY(2.0): remove this condition
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
@@ -165,10 +166,10 @@ jobs:
       - name: Run the no_std crate's tests with std
         if: matrix.os == 'ubuntu-latest'
         run: cargo test -p dnp3-core --features std
-      - name: Check that the no_std crate doesn't depend on Tokio, even to test
+      - name: Check that the no_std crate doesn't depend on Tokio, even to build or test
         if: matrix.os == 'ubuntu-latest'
         run: |
-          tree=$(cargo tree -p dnp3-core --all-features --target all -e normal,dev --prefix none)
+          tree=$(cargo tree -p dnp3-core --all-features --target all --prefix none)
           if grep -E '^tokio' <<< "$tree"; then
             echo "dnp3-core depends on Tokio" >&2
             exit 1
@@ -270,10 +271,12 @@ jobs:
         run: rustup toolchain install
       - name: Cache the build
         # only PR runs cache, so tag and merge-queue builds never restore one a PR wrote, and this
-        # job builds nothing that ships; PRs into 2.0 skip the links and run them locally
+        # job builds nothing that ships
+        # TEMPORARY(2.0): keep only the condition on the event
         if: github.event_name == 'pull_request' && github.base_ref != '2.0' # zizmor: ignore[cache-poisoning]
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Link the parsers, encoders and responses with the no-panic check
+        # TEMPORARY(2.0): remove this condition
         if: (github.event_name != 'pull_request' || github.base_ref != '2.0')
         run: .github/scripts/no-panic-check.sh
         env:
@@ -281,6 +284,7 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: fat
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
       - name: Link them again with overflow checks on
+        # TEMPORARY(2.0): remove this condition
         if: (github.event_name != 'pull_request' || github.base_ref != '2.0')
         run: .github/scripts/no-panic-check.sh
         env:
@@ -612,8 +616,9 @@ jobs:
     uses: $/.github/workflows/conformance.yml
   # The one roll-up check: branch protection and the merge queue require it, and the release jobs
   # wait on it. It passes only if every job the event runs passed. Packaging (with the
-  # documentation and platform builds it needs), the feature matrix and the MSRV check are skipped
-  # on a PR's own pushes, and conformance runs only on tags; those skips are the only ones that pass
+  # documentation and platform builds it needs) is skipped on a PR's own pushes, and conformance
+  # runs only on tags; those skips are the only ones that pass
+  # TEMPORARY(2.0): remove the line for features and msrv, whose skips pass on a PR too
   quality-gate:
     needs: [linting, features, msrv, test, semver, no-panic, no-std, bindings-test, packaging, conformance]
     if: always()
@@ -628,7 +633,8 @@ jobs:
           echo "$NEEDS"
           echo "$NEEDS" | jq -e --arg event "$EVENT" --arg tag "$TAG_PUSH" 'to_entries | all(
             .value.result == "success"
-            or (.value.result == "skipped" and (.key == "packaging" or .key == "features" or .key == "msrv") and $event == "pull_request")
+            or (.value.result == "skipped" and .key == "packaging" and $event == "pull_request")
+            or (.value.result == "skipped" and (.key == "features" or .key == "msrv") and $event == "pull_request")
             or (.value.result == "skipped" and .key == "conformance" and $tag != "true"))'
 
   # Release jobs - each can run independently and is idempotent
