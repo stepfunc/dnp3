@@ -89,7 +89,8 @@ impl<A: MasterApplication> Driver<A> {
     /// step to the next: each step polls the master and does the one thing the poll returns
     ///
     /// It owns `io`, so the connection closes when it returns or is dropped, either way before the
-    /// session ends and its requests fail
+    /// session ends and fails its requests. Dropped while an input is being handled, it drops that
+    /// input's task first
     // an `async fn` would hold `io` twice
     pub(super) fn run_until_stopped<'a, 's>(
         &'a mut self,

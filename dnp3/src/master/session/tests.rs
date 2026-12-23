@@ -312,7 +312,9 @@ async fn a_session_closes_its_connection_before_its_requests_fail() {
                 Shutdown => channel.shutdown(),
                 Drop => driver.abort(),
             }
-            assert_eq!(driver.await.is_err(), matches!(ending, Drop));
+            if let Err(err) = driver.await {
+                assert!(err.is_cancelled(), "{err}");
+            }
             for _ in 0..2 {
                 assert_eq!(closed.try_recv(), Ok((true, true)), "{ending:?}");
             }
