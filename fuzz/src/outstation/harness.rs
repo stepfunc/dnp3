@@ -31,7 +31,8 @@ use super::requests::Requests;
 use super::updates::Points;
 use crate::wire::{
     block_on, could_begin_frame, is_valid_frame, read_from, Control, OutFrame, Segmenter, CONFIRM,
-    ENABLE_UNSOLICITED, MASTER_USER_DATA, MAX_SEGMENT_DATA, NO_RESPONSE, READ, SELECT, START,
+    ENABLE_UNSOLICITED, FIRST_RESERVED, MASTER_USER_DATA, MAX_SEGMENT_DATA, NO_RESPONSE, READ,
+    SELECT, START,
 };
 
 /// How often the channel may be polled at one instant, besides [`POLLS_PER_BYTE`] for each byte
@@ -48,9 +49,6 @@ const MAX_REQUEST: usize = 2048;
 
 /// The broadcast address whose requests ask for a confirm of the response that reports them
 const BROADCAST_CONFIRM: u16 = 0xFFFE;
-
-/// The lowest address that isn't an endpoint's: reserved, self and broadcast addresses
-const FIRST_RESERVED: u16 = 0xFFF0;
 
 /// Run `case` and check every oracle
 pub fn run(case: &Case) {

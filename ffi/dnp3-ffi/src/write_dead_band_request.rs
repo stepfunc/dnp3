@@ -8,74 +8,56 @@ use dnp3::master::DeadBandHeader;
 
 pub struct WriteDeadBandRequest {
     headers: Vec<Header>,
-    current: Option<Header>,
+    /// whether the next dead band starts a header, even if it has the type of the last one
+    finished: bool,
 }
 
+/// The dead bands of a header, each with its index first
+#[derive(Clone)]
 enum Header {
-    /// Group 34 variation 1 with 8-bit index
-    G34V1U8(Vec<(u16, u8)>),
-    /// Group 34 variation 1 with 16-bit index
+    G34V1U8(Vec<(u8, u16)>),
     G34V1U16(Vec<(u16, u16)>),
-    /// Group 34 variation 2 with 8-bit index
-    G34V2U8(Vec<(u32, u8)>),
-    /// Group 34 variation 2 with 16-bit index
-    G34V2U16(Vec<(u32, u16)>),
-    /// Group 34 variation 3 with 8-bit index
-    G34V3U8(Vec<(f32, u8)>),
-    /// Group 34 variation 3 with 16-bit index
-    G34V3U16(Vec<(f32, u16)>),
+    G34V2U8(Vec<(u8, u32)>),
+    G34V2U16(Vec<(u16, u32)>),
+    G34V3U8(Vec<(u8, f32)>),
+    G34V3U16(Vec<(u16, f32)>),
+}
+
+impl From<Header> for DeadBandHeader {
+    fn from(header: Header) -> Self {
+        match header {
+            Header::G34V1U8(x) => Self::group34_var1_u8(x),
+            Header::G34V1U16(x) => Self::group34_var1_u16(x),
+            Header::G34V2U8(x) => Self::group34_var2_u8(x),
+            Header::G34V2U16(x) => Self::group34_var2_u16(x),
+            Header::G34V3U8(x) => Self::group34_var3_u8(x),
+            Header::G34V3U16(x) => Self::group34_var3_u16(x),
+        }
+    }
 }
 
 impl WriteDeadBandRequest {
-    pub(crate) fn build(&mut self) -> Vec<dnp3::master::DeadBandHeader> {
-        if let Some(x) = self.current.take() {
-            self.headers.push(x);
-        }
+    /// The headers so far. A dead band added later starts another one
+    pub(crate) fn build(&mut self) -> Vec<DeadBandHeader> {
+        self.finished = true;
+        self.headers.iter().cloned().map(Into::into).collect()
+    }
 
-        let mut ret: Vec<DeadBandHeader> = Default::default();
-        for header in self.headers.iter() {
-            match header {
-                Header::G34V1U8(x) => {
-                    ret.push(DeadBandHeader::group34_var1_u8(
-                        x.iter().map(|(i, v)| (*v, *i)).collect(),
-                    ));
-                }
-                Header::G34V1U16(x) => {
-                    ret.push(DeadBandHeader::group34_var1_u16(
-                        x.iter().map(|(i, v)| (*v, *i)).collect(),
-                    ));
-                }
-                Header::G34V2U8(x) => {
-                    ret.push(DeadBandHeader::group34_var2_u8(
-                        x.iter().map(|(i, v)| (*v, *i)).collect(),
-                    ));
-                }
-                Header::G34V2U16(x) => {
-                    ret.push(DeadBandHeader::group34_var2_u16(
-                        x.iter().map(|(i, v)| (*v, *i)).collect(),
-                    ));
-                }
-                Header::G34V3U8(x) => {
-                    ret.push(DeadBandHeader::group34_var3_u8(
-                        x.iter().map(|(i, v)| (*v, *i)).collect(),
-                    ));
-                }
-                Header::G34V3U16(x) => {
-                    ret.push(DeadBandHeader::group34_var3_u16(
-                        x.iter().map(|(i, v)| (*v, *i)).collect(),
-                    ));
-                }
-            }
+    /// Add `item` to the last header, or to a new one if that is finished or of another type
+    fn add<T: DeadBand>(&mut self, item: T) {
+        let open = self.headers.last_mut().filter(|_| !self.finished);
+        match open.and_then(T::items) {
+            Some(items) => items.push(item),
+            None => self.headers.push(T::header(vec![item])),
         }
-
-        ret
+        self.finished = false;
     }
 }
 
 pub(crate) fn write_dead_band_request_create() -> *mut crate::WriteDeadBandRequest {
     Box::into_raw(Box::new(WriteDeadBandRequest {
         headers: Default::default(),
-        current: None,
+        finished: false,
     }))
 }
 
@@ -90,7 +72,7 @@ pub(crate) unsafe fn write_dead_band_request_add_g34v1_u8(
     index: u8,
     dead_band: u16,
 ) {
-    write_dead_band_request_add_generic(instance, (dead_band, index))
+    add(instance, (index, dead_band))
 }
 
 pub(crate) unsafe fn write_dead_band_request_add_g34v1_u16(
@@ -98,7 +80,7 @@ pub(crate) unsafe fn write_dead_band_request_add_g34v1_u16(
     index: u16,
     dead_band: u16,
 ) {
-    write_dead_band_request_add_generic(instance, (dead_band, index))
+    add(instance, (index, dead_band))
 }
 
 pub(crate) unsafe fn write_dead_band_request_add_g34v2_u8(
@@ -106,7 +88,7 @@ pub(crate) unsafe fn write_dead_band_request_add_g34v2_u8(
     index: u8,
     dead_band: u32,
 ) {
-    write_dead_band_request_add_generic(instance, (dead_band, index))
+    add(instance, (index, dead_band))
 }
 
 pub(crate) unsafe fn write_dead_band_request_add_g34v2_u16(
@@ -114,7 +96,7 @@ pub(crate) unsafe fn write_dead_band_request_add_g34v2_u16(
     index: u16,
     dead_band: u32,
 ) {
-    write_dead_band_request_add_generic(instance, (dead_band, index))
+    add(instance, (index, dead_band))
 }
 
 pub(crate) unsafe fn write_dead_band_request_add_g34v3_u8(
@@ -122,7 +104,7 @@ pub(crate) unsafe fn write_dead_band_request_add_g34v3_u8(
     index: u8,
     dead_band: f32,
 ) {
-    write_dead_band_request_add_generic(instance, (dead_band, index))
+    add(instance, (index, dead_band))
 }
 
 pub(crate) unsafe fn write_dead_band_request_add_g34v3_u16(
@@ -130,139 +112,105 @@ pub(crate) unsafe fn write_dead_band_request_add_g34v3_u16(
     index: u16,
     dead_band: f32,
 ) {
-    write_dead_band_request_add_generic(instance, (dead_band, index))
+    add(instance, (index, dead_band))
 }
 
 pub(crate) unsafe fn write_dead_band_request_finish_header(
     instance: *mut crate::WriteDeadBandRequest,
 ) {
     if let Some(instance) = instance.as_mut() {
-        if let Some(current) = instance.current.take() {
-            instance.headers.push(current);
+        instance.finished = true;
+    }
+}
+
+unsafe fn add<T: DeadBand>(instance: *mut crate::WriteDeadBandRequest, item: T) {
+    if let Some(instance) = instance.as_mut() {
+        instance.add(item);
+    }
+}
+
+/// An index and its dead band, of the types that one kind of header holds
+trait DeadBand: Sized {
+    fn header(items: Vec<Self>) -> Header;
+
+    /// The dead bands of `header`, if it holds this type
+    fn items(header: &mut Header) -> Option<&mut Vec<Self>>;
+}
+
+impl DeadBand for (u8, u16) {
+    fn header(items: Vec<Self>) -> Header {
+        Header::G34V1U8(items)
+    }
+
+    fn items(header: &mut Header) -> Option<&mut Vec<Self>> {
+        match header {
+            Header::G34V1U8(items) => Some(items),
+            _ => None,
         }
     }
 }
 
-unsafe fn write_dead_band_request_add_generic<T>(
-    instance: *mut crate::WriteDeadBandRequest,
-    item: T,
-) where
-    T: DeadBandVariant,
-{
-    let instance = match instance.as_mut() {
-        None => return,
-        Some(x) => x,
-    };
-
-    match instance.current.take() {
-        None => instance.current = Some(T::wrap(item)),
-        Some(v) => match T::extend(v, item) {
-            Ok(x) => instance.current = Some(x),
-            Err((old, new)) => {
-                instance.headers.push(old);
-                instance.current = Some(new);
-            }
-        },
-    }
-}
-
-trait DeadBandVariant {
-    fn wrap(item: Self) -> Header;
-    fn extend(header: Header, item: Self) -> Result<Header, (Header, Header)>;
-}
-
-impl DeadBandVariant for (u16, u8) {
-    fn wrap(item: Self) -> Header {
-        Header::G34V1U8(vec![item])
+impl DeadBand for (u16, u16) {
+    fn header(items: Vec<Self>) -> Header {
+        Header::G34V1U16(items)
     }
 
-    fn extend(header: Header, item: Self) -> Result<Header, (Header, Header)> {
+    fn items(header: &mut Header) -> Option<&mut Vec<Self>> {
         match header {
-            Header::G34V1U8(mut x) => {
-                x.push(item);
-                Ok(Header::G34V1U8(x))
-            }
-            _ => Err((header, Self::wrap(item))),
+            Header::G34V1U16(items) => Some(items),
+            _ => None,
         }
     }
 }
 
-impl DeadBandVariant for (u16, u16) {
-    fn wrap(item: Self) -> Header {
-        Header::G34V1U16(vec![item])
+impl DeadBand for (u8, u32) {
+    fn header(items: Vec<Self>) -> Header {
+        Header::G34V2U8(items)
     }
 
-    fn extend(header: Header, item: Self) -> Result<Header, (Header, Header)> {
+    fn items(header: &mut Header) -> Option<&mut Vec<Self>> {
         match header {
-            Header::G34V1U16(mut x) => {
-                x.push(item);
-                Ok(Header::G34V1U16(x))
-            }
-            _ => Err((header, Self::wrap(item))),
+            Header::G34V2U8(items) => Some(items),
+            _ => None,
         }
     }
 }
 
-impl DeadBandVariant for (u32, u8) {
-    fn wrap(item: Self) -> Header {
-        Header::G34V2U8(vec![item])
+impl DeadBand for (u16, u32) {
+    fn header(items: Vec<Self>) -> Header {
+        Header::G34V2U16(items)
     }
 
-    fn extend(header: Header, item: Self) -> Result<Header, (Header, Header)> {
+    fn items(header: &mut Header) -> Option<&mut Vec<Self>> {
         match header {
-            Header::G34V2U8(mut x) => {
-                x.push(item);
-                Ok(Header::G34V2U8(x))
-            }
-            _ => Err((header, Self::wrap(item))),
+            Header::G34V2U16(items) => Some(items),
+            _ => None,
         }
     }
 }
 
-impl DeadBandVariant for (u32, u16) {
-    fn wrap(item: Self) -> Header {
-        Header::G34V2U16(vec![item])
+impl DeadBand for (u8, f32) {
+    fn header(items: Vec<Self>) -> Header {
+        Header::G34V3U8(items)
     }
 
-    fn extend(header: Header, item: Self) -> Result<Header, (Header, Header)> {
+    fn items(header: &mut Header) -> Option<&mut Vec<Self>> {
         match header {
-            Header::G34V2U16(mut x) => {
-                x.push(item);
-                Ok(Header::G34V2U16(x))
-            }
-            _ => Err((header, Self::wrap(item))),
+            Header::G34V3U8(items) => Some(items),
+            _ => None,
         }
     }
 }
 
-impl DeadBandVariant for (f32, u8) {
-    fn wrap(item: Self) -> Header {
-        Header::G34V3U8(vec![item])
+impl DeadBand for (u16, f32) {
+    fn header(items: Vec<Self>) -> Header {
+        Header::G34V3U16(items)
     }
 
-    fn extend(header: Header, item: Self) -> Result<Header, (Header, Header)> {
+    fn items(header: &mut Header) -> Option<&mut Vec<Self>> {
         match header {
-            Header::G34V3U8(mut x) => {
-                x.push(item);
-                Ok(Header::G34V3U8(x))
-            }
-            _ => Err((header, Self::wrap(item))),
-        }
-    }
-}
-
-impl DeadBandVariant for (f32, u16) {
-    fn wrap(item: Self) -> Header {
-        Header::G34V3U16(vec![item])
-    }
-
-    fn extend(header: Header, item: Self) -> Result<Header, (Header, Header)> {
-        match header {
-            Header::G34V3U16(mut x) => {
-                x.push(item);
-                Ok(Header::G34V3U16(x))
-            }
-            _ => Err((header, Self::wrap(item))),
+            Header::G34V3U16(items) => Some(items),
+            _ => None,
         }
     }
 }

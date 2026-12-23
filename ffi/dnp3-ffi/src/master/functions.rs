@@ -822,7 +822,7 @@ pub(crate) unsafe fn master_channel_get_file_auth_key(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    let credentials = FileCredentials::new(user_name.to_str()?, password.to_str()?);
+    let credentials = credentials(user_name, password)?;
 
     requests::get_file_auth_key(&channel.handle, address, credentials, |result| {
         callback.complete(result)
