@@ -26,9 +26,6 @@ pub(crate) trait Connection {
     /// What the channel remembers about an open physical layer until it closes
     type Peer;
 
-    /// Close the physical layer before the wait after a failed session, not when the wait ends
-    const CLOSE_BEFORE_RETRY_WAIT: bool = false;
-
     fn session(&mut self) -> &mut Self::Role;
 
     /// The session is disabled
@@ -40,7 +37,8 @@ pub(crate) trait Connection {
         &mut self,
     ) -> impl Future<Output = Result<(PhysLayer, Self::Peer, SessionSettings), OpenError>>;
 
-    /// The session failed, returning the delay before opening again, which can be zero
+    /// The session failed and its physical layer is closed, returning the delay before opening
+    /// again, which can be zero
     fn failed(&mut self, peer: Self::Peer, err: EndReason) -> impl Future<Output = Duration>;
 }
 
@@ -99,15 +97,13 @@ async fn run_enabled<C: Connection>(connection: &mut C) -> Result<!, StopReason>
             Err(OpenError::Stop(reason)) => return Err(reason),
             Err(OpenError::Retry(delay)) => wait_for_retry(connection.session(), delay).await?,
             Ok((mut phys, peer, settings)) => {
-                let err = match connection.session().run(&mut phys, settings).await {
-                    RunError::Stop(reason) => return Err(reason),
-                    RunError::Link(fault) => EndReason::Link(fault),
-                    RunError::Io(fault) => EndReason::Io(fault),
-                };
-                let delay = connection.failed(peer, err).await;
-                if C::CLOSE_BEFORE_RETRY_WAIT {
-                    drop(phys);
+                let err = connection.session().run(&mut phys, settings).await;
+                // before the connection's callbacks, which can be slow, and the wait
+                drop(phys);
+                if let RunError::Stop(reason) = err {
+                    return Err(reason);
                 }
+                let delay = connection.failed(peer, err.into()).await;
                 if !delay.is_zero() {
                     wait_for_retry(connection.session(), delay).await?;
                 }

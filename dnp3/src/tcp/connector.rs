@@ -122,6 +122,8 @@ pub trait ClientConnectionHandler: Send {
     fn endpoint_span_name(&self) -> String;
 
     /// Notification that a connection was lost, returning how long to wait before the next attempt
+    ///
+    /// The connection is already closed.
     fn disconnected(&mut self, addr: SocketAddr, hostname: Option<&str>) -> Duration;
 
     /// The next endpoint to connect to, or how long to wait before asking again
