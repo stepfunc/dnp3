@@ -171,8 +171,8 @@ connection. In the bindings, the library runs each session itself, but adding an
 puts it on a queue that a starter thread reads.
 
 The server waits for each callback to return before it handles the next connection, so return quickly, and put a
-time limit on anything `accept` or `acceptWithLinkId` waits for. If the Java example's queue is full, its callback shuts
-the channel down rather than wait.
+time limit on anything you wait for. If the Java example's queue is full, its callback shuts the channel down rather than
+wait.
 
 <Tabs
 groupId="language"
@@ -240,6 +240,5 @@ In Rust, call `ServerHandle::shutdown`, or drop the `ServerHandle`, to stop the 
 
 The server then stops accepting connections. Channels it has already created keep running until you shut them down.
 
-If a callback is running at that moment, the server finishes with that connection first, so one more channel can start
-after the call returns. Shut it down too if you don't want it. In Rust, none starts once the future from
-`MasterServerTask::run` ends.
+The server waits for any callback in progress, so you may receive one more channel after the call returns. Shut it down
+too if you don't want it. In Rust, you receive none once the future from `MasterServerTask::run` ends.

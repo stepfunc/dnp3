@@ -29,7 +29,7 @@ pub(crate) fn define_server_components(
         .doc(
             doc("Shut down the server")
                 .details("The server stops accepting connections. Channels it already handed to the {interface:connection_handler} keep running until they are shut down. Calling it again does nothing.")
-                .details("A connection being accepted at the time can still be handed to the {interface:connection_handler} after this returns. Shut that channel down too if you don't want it.")
+                .details("The {interface:connection_handler} may receive one more channel after this returns. Shut it down too if you don't want it.")
                 .details("Shutting down doesn't free the object."),
         )?
         .build()?;
@@ -126,7 +126,7 @@ fn define_connection_handler(
     let handler = lib.define_interface(
         "connection_handler",
         doc("Callbacks to user code that determine how the server processes connections")
-            .details("Other connections and a shutdown of the server wait until each callback returns, so return promptly."),
+            .details("The callbacks run on the server's accept loop. Return promptly, so you don't delay other connections or the server's shutdown."),
     )?
     // --- accept ---
     .begin_callback("accept", doc("Filter the connection solely based on the remote address").details("The server calls it for every connection before any other work, so rejecting here is the cheapest way to refuse one. On an untrusted network, reject addresses you don't expect: each connection asked to be identified holds one of a limited number of places until its first frame arrives or it times out."))?
