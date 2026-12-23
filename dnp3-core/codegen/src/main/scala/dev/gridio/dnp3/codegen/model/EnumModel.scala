@@ -8,25 +8,6 @@ package dev.gridio.dnp3.codegen.model
 
 case class EnumValue(name: String, value: Int, comment: String)
 
-object EnumModel {
-
-  sealed trait Type {
-    def sizeInBytes: Int
-  }
-
-  case object UInt8 extends Type {
-    def sizeInBytes = 1
-  }
-
-  case object UInt16 extends Type {
-    def sizeInBytes = 2
-  }
-
-  case object UInt32 extends Type {
-    def sizeInBytes = 4
-  }
-}
-
 sealed trait IntRender {
   def apply(i: Int): String
 }

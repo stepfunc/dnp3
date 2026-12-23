@@ -40,13 +40,6 @@ object VariationEnumModule extends Module {
 
   private def enumImpl(implicit indent: Indentation) : Iterator[String] = {
 
-    def isSizedByVariation(g: ObjectGroup) : Boolean = {
-      g.variations match {
-        case List(_ : SizedByVariation) => true
-        case _ => false
-      }
-    }
-
     def lookupFn : Iterator[String] = {
       def matchVariation(g : ObjectGroup): Iterator[String] = {
         g.groupType match {
