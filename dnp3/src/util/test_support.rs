@@ -297,8 +297,8 @@ pub(crate) mod tls {
         client::TlsStream<DuplexStream>,
         server::TlsStream<DuplexStream>,
     ) {
-        let client_config = rustls_client(MinTlsVersion::V12.into());
-        let mut server_config = rustls_server(MinTlsVersion::V12.into());
+        let client_config = rustls_client(MinTlsVersion::V12.versions());
+        let mut server_config = rustls_server(MinTlsVersion::V12.versions());
         // session tickets are written after the client handshake completes and would fill the
         // duplex, stalling the server handshake
         server_config.send_tls13_tickets = 0;

@@ -125,7 +125,7 @@ fn tls12_only() -> ProtocolVersions {
 }
 
 fn any_version() -> ProtocolVersions {
-    MinTlsVersion::V12.into()
+    MinTlsVersion::V12.versions()
 }
 
 /// Replaces the certificate chain a peer client presents
