@@ -13,7 +13,8 @@ Use the `Database` class to manage measurements the outstation exposes to the ma
 Once an outstation is added, every change to its database runs in a transaction, which holds the database's mutex. (In
 Rust, you add the first points to the `Database` you own, before you pass it to `add_outstation`.) The changes of a
 transaction are applied to the database and the event buffers atomically. If unsolicited responses are enabled, the
-outstation decides at the end of the transaction whether to send an unsolicited response.
+outstation then looks for events to send, once it has finished any requests it has already received. A transaction in a
+callback works the same way.
 
 Access the database in a transaction two ways:
 

@@ -392,10 +392,9 @@ pub(crate) unsafe fn outstation_builder_add_outstation(
     // code
     let handle = Slot::with(instance, |x| {
         let config = Config::copy(config)?;
-        let database = Database::new(Config::copy(database)?);
-        let handle = dnp3::ffi::add_outstation(&mut x.builder, config, database, |database| {
-            adapters::Application::new(application, database)
-        })?;
+        let database = DatabaseHandle::new(Database::new(Config::copy(database)?));
+        let application = adapters::Application::new(application, database.clone());
+        let handle = dnp3::ffi::add_outstation(&mut x.builder, config, database, application)?;
         Ok::<_, ffi::ParamError>(handle)
     })??;
     Ok(Box::into_raw(Box::new(handle)))

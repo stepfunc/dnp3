@@ -9,7 +9,7 @@ use std::future::Future;
 use dnp3_core::outstation::OutstationTransport;
 use tracing::Instrument;
 
-use crate::outstation::database::{Database, DatabaseHandle};
+use crate::outstation::database::{Database, SharedDatabase};
 use crate::outstation::session::task::ChannelSetup;
 use crate::outstation::{
     OutstationApplication, OutstationChannel, OutstationChannelConfig, OutstationConfig,
@@ -93,18 +93,18 @@ impl<A: OutstationApplication> OutstationBuilder<A> {
         database: Database,
         application: A,
     ) -> Result<OutstationHandle, OutstationError> {
-        self.add_outstation_with(config, database, |_| application)
+        self.add_shared(config, SharedDatabase::new(database), application)
     }
 
-    /// [`Self::add_outstation`], with the application that `application` builds from the handle to
-    /// the outstation's database
-    pub(crate) fn add_outstation_with<F: FnOnce(&DatabaseHandle) -> A>(
+    /// [`Self::add_outstation`], over a database that `application` may share
+    pub(crate) fn add_shared(
         &mut self,
         config: OutstationConfig,
-        database: Database,
-        application: F,
+        database: SharedDatabase,
+        application: A,
     ) -> Result<OutstationHandle, OutstationError> {
-        let database = self.setup.add_outstation(config, database, application)?;
+        self.setup
+            .add_outstation(config, database.clone(), application)?;
         Ok(OutstationHandle::new(database, self.channel.clone()))
     }
 

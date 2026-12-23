@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 use super::application::{Event, EventReceiver, RecordingApplication};
 use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkErrorMode};
-use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
+use crate::outstation::database::{DatabaseConfig, EventBufferConfig, SharedDatabase};
 use crate::outstation::session::task::{ChannelSetup, OutstationRunner};
 use crate::outstation::{OutstationChannelConfig, OutstationConfig, OutstationHandle};
 use crate::phys::PhysLayer;
@@ -97,10 +97,12 @@ impl LinkHarness {
     /// The outstation `config` describes on a channel with `channel`'s settings
     pub(crate) fn with_channel(channel: OutstationChannelConfig, config: OutstationConfig) -> Self {
         let (application, control_delay, events) = RecordingApplication::create();
-        let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5)));
+        let database = SharedDatabase::new(Database::new(DatabaseConfig::new(
+            EventBufferConfig::all_classes(5),
+        )));
         let (mut setup, channel) = ChannelSetup::new(channel);
-        let database = setup
-            .add_outstation(config, database, |_| application)
+        setup
+            .add_outstation(config, database.clone(), application)
             .unwrap();
         channel.enable();
         let handle = OutstationHandle::new(database, channel);
