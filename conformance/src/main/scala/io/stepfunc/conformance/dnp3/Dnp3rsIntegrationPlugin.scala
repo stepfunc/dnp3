@@ -200,7 +200,7 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
   }
 
   override def verifyFrozenCounterEvents(reporter: CheckReporter, points: Seq[GenIndexedPoint[CounterPoint]]): Option[DeferredCheck] = {
-    verifyLatestEvents(reporter, points, "frozen counter", trackingDatabase.popFrozenCounterEvent, checkFrozenCounter)
+    verifyLatestEvents(reporter, points, "frozen counter", trackingDatabase.popEventOf[FrozenCounter], checkFrozenCounter)
     None
   }
 
@@ -453,14 +453,14 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
 
   override def verifyInputEvents[P <: MeasurementPoint](reporter: CheckReporter, kind: InputKind[P], expectation: EventExpectation, points: Seq[GenIndexedPoint[P]]): Option[DeferredCheck] = {
     kind match {
-      case PointKind.BinaryInput => verifyEvents(reporter, expectation, points, "binary input", trackingDatabase.popBinaryEvent, checkBinaryInput)
-      case PointKind.DoubleBitInput => verifyEvents(reporter, expectation, points, "double-bit binary input", trackingDatabase.popDoubleBitBinaryEvent, checkDoubleBitBinaryInput)
+      case PointKind.BinaryInput => verifyEvents(reporter, expectation, points, "binary input", trackingDatabase.popEventOf[BinaryInput], checkBinaryInput)
+      case PointKind.DoubleBitInput => verifyEvents(reporter, expectation, points, "double-bit binary input", trackingDatabase.popEventOf[DoubleBitBinaryInput], checkDoubleBitBinaryInput)
       case PointKind.Counter if expectation == EventExpectation.CurrentValuesWithOptionalEarlier =>
-        verifyCurrentValues(reporter, points, "counter", trackingDatabase.getAllCounterEvents(BatchSpecifier.All), checkCounter)
+        verifyCurrentValues(reporter, points, "counter", trackingDatabase.getAllEventsOf[Counter](BatchSpecifier.All), checkCounter)
       case PointKind.AnalogInput if expectation == EventExpectation.CurrentValuesWithOptionalEarlier =>
-        verifyCurrentValues(reporter, points, "analog input", trackingDatabase.getAllAnalogInputEvents(BatchSpecifier.All), checkAnalogInput)
-      case PointKind.Counter => verifyEvents(reporter, expectation, points, "counter", trackingDatabase.popCounterEvent, checkCounter)
-      case PointKind.AnalogInput => verifyEvents(reporter, expectation, points, "analog input", trackingDatabase.popAnalogInputEvent, checkAnalogInput)
+        verifyCurrentValues(reporter, points, "analog input", trackingDatabase.getAllEventsOf[AnalogInput](BatchSpecifier.All), checkAnalogInput)
+      case PointKind.Counter => verifyEvents(reporter, expectation, points, "counter", trackingDatabase.popEventOf[Counter], checkCounter)
+      case PointKind.AnalogInput => verifyEvents(reporter, expectation, points, "analog input", trackingDatabase.popEventOf[AnalogInput], checkAnalogInput)
     }
     None
   }
@@ -485,10 +485,10 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
 
   override def verifyFirstInputEvent[P <: MeasurementPoint](reporter: CheckReporter, kind: InputKind[P], point: GenIndexedPoint[P]): Option[DeferredCheck] = {
     kind match {
-      case PointKind.BinaryInput => verifyFirstEvent(reporter, point, "binary input", trackingDatabase.popBinaryEvent, checkBinaryInput)
-      case PointKind.DoubleBitInput => verifyFirstEvent(reporter, point, "double-bit binary input", trackingDatabase.popDoubleBitBinaryEvent, checkDoubleBitBinaryInput)
-      case PointKind.Counter => verifyFirstEvent(reporter, point, "counter", trackingDatabase.popCounterEvent, checkCounter)
-      case PointKind.AnalogInput => verifyFirstEvent(reporter, point, "analog input", trackingDatabase.popAnalogInputEvent, checkAnalogInput)
+      case PointKind.BinaryInput => verifyFirstEvent(reporter, point, "binary input", trackingDatabase.popEventOf[BinaryInput], checkBinaryInput)
+      case PointKind.DoubleBitInput => verifyFirstEvent(reporter, point, "double-bit binary input", trackingDatabase.popEventOf[DoubleBitBinaryInput], checkDoubleBitBinaryInput)
+      case PointKind.Counter => verifyFirstEvent(reporter, point, "counter", trackingDatabase.popEventOf[Counter], checkCounter)
+      case PointKind.AnalogInput => verifyFirstEvent(reporter, point, "analog input", trackingDatabase.popEventOf[AnalogInput], checkAnalogInput)
     }
     None
   }
