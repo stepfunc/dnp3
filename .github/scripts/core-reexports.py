@@ -24,18 +24,18 @@ def hidden(item):
     return any("#[doc(hidden)]" in str(attr) for attr in item.get("attrs", []))
 
 
-def walk(index, module_id, path, source_prefix, out, seen):
+def walk(index, module_id, path, source_prefix, out, parents):
     # a module re-exported at several paths is listed at each; this only stops a cycle
-    if (module_id, path) in seen:
+    if module_id in parents:
         return
-    seen.add((module_id, path))
+    parents = parents | {module_id}
     for child_id in index[module_id]["inner"]["module"]["items"]:
         item = index.get(str(child_id))
         if item is None or item["visibility"] != "public" or hidden(item):
             continue
         inner = item["inner"]
         if "module" in inner:
-            walk(index, str(child_id), f"{path}::{item['name']}", source_prefix, out, seen)
+            walk(index, str(child_id), f"{path}::{item['name']}", source_prefix, out, parents)
         elif "use" in inner:
             use = inner["use"]
             target = index.get(str(use["id"])) if use["id"] is not None else None
@@ -45,7 +45,7 @@ def walk(index, module_id, path, source_prefix, out, seen):
             elif target is not None and "module" in target["inner"]:
                 # a local module re-exported, or its items by a glob
                 inner_path = path if use["is_glob"] else f"{path}::{use['name']}"
-                walk(index, str(use["id"]), inner_path, source_prefix, out, seen)
+                walk(index, str(use["id"]), inner_path, source_prefix, out, parents)
 
 
 def main():
@@ -55,7 +55,7 @@ def main():
     index = doc["index"]
     root = str(doc["root"])
     out = set()
-    walk(index, root, index[root]["name"], source_crate, out, set())
+    walk(index, root, index[root]["name"], source_crate, out, frozenset())
     for line in sorted(out):
         print(line)
 

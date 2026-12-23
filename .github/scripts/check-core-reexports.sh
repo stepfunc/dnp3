@@ -32,6 +32,10 @@ reexports() {
 git -C "$root" worktree add -q --detach "$work/base" "$base"
 reexports "$work/base" "$target/base" > "$work/base.txt"
 reexports "$root" "$target/head" > "$work/head.txt"
+if [ ! -s "$work/head.txt" ]; then
+  echo "found no re-exports of dnp3-core: core-reexports.py may not read this toolchain's rustdoc JSON"
+  exit 1
+fi
 
 removed="$(LC_ALL=C comm -23 <(LC_ALL=C sort "$work/base.txt") <(LC_ALL=C sort "$work/head.txt"))"
 echo "$(wc -l < "$work/head.txt") re-exports of dnp3-core, $(wc -l < "$work/base.txt") at the base"
