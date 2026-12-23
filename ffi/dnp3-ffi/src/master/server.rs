@@ -107,7 +107,7 @@ pub unsafe fn accept_handler_accept(
         let handler = instance.as_mut().ok_or(ParamError::NullParameter)?;
 
         handler.action = Some(AcceptAction::Accept(
-            AcceptConfig::new(Config::copy(config)?.to_config()).link_error_mode(error_mode.into()),
+            AcceptConfig::new(Config::copy(config)?).link_error_mode(error_mode.into()),
         ));
 
         Ok(())
@@ -131,9 +131,8 @@ pub unsafe fn identified_link_handler_accept(
     ) -> Result<(), ParamError> {
         let handler = instance.as_mut().ok_or(ParamError::NullParameter)?;
 
-        handler.action = Some(
-            AcceptConfig::new(Config::copy(config)?.to_config()).link_error_mode(error_mode.into()),
-        );
+        handler.action =
+            Some(AcceptConfig::new(Config::copy(config)?).link_error_mode(error_mode.into()));
 
         Ok(())
     }

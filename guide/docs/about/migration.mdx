@@ -82,7 +82,8 @@ needed for it, but raise the channel's `write_timeout` if your links need longer
 * **Completion callbacks run on the channel's task.** The callback or continuation of an asynchronous request now runs
   on the task that runs its channel, so one that blocks stalls the channel, and one that waits for another request on
   the same channel never returns. Hand long work to a thread of your own. Each channel also queues a bounded number of
-  requests, 128 by default; when the queue is full, a request fails at once with `TooManyRequests`.
+  requests, 16 by default; when the queue is full, a request that completes through a callback or a future fails at once
+  with `TooManyRequests`.
 * **An exception in a callback no longer ends the process.** An exception that escapes a Java or C# callback is printed,
   and the library uses the callback's fallback value, such as refusing a control. Catch exceptions in your callbacks if
   you need a different outcome.

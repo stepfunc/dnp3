@@ -15,7 +15,7 @@ use dnp3::app::{
     BufferSize, ConnectStrategy, Listener, MaybeAsync, Period, PermissionSet, Permissions,
     RetryStrategy, Timestamp,
 };
-use dnp3::ffi::requests;
+use dnp3::ffi::{requests, update_master_config};
 use dnp3::link::{EndpointAddress, SpecialAddressError};
 use dnp3::master::*;
 use dnp3::tcp::ClientState;
@@ -119,44 +119,13 @@ fn spawn_stream_master(
     ))
 }
 
-/// The binding's master channel configuration: Rust's channel config and the master config in it.
-/// A channel setting left unset keeps Rust's default.
-#[derive(Copy, Clone)]
-pub struct ChannelSettings {
-    master: MasterConfig,
-    decode_level: Option<dnp3::decode::DecodeLevel>,
-    request_queue_size: Option<NonZeroUsize>,
-    write_timeout: Option<Period>,
-}
-
-impl ChannelSettings {
-    pub(crate) fn to_config(self) -> MasterChannelConfig {
-        let config = MasterChannelConfig::new(self.master);
-        let config = match self.decode_level {
-            Some(x) => config.decode_level(x),
-            None => config,
-        };
-        let config = match self.request_queue_size {
-            Some(x) => config.request_queue_size(x),
-            None => config,
-        };
-        match self.write_timeout {
-            Some(x) => config.write_timeout(x),
-            None => config,
-        }
-    }
-}
-
 pub(crate) unsafe fn master_channel_config_create(
     address: u16,
 ) -> Result<*mut crate::MasterChannelConfig, ParamError> {
     let address = EndpointAddress::try_new(address)?;
-    Ok(Config::create(ChannelSettings {
-        master: MasterConfig::new(address),
-        decode_level: None,
-        request_queue_size: None,
-        write_timeout: None,
-    }))
+    Ok(Config::create(MasterChannelConfig::new(MasterConfig::new(
+        address,
+    ))))
 }
 
 pub(crate) unsafe fn master_channel_config_destroy(instance: *mut crate::MasterChannelConfig) {
@@ -168,10 +137,7 @@ pub(crate) unsafe fn master_channel_config_set_decode_level(
     value: ffi::DecodeLevel,
 ) -> Result<(), ParamError> {
     let value = value.into();
-    Config::update(instance, |x| ChannelSettings {
-        decode_level: Some(value),
-        ..x
-    })
+    Config::update(instance, |x| x.decode_level(value))
 }
 
 pub(crate) unsafe fn master_channel_config_set_tx_buffer_size(
@@ -179,9 +145,8 @@ pub(crate) unsafe fn master_channel_config_set_tx_buffer_size(
     value: u16,
 ) -> Result<(), ParamError> {
     let size = BufferSize::saturating(value.into());
-    Config::update(instance, |x| ChannelSettings {
-        master: x.master.tx_buffer_size(size),
-        ..x
+    Config::update(instance, |x| {
+        update_master_config(x, |m| m.tx_buffer_size(size))
     })
 }
 
@@ -190,9 +155,8 @@ pub(crate) unsafe fn master_channel_config_set_rx_buffer_size(
     value: u16,
 ) -> Result<(), ParamError> {
     let size = BufferSize::saturating(value.into());
-    Config::update(instance, |x| ChannelSettings {
-        master: x.master.rx_buffer_size(size),
-        ..x
+    Config::update(instance, |x| {
+        update_master_config(x, |m| m.rx_buffer_size(size))
     })
 }
 
@@ -201,10 +165,7 @@ pub(crate) unsafe fn master_channel_config_set_request_queue_size(
     value: u16,
 ) -> Result<(), ParamError> {
     let size = NonZeroUsize::new(value.into()).unwrap_or(NonZeroUsize::MIN);
-    Config::update(instance, |x| ChannelSettings {
-        request_queue_size: Some(size),
-        ..x
-    })
+    Config::update(instance, |x| x.request_queue_size(size))
 }
 
 pub(crate) unsafe fn master_channel_config_set_write_timeout(
@@ -212,19 +173,15 @@ pub(crate) unsafe fn master_channel_config_set_write_timeout(
     value: Duration,
 ) -> Result<(), ParamError> {
     let timeout = Period::saturating(value);
-    Config::update(instance, |x| ChannelSettings {
-        write_timeout: Some(timeout),
-        ..x
-    })
+    Config::update(instance, |x| x.write_timeout(timeout))
 }
 
 pub(crate) unsafe fn master_channel_config_set_parse_zero_length_strings(
     instance: *mut crate::MasterChannelConfig,
     value: bool,
 ) -> Result<(), ParamError> {
-    Config::update(instance, |x| ChannelSettings {
-        master: x.master.parse_zero_length_strings(value),
-        ..x
+    Config::update(instance, |x| {
+        update_master_config(x, |m| m.parse_zero_length_strings(value))
     })
 }
 
@@ -234,7 +191,7 @@ pub(crate) unsafe fn master_channel_start_tcp_client(
     client: *mut crate::TcpClient,
 ) -> Result<*mut MasterChannel, ParamError> {
     let runtime = crate::runtime_handle(runtime)?;
-    let config = Config::copy(config)?.to_config();
+    let config = Config::copy(config)?;
     let client = Slot::take_from(client)?;
     spawn_stream_master(&runtime, config, |builder| builder.tcp_client(client))
 }
@@ -246,7 +203,7 @@ pub(crate) unsafe fn master_channel_start_serial(
     port: *mut crate::SerialPort,
 ) -> Result<*mut MasterChannel, ParamError> {
     let runtime = crate::runtime_handle(runtime)?;
-    let config = Config::copy(config)?.to_config();
+    let config = Config::copy(config)?;
     let port = Slot::take_from(port)?;
     spawn_stream_master(&runtime, config, |builder| builder.serial(port))
 }
@@ -266,7 +223,7 @@ pub(crate) unsafe fn master_channel_start_udp(
     endpoint: *mut crate::UdpEndpoint,
 ) -> Result<*mut MasterChannel, ParamError> {
     let runtime = crate::runtime_handle(runtime)?;
-    let config = Config::copy(config)?.to_config();
+    let config = Config::copy(config)?;
     let endpoint = Slot::take_from(endpoint)?;
     let (builder, channel) = UdpMasterBuilder::new(config);
     runtime.spawn(builder.udp(endpoint).run())?;

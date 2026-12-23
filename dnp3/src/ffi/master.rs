@@ -8,9 +8,22 @@ use crate::app::Shutdown;
 use crate::link::EndpointAddress;
 use crate::master::Channel;
 use crate::master::{
-    AssociationHandle, MasterApplication, MasterChannel, PollHandle, UdpMasterChannel,
+    AssociationHandle, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig,
+    PollHandle, UdpMasterChannel,
 };
 use dnp3_core::master::PollId;
+
+/// `config` with its master settings replaced by what `change` makes of them, so the bindings' one
+/// config class can set both
+pub fn update_master_config<F>(config: MasterChannelConfig, change: F) -> MasterChannelConfig
+where
+    F: FnOnce(MasterConfig) -> MasterConfig,
+{
+    MasterChannelConfig {
+        master: change(config.master),
+        ..config
+    }
+}
 
 /// The queue to a master task, which both kinds of channel share
 pub struct Requests<A: MasterApplication>(pub(crate) Channel<A>);
