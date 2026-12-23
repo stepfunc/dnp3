@@ -18,7 +18,7 @@ use crate::link::error::{LinkFault, LogicError};
 use crate::link::format::{format_data_frame, format_header_only, FrameData, Payload};
 use crate::link::header::Header as LinkHeader;
 use crate::link::{EndpointAddress, LinkRole};
-use crate::transport::display::SegmentDisplay;
+use crate::transport::display::display_segment;
 use crate::transport::header::Header;
 use crate::transport::sequence::Sequence;
 use crate::transport::Outbound;
@@ -162,7 +162,7 @@ impl FrameFormatter {
                 if level.transport.enabled() {
                     info!(
                         "TRANSPORT TX - {}",
-                        SegmentDisplay::new(header, chunk, level.transport)
+                        display_segment(header, chunk, level.transport)
                     );
                 }
                 log_frame(LinkDisplay::segment(

@@ -15,7 +15,7 @@ use crate::link::layer::{self, Layer, Local};
 use crate::link::parser::FramePayload;
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::transport::assembler::{Assembler, Discard};
-use crate::transport::display::SegmentDisplay;
+use crate::transport::display::display_segment;
 use crate::transport::header::Header;
 use crate::transport::writer::{Chunk, FrameFormatter, Transmission};
 use crate::transport::{LinkLayerMessage, LinkLayerMessageType, Outbound, TransportData};
@@ -41,7 +41,7 @@ impl Event<'_> {
                 if level.transport.enabled() {
                     info!(
                         "TRANSPORT RX - {}",
-                        SegmentDisplay::new(header, data, level.transport)
+                        display_segment(header, data, level.transport)
                     );
                 }
             }

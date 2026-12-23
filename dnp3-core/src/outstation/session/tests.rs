@@ -28,6 +28,7 @@ use crate::util::test_support::poll_once;
 use crate::util::test_support::NullApplication;
 use crate::util::test_support::WallClockBound;
 use alloc::rc::Rc;
+use core::assert_matches;
 use core::cell::Cell;
 use core::net::SocketAddr;
 use core::pin::pin;
@@ -191,7 +192,7 @@ fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
 ) {
     let input = read_request(session, clock, request);
     let fut = pin!(input.handle(clock.now()));
-    assert!(matches!(poll_once(fut), Poll::Ready(())));
+    assert_eq!(poll_once(fut), Poll::Ready(()));
 }
 
 /// Write every frame of the fragment the session sends next, returning the fragment
@@ -252,10 +253,10 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     );
     let mut session = core.begin_session(None);
 
-    assert!(matches!(
+    assert_matches!(
         session.poll(clock.now()),
         Action::Wait { deadline: None, .. }
-    ));
+    );
 
     // READ class 1 (g60v2, qualifier 0x06), seq 0 -> stages a response requiring confirm.
     let read_class_1 = [0xC0, 0x01, 60, 2, 0x06];
@@ -302,8 +303,9 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     assert_eq!(info.take(), vec![InfoEvent::EnterSolWait(0)]);
 
     let expected_deadline = t2.saturating_add(Duration::from_secs(5));
-    assert!(
-        matches!(session.poll(clock.now()), Action::Wait { deadline: Some(d), .. } if d == expected_deadline)
+    assert_matches!(
+        session.poll(clock.now()),
+        Action::Wait { deadline: Some(d), .. } if d == expected_deadline
     );
 }
 
@@ -616,10 +618,10 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
     let frag1 = send_expect_fragment(&mut session, &clock);
     assert_eq!(&frag1[..4], &[0x41, 0x81, 0x80, 0x00]); // FIR=0, FIN=1, CON=0, seq=1
     assert_eq!(session.confirm_wait_info(OUTSTATION), None);
-    assert!(matches!(
+    assert_matches!(
         session.poll(clock.now()),
         Action::Wait { deadline: None, .. }
-    ));
+    );
 }
 
 struct PendingAttrApp;
@@ -696,7 +698,7 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
     {
         let input = read_request(&mut session, &clock, input_fragment(&write_attr));
         let fut = pin!(input.handle(clock.now()));
-        assert!(matches!(poll_once(fut), Poll::Pending));
+        assert_eq!(poll_once(fut), Poll::Pending);
     }
 
     // Before recovery runs: DB still holds the unconfirmed event as Written (not yet reset),
@@ -758,10 +760,10 @@ fn a_request_read_with_one_whose_handler_was_dropped_is_handed_over_after_the_re
         let input = read_input(&mut session, clock.now(), &frames, PhysAddr::NONE)
             .expect("the first request");
         let fut = pin!(input.handle(clock.now()));
-        assert!(matches!(poll_once(fut), Poll::Pending));
+        assert_eq!(poll_once(fut), Poll::Pending);
     }
 
-    assert!(matches!(session.poll(clock.now()), Action::Input { .. }));
+    assert_matches!(session.poll(clock.now()), Action::Input { .. });
 }
 
 // ---------- generic application ----------

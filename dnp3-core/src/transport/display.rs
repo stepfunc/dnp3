@@ -4,40 +4,31 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::decode::TransportDecodeLevel;
+use core::fmt::Display;
+
+use crate::decode::{format_bytes, TransportDecodeLevel};
 use crate::transport::header::Header;
 
-pub(crate) struct SegmentDisplay<'a> {
-    pub(crate) header: Header,
-    pub(crate) payload: &'a [u8],
+/// What a segment of `header` and `payload` logs at `level`
+pub(crate) fn display_segment(
+    header: Header,
+    payload: &[u8],
     level: TransportDecodeLevel,
-}
-
-impl<'a> SegmentDisplay<'a> {
-    pub(crate) fn new(header: Header, payload: &'a [u8], level: TransportDecodeLevel) -> Self {
-        Self {
-            header,
-            payload,
-            level,
-        }
-    }
-}
-
-impl core::fmt::Display for SegmentDisplay<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        if self.level.enabled() {
+) -> impl Display + '_ {
+    core::fmt::from_fn(move |f| {
+        if level.enabled() {
             write!(
                 f,
                 "FIN: {} FIR: {} SEQ: {} length: {}",
-                self.header.fin,
-                self.header.fir,
-                self.header.seq.value(),
-                self.payload.len()
+                header.fin,
+                header.fir,
+                header.seq.value(),
+                payload.len()
             )?;
         }
-        if self.level.payload_enabled() {
-            crate::decode::format_bytes(f, self.payload.iter().copied())?;
+        if level.payload_enabled() {
+            format_bytes(f, payload.iter().copied())?;
         }
         Ok(())
-    }
+    })
 }

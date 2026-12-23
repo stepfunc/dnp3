@@ -56,7 +56,7 @@ pub trait Complete<T> {
 ///
 /// // the master completes the sink when the request ends
 /// sink.complete(Ok::<(), TaskError>(()));
-/// assert!(matches!(result.take(), Some(Ok(()))));
+/// assert_eq!(result.take(), Some(Ok(())));
 /// ```
 pub trait Completions {
     /// The sink of a result of type `T`

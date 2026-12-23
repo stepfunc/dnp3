@@ -618,7 +618,6 @@ version = "2.0.0-M1"
 dependencies = [
  "dnp3",
  "dnp3-schema",
- "lazy_static",
  "num_cpus",
  "oo-bindgen",
  "sfio-tokio-ffi",

@@ -155,6 +155,7 @@ mod tests {
     use crate::tcp::tls::TLS_HANDSHAKE_TIMEOUT;
     use crate::util::test_support::tls::client_config;
     use crate::util::test_support::watchdog;
+    use std::assert_matches;
     use tokio::net::TcpStream;
 
     #[tokio::test(start_paused = true)]
@@ -170,7 +171,7 @@ mod tests {
 
             let start = tokio::time::Instant::now();
             let result = config.handle_connection(socket, &endpoint).await;
-            assert!(matches!(result, Err(HandshakeError::Timeout)));
+            assert_matches!(result, Err(HandshakeError::Timeout));
             assert_eq!(start.elapsed(), TLS_HANDSHAKE_TIMEOUT);
         })
         .await;

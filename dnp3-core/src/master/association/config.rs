@@ -29,12 +29,7 @@ pub struct AssociationConfig {
 }
 
 impl AssociationConfig {
-    const fn default_max_queued_user_requests() -> NonZeroU16 {
-        match NonZeroU16::new(16) {
-            Some(value) => value,
-            None => NonZeroU16::MIN,
-        }
-    }
+    const DEFAULT_MAX_QUEUED_USER_REQUESTS: NonZeroU16 = NonZeroU16::new(16).unwrap();
 
     const DEFAULT_KEEP_ALIVE: Option<Period> = Some(Period::from_secs(60));
 
@@ -158,7 +153,7 @@ impl Default for AssociationConfig {
             keep_alive: Self::DEFAULT_KEEP_ALIVE,
             auto_integrity_scan_on_buffer_overflow: true,
             event_scan_on_events_available: EventClasses::none(),
-            max_queued_user_requests: Self::default_max_queued_user_requests(),
+            max_queued_user_requests: Self::DEFAULT_MAX_QUEUED_USER_REQUESTS,
         }
     }
 }
