@@ -117,7 +117,7 @@ use this method if you are exiting the process anyway.
 :::
 
 Objects created on the runtime outlive it, and behave as if they had been shut down: `enable`, `disable`, `shutdown`
-and an outstation channel's `setDecodeLevel` have no effect, and other calls that can fail return `AlreadyShutdown`,
+and `setDecodeLevel` have no effect, a master's `getDecodeLevel` still works, and other calls that can fail return `AlreadyShutdown`,
 including requests that would complete through a
 callback or a future, which are refused before they're made. An outstation's `transaction` still works. Creating a new
 channel or server fails with `RuntimeDestroyed`. An `OutstationServer` still being configured is the exception:

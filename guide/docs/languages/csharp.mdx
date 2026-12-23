@@ -66,7 +66,7 @@ Classes are mapped to C# classes. They have a private pointer to the underlying 
 * Generated classes without a `Shutdown` method: their native resources are released once the garbage collector finds them unreachable. These are short-lived objects
 such as `CommandSet`, `Request`, and `AddressFilter`.
 * Generated classes that also provide a public `Shutdown` method: `Runtime`, `MasterChannel`, `MasterServer`, `OutstationServer` and `OutstationChannel`. They map to an asynchronous
-Rust task executing on the Tokio runtime, and `Shutdown` stops it when you choose. Afterwards, calling `Shutdown`, `Enable`, `Disable` or `OutstationChannel.SetDecodeLevel` has no effect, and other calls that can fail throw a `ParamException` with `ParamError.AlreadyShutdown`. Garbage
+Rust task executing on the Tokio runtime, and `Shutdown` stops it when you choose. Afterwards, calling `Shutdown`, `Enable`, `Disable` or `SetDecodeLevel` has no effect, `MasterChannel.GetDecodeLevel` still works, and other calls that can fail throw a `ParamException` with `ParamError.AlreadyShutdown`. Garbage
 collection also stops the object, so keep a reference to it for as long as it should run. An `OutstationChannel` is the exception: it runs until it and every `Outstation` of the channel are collected, so keeping either is enough, and one on an `OutstationServer` runs as long as the server does.
 
 These classes don't implement `IDisposable`. To stop one at the end of a block, wrap its `Shutdown` method:

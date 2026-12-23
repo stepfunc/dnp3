@@ -22,9 +22,8 @@ use std::time::Duration;
 use tokio::sync::mpsc::error::TrySendError;
 
 use crate::app::{FunctionCode, Shutdown};
-use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::messages::{MasterMsg, Message, RequestMsg};
+use crate::master::messages::{Message, RequestMsg};
 use crate::master::promise::Promise;
 use crate::master::{
     AuthKey, BlockNumber, CommandHeaders, CommandMode, DeadBandHeader, FileCredentials, FileError,
@@ -49,21 +48,6 @@ pub trait Completion<T>: FnOnce(T) + Send + Sync + 'static {}
 
 impl<T, F: FnOnce(T) + Send + Sync + 'static> Completion<T> for F {}
 
-/// Queue the message `build` makes if the queue has room, building it only then
-fn try_queue<A: MasterApplication, B: FnOnce() -> Message<A>>(
-    channel: &MasterHandle<A>,
-    build: B,
-) -> Result<(), Refused> {
-    channel
-        .inner()
-        .sender
-        .try_send_with(build)
-        .map_err(|err| match err {
-            TrySendError::Full(()) => Refused::QueueFull,
-            TrySendError::Closed(()) => Refused::Shutdown,
-        })
-}
-
 /// A promise that calls `callback` with a shutdown error if it's dropped uncompleted, so it's made
 /// only for a request that has a slot
 fn promise<R, E: From<Shutdown>, C: Completion<Result<R, E>>>(
@@ -82,17 +66,14 @@ fn try_request<A: MasterApplication, B: FnOnce() -> RequestMsg<A>>(
     address: EndpointAddress,
     build: B,
 ) -> Result<(), Refused> {
-    try_queue(channel, || Message::Request(address, build()))
-}
-
-/// Set the master's decode level
-pub fn set_decode_level<A: MasterApplication>(
-    channel: &MasterHandle<A>,
-    level: DecodeLevel,
-) -> Result<(), Refused> {
-    try_queue(channel, || {
-        Message::Master(MasterMsg::SetDecodeLevel(level))
-    })
+    channel
+        .inner()
+        .sender
+        .try_send_with(|| Message::Request(address, build()))
+        .map_err(|err| match err {
+            TrySendError::Full(()) => Refused::QueueFull,
+            TrySendError::Closed(()) => Refused::Shutdown,
+        })
 }
 
 /// See [`AssociationHandle::read`](crate::master::AssociationHandle::read)
@@ -339,9 +320,14 @@ mod tests {
     use crate::master::tests::harness::{TestApp, TestFileReader};
     use crate::master::{
         CommandBuilder, CommandErrorKind, CommandSupport, FileErrorKind, MasterChannel,
-        TaskErrorKind, TimeSyncErrorKind,
+        MasterChannelConfig, MasterConfig, TaskErrorKind, TimeSyncErrorKind,
     };
     use crate::util::test_support::{poll_once, WallClockBound};
+
+    /// The settings of a channel whose queue holds `size` requests
+    fn config(size: NonZeroUsize) -> MasterChannelConfig {
+        MasterChannelConfig::new(MasterConfig::new(endpoint(1))).request_queue_size(size)
+    }
 
     // catches a file read whose reader is armed to report its drop, or a directory read whose
     // callback is armed, before the request has a slot: refused, the binding would hear of the
@@ -349,7 +335,7 @@ mod tests {
     #[test]
     fn a_read_refused_by_the_queue_tells_no_reader_and_calls_no_callback() {
         let _bound = WallClockBound::new();
-        let (channel, _receiver) = MasterChannel::<TestApp>::create(NonZeroUsize::MIN);
+        let (channel, _receiver) = MasterChannel::<TestApp>::create(&config(NonZeroUsize::MIN));
         let channel = MasterHandle::Stream(channel);
         let aborted = Arc::new(Mutex::new(Vec::new()));
         let called = Arc::new(Mutex::new(false));
@@ -379,7 +365,7 @@ mod tests {
             )
         };
         // takes the queue's only slot
-        set_decode_level(&channel, DecodeLevel::nothing()).unwrap();
+        check_link_status(&channel, endpoint(OUTSTATION), |_| ()).unwrap();
 
         assert_eq!(read_file(), Err(Refused::QueueFull));
         assert_eq!(read_directory(), Err(Refused::QueueFull));
@@ -396,7 +382,7 @@ mod tests {
     #[test]
     fn an_empty_response_request_with_another_function_is_admitted_or_refused_like_any() {
         let _bound = WallClockBound::new();
-        let (channel, mut receiver) = MasterChannel::<TestApp>::create(NonZeroUsize::MIN);
+        let (channel, mut receiver) = MasterChannel::<TestApp>::create(&config(NonZeroUsize::MIN));
         let channel = MasterHandle::Stream(channel);
         let results = Arc::new(Mutex::new(Vec::new()));
         let request = || {
@@ -427,7 +413,7 @@ mod tests {
             )))
         ));
         // refused by the full queue, then by the shutdown, without a call
-        set_decode_level(&channel, DecodeLevel::nothing()).unwrap();
+        check_link_status(&channel, endpoint(OUTSTATION), |_| ()).unwrap();
         assert_eq!(request(), Err(Refused::QueueFull));
         channel.shutdown();
         assert_eq!(request(), Err(Refused::Shutdown));
@@ -453,7 +439,8 @@ mod tests {
     #[test]
     fn a_dropped_request_calls_its_callback_once_with_the_shutdown_of_its_error_type() {
         let _bound = WallClockBound::new();
-        let (channel, receiver) = MasterChannel::<TestApp>::create(NonZeroUsize::new(4).unwrap());
+        let (channel, receiver) =
+            MasterChannel::<TestApp>::create(&config(NonZeroUsize::new(4).unwrap()));
         let channel = MasterHandle::Stream(channel);
         let address = endpoint(OUTSTATION);
         let calls = Arc::new(Mutex::new(Vec::new()));

@@ -549,7 +549,7 @@ impl<A: MasterApplication> SessionTask<A> {
         accept: AcceptConfig,
         identity: Option<LinkIdentity>,
     ) -> (Self, MasterChannel<A>) {
-        let (channel, rx) = MasterChannel::create(accept.config.request_queue_size);
+        let (channel, rx) = MasterChannel::create(&accept.config);
         let task = MasterRunner::new(accept.link_error_mode, accept.config, rx);
         let task = Self {
             phys,
@@ -664,8 +664,9 @@ mod tests {
     use crate::link::EndpointAddress;
     use crate::master::messages::RequestMsg;
     use crate::master::promise::Promise;
+    use crate::master::tests::harness::call_task;
     use crate::master::tests::harness::link::{fragment, request_segment, MASTER, OUTSTATION};
-    use crate::master::{AssociationError, TaskErrorKind};
+    use crate::master::{AssociationError, PollErrorKind, TaskErrorKind};
     use crate::tcp::accept::test_util::{
         assert_closed, expect_attempt_gaps, Fault, FaultyListener, LOOPBACK, RESET, UNKNOWN,
     };
@@ -1642,7 +1643,7 @@ mod tests {
             drop(first);
             // the session has seen the connection close
             tokio::time::sleep(Duration::from_millis(1)).await;
-            assert_eq!(channel.get_decode_level().await, Err(Shutdown::default()));
+            assert_eq!(call_task(&channel).await, PollErrorKind::Shutdown);
 
             let (mut second, _) = peers.connect(LOOPBACK);
             assert_eq!(server.events.recv().await, Some(Event::Accept));

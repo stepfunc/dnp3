@@ -13,7 +13,6 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 
 use crate::app::{BufferSize, Period};
-use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::master::session::task::MasterRunner;
 use crate::master::tests::harness::{AssocInfoEventQueue, TestApp};
@@ -22,7 +21,6 @@ use crate::master::{
 };
 use crate::phys::PhysLayer;
 use crate::session::wait_for_enabled;
-use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{
     link_frame, quiet, segment_frame, transport_header, user_data, MASTER_USER_DATA,
@@ -177,13 +175,10 @@ impl LinkHarness {
         app: TestApp,
         association: AssociationConfig,
     ) -> Self {
-        let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
+        let config = MasterChannelConfig::new(config);
+        let (master, rx) = MasterChannel::create(&config);
         master.enable();
-        let task = MasterRunner::new(
-            error_mode,
-            MasterChannelConfig::new(config).decode_level(DecodeLevel::nothing()),
-            rx,
-        );
+        let task = MasterRunner::new(error_mode, config, rx);
         let (io, session) = spawn_session(task);
         let association = master
             .add_association(endpoint(OUTSTATION), association, app)

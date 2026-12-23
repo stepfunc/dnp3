@@ -498,7 +498,7 @@ mod tests {
     fn master_session() -> (MasterRunner<NullHandler>, MasterChannel<NullHandler>) {
         let config =
             MasterChannelConfig::new(MasterConfig::new(EndpointAddress::try_new(1).unwrap()));
-        let (channel, messages) = MasterChannel::create(config.request_queue_size);
+        let (channel, messages) = MasterChannel::create(&config);
         channel.enable();
         let task = MasterRunner::new(LinkErrorMode::Close, config, messages);
         (task, channel)

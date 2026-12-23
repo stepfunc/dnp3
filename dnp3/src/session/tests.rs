@@ -11,16 +11,17 @@ use dnp3_core::driver::EndReason;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
-use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
 use crate::master::session::task::MasterRunner;
-use crate::master::{AssociationHandle, MasterChannel, MasterChannelConfig, MasterConfig};
+use crate::master::tests::harness::call_task;
+use crate::master::{
+    AssociationHandle, MasterChannel, MasterChannelConfig, MasterConfig, PollErrorKind,
+};
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::{wait_for_retry, SessionSettings};
-use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::StopReason;
 use crate::util::test_support::{watchdog, NullHandler};
 
@@ -34,8 +35,8 @@ fn master() -> (MasterChannel<NullHandler>, MasterRunner<NullHandler>) {
 /// A master with no associations, disabled as every channel starts, and the channel that
 /// controls it
 fn disabled_master() -> (MasterChannel<NullHandler>, MasterRunner<NullHandler>) {
-    let (channel, rx) = MasterChannel::<NullHandler>::create(DEFAULT_QUEUE_SIZE);
     let config = MasterChannelConfig::new(MasterConfig::new(EndpointAddress::try_new(1).unwrap()));
+    let (channel, rx) = MasterChannel::<NullHandler>::create(&config);
     (channel, MasterRunner::new(LinkErrorMode::Close, config, rx))
 }
 
@@ -61,12 +62,12 @@ async fn a_call_made_during_a_retry_wait_is_answered_before_it_ends() {
         let started = tokio::time::Instant::now();
         let mut wait = pin!(wait_for_retry(&mut session, Duration::from_secs(60)));
 
-        let level = tokio::select! {
+        let answer = tokio::select! {
             biased;
             result = wait.as_mut() => panic!("the wait ended: {result:?}"),
-            level = channel.get_decode_level() => level,
+            answer = call_task(&channel) => answer,
         };
-        assert_eq!(level, Ok(DecodeLevel::nothing()));
+        assert_eq!(answer, PollErrorKind::NoSuchAssociation);
         assert_eq!(started.elapsed(), Duration::ZERO);
 
         assert_eq!(wait.await, Ok(()));

@@ -12,7 +12,6 @@ use std::mem::DropGuard;
 use std::time::Duration;
 
 use crate::app::{FunctionCode, Shutdown};
-use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::master::poll::PollMsg;
 use crate::master::promise::Promise;
@@ -46,10 +45,6 @@ pub(crate) enum MasterMsg<A: MasterApplication> {
     ),
     /// Remove an association from the master
     RemoveAssociation(EndpointAddress),
-    /// Set the decoding level
-    SetDecodeLevel(DecodeLevel),
-    /// Get the decoding level
-    GetDecodeLevel(Promise<Result<DecodeLevel, Shutdown>>),
 }
 
 /// A request of an association handle, with its arguments and the promise of its result. The

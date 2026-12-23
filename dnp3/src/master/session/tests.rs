@@ -17,26 +17,32 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dnp3_core::decode::DecodeLevel as CoreDecodeLevel;
 use dnp3_core::driver::{IoFault, LinkIdentity, PhysAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::task::JoinHandle;
 
 use super::task::MasterRunner;
 use crate::app::{FunctionCode, Period, ResponseHeader};
-use crate::decode::DecodeLevel;
+use crate::decode::{
+    AppDecodeLevel, DecodeLevel, LinkDecodeLevel, PhysDecodeLevel, TransportDecodeLevel,
+};
 use crate::link::LinkErrorMode;
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
+use crate::master::poll::PollMsg;
 use crate::master::promise::Promise;
 use crate::master::tests::harness::link::{endpoint, request_segment, MASTER, OUTSTATION};
 use crate::master::tests::harness::requests::{
     class_0, class_0_request, crob, disable_unsol_request, forty_crobs, forty_crobs_request,
 };
+use crate::master::tests::harness::{call_task, NOBODY};
 use crate::master::{
     AssociationConfig, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig,
-    NoReader, ReadAction, ReadHandler, ReadType, TaskError, TaskErrorKind,
+    NoReader, PollErrorKind, ReadAction, ReadHandler, ReadRequest, ReadType, TaskError,
+    TaskErrorKind,
 };
 use crate::phys::PhysLayer;
-use crate::util::channel::{request_queue, RequestSender};
+use crate::util::channel::RequestSender;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{
     link_frame, null, poll_once, quiet, sees_close, segment_frame, transport_header, watchdog,
@@ -77,8 +83,8 @@ async fn a_request_queued_while_a_reply_stalls_follows_the_whole_reply() {
     .await;
 }
 
-// catches a driver that cuts a stalled reply short, for a handle message or when the response
-// timeout passes, which the stall outlasts: going on with the connection would leave the peer
+// catches a driver that cuts a stalled reply short, for a handle message, a new decode level or when
+// the response timeout passes, which the stall outlasts: going on with the connection would leave the peer
 // with part of the reply, or with its first bytes twice once it's written again, and ending it
 // would fail the READ. And one that loses the response the reply's frame carried, which was read
 // in time
@@ -87,7 +93,8 @@ async fn a_stalled_ack_outlasts_a_handle_message_and_its_response_completes_the_
     watchdog(async {
         let (channel, mut peer, read, driver) = stalled_ack_to_a_response().await;
         let other = channel.clone();
-        let level = tokio::spawn(async move { other.get_decode_level().await });
+        let answer = tokio::spawn(async move { call_task(&other).await });
+        channel.set_decode_level(AppDecodeLevel::Header.into());
         // the READ's response would have timed out 5 s after it went out
         tokio::time::sleep(Duration::from_secs(6)).await;
         assert!(!read.is_finished());
@@ -96,7 +103,7 @@ async fn a_stalled_ack_outlasts_a_handle_message_and_its_response_completes_the_
         peer.read_exact(&mut acks).await.unwrap();
         assert_eq!(acks[..], [ack(), ack()].concat());
         assert_eq!(read.await.unwrap(), Ok(()));
-        level.await.unwrap().unwrap();
+        assert_eq!(answer.await.unwrap(), PollErrorKind::NoSuchAssociation);
         assert!(!driver.is_finished());
         drop(channel);
     })
@@ -204,7 +211,7 @@ async fn a_disable_stops_a_stalled_write_while_the_handle_queue_is_full() {
     watchdog(async {
         let (channel, _peer, _read, driver) = stalled_ack_to_a_response().await;
         let sender = &channel.inner().sender;
-        let fill = || Message::Master(MasterMsg::SetDecodeLevel(DecodeLevel::nothing()));
+        let fill = || Message::Master(MasterMsg::RemoveAssociation(endpoint(NOBODY)));
         while sender.try_send_with(fill).is_ok() {}
         assert!(!driver.is_finished());
 
@@ -401,7 +408,9 @@ async fn a_ready_queue_does_not_hold_up_a_response_that_is_readable() {
 async fn a_peer_that_keeps_the_connection_readable_does_not_hold_up_a_handle_message() {
     watchdog(async {
         const REQUESTS: usize = 2048;
-        let (sender, mut task) = master_with_queue(1);
+        let queue = NonZeroUsize::new(1).unwrap();
+        let (channel, mut task) = master_with(config().request_queue_size(queue));
+        let sender = &channel.inner().sender;
         let (io, mut peer) = connection(1_048_576);
         peer.write_all(&OUTSTATION_REQUEST.repeat(REQUESTS))
             .await
@@ -476,7 +485,9 @@ async fn a_response_readable_at_its_deadline_is_read() {
 #[tokio::test(start_paused = true)]
 async fn a_ready_queue_does_not_hold_up_a_request_that_is_due() {
     watchdog(async {
-        let (sender, mut task) = master_with_queue(Answers::COUNT + 1);
+        let queue = NonZeroUsize::new(Answers::COUNT + 1).unwrap();
+        let (channel, mut task) = master_with(config().request_queue_size(queue));
+        let sender = &channel.inner().sender;
         // the association's startup disables unsolicited responses
         let (added, _) = Promise::one_shot();
         let add = MasterMsg::AddAssociation(
@@ -487,7 +498,7 @@ async fn a_ready_queue_does_not_hold_up_a_request_that_is_due() {
             added,
         );
         sender.try_send_with(|| Message::Master(add)).unwrap();
-        let answers = Answers::queue(&sender);
+        let answers = Answers::queue(sender);
         let (io, mut peer) = connection(1024);
         let request = request_segment(OUTSTATION, true, true, 0, &disable_unsol_request(0));
         let mut received = vec![0; request.len()];
@@ -522,24 +533,85 @@ fn master<A: MasterApplication>() -> (MasterChannel<A>, MasterRunner<A>) {
 fn master_with<A: MasterApplication>(
     config: MasterChannelConfig,
 ) -> (MasterChannel<A>, MasterRunner<A>) {
-    let (channel, messages) = MasterChannel::create(config.request_queue_size);
+    let (channel, messages) = MasterChannel::create(&config);
     channel.enable();
     let task = MasterRunner::new(LinkErrorMode::Close, config, messages);
     (channel, task)
 }
 
-/// An enabled master that logs nothing, and the sender of its handle queue, which holds `size`
-/// messages
-fn master_with_queue(
-    size: usize,
-) -> (
-    RequestSender<Message<NullHandler>>,
-    MasterRunner<NullHandler>,
-) {
-    let (sender, messages) = request_queue(NonZeroUsize::new(size).unwrap());
-    sender.control().enable();
-    let task = MasterRunner::new(LinkErrorMode::Close, config(), messages);
-    (sender, task)
+// catches a master that logs at a default level instead of the configured one until a handle sets
+// one, one that a level set while it sleeps doesn't wake, one that applies a level set earlier than
+// the last, and one that passes on only part of the level. Only the core's part can be read back
+#[tokio::test(start_paused = true)]
+async fn an_idle_master_applies_the_decode_level_last_set() {
+    watchdog(async {
+        let (channel, mut task) =
+            master_with::<NullHandler>(config().decode_level(AppDecodeLevel::Header.into()));
+        let settle = || tokio::time::sleep(Duration::from_millis(10));
+        let (io, _peer) = connection(16);
+        run_beside(&mut task, io, None, settle()).await;
+        assert_eq!(
+            task.core_level(),
+            CoreDecodeLevel {
+                application: AppDecodeLevel::Header,
+                transport: TransportDecodeLevel::Nothing,
+                link: LinkDecodeLevel::Nothing,
+            }
+        );
+
+        let last = DecodeLevel::new(
+            AppDecodeLevel::ObjectHeaders,
+            TransportDecodeLevel::Header,
+            LinkDecodeLevel::Payload,
+            PhysDecodeLevel::Data,
+        );
+        let (io, _peer) = connection(16);
+        run_beside(&mut task, io, None, async {
+            // the task sleeps before the levels are set, so only the levels can wake it
+            settle().await;
+            channel.set_decode_level(AppDecodeLevel::ObjectValues.into());
+            channel.set_decode_level(last);
+            assert_eq!(channel.get_decode_level(), last);
+            settle().await;
+        })
+        .await;
+        assert_eq!(
+            task.core_level(),
+            CoreDecodeLevel {
+                application: AppDecodeLevel::ObjectHeaders,
+                transport: TransportDecodeLevel::Header,
+                link: LinkDecodeLevel::Payload,
+            }
+        );
+    })
+    .await;
+}
+
+// catches a wait that looks for a new decode level before it reads: the next step would find the
+// deadline passed, and time out a request whose response is in the socket
+#[tokio::test(start_paused = true)]
+async fn a_response_that_arrives_with_a_new_level_at_its_deadline_counts() {
+    watchdog(async {
+        let (channel, mut task) = master();
+        let (io, mut peer) = connection(1024);
+        let result = run_beside(&mut task, io, None, async {
+            let association = channel
+                .add_association(endpoint(OUTSTATION), quiet(), null())
+                .await
+                .unwrap();
+            let read = tokio::spawn(async move { association.read(class_0()).await });
+            expect_read(&mut peer).await;
+            // the default response timeout. This is polled before the run, which then finds the
+            // response, the level and the deadline at once
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            channel.set_decode_level(AppDecodeLevel::Header.into());
+            peer.write_all(&empty_response_frame()).await.unwrap();
+            read.await.unwrap()
+        })
+        .await;
+        assert_eq!(result, Ok(()));
+    })
+    .await;
 }
 
 fn config() -> MasterChannelConfig {
@@ -638,7 +710,7 @@ fn ack() -> Vec<u8> {
     link_frame(0x80, OUTSTATION, MASTER, &[])
 }
 
-/// Requests for the decode level queued for the master, which count their answers
+/// Calls queued for the master that change nothing, which count their answers
 struct Answers {
     answered: Arc<AtomicUsize>,
 }
@@ -656,7 +728,11 @@ impl Answers {
                 answered.fetch_add(1, Ordering::Relaxed);
             });
             sender
-                .try_send_with(|| Message::Master(MasterMsg::GetDecodeLevel(promise)))
+                .try_send_with(|| {
+                    let period = Period::from_secs(1);
+                    let add = PollMsg::Add(endpoint(NOBODY), ReadRequest::new(), period, promise);
+                    Message::Poll(add)
+                })
                 .unwrap();
         }
         Self { answered }

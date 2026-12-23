@@ -147,10 +147,10 @@ namespace dnp3_tests
                 channel.Shutdown();
                 channel.Shutdown();
 
-                // enabling and disabling never fail: after a shutdown they do nothing
+                // these never fail: after a shutdown they do nothing
                 channel.Enable();
                 channel.Disable();
-                AssertParamError(ParamError.AlreadyShutdown, () => channel.SetDecodeLevel(DecodeLevel.Nothing()));
+                channel.SetDecodeLevel(DecodeLevel.Nothing());
                 AssertParamError(ParamError.AlreadyShutdown, () => channel.Read(association, Class0()));
             }
             finally
@@ -177,9 +177,11 @@ namespace dnp3_tests
 
             runtime.Shutdown();
 
-            // enabling and disabling need no runtime, and do nothing now
+            // these need no runtime, and do nothing now
             channel.Enable();
             channel.Disable();
+            channel.SetDecodeLevel(DecodeLevel.Nothing());
+            channel.GetDecodeLevel();
             // every blocking method of the master channel
             AssertParamError(ParamError.AlreadyShutdown, () => AddAssociation(channel, 1025, new SmokeTest.ReadHandler()));
             AssertParamError(ParamError.AlreadyShutdown, () => udpChannel.AddUdpAssociation(
@@ -189,8 +191,6 @@ namespace dnp3_tests
                 new SmokeTest.ReadHandler(),
                 new SmokeTest.MasterApplication()));
             AssertParamError(ParamError.AlreadyShutdown, () => channel.RemoveAssociation(association));
-            AssertParamError(ParamError.AlreadyShutdown, () => channel.SetDecodeLevel(DecodeLevel.Nothing()));
-            AssertParamError(ParamError.AlreadyShutdown, () => channel.GetDecodeLevel());
             AssertParamError(ParamError.AlreadyShutdown, () => channel.AddPoll(association, Class0(), TimeSpan.FromSeconds(60)));
             AssertParamError(ParamError.AlreadyShutdown, () => channel.RemovePoll(poll));
             AssertParamError(ParamError.AlreadyShutdown, () => channel.DemandPoll(poll));
@@ -272,7 +272,7 @@ namespace dnp3_tests
                     try
                     {
                         starting.Set();
-                        channel.GetDecodeLevel();
+                        channel.AddPoll(association, Class0(), TimeSpan.FromSeconds(60));
                         return (ParamError?)null;
                     }
                     catch (ParamException e)
@@ -287,7 +287,7 @@ namespace dnp3_tests
                 await Task.Delay(200);
 
                 channel.Shutdown();
-                AssertParamError(ParamError.AlreadyShutdown, () => channel.SetDecodeLevel(DecodeLevel.Nothing()));
+                AssertParamError(ParamError.AlreadyShutdown, () => channel.RemoveAssociation(association));
                 channel.Shutdown();
 
                 release.Set();

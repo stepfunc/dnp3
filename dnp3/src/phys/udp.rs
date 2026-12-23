@@ -795,17 +795,17 @@ mod tests {
     async fn master_session_ignores_a_request_from_port_0_and_answers_the_next() {
         let (layer, mut remote) = UdpLayer::scripted(None, &[]);
         let phys = PhysLayer::udp(layer);
-        let (channel, rx) =
-            crate::master::UdpMasterChannel::<crate::util::test_support::NullHandler>::create(
-                crate::util::channel::DEFAULT_QUEUE_SIZE,
-            );
-        channel.enable();
         let config = MasterChannelConfig::new(crate::master::MasterConfig::new(
             EndpointAddress::try_new(1).unwrap(),
         ));
+        let (channel, rx) =
+            crate::master::UdpMasterChannel::<crate::util::test_support::NullHandler>::create(
+                &config,
+            );
+        channel.enable();
         let setup = MasterSetup::new();
         let core = Master::udp(&config.master, setup, LinkReadMode::Datagram);
-        let mut session = MasterRunner::with_core(core, config, rx);
+        let mut session = MasterRunner::with_core(core, config.write_timeout, rx);
 
         let port_0 = PEER_PORT_0.parse().unwrap();
         remote

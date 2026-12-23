@@ -112,7 +112,7 @@ pub(crate) fn define(
         .define_method("shutdown", master_channel_class.clone())?
         .doc(
             doc("Shut down the channel")
-                .details("Requests still queued or waiting fail with a shutdown error, and later calls fail with {enum:param_error.already_shutdown}, except {class:master_channel.enable()} and {class:master_channel.disable()}, which do nothing. Calling it again does nothing.")
+                .details("Requests still queued or waiting fail with a shutdown error, and later calls fail with {enum:param_error.already_shutdown}, except {class:master_channel.enable()}, {class:master_channel.disable()} and {class:master_channel.set_decode_level()}, which have no effect on it, and {class:master_channel.get_decode_level()}, which still returns the level set last. Calling it again does nothing.")
                 .details("Shutting down doesn't free the object."),
         )?
         .build()?;
@@ -132,7 +132,7 @@ pub(crate) fn define(
             doc("Disable communications")
                 .details("Ends whatever the master is doing: a session, a connection attempt, or the wait before the next one. A callback that is running completes first, and requests in progress fail, except one whose final response, or the fragment its read handler aborted a read on, arrived and only awaits its confirm, which keeps that response's outcome. The call never waits, and does nothing if the master is disabled already or was shut down.")
                 .details("Disabling and then enabling always reconnects. Enabling and then disabling before the master has started anything starts nothing.")
-                .details("A channel that a {class:master_server} started is the exception: it has one connection, so a disable that stops its session ends it for good, and its later calls fail with {enum:param_error.already_shutdown}."),
+                .details("A channel that a {class:master_server} started is the exception: it has one connection, so a disable that stops its session ends it for good, as {class:master_channel.shutdown()} does."),
         )?
         .build()?;
 
@@ -250,14 +250,17 @@ pub(crate) fn define(
             "Decoding level",
         )?
         .fails_with(shared.error_type.clone())?
-        .doc("Set the decoding level for the channel")?
+        .doc(doc("Set the decoding level for the channel").details("It takes effect once the channel finishes what it's doing. The call never waits, and has no effect if the channel was shut down."))?
         .build()?;
 
     let get_decode_level_method = lib
         .define_method("get_decode_level", master_channel_class.clone())?
         .returns(shared.decode_level.clone(), "Decode level")?
         .fails_with(shared.error_type.clone())?
-        .doc("Get the decoding level for the channel")?
+        .doc(
+            doc("Get the decoding level for the channel")
+                .details("It's the level set last, or the configured one. The call never waits."),
+        )?
         .build()?;
 
     let read_callback = define_read_callback(lib, shared.nothing.clone())?;
@@ -662,7 +665,7 @@ pub(crate) fn define(
         .doc(
             doc("Represents a communication channel for a master station")
                 .details("To communicate with a particular outstation, you need to add an association with {class:master_channel.add_association()}.")
-                .warning("Methods that wait for the master, such as {class:master_channel.add_association()} or {class:master_channel.get_decode_level()}, cannot be called from a callback running on the runtime's threads.")
+                .warning("Methods that wait for the master, such as {class:master_channel.add_association()} or {class:master_channel.remove_association()}, cannot be called from a callback running on the runtime's threads.")
         )?
         .build()?;
 
@@ -923,7 +926,7 @@ fn define_master_channel_config(
         .define_method("set_request_queue_size", config.clone())?
         .param("value", Primitive::U16, "Number of requests (0 is treated as 1)")?
         .fails_with(shared.error_type.clone())?
-        .doc(doc("Set how many requests the channel's queue holds (default: 16)").details("While the queue is full, a request that completes through a callback or a future, {class:master_channel.set_decode_level()} and {class:master_channel.read_file()} fail with {enum:param_error.too_many_requests} without being made. Methods that wait for the master's answer wait for space instead."))?
+        .doc(doc("Set how many requests the channel's queue holds (default: 16)").details("While the queue is full, a request that completes through a callback or a future and {class:master_channel.read_file()} fail with {enum:param_error.too_many_requests} without being made. Methods that wait for the master's answer wait for space instead."))?
         .build()?;
 
     let set_write_timeout = lib

@@ -39,7 +39,6 @@ use crate::master::{
     TimeSyncProcedure,
 };
 use crate::phys::PhysLayer;
-use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{poll_once, quiet, watchdog};
 use dnp3_core::driver::{EndReason, IoFault};
@@ -711,13 +710,10 @@ async fn shutdown_lets_a_pending_end_fragment_complete_before_the_session_ends()
 #[tokio::test(start_paused = true)]
 async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error() {
     watchdog(async {
-        let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
+        let config = MasterChannelConfig::new(MasterConfig::new(endpoint(1)));
+        let (master, rx) = MasterChannel::create(&config);
         master.enable();
-        let mut task = MasterRunner::new(
-            LinkErrorMode::Close,
-            MasterChannelConfig::new(MasterConfig::new(endpoint(1))),
-            rx,
-        );
+        let mut task = MasterRunner::new(LinkErrorMode::Close, config, rx);
         // smaller than any request, so the first write stalls
         let (stream, _peer) = tokio::io::duplex(4);
         let phys = PhysLayer::duplex(stream);
@@ -812,7 +808,8 @@ async fn a_directory_read_drained_at_shutdown_fails_with_the_shutdown() {
 // (tokio-rs/tokio#7714), keeps its reply sender alive, so that call would never return
 #[tokio::test]
 async fn a_request_that_outlives_the_queue_fails_its_call_with_shutdown() {
-    let (channel, mut receiver) = Channel::<TestApp>::create(DEFAULT_QUEUE_SIZE);
+    let config = MasterChannelConfig::new(MasterConfig::new(endpoint(1)));
+    let (channel, mut receiver) = Channel::<TestApp>::create(&config);
     let association = AssociationHandle::new(endpoint(OUTSTATION), channel);
     let mut read = pin!(association.read(class_0()));
     assert!(poll_once(read.as_mut()).is_pending());

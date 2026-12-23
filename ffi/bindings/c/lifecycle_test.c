@@ -42,6 +42,7 @@ typedef struct state_t {
     int read_failed[3];
     dnp3_param_error_t call_result;
     dnp3_master_channel_t *channel;
+    dnp3_association_id_t association;
 } state_t;
 
 static void lock(state_t *state) { pthread_mutex_lock(&state->lock); }
@@ -276,14 +277,17 @@ static void on_slot_read_failure(dnp3_read_error_t error, void *ctx)
     unlock(slot->state);
 }
 
-static void *get_decode_level(void *ctx)
+static void *add_poll(void *ctx)
 {
     state_t *state = (state_t *)ctx;
-    dnp3_decode_level_t level;
+    dnp3_poll_id_t poll;
+    dnp3_read_request_t *request = dnp3_read_request_create();
+    dnp3_read_request_add_classes(request, true, false, false, false);
     lock(state);
     state->call_starting = true;
     unlock(state);
-    dnp3_param_error_t result = dnp3_master_channel_get_decode_level(state->channel, &level);
+    dnp3_param_error_t result = dnp3_master_channel_add_poll(state->channel, state->association, request, 60000, &poll);
+    dnp3_read_request_destroy(request);
     lock(state);
     state->call_result = result;
     state->call_done = true;
@@ -661,7 +665,6 @@ static bool shutdown_overlaps_a_call_in_progress(void)
     dnp3_outstation_server_t *server = NULL;
     dnp3_outstation_channel_t *outstation_channel = NULL;
     dnp3_outstation_t *outstation = NULL;
-    dnp3_association_id_t association;
     dnp3_read_handler_t read_handler = {.handle_binary_input = &block_in_binary_input, .ctx = &state};
     pthread_t thread;
     bool started = false;
@@ -670,15 +673,15 @@ static bool shutdown_overlaps_a_call_in_progress(void)
               check_param(create_outstation_server(runtime, "127.0.0.1:20143", &server, &outstation_channel, &outstation), DNP3_PARAM_ERROR_OK,
                           "create the outstation server") &&
               check_param(dnp3_outstation_server_bind(server), DNP3_PARAM_ERROR_OK, "bind the server") &&
-              check_param(create_master(runtime, "127.0.0.1:20143", &state, read_handler, &state.channel, &association),
+              check_param(create_master(runtime, "127.0.0.1:20143", &state, read_handler, &state.channel, &state.association),
                           DNP3_PARAM_ERROR_OK, "create the master") &&
               enable_master(state.channel) &&
               wait_for(&state, &is_connected, "the master to connect") &&
               // the master's task is held in the read handler
-              check_param(start_read(state.channel, association, &state), DNP3_PARAM_ERROR_OK, "start the read") &&
+              check_param(start_read(state.channel, state.association, &state), DNP3_PARAM_ERROR_OK, "start the read") &&
               wait_for(&state, &is_handler_entered, "the read handler") &&
               // a call in progress: it waits for the master's task
-              check(pthread_create(&thread, NULL, &get_decode_level, &state) == 0, "start the call");
+              check(pthread_create(&thread, NULL, &add_poll, &state) == 0, "start the call");
     started = ok;
     if (started && !wait_for(&state, &is_call_starting, "the call to start")) {
         fail_now();
@@ -689,9 +692,11 @@ static bool shutdown_overlaps_a_call_in_progress(void)
         // queued behind the read that the handler is holding
         sleep_ms(200);
         dnp3_master_channel_shutdown(state.channel);
-        ok = check_param(dnp3_master_channel_set_decode_level(state.channel, dnp3_decode_level_nothing()),
-                         DNP3_PARAM_ERROR_ALREADY_SHUTDOWN, "a call after shutdown");
-        // enabling and disabling never fail: after a shutdown they do nothing
+        ok = check_param(dnp3_master_channel_remove_association(state.channel, state.association), DNP3_PARAM_ERROR_ALREADY_SHUTDOWN,
+                         "a call after shutdown") &&
+             // these never fail: after a shutdown they do nothing
+             check_param(dnp3_master_channel_set_decode_level(state.channel, dnp3_decode_level_nothing()), DNP3_PARAM_ERROR_OK,
+                         "set the decode level after shutdown");
         dnp3_master_channel_enable(state.channel);
         dnp3_master_channel_disable(state.channel);
         dnp3_master_channel_shutdown(state.channel);

@@ -31,7 +31,6 @@ use crate::master::{
     AssociationConfig, MasterChannel, MasterChannelConfig, MasterConfig, ReadType, TaskError,
 };
 use crate::phys::PhysLayer;
-use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{null, quiet, watchdog};
 
@@ -194,13 +193,10 @@ async fn reenable_starts_the_association_over() {
 #[tokio::test(start_paused = true)]
 async fn a_dropped_run_fails_its_requests_and_leaves_nothing_for_the_next_connection() {
     watchdog(async {
-        let (mut master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
+        let config = MasterChannelConfig::new(MasterConfig::new(endpoint(1)));
+        let (mut master, rx) = MasterChannel::create(&config);
         master.enable();
-        let mut task = MasterRunner::new(
-            LinkErrorMode::Close,
-            MasterChannelConfig::new(MasterConfig::new(endpoint(1))),
-            rx,
-        );
+        let mut task = MasterRunner::new(LinkErrorMode::Close, config, rx);
         let (stream, mut peer) = tokio::io::duplex(1024);
         let phys = PhysLayer::duplex(stream);
         // queued directly, so that the receiver tells a completed promise from a dropped one

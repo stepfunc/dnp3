@@ -131,7 +131,7 @@ impl<A: MasterApplication> MasterBuilder<A> {
     /// The master starts disabled: call [`MasterChannel::enable`] to let it communicate, before or
     /// after its task runs.
     pub fn new(config: MasterChannelConfig) -> (Self, MasterChannel<A>) {
-        let (channel, rx) = MasterChannel::create(config.request_queue_size);
+        let (channel, rx) = MasterChannel::create(&config);
         let builder = Self {
             channel: channel.inner().clone(),
             setup: Setup::new(config, rx),
@@ -186,7 +186,7 @@ impl<A: MasterApplication> UdpMasterBuilder<A> {
     /// The master starts disabled: call [`UdpMasterChannel::enable`] to let it communicate, before or
     /// after its task runs.
     pub fn new(config: MasterChannelConfig) -> (Self, UdpMasterChannel<A>) {
-        let (channel, rx) = UdpMasterChannel::create(config.request_queue_size);
+        let (channel, rx) = UdpMasterChannel::create(&config);
         let builder = Self {
             channel: channel.inner().clone(),
             setup: Setup::new(config, rx),
@@ -279,14 +279,14 @@ impl<A: MasterApplication> Setup<A> {
     /// `error_mode` says
     fn into_stream(self, error_mode: LinkErrorMode) -> MasterRunner<A> {
         let core = Master::stream(&self.config.master, self.associations, error_mode);
-        MasterRunner::with_core(core, self.config, self.rx)
+        MasterRunner::with_core(core, self.config.write_timeout, self.rx)
     }
 
     /// The task of a master on a UDP socket, which reads frames that span datagrams as
     /// `read_mode` says
     fn into_udp(self, read_mode: LinkReadMode) -> MasterRunner<A> {
         let core = Master::udp(&self.config.master, self.associations, read_mode);
-        MasterRunner::with_core(core, self.config, self.rx)
+        MasterRunner::with_core(core, self.config.write_timeout, self.rx)
     }
 }
 
@@ -346,8 +346,10 @@ mod tests {
     use crate::link::LinkReadMode;
     use crate::master::messages::Message;
     use crate::master::poll::PollMsg;
+    use crate::master::tests::harness::call_task;
     use crate::master::tests::harness::link::{fragment, request_segment, OUTSTATION};
     use crate::master::tests::harness::requests::{disable_unsol_request, empty_response};
+    use crate::master::PollErrorKind;
     use crate::master::{
         AssociationErrorKind, Classes, EventClasses, NoReader, ReadHandler, TaskType,
     };
@@ -718,18 +720,16 @@ mod tests {
     #[tokio::test]
     async fn requests_made_before_the_run_are_served_once_it_runs() {
         watchdog(async {
-            let level: crate::decode::DecodeLevel = crate::decode::AppDecodeLevel::Header.into();
-            let (builder, channel) =
-                MasterBuilder::<NullHandler>::new(config().decode_level(level));
+            let (builder, channel) = MasterBuilder::<NullHandler>::new(config());
             let answer = tokio::spawn({
                 let channel = channel.clone();
-                async move { channel.get_decode_level().await }
+                async move { call_task(&channel).await }
             });
             tokio::task::yield_now().await;
 
             let client = TcpClient::with_handler(NeverConnect::create());
             tokio::spawn(builder.tcp_client(client).run());
-            assert_eq!(answer.await.unwrap(), Ok(level));
+            assert_eq!(answer.await.unwrap(), PollErrorKind::NoSuchAssociation);
         })
         .await;
     }
@@ -742,12 +742,12 @@ mod tests {
             let (builder, channel) = MasterBuilder::<NullHandler>::new(config());
             let answer = tokio::spawn({
                 let channel = channel.clone();
-                async move { channel.get_decode_level().await }
+                async move { call_task(&channel).await }
             });
             tokio::task::yield_now().await;
 
             drop(builder.tcp_client(TcpClient::with_handler(NeverConnect::create())));
-            assert_eq!(answer.await.unwrap(), Err(Shutdown::default()));
+            assert_eq!(answer.await.unwrap(), PollErrorKind::Shutdown);
             let removed = channel.remove_association(endpoint(1024)).await;
             assert_eq!(removed, Err(Shutdown::default()));
         })
