@@ -75,10 +75,12 @@ once, and calls made after `shutdown` fail cleanly. Builders, such as `ReadReque
 
 ## Strings
 
-A string reaches the library exactly as you wrote it, or the call fails. In C and C++, strings must be UTF-8. In Java, a
-string with a NUL character or an unpaired surrogate throws `IllegalArgumentException`. C++ and .NET strings end at the
-first NUL character, and the rest is ignored. An endpoint added to an `EndpointList` isn't checked: a malformed one
-fails to resolve when the client connects.
+The library takes strings as UTF-8:
+
+* **C and C++:** a call given a string that isn't UTF-8 fails. The exception is a remote endpoint of an `EndpointList`,
+  whose invalid bytes are replaced. In C++, a string ends at its first NUL character.
+* **Java:** a string with a NUL character or an unpaired surrogate throws `IllegalArgumentException`.
+* **.NET:** a string ends at its first NUL character, and an unpaired surrogate is replaced.
 
 ## Terms used in this guide
 
