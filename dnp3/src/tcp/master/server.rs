@@ -154,6 +154,9 @@ impl MasterServerTask {
     /// The future that accepts connections, passing each to `handler`, until the server's handle
     /// shuts it down or is dropped
     ///
+    /// It waits for any handler call in progress before it ends, so the handler may receive one
+    /// more session after a shutdown is requested. After it ends, the handler receives none.
+    ///
     /// The future is `Send` when the handler and the futures of its methods are, so it can be
     /// spawned on a multi-threaded runtime.
     pub fn run<C: ConnectionHandler>(self, handler: C) -> impl Future<Output = Shutdown> {
@@ -230,6 +233,10 @@ pub enum AcceptAction {
 /// the session's [`run`](AcceptedSession::run) future first, then add associations through the
 /// channel and enable it in a task of your own: the session processes those requests, so setup
 /// awaited before it runs never completes.
+///
+/// The methods run on the server's accept loop, so a slow one delays other connections and the
+/// server's shutdown. Return promptly, and put a time limit on anything [`accept`](Self::accept)
+/// or [`accept_link_id`](Self::accept_link_id) awaits.
 ///
 /// ```no_run
 /// use std::net::SocketAddr;
