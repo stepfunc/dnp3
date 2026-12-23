@@ -16,6 +16,7 @@ import org.joou.Unsigned.{ubyte, uint, ushort}
 import java.util.concurrent.ConcurrentHashMap
 import scala.collection.mutable
 import scala.collection.mutable.ArrayBuffer
+import scala.reflect.ClassTag
 
 sealed trait BatchSpecifier
 object BatchSpecifier {
@@ -353,19 +354,6 @@ class TrackingDatabase(val app: CustomOutstationApplication, val outstation: Out
     })
   }
 
-  def getAllFrozenCounterEvents(batch: BatchSpecifier): Seq[TypedEvent[FrozenCounter]] = {
-    getAllEvents(batch).flatMap {
-      case event @ TypedEvent(_: FrozenCounter) => Some(event.asInstanceOf[TypedEvent[FrozenCounter]])
-      case _ => None
-    }
-  }
-
-  def popFrozenCounterEvent(batch: BatchSpecifier): Option[TypedEvent[FrozenCounter]] = {
-    val head = getAllFrozenCounterEvents(batch).find(e => !e.isHandled)
-    head.foreach(_.handle())
-    head
-  }
-
   def resetHandledEvents(): Unit = {
     this.events.foreach(e => e.reset())
   }
@@ -396,18 +384,21 @@ class TrackingDatabase(val app: CustomOutstationApplication, val outstation: Out
     }).toSeq
   }
 
-  def getUnhandledEvents(batch: BatchSpecifier, eventClass: EventClass): Seq[Event] = {
-    getAllEvents(batch, eventClass).filter(e => !e.isHandled)
+  /** The events of one point type */
+  def getAllEventsOf[T: ClassTag](batch: BatchSpecifier): Seq[TypedEvent[T]] = {
+    getAllEvents(batch).collect { case event @ TypedEvent(_: T) => event.asInstanceOf[TypedEvent[T]] }
   }
 
-  def popEvent(batch: BatchSpecifier, eventClass: EventClass): Option[Event] = {
-    val head = getUnhandledEvents(batch, eventClass).headOption
-    head match {
-      case Some(event) => event.handle()
-      case None =>
-    }
+  /** The first event not yet handled, which it marks as handled */
+  private def pop[E <: Event](events: Seq[E]): Option[E] = {
+    val head = events.find(e => !e.isHandled)
+    head.foreach(_.handle())
     head
   }
+
+  def popEvent(batch: BatchSpecifier, eventClass: EventClass): Option[Event] = pop(getAllEvents(batch, eventClass))
+
+  def popEventOf[T: ClassTag](batch: BatchSpecifier): Option[TypedEvent[T]] = pop(getAllEventsOf[T](batch))
 
   def getAllBinaryInputs: Seq[TypedEvent[BinaryInput]] = {
     this.binaryPoints.map(e => {
@@ -415,50 +406,10 @@ class TrackingDatabase(val app: CustomOutstationApplication, val outstation: Out
     }).toSeq
   }
 
-  def getAllBinaryInputEvents(batch: BatchSpecifier): Seq[TypedEvent[BinaryInput]] = {
-    getAllEvents(batch).flatMap {
-      case event @ TypedEvent(_: BinaryInput) => Some(event.asInstanceOf[TypedEvent[BinaryInput]])
-      case _ => None
-    }
-  }
-
-  def getUnhandledBinaryInputEvents(batch: BatchSpecifier): Seq[TypedEvent[BinaryInput]] = {
-    getAllBinaryInputEvents(batch).filter(e => !e.isHandled)
-  }
-
-  def popBinaryEvent(batch: BatchSpecifier): Option[TypedEvent[BinaryInput]] = {
-    val head = getUnhandledBinaryInputEvents(batch).headOption
-    head match {
-      case Some(event) => event.handle()
-      case None =>
-    }
-    head
-  }
-
   def getAllDoubleBitBinaryInputs: Seq[TypedEvent[DoubleBitBinaryInput]] = {
     this.doubleBitPoints.map(e => {
       new TypedEvent(e._1, 0, EventClass.All, e._2)
     }).toSeq
-  }
-
-  def getAllDoubleBitBinaryInputEvents(batch: BatchSpecifier): Seq[TypedEvent[DoubleBitBinaryInput]] = {
-    getAllEvents(batch).flatMap {
-      case event @ TypedEvent(_: DoubleBitBinaryInput) => Some(event.asInstanceOf[TypedEvent[DoubleBitBinaryInput]])
-      case _ => None
-    }
-  }
-
-  def getUnhandledDoubleBitBinaryInputEvents(batch: BatchSpecifier): Seq[TypedEvent[DoubleBitBinaryInput]] = {
-    getAllDoubleBitBinaryInputEvents(batch).filter(e => !e.isHandled)
-  }
-
-  def popDoubleBitBinaryEvent(batch: BatchSpecifier): Option[TypedEvent[DoubleBitBinaryInput]] = {
-    val head = getUnhandledDoubleBitBinaryInputEvents(batch).headOption
-    head match {
-      case Some(event) => event.handle()
-      case None =>
-    }
-    head
   }
 
   def getAllCounters: Seq[TypedEvent[Counter]] = {
@@ -473,50 +424,10 @@ class TrackingDatabase(val app: CustomOutstationApplication, val outstation: Out
     }).toSeq
   }
 
-  def getAllCounterEvents(batch: BatchSpecifier): Seq[TypedEvent[Counter]] = {
-    getAllEvents(batch).flatMap {
-      case event @ TypedEvent(_: Counter) => Some(event.asInstanceOf[TypedEvent[Counter]])
-      case _ => None
-    }
-  }
-
-  def getUnhandledCounterEvents(batch: BatchSpecifier): Seq[TypedEvent[Counter]] = {
-    getAllCounterEvents(batch).filter(e => !e.isHandled)
-  }
-
-  def popCounterEvent(batch: BatchSpecifier): Option[TypedEvent[Counter]] = {
-    val head = getUnhandledCounterEvents(batch).headOption
-    head match {
-      case Some(event) => event.handle()
-      case None =>
-    }
-    head
-  }
-
   def getAllAnalogInputs: Seq[TypedEvent[AnalogInput]] = {
     this.analogInputs.map(e => {
       new TypedEvent(e._1, 0, EventClass.All, e._2)
     }).toSeq
-  }
-
-  def getAllAnalogInputEvents(batch: BatchSpecifier): Seq[TypedEvent[AnalogInput]] = {
-    getAllEvents(batch).flatMap {
-      case event @ TypedEvent(_: AnalogInput) => Some(event.asInstanceOf[TypedEvent[AnalogInput]])
-      case _ => None
-    }
-  }
-
-  def getUnhandledAnalogInputEvents(batch: BatchSpecifier): Seq[TypedEvent[AnalogInput]] = {
-    getAllAnalogInputEvents(batch).filter(e => !e.isHandled)
-  }
-
-  def popAnalogInputEvent(batch: BatchSpecifier): Option[TypedEvent[AnalogInput]] = {
-    val head = getUnhandledAnalogInputEvents(batch).headOption
-    head match {
-      case Some(event) => event.handle()
-      case None =>
-    }
-    head
   }
 }
 
