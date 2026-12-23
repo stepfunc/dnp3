@@ -10,10 +10,10 @@ usage: core-reexports.py <rustdoc JSON of the re-exporting crate> <name of the r
 
 cargo-semver-checks can't follow a re-export into another crate, so it doesn't see one removed.
 This walks the crate's public modules from its root, skipping hidden ones, and prints, sorted,
-each public path that re-exports an item of the other crate (`path::*` for a glob). Only the path
-counts: the other crate may move an item that the path still reaches. CI compares the paths of the
-base revision with those of the change: a missing one is a removed re-export. What the re-exported
-items contain is the other crate's own semver check.
+each public path that re-exports an item of the other crate, or for a glob, the path and the module
+it re-exports (`path::* of module`). An item counts only by its path: the other crate may move it.
+CI compares the paths of the base revision with those of the change: a missing one is a removed
+re-export. What the re-exported items contain is the other crate's own semver check.
 """
 
 import json
@@ -24,28 +24,29 @@ def hidden(item):
     return any("#[doc(hidden)]" in str(attr) for attr in item.get("attrs", []))
 
 
-def walk(index, module_id, path, source_prefix, out, parents):
-    # a module re-exported at several paths is listed at each; this only stops a cycle
-    if module_id in parents:
-        return
-    parents = parents | {module_id}
+def walk(index, module_id, path, source_prefix, out, followed):
     for child_id in index[module_id]["inner"]["module"]["items"]:
         item = index.get(str(child_id))
         if item is None or item["visibility"] != "public" or hidden(item):
             continue
+        # a module is listed at every path that reaches it, but a path follows each item once, so
+        # a module that re-exports itself or a parent ends
+        if child_id in followed:
+            continue
+        followed_here = followed | {child_id}
         inner = item["inner"]
         if "module" in inner:
-            walk(index, str(child_id), f"{path}::{item['name']}", source_prefix, out, parents)
+            walk(index, str(child_id), f"{path}::{item['name']}", source_prefix, out, followed_here)
         elif "use" in inner:
             use = inner["use"]
             target = index.get(str(use["id"])) if use["id"] is not None else None
             if use["source"].split("::")[0] == source_prefix:
-                name = "*" if use["is_glob"] else use["name"]
+                name = f"* of {use['source']}" if use["is_glob"] else use["name"]
                 out.add(f"{path}::{name}")
             elif target is not None and "module" in target["inner"]:
                 # a local module re-exported, or its items by a glob
                 inner_path = path if use["is_glob"] else f"{path}::{use['name']}"
-                walk(index, str(use["id"]), inner_path, source_prefix, out, parents)
+                walk(index, str(use["id"]), inner_path, source_prefix, out, followed_here)
 
 
 def main():

@@ -8,7 +8,8 @@
 # Fail if a public path through which dnp3 re-exports dnp3-core exists at the base revision and not
 # in the working tree. cargo-semver-checks can't follow a re-export into another crate, so it misses
 # one removed; dnp3-core's own API is its semver check's. Both revisions' rustdoc JSON is built with
-# the toolchain the working tree pins, so their formats match.
+# the toolchain the working tree pins, so their formats match. Finding none in the working tree is a failure,
+# since the check then compared nothing.
 #
 # usage: .github/scripts/check-core-reexports.sh <base revision>
 set -euo pipefail
@@ -37,7 +38,8 @@ if [ ! -s "$work/head.txt" ]; then
   exit 1
 fi
 
-removed="$(LC_ALL=C comm -23 <(LC_ALL=C sort "$work/base.txt") <(LC_ALL=C sort "$work/head.txt"))"
+# core-reexports.py sorts its output
+removed="$(LC_ALL=C comm -23 "$work/base.txt" "$work/head.txt")"
 echo "$(wc -l < "$work/head.txt") re-exports of dnp3-core, $(wc -l < "$work/base.txt") at the base"
 if [ -n "$removed" ]; then
   echo "re-exports of dnp3-core removed or moved since the base revision:"
