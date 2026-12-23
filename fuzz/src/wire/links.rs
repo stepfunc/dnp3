@@ -20,7 +20,7 @@ use super::frame::{
 /// The function bits of a frame's control field
 const FUNCTION: u8 = 0x0F;
 /// The lowest address that isn't an endpoint's: reserved, self and broadcast addresses
-const FIRST_RESERVED: u16 = 0xFFF0;
+pub(crate) const FIRST_RESERVED: u16 = 0xFFF0;
 
 /// Who last reset the link of one local address
 #[derive(Copy, Clone)]

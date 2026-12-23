@@ -30,7 +30,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<ClassHandle> {
         .define_method("finish_header", request.clone())?
         .doc(
             doc("If a header is currently being written, then this will complete the header so that no new objects may be added to it")
-                .details("This happens automatically if you change the type or index when adding dead-band values. This method allows you to fragment the same type across multiple object headers.")
+                .details("This happens automatically when you add a dead-band of another variation or index size, or send the request. This method allows you to split the same type across multiple object headers.")
         )?
         .build()?;
 
@@ -92,7 +92,7 @@ fn define_add_method(
         .define_method(format!("add_{variation}_{index}"), request)?
         .doc(
             doc(desc)
-                .details("If this variation and index are the same as the current header, then it will be added to it. Otherwise, this call we create a new header of this type.d")
+                .details("It's added to the current header if that has the same variation and index size and isn't finished. Otherwise, this call creates a new header.")
         )?
         .param(
             "index",

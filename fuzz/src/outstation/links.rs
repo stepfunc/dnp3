@@ -10,10 +10,7 @@
 
 use crate::wire::{OutFrame, Secondary, DIR, PRM};
 
-use super::case::STATIONS;
-
-/// The self address
-const SELF_ADDRESS: u16 = 0xFFFC;
+use super::case::{SELF_ADDRESS, STATIONS};
 
 /// Who last reset each outstation's link
 pub(crate) struct Links {

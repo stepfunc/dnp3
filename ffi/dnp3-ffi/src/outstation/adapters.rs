@@ -28,6 +28,39 @@ impl Application {
     pub(crate) fn new(app: ffi::OutstationApplication, database: DatabaseHandle) -> Self {
         Self { app, database }
     }
+
+    fn freeze(
+        &mut self,
+        indices: PointIndices,
+        freeze_type: ffi::FreezeType,
+    ) -> Option<ffi::FreezeResult> {
+        let database = &mut self.database as *mut _;
+        match indices {
+            PointIndices::All => self.app.freeze_counters_all(freeze_type, database),
+            PointIndices::Range(start, stop) => {
+                self.app
+                    .freeze_counters_range(start, stop, freeze_type, database)
+            }
+        }
+    }
+
+    fn freeze_at_time(
+        &mut self,
+        indices: PointIndices,
+        timing: FreezeInterval,
+    ) -> Option<ffi::FreezeResult> {
+        let database = &mut self.database as *mut _;
+        let (time, interval) = timing.time_and_interval();
+        let time = time.raw_value();
+        match indices {
+            PointIndices::All => self
+                .app
+                .freeze_counters_all_at_time(database, time, interval),
+            PointIndices::Range(start, stop) => self
+                .app
+                .freeze_counters_range_at_time(start, stop, database, time, interval),
+        }
+    }
 }
 
 // every callback reaches the binding: a method added to the trait fails the build until it's
@@ -73,59 +106,10 @@ impl OutstationApplication for Application {
         freeze_type: FreezeType,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = Result<(), RequestError>> {
-        let result: Option<ffi::FreezeResult> = match (indices, freeze_type) {
-            (PointIndices::All, FreezeType::ImmediateFreeze) => {
-                ffi::OutstationApplication::freeze_counters_all(
-                    &self.app,
-                    ffi::FreezeType::ImmediateFreeze,
-                    &mut self.database as *mut _,
-                )
-            }
-            (PointIndices::All, FreezeType::FreezeAndClear) => {
-                ffi::OutstationApplication::freeze_counters_all(
-                    &self.app,
-                    ffi::FreezeType::FreezeAndClear,
-                    &mut self.database as *mut _,
-                )
-            }
-            (PointIndices::Range(start, stop), FreezeType::ImmediateFreeze) => {
-                ffi::OutstationApplication::freeze_counters_range(
-                    &self.app,
-                    start,
-                    stop,
-                    ffi::FreezeType::ImmediateFreeze,
-                    &mut self.database as *mut _,
-                )
-            }
-            (PointIndices::Range(start, stop), FreezeType::FreezeAndClear) => {
-                ffi::OutstationApplication::freeze_counters_range(
-                    &self.app,
-                    start,
-                    stop,
-                    ffi::FreezeType::FreezeAndClear,
-                    &mut self.database as *mut _,
-                )
-            }
-            (PointIndices::All, FreezeType::FreezeAtTime(timing)) => {
-                let (time, interval) = timing.time_and_interval();
-                ffi::OutstationApplication::freeze_counters_all_at_time(
-                    &self.app,
-                    &mut self.database as *mut _,
-                    time.raw_value(),
-                    interval,
-                )
-            }
-            (PointIndices::Range(start, stop), FreezeType::FreezeAtTime(timing)) => {
-                let (time, interval) = timing.time_and_interval();
-                ffi::OutstationApplication::freeze_counters_range_at_time(
-                    &self.app,
-                    start,
-                    stop,
-                    &mut self.database as *mut _,
-                    time.raw_value(),
-                    interval,
-                )
-            }
+        let result = match freeze_type {
+            FreezeType::ImmediateFreeze => self.freeze(indices, ffi::FreezeType::ImmediateFreeze),
+            FreezeType::FreezeAndClear => self.freeze(indices, ffi::FreezeType::FreezeAndClear),
+            FreezeType::FreezeAtTime(timing) => self.freeze_at_time(indices, timing),
             // a freeze type added before the bindings have a value for it isn't supported
             _ => None,
         };
