@@ -62,8 +62,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Station<A, D> {
         self.span = StationSpan::begin(self.ctx.config.outstation_address);
     }
 
-    /// Forget the session's last request, a pending select and a held READ, and the
-    /// transmission it staged, and re-arm the database
+    /// Forget the session's protocol state and the transmission it staged, and re-arm the database
     pub(super) fn end_session(&mut self) {
         self.phase.reset();
         self.slots.clear();

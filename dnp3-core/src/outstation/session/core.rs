@@ -107,10 +107,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
         Session { outstation: self }
     }
 
-    /// End the session of a dropped [`Session`]: forget each outstation's last request, a pending
-    /// select and a held READ, the transmission staged, even one whose bytes weren't all
-    /// written, what was received and the reply to it, and the transport sequence, and re-arm
-    /// every database, so events sent but not confirmed can be sent again in the next session
+    /// End the session of a dropped [`Session`]: forget each outstation's protocol state, the
+    /// transmission staged, even one whose bytes weren't all written, what was received and the
+    /// reply to it, and the transport sequence, and re-arm every database, so events sent but not
+    /// confirmed can be sent again in the next session
     // out of line: it's a loop over the stations, which inlining copies into the drop of every
     // driver future that holds a session
     #[inline(never)]
@@ -153,9 +153,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> Management<'_, A, D> {
 /// It runs the channel: [`Self::poll`] returns the tokens for its reads and writes, and
 /// [`Self::manage`] reaches the databases and decode level meanwhile.
 ///
-/// Dropping it ends the session and forgets the requests and responses in progress. Events sent
-/// but not confirmed can be sent again in the next session. Each outstation keeps its unsolicited
-/// reporting state, such as the classes the master enabled, and its restart indication.
+/// Dropping it ends the session and forgets the requests and responses in progress, a pending
+/// SELECT and a time recorded for a WRITE that hasn't come. Events sent but not confirmed can be
+/// sent again in the next session. Each outstation keeps its unsolicited reporting state, such as
+/// the classes the master enabled, and its restart indication.
 #[must_use = "dropping a session ends it"]
 pub struct Session<'a, A: OutstationApplication, D: DatabaseAccess> {
     outstation: &'a mut Outstation<A, D>,
