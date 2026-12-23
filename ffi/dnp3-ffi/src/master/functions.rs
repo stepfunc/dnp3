@@ -262,17 +262,6 @@ impl TryFrom<ffi::TlsClientConfig> for TlsClientConfig {
     }
 }
 
-/// The completion of a request: `callback` in a promise that reports a failure if it's dropped
-/// uncompleted. Callers build it only once the request is queued, through `|| completion(..)`.
-fn completion<T, V>(callback: T) -> impl FnOnce(V) + Send + Sync + 'static
-where
-    T: sfio_promise::FutureType<V> + Send + Sync + 'static,
-    V: Send + Sync + 'static,
-{
-    let promise = sfio_promise::wrap(callback);
-    move |res| promise.complete(res)
-}
-
 pub(crate) unsafe fn master_channel_destroy(channel: *mut MasterChannel) {
     if !channel.is_null() {
         let channel = Box::from_raw(channel);
@@ -517,7 +506,9 @@ pub(crate) unsafe fn master_channel_read(
         .ok_or(ffi::ParamError::NullParameter)?
         .clone_inner();
 
-    requests::read(&channel.handle, address, request, || completion(callback))?;
+    requests::read(&channel.handle, address, request, |result| {
+        callback.complete(result)
+    })?;
     Ok(())
 }
 
@@ -534,7 +525,7 @@ pub(crate) unsafe fn master_channel_write_dead_bands(
         &channel.handle,
         address,
         || request.build(),
-        || completion(callback),
+        |result| callback.complete(result),
     )?;
     Ok(())
 }
@@ -553,9 +544,13 @@ pub(crate) unsafe fn master_channel_send_and_expect_empty_response(
         .as_ref()
         .ok_or(ffi::ParamError::NullParameter)?
         .clone_inner();
-    requests::send_and_expect_empty_response(&channel.handle, address, function, request, || {
-        completion(callback)
-    })?;
+    requests::send_and_expect_empty_response(
+        &channel.handle,
+        address,
+        function,
+        request,
+        |result| callback.complete(result),
+    )?;
     Ok(())
 }
 
@@ -573,8 +568,8 @@ pub(crate) unsafe fn master_channel_read_with_handler(
         .ok_or(ffi::ParamError::NullParameter)?
         .clone_inner();
 
-    requests::read_with_handler(&channel.handle, address, request, handler, || {
-        completion(callback)
+    requests::read_with_handler(&channel.handle, address, request, handler, |result| {
+        callback.complete(result)
     })?;
     Ok(())
 }
@@ -594,8 +589,8 @@ pub(crate) unsafe fn master_channel_operate(
         .clone()
         .build();
 
-    requests::operate(&channel.handle, address, mode.into(), headers, || {
-        completion(callback)
+    requests::operate(&channel.handle, address, mode.into(), headers, |result| {
+        callback.complete(result)
     })?;
     Ok(())
 }
@@ -614,9 +609,8 @@ pub(crate) unsafe fn master_channel_operate_no_ack(
         .clone()
         .build();
 
-    requests::operate_no_ack(&channel.handle, address, headers, || {
-        let promise = sfio_promise::wrap(callback);
-        move |res: Result<(), TaskError>| promise.complete(res.map_err(CommandError::from))
+    requests::operate_no_ack(&channel.handle, address, headers, |res| {
+        callback.complete(res.map_err(CommandError::from))
     })?;
     Ok(())
 }
@@ -656,8 +650,8 @@ pub(crate) unsafe fn master_channel_synchronize_time(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    requests::synchronize_time(&channel.handle, address, mode.into(), || {
-        completion(callback)
+    requests::synchronize_time(&channel.handle, address, mode.into(), |result| {
+        callback.complete(result)
     })?;
     Ok(())
 }
@@ -670,7 +664,7 @@ pub(crate) unsafe fn master_channel_cold_restart(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    requests::cold_restart(&channel.handle, address, || completion(callback))?;
+    requests::cold_restart(&channel.handle, address, |result| callback.complete(result))?;
     Ok(())
 }
 
@@ -682,7 +676,7 @@ pub(crate) unsafe fn master_channel_warm_restart(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    requests::warm_restart(&channel.handle, address, || completion(callback))?;
+    requests::warm_restart(&channel.handle, address, |result| callback.complete(result))?;
     Ok(())
 }
 
@@ -797,7 +791,7 @@ unsafe fn master_channel_read_directory_generic(
         dir_path,
         config,
         credentials,
-        || completion(callback),
+        |result| callback.complete(result),
     )?;
     Ok(())
 }
@@ -812,7 +806,9 @@ pub(crate) unsafe fn master_channel_get_file_info(
     let address = EndpointAddress::try_new(association.address)?;
     let file_name = file_name.to_str()?.to_string();
 
-    requests::get_file_info(&channel.handle, address, file_name, || completion(callback))?;
+    requests::get_file_info(&channel.handle, address, file_name, |result| {
+        callback.complete(result)
+    })?;
     Ok(())
 }
 
@@ -828,8 +824,8 @@ pub(crate) unsafe fn master_channel_get_file_auth_key(
 
     let credentials = FileCredentials::new(user_name.to_str()?, password.to_str()?);
 
-    requests::get_file_auth_key(&channel.handle, address, credentials, || {
-        completion(callback)
+    requests::get_file_auth_key(&channel.handle, address, credentials, |result| {
+        callback.complete(result)
     })?;
     Ok(())
 }
@@ -854,7 +850,9 @@ pub(crate) unsafe fn master_channel_open_file(
         .permissions(permissions.into())
         .file_size(file_size)
         .max_block_size(max_block_size);
-    requests::open_file(&channel.handle, address, request, || completion(callback))?;
+    requests::open_file(&channel.handle, address, request, |result| {
+        callback.complete(result)
+    })?;
     Ok(())
 }
 
@@ -884,7 +882,7 @@ pub(crate) unsafe fn master_channel_write_file_block(
         handle,
         block_num,
         || block_data.clone(),
-        || completion(callback),
+        |result| callback.complete(result),
     )?;
     Ok(())
 }
@@ -898,7 +896,9 @@ pub(crate) unsafe fn master_channel_close_file(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let handle = FileHandle::new(file_handle);
-    requests::close_file(&channel.handle, address, handle, || completion(callback))?;
+    requests::close_file(&channel.handle, address, handle, |result| {
+        callback.complete(result)
+    })?;
     Ok(())
 }
 
@@ -910,7 +910,7 @@ pub(crate) unsafe fn master_channel_check_link_status(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    requests::check_link_status(&channel.handle, address, || completion(callback))?;
+    requests::check_link_status(&channel.handle, address, |result| callback.complete(result))?;
     Ok(())
 }
 

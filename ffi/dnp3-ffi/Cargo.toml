@@ -22,7 +22,6 @@ tracing-subscriber = { workspace = true , features = ["chrono", "json"] }
 dnp3 = { path = "../../dnp3", default-features = false, features = ["ffi"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 num_cpus = "1"
-sfio-promise = "0.2"
 
 [features]
 default = ["tls", "serial"]
