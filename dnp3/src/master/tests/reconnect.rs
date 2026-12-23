@@ -202,12 +202,12 @@ async fn a_dropped_run_fails_its_requests_and_leaves_nothing_for_the_next_connec
             rx,
         );
         let (stream, mut peer) = tokio::io::duplex(1024);
-        let mut phys = PhysLayer::duplex(stream);
+        let phys = PhysLayer::duplex(stream);
         // queued directly, so that the receiver tells a completed promise from a dropped one
         let (active, mut active_result) = Promise::one_shot();
         let (queued, mut queued_result) = Promise::one_shot();
         {
-            let mut run = pin!(task.run(&mut phys, None));
+            let mut run = pin!(task.run(phys, None));
             let association = tokio::select! {
                 err = &mut run => panic!("the run ended: {err:?}"),
                 res = master.add_association(endpoint(OUTSTATION), quiet(), null()) => res.unwrap(),
@@ -235,10 +235,10 @@ async fn a_dropped_run_fails_its_requests_and_leaves_nothing_for_the_next_connec
 
         // the association has no startup tasks, so the next connection has nothing to send
         let (stream, mut peer) = tokio::io::duplex(1024);
-        let mut phys = PhysLayer::duplex(stream);
+        let phys = PhysLayer::duplex(stream);
         let mut byte = [0];
         tokio::select! {
-            err = task.run(&mut phys, None) => panic!("the run ended: {err:?}"),
+            err = task.run(phys, None) => panic!("the run ended: {err:?}"),
             res = tokio::time::timeout(Duration::from_secs(10), peer.read(&mut byte)) => {
                 assert!(res.is_err(), "the master sent {res:?}");
             }

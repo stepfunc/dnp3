@@ -719,9 +719,9 @@ async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error()
         );
         // smaller than any request, so the first write stalls
         let (stream, _peer) = tokio::io::duplex(4);
-        let mut phys = PhysLayer::duplex(stream);
+        let phys = PhysLayer::duplex(stream);
         let run = tokio::spawn(async move {
-            let err = task.run(&mut phys, None).await;
+            let err = task.run(phys, None).await;
             task.finish().await;
             err
         });

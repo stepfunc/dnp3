@@ -794,7 +794,7 @@ mod tests {
     #[tokio::test]
     async fn master_session_ignores_a_request_from_port_0_and_answers_the_next() {
         let (layer, mut remote) = UdpLayer::scripted(None, &[]);
-        let mut phys = PhysLayer::udp(layer);
+        let phys = PhysLayer::udp(layer);
         let (channel, rx) =
             crate::master::UdpMasterChannel::<crate::util::test_support::NullHandler>::create(
                 crate::util::channel::DEFAULT_QUEUE_SIZE,
@@ -818,7 +818,7 @@ mod tests {
             .unwrap();
 
         tokio::select! {
-            err = session.run(&mut phys, None) => panic!("the session ended: {err:?}"),
+            err = session.run(phys, None) => panic!("the session ended: {err:?}"),
             sent = tokio::time::timeout(Duration::from_secs(1), remote.sent.recv()) => {
                 assert_eq!(sent, Ok(Some((MASTER_REPLY.to_vec(), peer()))));
             }

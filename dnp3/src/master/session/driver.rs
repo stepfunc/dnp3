@@ -25,7 +25,7 @@ use crate::phys::{PhysLayer, PhysSettings};
 use crate::session::io::{transmit, wait};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
-use crate::util::lifecycle::{RunError, StopReason};
+use crate::util::lifecycle::RunError;
 use crate::util::run_state::RunObserver;
 
 /// The core the driver runs, whose requesters wait on promises
@@ -85,46 +85,26 @@ impl<A: MasterApplication> Driver<A> {
         (run, work)
     }
 
-    /// Run `session` until an error or a stop ends it, then end it: settle the task in progress, as
-    /// `Session::end` does, failing it with what stopped it unless its final response, or the
-    /// fragment its read handler aborted a read on, was processed, then fail the queued requests.
-    /// Returns what stopped it. An I/O or link failure becomes a shutdown if one is pending once
-    /// the session has ended, as when the failed task's callbacks requested it, so the connection
-    /// doesn't wait to retry. [`Self::close_and_drain`] fails the handles' requests
-    // an `async fn` would add 24 bytes to the future of a session
-    pub(super) fn run<'a>(
-        &'a mut self,
-        io: &'a mut PhysLayer,
-        mut session: Session<'a, A>,
-    ) -> impl Future<Output = RunError> + 'a {
-        async move {
-            let Err(err) = self.run_until_stopped(io, &mut session).await;
-            session.end(err.into());
-            match err {
-                // what stopped the session is reported as it is: after a disable the listener
-                // hears `Disabled`, and the wait to be enabled then sees the shutdown
-                RunError::Stop(_) => err,
-                RunError::Link(_) | RunError::Io(_) => match self.messages.run.stop() {
-                    Some(StopReason::Shutdown) => RunError::Stop(StopReason::Shutdown),
-                    _ => err,
-                },
-            }
-        }
-    }
-
     /// Run `session` until an error or a stop, which it returns. The loop keeps nothing from one
     /// step to the next: each step polls the master and does the one thing the poll returns
-    async fn run_until_stopped(
-        &mut self,
-        io: &mut PhysLayer,
-        session: &mut Session<'_, A>,
-    ) -> Result<!, RunError> {
-        loop {
-            self.step(io, session).await?;
-            // a step can complete without waiting on anything that spends the budget, as when it
-            // handles input whose callbacks are ready, so steps that keep doing so would keep
-            // other tasks on the worker from running
-            consume_budget().await;
+    ///
+    /// It owns `io`, so the connection closes when it returns or is dropped, either way before the
+    /// session ends and fails its requests. Dropped while an input is being handled, it drops that
+    /// input's task first
+    // an `async fn` would hold `io` twice
+    pub(super) fn run_until_stopped<'a, 's>(
+        &'a mut self,
+        mut io: PhysLayer,
+        session: &'a mut Session<'s, A>,
+    ) -> impl Future<Output = Result<!, RunError>> + use<'a, 's, A> {
+        async move {
+            loop {
+                self.step(&mut io, session).await?;
+                // a step can complete without waiting on anything that spends the budget, as when
+                // it handles input whose callbacks are ready, so steps that keep doing so would
+                // keep other tasks on the worker from running
+                consume_budget().await;
+            }
         }
     }
 

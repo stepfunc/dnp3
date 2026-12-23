@@ -66,8 +66,8 @@ async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() 
         master.enable();
         let mut task = MasterRunner::new(receive, channel_config, rx);
         let (io, mut io_handle) = sfio_tokio_mock_io::mock();
-        let mut io = PhysLayer::mock(io);
-        let run = tokio::spawn(async move { task.run(&mut io, None).await });
+        let io = PhysLayer::mock(io);
+        let run = tokio::spawn(async move { task.run(io, None).await });
 
         // the failures are handled at once until both associations' time syncs fail
         let slow = Arc::new(AtomicBool::new(false));

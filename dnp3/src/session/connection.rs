@@ -96,10 +96,8 @@ async fn run_enabled<C: Connection>(connection: &mut C) -> Result<!, StopReason>
         match connection.open().await {
             Err(OpenError::Stop(reason)) => return Err(reason),
             Err(OpenError::Retry(delay)) => wait_for_retry(connection.session(), delay).await?,
-            Ok((mut phys, peer, settings)) => {
-                let err = connection.session().run(&mut phys, settings).await;
-                // before the connection's callbacks, which can be slow, and the wait
-                drop(phys);
+            Ok((phys, peer, settings)) => {
+                let err = connection.session().run(phys, settings).await;
                 if let RunError::Stop(reason) = err {
                     return Err(reason);
                 }

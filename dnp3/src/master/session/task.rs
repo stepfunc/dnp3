@@ -17,7 +17,7 @@ use crate::master::{MasterApplication, MasterChannelConfig};
 use crate::phys::{PhysLayer, PhysSettings};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
-use crate::util::lifecycle::RunError;
+use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::run_state::RunObserver;
 
 /// Thin Tokio driver wiring [`Master`] to a [`PhysLayer`] and the handles' messages.
@@ -53,23 +53,41 @@ impl<A: MasterApplication> MasterRunner<A> {
         Self { core, driver }
     }
 
-    /// Run a session of the master until an error or a stop occurs, then end it: the task in
-    /// progress fails with what stopped it, and the queued requests do too. If a shutdown is
-    /// pending then, requested by a handle or by the failed task's callbacks, the run returns the
-    /// shutdown, and [`Self::finish`] fails the handles' queued requests. A connection identified
-    /// by the link `identity` it received first starts with its header.
+    /// Run a session of the master on `io` until an error or a stop occurs, then close `io` and
+    /// end the session: settle the task in progress, as `Session::end` does, failing it with what
+    /// stopped it unless its final response, or the fragment its read handler aborted a read on,
+    /// was processed, then fail the queued requests. A connection identified by the link
+    /// `identity` it received first starts with its header.
+    ///
+    /// Returns what stopped the session. An I/O or link failure becomes a shutdown if one is
+    /// pending once the session has ended, as when the failed task's callbacks requested it, so
+    /// the connection doesn't wait to retry. [`Self::finish`] fails the handles' queued requests.
     ///
     /// Dropping this future ends the session as shut down, as dropping the core's session does,
     /// except for a task whose input is being handled, its future awaiting an application
     /// callback: that future goes with it, so its requester is told only by its promise being
     /// dropped, and the application isn't told the task failed.
-    pub(crate) async fn run(
+    // an `async fn` would hold `io` twice
+    pub(crate) fn run(
         &mut self,
-        io: &mut PhysLayer,
+        io: PhysLayer,
         identity: Option<LinkIdentity>,
-    ) -> RunError {
-        let session = self.core.begin_session(identity);
-        self.driver.run(io, session).await
+    ) -> impl Future<Output = RunError> + '_ {
+        async move {
+            let mut session = self.core.begin_session(identity);
+            let Err(err) = self.driver.run_until_stopped(io, &mut session).await;
+            session.end(err.into());
+            match err {
+                RunError::Link(_) | RunError::Io(_)
+                    if self.run_state().stop() == Some(StopReason::Shutdown) =>
+                {
+                    RunError::Stop(StopReason::Shutdown)
+                }
+                // what stopped the session is reported as it is: after a disable the listener
+                // hears `Disabled`, and the wait to be enabled then sees the shutdown
+                _ => err,
+            }
+        }
     }
 
     /// The channel's run state

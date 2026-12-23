@@ -24,7 +24,6 @@ use crate::tcp::accept::{Acceptor, Listen, ServerEvent};
 use crate::tcp::task_pool::TaskPool;
 use crate::tcp::{ServerHandle, TcpServer};
 use crate::util::deadline;
-use crate::util::lifecycle::RunError;
 use crate::util::shutdown::ShutdownListener;
 use dnp3_core::driver::LinkIdentity;
 
@@ -555,25 +554,21 @@ impl<A: MasterApplication> SessionTask<A> {
         (task, channel)
     }
 
-    /// Run until shut down, disabled or the link fails, then end the session for good
+    /// Wait to be enabled, processing the channel's requests meanwhile, so associations can be
+    /// added before it is, then run the session until it's shut down, disabled or the link fails,
+    /// and end it for good
     // an `async fn` would hold `self` twice: 1,136 more bytes
     fn run(mut self) -> impl Future<Output = ()> {
         async move {
-            let result = self.serve().await;
-            self.session.finish().await;
-            if let Some(err) = result {
+            if wait_for_enabled(&mut self.session).await.is_ok() {
+                tracing::info!("communication enabled");
+                let err = self.session.run(self.phys, self.identity).await;
                 tracing::info!("closing: {err}");
+            } else {
+                drop(self.phys);
             }
+            self.session.finish().await;
         }
-    }
-
-    /// Wait to be enabled, processing the channel's requests meanwhile, so associations can be
-    /// added before it is, then run the session. Returns nothing if shut down while waiting.
-    async fn serve(&mut self) -> Option<RunError> {
-        wait_for_enabled(&mut self.session).await.ok()?;
-        tracing::info!("communication enabled");
-        let identity = self.identity.take();
-        Some(self.session.run(&mut self.phys, identity).await)
     }
 }
 
@@ -653,12 +648,16 @@ async fn read_link_identity(
 
 #[cfg(test)]
 mod tests {
+    use std::mem::DropGuard;
     use std::pin::pin;
+    use std::sync::Mutex;
     use std::time::Duration;
 
     use super::*;
     use crate::app::Shutdown;
     use crate::link::EndpointAddress;
+    use crate::master::messages::RequestMsg;
+    use crate::master::promise::Promise;
     use crate::master::tests::harness::link::{fragment, request_segment, MASTER, OUTSTATION};
     use crate::master::{AssociationError, TaskErrorKind};
     use crate::tcp::accept::test_util::{
@@ -666,7 +665,7 @@ mod tests {
     };
     use crate::tcp::accept::ACCEPT_ERROR_DELAY;
     use crate::util::test_support::{
-        link_frame, longest_delay_from, null, poll_once, quiet, watchdog, NullHandler,
+        link_frame, longest_delay_from, null, poll_once, quiet, sees_close, watchdog, NullHandler,
         MASTER_REPLY, NULL_UNSOLICITED_HEADER, OUTSTATION_REQUEST,
     };
 
@@ -1672,6 +1671,41 @@ mod tests {
                 added.unwrap_err(),
                 AssociationError::from(Shutdown::default())
             );
+        })
+        .await;
+    }
+
+    // catches a session shut down before it was enabled that fails the requests in its channel's
+    // queue with its connection still open
+    #[tokio::test(start_paused = true)]
+    async fn a_session_never_enabled_closes_its_connection_before_its_queued_requests_fail() {
+        watchdog(async {
+            let (stream, peer) = tokio::io::duplex(1024);
+            let (session, channel) = AcceptedSession::<NullHandler>::create(
+                PhysLayer::duplex(stream),
+                "127.0.0.1:20000".parse().unwrap(),
+                0,
+                accept_config(),
+                None,
+            );
+            tokio::spawn(session.run());
+            let association = channel
+                .add_association(EndpointAddress::try_new(1024).unwrap(), quiet(), null())
+                .await
+                .unwrap();
+
+            let peer = Mutex::new(peer);
+            let (seen, closed) = tokio::sync::oneshot::channel();
+            // the queue drops the request, and the bindings' callbacks report that as they drop
+            let on_drop = DropGuard::new(seen, move |seen| {
+                seen.send(sees_close(&peer)).unwrap();
+            });
+            let promise = Promise::callback(move |_| drop(DropGuard::dismiss(on_drop)));
+            let request = RequestMsg::CheckLinkStatus(promise);
+            association.send_request(request).await.unwrap();
+            // before the session runs again, so it leaves the request in the queue
+            channel.shutdown();
+            assert_eq!(closed.await, Ok(true));
         })
         .await;
     }
