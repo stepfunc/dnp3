@@ -122,6 +122,7 @@ fn define_request(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> BackT
             "The set (point) to which the attribute belongs",
         )?
         .param("value", StringType, "Value of the attribute")?
+        .fails_with(shared.error_type.clone())?
         .doc(doc(
             "Add a header that writes a visible string device attribute (group 0) for use with a WRITE request",
         ))?

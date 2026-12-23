@@ -40,6 +40,8 @@ impl EndpointList {
     }
 }
 
+// the list doesn't check its endpoints, which are resolved when the client connects, so invalid UTF-8
+// is replaced here and in `endpoint_list_add` rather than refused
 pub(crate) unsafe fn endpoint_list_create(main_endpoint: &CStr) -> *mut EndpointList {
     let list = dnp3::tcp::EndpointList::new(main_endpoint.to_string_lossy().to_string());
     Box::into_raw(Box::new(EndpointList { list: Some(list) }))
@@ -72,10 +74,7 @@ pub(crate) unsafe fn endpoint_list_set_local_endpoint(
     endpoint: &CStr,
 ) -> Result<(), ParamError> {
     let list = list.as_mut().ok_or(ParamError::NullParameter)?;
-    let addr: SocketAddr = endpoint
-        .to_string_lossy()
-        .parse()
-        .map_err(|_| ParamError::InvalidSocketAddress)?;
+    let addr: SocketAddr = endpoint.to_str()?.parse()?;
     list.update(|x| x.local_endpoint(addr));
     Ok(())
 }
@@ -174,7 +173,7 @@ pub(crate) unsafe fn serial_port_create(
     settings: ffi::SerialSettings,
 ) -> Result<*mut SerialPort, ParamError> {
     Ok(Slot::create(dnp3::serial::SerialPort::new(
-        path.to_string_lossy(),
+        path.to_str()?,
         settings.into(),
     )))
 }

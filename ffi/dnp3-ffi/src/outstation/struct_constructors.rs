@@ -57,7 +57,7 @@ impl From<BadIpv4Wildcard> for ffi::ParamError {
 }
 
 pub fn address_filter_create(address: &CStr) -> Result<*mut AddressFilter, ffi::ParamError> {
-    let address = parse_address_filter(address.to_string_lossy().as_ref())?;
+    let address = parse_address_filter(address.to_str()?)?;
     Ok(Box::into_raw(Box::new(address)))
 }
 
@@ -68,7 +68,7 @@ pub unsafe fn address_filter_add(
     let address_filter = address_filter
         .as_mut()
         .ok_or(ffi::ParamError::NullParameter)?;
-    let address = address.to_string_lossy().parse()?;
+    let address = address.to_str()?.parse()?;
 
     match address_filter {
         AddressFilter::Any => {

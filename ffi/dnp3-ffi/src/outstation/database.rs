@@ -329,8 +329,12 @@ pub(crate) unsafe fn database_define_string_attr(
     variation: u8,
     value: &CStr,
 ) -> ffi::AttrDefError {
-    let value = || OwnedAttrValue::VisibleString(value.to_string_lossy().to_string());
-    define_any_attr(instance, set, writable, variation, value)
+    let Ok(value) = value.to_str() else {
+        return ffi::AttrDefError::BadValue;
+    };
+    define_any_attr(instance, set, writable, variation, || {
+        OwnedAttrValue::VisibleString(value.to_string())
+    })
 }
 
 pub(crate) unsafe fn database_define_uint_attr(

@@ -538,7 +538,8 @@ void run_command(dnp3_master_channel_t *channel, dnp3_association_id_t associati
     else if (strcmp(cmd, "wda") == 0) {
         // ANCHOR: write_attribute
         dnp3_request_t *request = dnp3_request_create();
-        dnp3_request_add_string_attribute(request, DNP3_ATTRIBUTE_VARIATIONS_USER_ASSIGNED_LOCATION, 0, "Mt. Olympus");
+        dnp3_param_error_t err =
+            dnp3_request_add_string_attribute(request, DNP3_ATTRIBUTE_VARIATIONS_USER_ASSIGNED_LOCATION, 0, "Mt. Olympus");
 
         dnp3_empty_response_callback_t cb = {
             .on_complete = &on_empty_response_complete,
@@ -547,7 +548,9 @@ void run_command(dnp3_master_channel_t *channel, dnp3_association_id_t associati
             .ctx = "wda",
         };
 
-        dnp3_param_error_t err = dnp3_master_channel_send_and_expect_empty_response(channel, association_id, DNP3_FUNCTION_CODE_WRITE, request, cb);
+        if (!err) {
+            err = dnp3_master_channel_send_and_expect_empty_response(channel, association_id, DNP3_FUNCTION_CODE_WRITE, request, cb);
+        }
         dnp3_request_destroy(request);
         // ANCHOR_END: write_attribute
         print_outcome("wda", err, NULL);

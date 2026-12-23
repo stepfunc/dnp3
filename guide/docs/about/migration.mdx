@@ -113,6 +113,7 @@ the ARMv6hf library.
 | A TCP, TLS or serial connection whose session failed stays open until the retry delay ends | It closes at once, before `disconnected` and the state listener are called |
 | In the bindings, `link_status_error` has `unexpected_response` | It's gone, since nothing ever reported it: handle `bad_response` |
 | In the bindings, `update_octet_string_2` returns `no_point` for more than 255 bytes | It returns `bad_value` |
+| In C and C++, some calls alter a string that isn't UTF-8 | They fail. In C, `add_string_attribute` of a request now returns an error. See [Strings](../languages/bindings.mdx#strings), also for Java |
 | `end_fragment` of a read returns nothing | It returns whether to keep reading |
 
 In Rust, timeouts and delays take a `Period`, callbacks that could wait return a future (write them as `async fn`),

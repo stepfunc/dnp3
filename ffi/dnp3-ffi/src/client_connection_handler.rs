@@ -120,7 +120,7 @@ pub(crate) unsafe fn connection_info_set_endpoint(
             tracing::warn!(
                 "connection_info_set_endpoint called with invalid UTF-8 endpoint string"
             );
-            return ParamError::InvalidSocketAddress;
+            return ParamError::StringNotUtf8;
         }
     };
 
@@ -172,7 +172,7 @@ pub(crate) unsafe fn connection_info_set_local_endpoint(
             tracing::warn!(
                 "connection_info_set_local_endpoint called with invalid UTF-8 local endpoint string"
             );
-            return ParamError::InvalidSocketAddress;
+            return ParamError::StringNotUtf8;
         }
     };
 
