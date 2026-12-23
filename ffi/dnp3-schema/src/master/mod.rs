@@ -621,7 +621,10 @@ pub(crate) fn define(
         )?
         .param("association", association_id, "Id of the association")?
         .fails_with(shared.error_type.clone())?
-        .doc("Asynchronously perform a link status check")?
+        .doc(
+            doc("Asynchronously perform a link status check")
+                .details("It fails with {enum:link_status_error.bad_response} if the outstation sends an application-layer message instead, which means the link may still be alive."),
+        )?
         .build()?;
 
     let master_channel_class = lib.define_class(&master_channel_class)?
@@ -1159,7 +1162,7 @@ const TASK_ERRORS: &[(&str, &str)] = &[
     ("iin_error", "outstation returned an IIN.2 error bit"),
     (
         "bad_response",
-        "response was malformed or contained unexpected object headers",
+        "response was malformed or did not match the request",
     ),
     (
         "response_timeout",

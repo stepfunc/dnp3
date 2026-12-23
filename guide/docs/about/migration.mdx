@@ -112,7 +112,7 @@ the ARMv6hf library.
 | An outstation passes the application a CROB with the obsolete queue bit, or with an undefined operation type (`nul` in the bindings) | It refuses the control with `NOT_SUPPORTED` |
 | A TCP, TLS or serial connection whose session failed stays open until the retry delay ends | It closes at once, before `disconnected` and the state listener are called |
 | In the bindings, `link_status_error` has `unexpected_response` | It's gone, since nothing ever reported it: handle `bad_response` |
-| In the bindings, updating an octet string with more than 255 bytes returns `no_point` | It returns `bad_value` |
+| In the bindings, `update_octet_string_2` returns `no_point` for more than 255 bytes | It returns `bad_value` |
 | `end_fragment` of a read returns nothing | It returns whether to keep reading |
 
 In Rust, timeouts and delays take a `Period`, callbacks that could wait return a future (write them as `async fn`),
