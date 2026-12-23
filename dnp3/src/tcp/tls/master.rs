@@ -67,7 +67,7 @@ impl TlsClientConfig {
         };
 
         let config = sfio_rustls_config::client::authority(
-            min_tls_version.into(),
+            min_tls_version.versions(),
             name_verifier,
             peer_cert_path,
             local_cert_path,
@@ -103,7 +103,7 @@ impl TlsClientConfig {
         min_tls_version: MinTlsVersion,
     ) -> Result<Self, TlsError> {
         let config = sfio_rustls_config::client::self_signed(
-            min_tls_version.into(),
+            min_tls_version.versions(),
             peer_cert_path,
             local_cert_path,
             private_key_path,

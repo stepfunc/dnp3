@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use sfio_rustls_config::ProtocolVersions;
+
 /// Minimum TLS version to allow
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MinTlsVersion {
@@ -15,13 +17,11 @@ pub enum MinTlsVersion {
     V13,
 }
 
-impl From<MinTlsVersion> for sfio_rustls_config::ProtocolVersions {
-    fn from(value: MinTlsVersion) -> Self {
-        match value {
-            MinTlsVersion::V12 => sfio_rustls_config::ProtocolVersions::new()
-                .enable_v12()
-                .enable_v13(),
-            MinTlsVersion::V13 => sfio_rustls_config::ProtocolVersions::v13_only(),
+impl MinTlsVersion {
+    pub(crate) fn versions(self) -> ProtocolVersions {
+        match self {
+            Self::V12 => ProtocolVersions::new().enable_v12().enable_v13(),
+            Self::V13 => ProtocolVersions::v13_only(),
         }
     }
 }

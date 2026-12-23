@@ -563,7 +563,7 @@ mod tests {
         async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
             socket: S,
         ) -> tokio_rustls::client::TlsStream<S> {
-            tokio_rustls::TlsConnector::from(Arc::new(rustls_client(MinTlsVersion::V12.into())))
+            tokio_rustls::TlsConnector::from(Arc::new(rustls_client(MinTlsVersion::V12.versions())))
                 .connect(server_name(), socket)
                 .await
                 .unwrap()
@@ -572,7 +572,7 @@ mod tests {
         /// the first flight of a master's TLS handshake
         fn client_hello() -> Vec<u8> {
             let mut connection = tokio_rustls::rustls::ClientConnection::new(
-                Arc::new(rustls_client(MinTlsVersion::V12.into())),
+                Arc::new(rustls_client(MinTlsVersion::V12.versions())),
                 server_name(),
             )
             .unwrap();
