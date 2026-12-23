@@ -22,7 +22,8 @@ use crate::master::tests::harness::requests::{
 };
 use crate::master::tests::harness::{ReaderEvent, RecordingReader, TestApp, TestFileReader};
 use crate::master::{
-    AssociationHandle, Channel, FileCredentials, FileErrorKind, FileReadConfig, TaskError,
+    AssociationHandle, Channel, FileCredentials, FileErrorKind, FileReadConfig,
+    MasterChannelConfig, MasterConfig, TaskError,
 };
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{poll_once, watchdog};
@@ -279,7 +280,9 @@ async fn file_read_requested_after_the_master_stops_aborts_the_reader_once() {
 #[tokio::test]
 async fn file_read_cancelled_while_waiting_for_room_aborts_the_reader_once() {
     watchdog(async {
-        let (channel, _receiver) = Channel::<TestApp>::create(NonZeroUsize::MIN);
+        let config = MasterChannelConfig::new(MasterConfig::new(endpoint(1)))
+            .request_queue_size(NonZeroUsize::MIN);
+        let (channel, _receiver) = Channel::<TestApp>::create(&config);
         // takes the queue's only slot
         channel
             .remove_association(endpoint(OUTSTATION))

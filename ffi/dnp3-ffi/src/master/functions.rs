@@ -953,7 +953,7 @@ pub(crate) unsafe fn master_channel_set_decode_level(
     level: ffi::DecodeLevel,
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    requests::set_decode_level(&channel.handle, level.into())?;
+    channel.handle.set_decode_level(level.into());
     Ok(())
 }
 
@@ -961,12 +961,7 @@ pub(crate) unsafe fn master_channel_get_decode_level(
     channel: *mut MasterChannel,
 ) -> Result<ffi::DecodeLevel, ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-
-    let result = channel
-        .runtime
-        .block_on(channel.handle.get_decode_level())??;
-
-    Ok(result.into())
+    Ok(channel.handle.get_decode_level().into())
 }
 
 fn convert_event_classes(config: &ffi::EventClasses) -> EventClasses {

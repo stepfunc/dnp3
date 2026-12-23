@@ -10,11 +10,11 @@ use dnp3_core::driver::LinkIdentity;
 use dnp3_core::master::{Master, MasterSetup};
 
 use super::driver::{Core, Driver};
-use crate::app::Shutdown;
+use crate::app::{Period, Shutdown};
 use crate::link::LinkErrorMode;
 use crate::master::messages::Message;
 use crate::master::{MasterApplication, MasterChannelConfig};
-use crate::phys::{PhysLayer, PhysSettings};
+use crate::phys::PhysLayer;
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{RunError, StopReason};
@@ -35,21 +35,16 @@ impl<A: MasterApplication> MasterRunner<A> {
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
         let core = Master::stream(&config.master, MasterSetup::new(), error_mode);
-        Self::with_core(core, config, messages)
+        Self::with_core(core, config.write_timeout, messages)
     }
 
     /// A master running `core` on a clock that starts now
     pub(crate) fn with_core(
-        mut core: Core<A>,
-        config: MasterChannelConfig,
+        core: Core<A>,
+        write_timeout: Period,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        core.manage().set_decode_level(config.decode_level.core());
-        let phys = PhysSettings {
-            level: config.decode_level.physical,
-            write_timeout: config.write_timeout,
-        };
-        let driver = Driver::new(TokioClock::new(), messages, phys);
+        let driver = Driver::new(TokioClock::new(), messages, write_timeout);
         Self { core, driver }
     }
 
@@ -110,6 +105,19 @@ impl<A: MasterApplication> MasterRunner<A> {
             driver.close_and_drain().await;
             // the core drops after the queue drains, as it did
             drop(core);
+        }
+    }
+}
+
+#[cfg(test)]
+mod test_access {
+    use super::*;
+    use dnp3_core::decode::DecodeLevel;
+
+    impl<A: MasterApplication> MasterRunner<A> {
+        /// The level the core logs at
+        pub(in crate::master::session) fn core_level(&mut self) -> DecodeLevel {
+            self.core.manage().decode_level()
         }
     }
 }

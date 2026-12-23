@@ -407,10 +407,10 @@ impl Channel {
         }
     }
 
-    async fn set_decode_level(&self, level: DecodeLevel) -> Result<(), Shutdown> {
+    fn set_decode_level(&self, level: DecodeLevel) {
         match self {
-            Self::Stream(x) => x.set_decode_level(level).await,
-            Self::Udp(x) => x.set_decode_level(level).await,
+            Self::Stream(x) => x.set_decode_level(level),
+            Self::Udp(x) => x.set_decode_level(level),
         }
     }
 }
@@ -435,14 +435,11 @@ impl CliHandler {
                 self.channel.disable();
             }
             "dln" => {
-                self.channel
-                    .set_decode_level(DecodeLevel::nothing())
-                    .await?;
+                self.channel.set_decode_level(DecodeLevel::nothing());
             }
             "dlv" => {
                 self.channel
-                    .set_decode_level(AppDecodeLevel::ObjectValues.into())
-                    .await?;
+                    .set_decode_level(AppDecodeLevel::ObjectValues.into());
             }
             "rao" => {
                 self.association

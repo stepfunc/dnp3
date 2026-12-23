@@ -7,7 +7,10 @@
 use std::future::{ready, Future};
 use std::num::NonZeroUsize;
 
+use tokio::sync::watch;
+
 use crate::app::Shutdown;
+use crate::decode::DecodeLevel;
 use crate::util::run_state::{run_state, RunControl, RunObserver};
 
 /// How many requests a queue holds unless configured otherwise
@@ -18,27 +21,41 @@ pub(crate) const DEFAULT_QUEUE_SIZE: NonZeroUsize = NonZeroUsize::new(16).unwrap
 ///
 /// It holds `size` values, at most what Tokio supports. Shutdown is requested through
 /// [`RequestSender::control`] on any clone, or by dropping every clone.
-pub(crate) fn request_queue<T>(size: NonZeroUsize) -> (RequestSender<T>, RequestReceiver<T>) {
+pub(crate) fn request_queue<T>(
+    size: NonZeroUsize,
+    level: DecodeLevel,
+) -> (RequestSender<T>, RequestReceiver<T>) {
     let (tx, queue) =
         tokio::sync::mpsc::channel(size.get().min(tokio::sync::Semaphore::MAX_PERMITS));
     let (control, run) = run_state();
-    (
-        RequestSender { inner: tx, control },
-        RequestReceiver { run, queue },
-    )
+    let (level, observed) = watch::channel(level);
+    let sender = RequestSender {
+        inner: tx,
+        control,
+        level,
+    };
+    let receiver = RequestReceiver {
+        run,
+        level: observed,
+        queue,
+    };
+    (sender, receiver)
 }
 
 /// Sending half of [`request_queue`], which also enables, disables and shuts down the channel
 pub(crate) struct RequestSender<T> {
     inner: tokio::sync::mpsc::Sender<T>,
     control: RunControl,
+    level: watch::Sender<DecodeLevel>,
 }
 
-/// Receiving half of [`request_queue`], owned by the task: two fields, so a task can wait on the
+/// Receiving half of [`request_queue`], owned by the task: separate fields, so a task can wait on the
 /// run state and the queue at once
 pub(crate) struct RequestReceiver<T> {
     /// the channel's run state, as its task observes it
     pub(crate) run: RunObserver,
+    /// the decode level the handles set last
+    pub(crate) level: watch::Receiver<DecodeLevel>,
     /// what the handles sent. It gives `None` once every sender is dropped, which shuts the
     /// channel down, so a task that receives one stops as shut down
     pub(crate) queue: tokio::sync::mpsc::Receiver<T>,
@@ -49,6 +66,7 @@ impl<T> Clone for RequestSender<T> {
         Self {
             inner: self.inner.clone(),
             control: self.control.clone(),
+            level: self.level.clone(),
         }
     }
 }
@@ -101,6 +119,16 @@ impl<T> RequestSender<T> {
     /// The channel's run state: enables it, disables it and shuts it down
     pub(crate) fn control(&self) -> &RunControl {
         &self.control
+    }
+
+    /// Set the decode level, which the task takes at its next step
+    pub(crate) fn set_decode_level(&self, level: DecodeLevel) {
+        self.level.send_replace(level);
+    }
+
+    /// The decode level set last
+    pub(crate) fn decode_level(&self) -> DecodeLevel {
+        *self.level.borrow()
     }
 
     /// Wait for the reply to a request already sent: its result, or `Shutdown` if no reply can
@@ -169,7 +197,7 @@ impl<T> RequestReceiver<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::test_support::{poll_once, watchdog};
+    use crate::util::test_support::{poll_once, watchdog, WallClockBound};
     use std::future::pending;
     use std::pin::pin;
     use std::task::Poll;
@@ -179,7 +207,8 @@ mod tests {
     // before it knows it will send it
     #[test]
     fn try_send_after_shutdown_refuses_without_building() {
-        let (tx, _rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
+        let _bound = WallClockBound::new();
+        let (tx, _rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE, DecodeLevel::nothing());
         tx.control().shutdown();
         let mut built = false;
         let result = tx.try_send_with(|| {
@@ -193,7 +222,7 @@ mod tests {
     // catches a non-blocking send that builds its value before reserving a slot
     #[test]
     fn try_send_on_a_full_queue_refuses_without_building() {
-        let (tx, mut rx) = request_queue::<u8>(NonZeroUsize::MIN);
+        let (tx, mut rx) = request_queue::<u8>(NonZeroUsize::MIN, DecodeLevel::nothing());
         assert_eq!(tx.try_send_with(|| 1), Ok(()));
         let mut built = false;
         let result = tx.try_send_with(|| {
@@ -209,7 +238,7 @@ mod tests {
     // as a runtime teardown leaves it
     #[test]
     fn try_send_after_the_receiver_is_dropped_refuses_without_building() {
-        let (tx, rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
+        let (tx, rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE, DecodeLevel::nothing());
         drop(rx);
         let mut built = false;
         let result = tx.try_send_with(|| {
@@ -223,7 +252,7 @@ mod tests {
     // catches an accepted non-blocking send that loses its value
     #[test]
     fn try_send_with_room_queues_the_value() {
-        let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
+        let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE, DecodeLevel::nothing());
         assert_eq!(tx.try_send_with(|| 7), Ok(()));
         assert_eq!(rx.queue.try_recv(), Ok(7));
         assert_eq!(rx.queue.try_recv(), Err(TryRecvError::Empty));
@@ -232,14 +261,14 @@ mod tests {
     // catches a queue size passed to Tokio unclamped, which panics above its maximum
     #[test]
     fn the_largest_queue_size_is_clamped() {
-        let _queue = request_queue::<u8>(NonZeroUsize::MAX);
+        let _queue = request_queue::<u8>(NonZeroUsize::MAX, DecodeLevel::nothing());
     }
 
     // catches a send without the shutdown check: the task hasn't closed its queue yet
     #[tokio::test]
     async fn send_after_shutdown_fails_without_queuing() {
         watchdog(async {
-            let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
+            let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE, DecodeLevel::nothing());
             tx.control().shutdown();
             assert_eq!(tx.send(1).await, Err(Shutdown::default()));
             assert_eq!(
@@ -254,7 +283,7 @@ mod tests {
     #[tokio::test]
     async fn dropping_one_sender_leaves_the_others_working() {
         watchdog(async {
-            let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
+            let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE, DecodeLevel::nothing());
             let clone = tx.clone();
             drop(tx);
             clone.send(1).await.unwrap();
@@ -269,7 +298,7 @@ mod tests {
     #[tokio::test]
     async fn drain_releases_a_sender_blocked_on_a_full_queue() {
         watchdog(async {
-            let (tx, rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
+            let (tx, rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE, DecodeLevel::nothing());
             while tx.inner.try_send(0).is_ok() {}
             let blocked = tokio::spawn({
                 let tx = tx.clone();
@@ -287,7 +316,10 @@ mod tests {
     #[tokio::test]
     async fn drain_drops_a_value_published_with_a_slot_held_across_the_close() {
         watchdog(async {
-            let (tx, rx) = request_queue::<tokio::sync::oneshot::Sender<()>>(DEFAULT_QUEUE_SIZE);
+            let (tx, rx) = request_queue::<tokio::sync::oneshot::Sender<()>>(
+                DEFAULT_QUEUE_SIZE,
+                DecodeLevel::nothing(),
+            );
             let permit = tx.inner.reserve().await.unwrap();
             let (reply, mut caller) = tokio::sync::oneshot::channel();
             let publish = async move {
@@ -311,7 +343,7 @@ mod tests {
     #[tokio::test]
     async fn reply_fails_when_the_receiver_is_dropped_without_a_drain() {
         watchdog(async {
-            let (tx, rx) = request_queue::<Reply>(DEFAULT_QUEUE_SIZE);
+            let (tx, rx) = request_queue::<Reply>(DEFAULT_QUEUE_SIZE, DecodeLevel::nothing());
             let permit = tx.inner.reserve().await.unwrap();
             drop(rx);
             let (reply, caller) = tokio::sync::oneshot::channel();
@@ -326,7 +358,7 @@ mod tests {
     #[tokio::test]
     async fn reply_sent_before_the_queue_closed_is_returned() {
         watchdog(async {
-            let (tx, mut rx) = request_queue::<Reply>(DEFAULT_QUEUE_SIZE);
+            let (tx, mut rx) = request_queue::<Reply>(DEFAULT_QUEUE_SIZE, DecodeLevel::nothing());
             let (reply, caller) = tokio::sync::oneshot::channel();
             tx.send(reply).await.unwrap();
             rx.queue.recv().await.unwrap().send(Ok(7)).unwrap();

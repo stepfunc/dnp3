@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::Shutdown;
+use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::master::Channel;
 use crate::master::{
@@ -58,9 +59,14 @@ impl<A: MasterApplication> MasterHandle<A> {
         self.inner().disable();
     }
 
+    /// Set the master's decode level
+    pub fn set_decode_level(&self, level: DecodeLevel) {
+        self.inner().set_decode_level(level);
+    }
+
     /// The master's decode level
-    pub async fn get_decode_level(&self) -> Result<crate::decode::DecodeLevel, Shutdown> {
-        self.inner().get_decode_level().await
+    pub fn get_decode_level(&self) -> DecodeLevel {
+        self.inner().get_decode_level()
     }
 
     /// Remove the association with `address`

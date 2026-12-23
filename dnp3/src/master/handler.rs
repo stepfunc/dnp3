@@ -32,7 +32,7 @@ use crate::master::{
     FileReadConfig, OpenFile, OpenFileRequest, Request,
 };
 use crate::phys::DEFAULT_WRITE_TIMEOUT;
-use crate::util::channel::{RequestReceiver, RequestSender};
+use crate::util::channel::{request_queue, RequestReceiver, RequestSender};
 
 /// Handle to a master task on a stream-based channel (TCP, TLS or serial)
 ///
@@ -182,9 +182,10 @@ impl<A: MasterApplication> std::fmt::Debug for Channel<A> {
 }
 
 impl<A: MasterApplication> Channel<A> {
-    /// Create a channel and the queue its task receives from, holding `queue_size` requests
-    pub(crate) fn create(queue_size: NonZeroUsize) -> (Self, RequestReceiver<Message<A>>) {
-        let (sender, receiver) = crate::util::channel::request_queue(queue_size);
+    /// Create a channel and what its task receives from it, with the queue size and the decode
+    /// level of `config`
+    pub(crate) fn create(config: &MasterChannelConfig) -> (Self, RequestReceiver<Message<A>>) {
+        let (sender, receiver) = request_queue(config.request_queue_size, config.decode_level);
         (Self { sender }, receiver)
     }
 
@@ -200,14 +201,12 @@ impl<A: MasterApplication> Channel<A> {
         self.sender.control().disable();
     }
 
-    async fn set_decode_level(&self, decode_level: DecodeLevel) -> Result<(), Shutdown> {
-        self.send_master_message(MasterMsg::SetDecodeLevel(decode_level))
-            .await
+    pub(crate) fn set_decode_level(&self, decode_level: DecodeLevel) {
+        self.sender.set_decode_level(decode_level);
     }
 
-    pub(crate) async fn get_decode_level(&self) -> Result<DecodeLevel, Shutdown> {
-        self.request(move |promise| Message::Master(MasterMsg::GetDecodeLevel(promise)))
-            .await
+    pub(crate) fn get_decode_level(&self) -> DecodeLevel {
+        self.sender.decode_level()
     }
 
     async fn add_association(
@@ -267,9 +266,10 @@ impl<A: MasterApplication> Channel<A> {
 }
 
 impl<A: MasterApplication> MasterChannel<A> {
-    /// Create a channel and the queue its task receives from, holding `queue_size` requests
-    pub(crate) fn create(queue_size: NonZeroUsize) -> (Self, RequestReceiver<Message<A>>) {
-        let (inner, rx) = Channel::create(queue_size);
+    /// Create a channel and what its task receives from it, with the queue size and the decode
+    /// level of `config`
+    pub(crate) fn create(config: &MasterChannelConfig) -> (Self, RequestReceiver<Message<A>>) {
+        let (inner, rx) = Channel::create(config);
         (Self { inner }, rx)
     }
 
@@ -305,19 +305,23 @@ impl<A: MasterApplication> MasterChannel<A> {
     /// still pending, and waits to be enabled again. The call doesn't wait for the task.
     ///
     /// Disabling the channel of a connection that a master server accepted ends it for good: its
-    /// later calls fail with [`Shutdown`].
+    /// later requests fail with [`Shutdown`].
     pub fn disable(&self) {
         self.inner.disable();
     }
 
-    /// Set the decoding level used by this master
-    pub async fn set_decode_level(&self, decode_level: DecodeLevel) -> Result<(), Shutdown> {
-        self.inner.set_decode_level(decode_level).await
+    /// Set the decode level of the channel
+    ///
+    /// It replaces the level the channel was configured with, and takes effect once the channel
+    /// finishes what it's doing. The call doesn't wait for that. Once the channel has
+    /// stopped, there is nothing more to log.
+    pub fn set_decode_level(&self, decode_level: DecodeLevel) {
+        self.inner.set_decode_level(decode_level);
     }
 
-    /// Get the current decoding level used by this master
-    pub async fn get_decode_level(&self) -> Result<DecodeLevel, Shutdown> {
-        self.inner.get_decode_level().await
+    /// The decode level set last, or the one the channel was configured with
+    pub fn get_decode_level(&self) -> DecodeLevel {
+        self.inner.get_decode_level()
     }
 
     /// Add an association
@@ -345,9 +349,10 @@ impl<A: MasterApplication> MasterChannel<A> {
 }
 
 impl<A: MasterApplication> UdpMasterChannel<A> {
-    /// Create a channel and the queue its task receives from, holding `queue_size` requests
-    pub(crate) fn create(queue_size: NonZeroUsize) -> (Self, RequestReceiver<Message<A>>) {
-        let (inner, rx) = Channel::create(queue_size);
+    /// Create a channel and what its task receives from it, with the queue size and the decode
+    /// level of `config`
+    pub(crate) fn create(config: &MasterChannelConfig) -> (Self, RequestReceiver<Message<A>>) {
+        let (inner, rx) = Channel::create(config);
         (Self { inner }, rx)
     }
 
@@ -371,14 +376,18 @@ impl<A: MasterApplication> UdpMasterChannel<A> {
         self.inner.disable();
     }
 
-    /// Set the decoding level used by this master
-    pub async fn set_decode_level(&self, decode_level: DecodeLevel) -> Result<(), Shutdown> {
-        self.inner.set_decode_level(decode_level).await
+    /// Set the decode level of the channel
+    ///
+    /// It replaces the level the channel was configured with, and takes effect once the channel
+    /// finishes what it's doing. The call doesn't wait for that. Once the channel has
+    /// stopped, there is nothing more to log.
+    pub fn set_decode_level(&self, decode_level: DecodeLevel) {
+        self.inner.set_decode_level(decode_level);
     }
 
-    /// Get the current decoding level used by this master
-    pub async fn get_decode_level(&self) -> Result<DecodeLevel, Shutdown> {
-        self.inner.get_decode_level().await
+    /// The decode level set last, or the one the channel was configured with
+    pub fn get_decode_level(&self) -> DecodeLevel {
+        self.inner.get_decode_level()
     }
 
     /// Add an association

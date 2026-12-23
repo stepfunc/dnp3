@@ -199,12 +199,11 @@ class LifecycleTest {
       channel.shutdown();
       channel.shutdown();
 
-      // enabling and disabling never fail: after a shutdown they do nothing
+      // these never fail: after a shutdown they do nothing
       channel.enable();
       channel.disable();
+      channel.setDecodeLevel(DecodeLevel.nothing());
       assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.removePoll(poll));
-      assertParamError(
-          ParamError.ALREADY_SHUTDOWN, () -> channel.setDecodeLevel(DecodeLevel.nothing()));
       assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.read(association, class0()));
     } finally {
       runtime.shutdown();
@@ -234,9 +233,11 @@ class LifecycleTest {
 
     runtime.shutdown();
 
-    // enabling and disabling need no runtime, and do nothing now
+    // these need no runtime, and do nothing now
     channel.enable();
     channel.disable();
+    channel.setDecodeLevel(DecodeLevel.nothing());
+    channel.getDecodeLevel();
     // every blocking method of the master channel
     assertParamError(
         ParamError.ALREADY_SHUTDOWN,
@@ -251,9 +252,6 @@ class LifecycleTest {
                 new ReadHandler() {},
                 UtcTimestamp::invalid));
     assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.removeAssociation(association));
-    assertParamError(
-        ParamError.ALREADY_SHUTDOWN, () -> channel.setDecodeLevel(DecodeLevel.nothing()));
-    assertParamError(ParamError.ALREADY_SHUTDOWN, channel::getDecodeLevel);
     assertParamError(
         ParamError.ALREADY_SHUTDOWN,
         () -> channel.addPoll(association, class0(), Duration.ofSeconds(60)));
@@ -350,7 +348,7 @@ class LifecycleTest {
               () -> {
                 try {
                   starting.countDown();
-                  channel.getDecodeLevel();
+                  channel.addPoll(association, class0(), Duration.ofSeconds(60));
                   return null;
                 } catch (ParamException e) {
                   return e.error;
@@ -363,8 +361,7 @@ class LifecycleTest {
       Thread.sleep(200);
 
       channel.shutdown();
-      assertParamError(
-          ParamError.ALREADY_SHUTDOWN, () -> channel.setDecodeLevel(DecodeLevel.nothing()));
+      assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.removeAssociation(association));
       channel.shutdown();
 
       release.countDown();
@@ -607,7 +604,8 @@ class LifecycleTest {
 
       assertEquals(null, result.get(WAIT_SECONDS, TimeUnit.SECONDS));
       assertParamError(
-          ParamError.ALREADY_SHUTDOWN, () -> channel.setDecodeLevel(DecodeLevel.nothing()));
+          ParamError.ALREADY_SHUTDOWN,
+          () -> addAssociation(channel, OUTSTATION_ADDRESS, new ReadHandler() {}));
     } finally {
       runtime.shutdown();
     }
