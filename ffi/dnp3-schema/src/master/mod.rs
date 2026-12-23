@@ -1623,10 +1623,6 @@ fn define_link_status_callback(
 ) -> BackTraced<FutureInterface<Unvalidated>> {
     let link_status_error = lib
         .define_error_type("link_status_error", "link_status_exception", ExceptionType::CheckedException)?
-        .add_error(
-            "unexpected_response",
-            "There was activity on the link, but it wasn't a LINK_STATUS",
-        )?
         .add_task_errors()?
         .doc("Errors that can occur during a manually initiated link status check. See {class:master_channel.check_link_status()}")?
         .build()?;

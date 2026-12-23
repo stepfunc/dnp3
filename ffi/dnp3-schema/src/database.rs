@@ -390,6 +390,7 @@ pub(crate) fn define_update_info(lib: &mut LibraryBuilder) -> BackTraced<Univers
         .define_enum("update_result")?
         .doc("Defines what occurred during an update operation and which fields of {struct:update_info} are valid")?
         .push("no_point", "No point exists for this type and index")?
+        .push("bad_value", "The point was not updated because the octet string is null or longer than 255 bytes")?
         .push("no_event", "The point exists, but the update did not create an event")?
         .push("created", "An event was created with the specified id")?
         .push("overflow", "An event was created with the specified, but inserting it caused an event to be discarded")?
@@ -961,7 +962,7 @@ pub(crate) fn define_database(
         )?
         .push(
             "bad_value",
-            "The value cannot be encoded, e.g. a string longer than 255 bytes",
+            "The value cannot be encoded, e.g. a string longer than 255 bytes, or the database is null",
         )?
         .build()?;
 
