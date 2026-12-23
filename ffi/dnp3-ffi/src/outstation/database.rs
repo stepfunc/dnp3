@@ -59,7 +59,7 @@ impl From<dnp3::outstation::database::UpdateInfo> for ffi::UpdateInfo {
 
 macro_rules! implement_database_point_operations {
     (
-        $add_name:ident, $remove_name:ident, $update_name:ident, $update_name_2:ident, $get_name:ident,
+        $add_name:ident, $remove_name:ident, $update_name:ident, $get_name:ident,
         $lib_point_type:ty, $lib_config_type:ty,
         $ffi_point_type:ty, $ffi_config_type:ty,
     ) => {
@@ -89,21 +89,6 @@ macro_rules! implement_database_point_operations {
         }
 
         pub(crate) unsafe fn $update_name(
-            database: *mut Database,
-            value: $ffi_point_type,
-            options: ffi::UpdateOptions,
-        ) -> bool {
-            if let Some(database) = database.as_mut() {
-                return database.update(
-                    value.index,
-                    &<$lib_point_type>::from(value),
-                    options.into(),
-                ) != UpdateInfo::NoPoint;
-            }
-            false
-        }
-
-        pub(crate) unsafe fn $update_name_2(
             database: *mut Database,
             value: $ffi_point_type,
             options: ffi::UpdateOptions,
@@ -189,7 +174,6 @@ implement_database_point_operations!(
     database_add_binary_input,
     database_remove_binary_input,
     database_update_binary_input,
-    database_update_binary_input_2,
     database_get_binary_input,
     BinaryInput,
     BinaryInputConfig,
@@ -201,7 +185,6 @@ implement_database_point_operations!(
     database_add_double_bit_binary_input,
     database_remove_double_bit_binary_input,
     database_update_double_bit_binary_input,
-    database_update_double_bit_binary_input_2,
     database_get_double_bit_binary_input,
     DoubleBitBinaryInput,
     DoubleBitBinaryInputConfig,
@@ -213,7 +196,6 @@ implement_database_point_operations!(
     database_add_binary_output_status,
     database_remove_binary_output_status,
     database_update_binary_output_status,
-    database_update_binary_output_status_2,
     database_get_binary_output_status,
     BinaryOutputStatus,
     BinaryOutputStatusConfig,
@@ -225,7 +207,6 @@ implement_database_point_operations!(
     database_add_counter,
     database_remove_counter,
     database_update_counter,
-    database_update_counter_2,
     database_get_counter,
     Counter,
     CounterConfig,
@@ -237,7 +218,6 @@ implement_database_point_operations!(
     database_add_frozen_counter,
     database_remove_frozen_counter,
     database_update_frozen_counter,
-    database_update_frozen_counter_2,
     database_get_frozen_counter,
     FrozenCounter,
     FrozenCounterConfig,
@@ -249,7 +229,6 @@ implement_database_point_operations!(
     database_add_analog_input,
     database_remove_analog_input,
     database_update_analog_input,
-    database_update_analog_input_2,
     database_get_analog_input,
     AnalogInput,
     AnalogInputConfig,
@@ -261,7 +240,6 @@ implement_database_point_operations!(
     database_add_analog_output_status,
     database_remove_analog_output_status,
     database_update_analog_output_status,
-    database_update_analog_output_status_2,
     database_get_analog_output_status,
     AnalogOutputStatus,
     AnalogOutputStatusConfig,
@@ -288,22 +266,6 @@ pub(crate) unsafe fn database_remove_octet_string(database: *mut Database, index
 }
 
 pub(crate) unsafe fn database_update_octet_string(
-    database: *mut Database,
-    index: u16,
-    value: *mut OctetStringValue,
-    options: ffi::UpdateOptions,
-) -> bool {
-    if let Some(database) = database.as_mut() {
-        if let Some(value) = value.as_ref() {
-            if let Some(value) = value.into() {
-                return database.update(index, &value, options.into()) != UpdateInfo::NoPoint;
-            }
-        }
-    }
-    false
-}
-
-pub(crate) unsafe fn database_update_octet_string_2(
     database: *mut crate::Database,
     index: u16,
     value: *mut crate::OctetStringValue,
