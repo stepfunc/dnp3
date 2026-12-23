@@ -621,7 +621,6 @@ dependencies = [
  "lazy_static",
  "num_cpus",
  "oo-bindgen",
- "sfio-promise",
  "sfio-tokio-ffi",
  "sfio-tracing-ffi",
  "tokio",
@@ -1585,12 +1584,6 @@ dependencies = [
  "unescaper",
  "windows-sys 0.52.0",
 ]
-
-[[package]]
-name = "sfio-promise"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91547be5cac1551a6401a7cfa571524bbcb4d9d818b2756cbe3012b48cc79aaf"
 
 [[package]]
 name = "sfio-rustls-config"

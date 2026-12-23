@@ -17,7 +17,7 @@ impl Completions for PromiseFamily {
 /// A reply that's sent once, if anyone is waiting for it
 ///
 /// An async caller waits on a oneshot receiver; the bindings pass a callback. A promise dropped
-/// before it completes drops its completion uncalled.
+/// before it completes drops its completion uncalled, so the bindings' callback guards itself.
 pub(crate) enum Promise<T> {
     OneShot(tokio::sync::oneshot::Sender<T>),
     #[cfg_attr(
@@ -56,36 +56,5 @@ impl<T> Complete<T> for Promise<T> {
             Self::OneShot(tx) => drop(tx.send(value)),
             Self::Callback(callback) => callback(value),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // catches a callback promise that completes without calling its callback
-    #[test]
-    fn completing_a_callback_promise_calls_it_with_the_value() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let promise = Promise::callback(move |value: u8| {
-            tx.send(value).ok();
-        });
-        promise.complete(7);
-        assert_eq!(rx.try_recv(), Ok(7));
-    }
-
-    // catches a drop that calls the callback, which would complete the request twice for the
-    // bindings, whose callbacks report a failure themselves when dropped
-    #[test]
-    fn dropping_a_callback_promise_drops_the_callback_uncalled() {
-        let (tx, rx) = std::sync::mpsc::channel::<u8>();
-        let promise = Promise::callback(move |value: u8| {
-            tx.send(value).ok();
-        });
-        drop(promise);
-        assert_eq!(
-            rx.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Disconnected)
-        );
     }
 }

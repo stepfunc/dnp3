@@ -42,9 +42,6 @@
     "rustc_version"
   ],
   "vendor": {
-    "sfio-promise": {
-      "url": "https://github.com/stepfunc/promise"
-    },
     "sfio-tokio-ffi": {
       "url": "https://github.com/stepfunc/tokio-ffi",
       "embedded": true
