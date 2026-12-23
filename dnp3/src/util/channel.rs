@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::future::ready;
+use std::future::{ready, Future};
 use std::num::NonZeroUsize;
 
 use crate::app::Shutdown;
@@ -114,19 +114,34 @@ impl<T> RequestSender<T> {
     /// blocking binding calls, or Rust futures on another executor.
     ///
     /// Waiting also for the queue to close ends that wait, and changes no result: once its queue
-    /// is closed, a task fails every request with `Shutdown`. A reply sent before the close still
-    /// wins.
+    /// is closed, a task fails every request with `Shutdown`. A reply sent before the close is
+    /// returned.
     pub(crate) async fn reply<R, E: From<Shutdown>>(
         &self,
         reply: tokio::sync::oneshot::Receiver<Result<R, E>>,
     ) -> Result<R, E> {
-        tokio::select! {
-            // a reply sent before the queue closed wins
-            biased;
-            x = reply => x.unwrap_or_else(|_| Err(Shutdown::default().into())),
-            _ = self.inner.closed() => Err(Shutdown::default().into()),
-        }
+        reply_or_closed(reply, self.inner.closed()).await
     }
+}
+
+/// The result `reply` receives, or `Shutdown` if it can't receive one: its sender was dropped, or
+/// `closed` completed with no reply sent
+async fn reply_or_closed<R, E, F>(
+    mut reply: tokio::sync::oneshot::Receiver<Result<R, E>>,
+    closed: F,
+) -> Result<R, E>
+where
+    E: From<Shutdown>,
+    F: Future<Output = ()>,
+{
+    tokio::select! {
+        biased;
+        result = &mut reply => result.ok(),
+        // the task can reply and then close its queue after `reply` was polled and before `closed`
+        // is, so look again
+        () = closed => reply.try_recv().ok(),
+    }
+    .unwrap_or_else(|| Err(Shutdown::default().into()))
 }
 
 impl<T> RequestReceiver<T> {
@@ -154,7 +169,10 @@ impl<T> RequestReceiver<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::test_support::watchdog;
+    use crate::util::test_support::{poll_once, watchdog};
+    use std::future::pending;
+    use std::pin::pin;
+    use std::task::Poll;
     use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 
     // catches a non-blocking send without the shutdown check, and one that builds its value
@@ -304,8 +322,7 @@ mod tests {
     }
 
     // The task answers, then its queue closes, so when the caller waits both the answer and the
-    // close are ready. The caller must get the answer. Fails if `reply` checks for the close
-    // first.
+    // close are ready. The caller must get the answer.
     #[tokio::test]
     async fn reply_sent_before_the_queue_closed_is_returned() {
         watchdog(async {
@@ -317,5 +334,26 @@ mod tests {
             assert_eq!(tx.reply(caller).await, Ok(7));
         })
         .await;
+    }
+
+    // The task answers and closes its queue after the caller looked for the answer and before it
+    // looks for the close, which `biased` puts second. Fails if `reply_or_closed` doesn't look for
+    // the answer again once it sees the close.
+    #[test]
+    fn reply_sent_between_the_two_polls_is_returned() {
+        let (reply, caller) = tokio::sync::oneshot::channel::<Result<u8, Shutdown>>();
+        let closed = async { reply.send(Ok(7)).unwrap() };
+        let result = poll_once(pin!(reply_or_closed(caller, closed)));
+        assert_eq!(result, Poll::Ready(Ok(7)));
+    }
+
+    // The task drops a request unanswered and keeps running. Fails if `reply_or_closed` then waits
+    // for the close.
+    #[test]
+    fn reply_fails_when_its_sender_is_dropped_and_the_queue_is_open() {
+        let (reply, caller) = tokio::sync::oneshot::channel::<Result<u8, Shutdown>>();
+        drop(reply);
+        let result = poll_once(pin!(reply_or_closed(caller, pending())));
+        assert_eq!(result, Poll::Ready(Err(Shutdown::default())));
     }
 }
