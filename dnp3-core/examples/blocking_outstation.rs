@@ -146,8 +146,12 @@ fn read_until(
     }
 }
 
-/// Whether a read failed only because its timeout passed or a signal interrupted it, which
-/// leaves the connection as it was
+/// Whether a read failed only because its timeout passed or a signal interrupted it, so the
+/// loop goes on
+///
+/// Windows reports a timeout as `TimedOut`, and its documentation says that the connection is then
+/// in an indeterminate state and should be closed. A program for Windows needs another way to
+/// wait, such as a thread that reads.
 fn is_retry(kind: ErrorKind) -> bool {
     matches!(
         kind,
