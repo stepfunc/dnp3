@@ -861,6 +861,13 @@ pub(crate) unsafe fn open_file_request_set_file_size(
     Config::update(instance, |x| x.file_size(value))
 }
 
+pub(crate) unsafe fn open_file_request_set_time_created(
+    instance: *mut crate::OpenFileRequest,
+    value: u64,
+) -> Result<(), ParamError> {
+    Config::update(instance, |x| x.time_created(Timestamp::new(value)))
+}
+
 pub(crate) unsafe fn open_file_request_set_max_block_size(
     instance: *mut crate::OpenFileRequest,
     value: u16,

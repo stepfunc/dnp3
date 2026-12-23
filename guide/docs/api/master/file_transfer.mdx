@@ -252,6 +252,10 @@ documentation says that it supports different ones.
 If you know how many bytes you'll write, set the file size of the request. By default, it says that the size is unknown,
 which an outstation may refuse.
 
+Also set the time the file was created or last modified, usually the current time, as the examples do. The outstation
+gives it to the file, replacing the time of an existing file, even when appending. By default the request says that the
+time is unknown, which replaces it as well.
+
 Keep each block within the block size that the outstation returns when it opens the file. A block and its 16 bytes of
 headers must also fit the master's transmit buffer, which leaves 2032 bytes for a block by default.
 
@@ -275,6 +279,8 @@ values={[
 <TabItem value="C">
 
 ```c
+{{#include ../ffi/bindings/c/master_example.c:now_ms}}
+
 {{#include ../ffi/bindings/c/master_example.c:write_file}}
 ```
 

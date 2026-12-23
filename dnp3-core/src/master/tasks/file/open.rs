@@ -6,7 +6,7 @@
 
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::parser::Response;
-use crate::app::{FunctionCode, Permissions};
+use crate::app::{FunctionCode, Group70Var3, Permissions, Timestamp};
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
@@ -24,6 +24,7 @@ pub struct OpenFileRequest {
     file_name: String,
     auth_key: AuthKey,
     file_size: u32,
+    time_created: Timestamp,
     file_mode: OpenMode,
     permissions: Permissions,
     max_block_size: u16,
@@ -37,8 +38,8 @@ impl OpenFileRequest {
     /// and owner the same ones ([`Permissions::same`]), unless the outstation says that it supports
     /// different ones.
     ///
-    /// By default the request has no authentication key, says that how much will be written is
-    /// unknown, and allows blocks of any size.
+    /// By default the request has no authentication key, says that how much will be written and when
+    /// the file was created are unknown, and allows blocks of any size.
     pub fn new<N: Into<String>>(
         file_name: N,
         file_mode: OpenMode,
@@ -48,6 +49,7 @@ impl OpenFileRequest {
             file_name: file_name.into(),
             auth_key: AuthKey::none(),
             file_size: UNKNOWN_FILE_SIZE,
+            time_created: Timestamp::zero(),
             file_mode,
             permissions,
             max_block_size: u16::MAX,
@@ -71,6 +73,19 @@ impl OpenFileRequest {
     pub fn file_size(self, value: u32) -> Self {
         Self {
             file_size: value,
+            ..self
+        }
+    }
+
+    /// When the file was created or last modified, which the outstation gives the file
+    ///
+    /// Set it if you know it, usually to the current time, for new or appended contents. It replaces
+    /// the time of an existing file, even when appending, and so does the default, a time of 0, which
+    /// means unknown.
+    #[must_use]
+    pub fn time_created(self, value: Timestamp) -> Self {
+        Self {
+            time_created: value,
             ..self
         }
     }
@@ -102,15 +117,16 @@ impl OneShotRequest for OpenFileRequest {
     }
 
     fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
-        Ok(super::write_open(
-            &self.file_name,
-            self.auth_key,
-            self.permissions,
-            self.file_size,
-            self.file_mode.file_mode(),
-            self.max_block_size,
-            writer,
-        )?)
+        Ok(writer.write_free_format(&Group70Var3 {
+            time_of_creation: self.time_created,
+            permissions: self.permissions,
+            auth_key: self.auth_key.into(),
+            file_size: self.file_size,
+            mode: self.file_mode.file_mode(),
+            max_block_size: self.max_block_size,
+            request_id: super::REQUEST_ID,
+            file_name: &self.file_name,
+        })?)
     }
 
     fn parse(&self, response: Response<'_>) -> Result<OpenFile, FileErrorDetail> {

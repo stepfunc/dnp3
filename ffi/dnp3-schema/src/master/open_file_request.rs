@@ -61,6 +61,14 @@ pub(crate) fn define(
         doc("Set the total number of bytes that will be written (default: unknown)")
             .details("Set it if you know it: an outstation may refuse an unknown size. It may also fail a transfer that writes more than this."),
     )?;
+    let set_time_created = setter(
+        lib,
+        "set_time_created",
+        Primitive::U64,
+        "Milliseconds since January 1st, 1970 UTC. Only the lower 48-bits are used",
+        doc("Set when the file was created or last modified, which the outstation gives the file (default: 0, unknown)")
+            .details("Set it if you know it, usually to the current time, for new or appended contents. It replaces the time of an existing file, even when appending, and so does the default."),
+    )?;
     let set_max_block_size = setter(
         lib,
         "set_max_block_size",
@@ -76,6 +84,7 @@ pub(crate) fn define(
         .destructor(destructor)?
         .method(set_auth_key)?
         .method(set_file_size)?
+        .method(set_time_created)?
         .method(set_max_block_size)?
         .doc(
             doc("A request to open a file on the outstation, used by {class:master_channel.open_file()}")

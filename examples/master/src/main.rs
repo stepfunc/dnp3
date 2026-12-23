@@ -25,6 +25,7 @@ use dnp3::outstation::FreezeInterval;
 use dnp3::udp::UdpEndpoint;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use dnp3_cli_utils::serial::{DataBitsArg, FlowControlArg, ParityArg, StopBitsArg};
 use dnp3_cli_utils::LogLevel;
@@ -616,10 +617,13 @@ impl CliHandler {
                     write: true,
                     execute: false,
                 });
+                let now = Timestamp::try_from_system_time(SystemTime::now())
+                    .ok_or("the system clock isn't set")?;
                 let file = self
                     .association
                     .open_file(
                         OpenFileRequest::new("hello_world.txt", OpenMode::Write, permissions)
+                            .time_created(now)
                             .max_block_size(512),
                     )
                     .await?;

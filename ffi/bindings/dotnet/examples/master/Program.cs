@@ -384,6 +384,7 @@ class ExampleMaster
                     var permissions = new Permissions(readWrite, readWrite, readWrite);
 
                     var request = new OpenFileRequest("hello_world.txt", FileMode.Write, permissions);
+                    request.SetTimeCreated((ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                     request.SetMaxBlockSize(512);
                     var file = await channel.OpenFile(association, request);
                     var line = System.Text.Encoding.UTF8.GetBytes("hello world\n");
