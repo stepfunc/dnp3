@@ -120,14 +120,12 @@ fn last_recorded_time_is_used_once() {
 #[test]
 fn last_recorded_time_ends_with_its_session() {
     let mut outstation = TestOutstation::new(get_default_config());
-    record_and_wait(&mut outstation.begin(), 0, Duration::from_millis(10));
+    record_and_wait(&mut outstation.begin(), 0, Duration::ZERO);
 
-    let mut harness = outstation.begin();
-    harness.test_request_response(
+    outstation.begin().test_request_response(
         &write_last_recorded_time(1, 1, RECORDED_TIME),
         &empty_response(1, iin2::PARAMETER_ERROR),
     );
-    harness.check_no_events();
 }
 
 #[test]

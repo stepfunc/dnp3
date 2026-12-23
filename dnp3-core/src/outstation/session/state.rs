@@ -354,8 +354,9 @@ impl SessionState {
         }
     }
 
-    /// Forget what belongs to the communication (TCP) session that ended, the first step of a
-    /// two-step procedure included: a SELECT, or a RECORD_CURRENT_TIME
+    /// Forget what doesn't outlive a communication (TCP) session or an abandoned input: the last
+    /// request, a held READ, and the first step of a two-step procedure, which is a SELECT or a
+    /// RECORD_CURRENT_TIME
     pub(super) fn reset(&mut self) {
         self.last_valid_request = None;
         self.selection = Selection::None;
