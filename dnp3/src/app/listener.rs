@@ -7,7 +7,7 @@
 use crate::app::MaybeAsync;
 
 /// A generic listener type that can be invoked multiple times
-pub trait Listener<T>: Send + Sync {
+pub trait Listener<T>: Send {
     /// inform the listener that the value has changed
     fn update(&mut self, value: T) -> MaybeAsync<()>;
 }
