@@ -77,7 +77,6 @@ use crate::master::{
 use crate::transport::writer::{Formatted, FrameFormatter, Transmission};
 use crate::transport::{FragmentAddr, Outbound};
 
-use super::parsers::phys_addr;
 use super::Source;
 
 /// hand `value`, and anything it refers to, to the optimizer as used
@@ -504,7 +503,7 @@ fn encoders(source: &mut Source) {
         let local = EndpointAddress::raw(source.u16());
         let destination = FragmentAddr {
             link: EndpointAddress::raw(source.u16()),
-            phys: phys_addr(source.u8()),
+            phys: source.phys_addr(),
         };
         let fragment = source.bytes();
         let steps = source.bytes();
