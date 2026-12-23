@@ -27,7 +27,7 @@ pub(crate) fn define(
         )?
         .begin_callback(
             "disconnected",
-            "Notification that a previously successful connection failed. The task will sleep for the specified duration before attempting another connection"
+            "Notification that a previously successful connection failed and is closed. The task will sleep for the specified duration before attempting another connection"
         )?
         .param("addr", StringType, "Socket address that was disconnected")?
         .param("hostname", StringType, "Optional hostname (empty string if none)")?

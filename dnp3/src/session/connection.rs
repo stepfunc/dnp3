@@ -26,9 +26,6 @@ pub(crate) trait Connection {
     /// What the channel remembers about an open physical layer until it closes
     type Peer;
 
-    /// Close the physical layer before the wait after a failed session, not when the wait ends
-    const CLOSE_BEFORE_RETRY_WAIT: bool = false;
-
     fn session(&mut self) -> &mut Self::Role;
 
     /// The session is disabled
@@ -40,7 +37,8 @@ pub(crate) trait Connection {
         &mut self,
     ) -> impl Future<Output = Result<(PhysLayer, Self::Peer, SessionSettings), OpenError>>;
 
-    /// The session failed, returning the delay before opening again, which can be zero
+    /// The session failed and its physical layer is closed, returning the delay before opening
+    /// again, which can be zero
     fn failed(&mut self, peer: Self::Peer, err: EndReason) -> impl Future<Output = Duration>;
 }
 
@@ -104,10 +102,9 @@ async fn run_enabled<C: Connection>(connection: &mut C) -> Result<!, StopReason>
                     RunError::Link(fault) => EndReason::Link(fault),
                     RunError::Io(fault) => EndReason::Io(fault),
                 };
+                // before the callbacks, which can be slow, and the wait
+                drop(phys);
                 let delay = connection.failed(peer, err).await;
-                if C::CLOSE_BEFORE_RETRY_WAIT {
-                    drop(phys);
-                }
                 if !delay.is_zero() {
                     wait_for_retry(connection.session(), delay).await?;
                 }

@@ -454,7 +454,6 @@ mod lifecycle {
     use crate::master::{AssociationHandle, Classes, FileReadConfig, ReadRequest, TaskError};
     use crate::master::{FileErrorKind, TaskErrorKind};
     use crate::util::test_support::watchdog;
-    use std::io::Read;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpSocket;
@@ -534,48 +533,6 @@ mod lifecycle {
                 .await;
             drop(channel);
             timeline.expect(secs(15), ClientState::Shutdown).await;
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn link_error_keeps_the_connection_open_until_the_reconnect_delay_elapses() {
-        watchdog(async {
-            let peer = Peer::new().await;
-            let (channel, mut timeline) = spawn_master(
-                peer.endpoints(),
-                ConnectStrategy::new(
-                    Period::from_secs(1),
-                    Period::from_secs(10),
-                    Period::from_secs(3),
-                ),
-            );
-            timeline.expect(secs(0), ClientState::Disabled).await;
-            channel.enable();
-            timeline.expect(secs(0), ClientState::Connecting).await;
-            let mut stream = accept(&peer.listener).await;
-            timeline.expect(secs(0), ClientState::Connected).await;
-
-            // not a link frame, which ends the session in LinkErrorMode::Close
-            stream.write_all(&[0; 10]).await.unwrap();
-            timeline
-                .expect(secs(0), ClientState::WaitAfterDisconnect(secs(3)))
-                .await;
-            let mut stream = stream.into_std().unwrap();
-            let mut buffer = [0; 16];
-            assert_eq!(
-                stream.peek(&mut buffer).map_err(|err| err.kind()),
-                Err(std::io::ErrorKind::WouldBlock)
-            );
-
-            timeline.expect(secs(3), ClientState::Connecting).await;
-            // the client closed the old connection before connecting again
-            stream.set_nonblocking(false).unwrap();
-            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-            assert_eq!(stream.read(&mut buffer).unwrap(), 0);
-            timeline.expect(secs(3), ClientState::Connected).await;
-            drop(channel);
-            timeline.expect(secs(3), ClientState::Shutdown).await;
         })
         .await;
     }
@@ -1083,6 +1040,25 @@ mod lifecycle {
                     Seen::State(ClientState::Shutdown),
                 ]
             );
+        })
+        .await;
+    }
+
+    // catches a failed connection closed only after the listener's callback, or after the wait
+    #[tokio::test(start_paused = true)]
+    async fn link_error_closes_the_connection_before_the_listener_hears_of_it() {
+        watchdog(async {
+            let peer = Peer::new().await;
+            let reconnect_wait = ClientState::WaitAfterDisconnect(secs(1));
+            let gated = spawn_gated_master(peer.endpoints(), reconnect_wait);
+            gated.channel.enable();
+            let mut stream = accept(&peer.listener).await;
+
+            // not a link frame, which ends the session in LinkErrorMode::Close
+            stream.write_all(&[0; 10]).await.unwrap();
+            gated.entered.await.unwrap();
+            // the callback is still held
+            assert_closed(&mut stream).await;
         })
         .await;
     }

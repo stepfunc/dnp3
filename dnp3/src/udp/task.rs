@@ -73,8 +73,6 @@ impl<S: RoleSession> Connection for UdpTask<S> {
     type Role = S;
     type Peer = ();
 
-    const CLOSE_BEFORE_RETRY_WAIT: bool = true;
-
     fn session(&mut self) -> &mut S {
         &mut self.session
     }
