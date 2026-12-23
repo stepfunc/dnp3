@@ -11,7 +11,7 @@ use crate::app::control::CommandStatus;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{Iin, Iin2, ResponseHeader, Sequence};
 use crate::outstation::control::collection::{
-    ControlCollection, ControlLimit, ControlMode, ControlTransaction, NotControls,
+    ControlCollection, ControlMode, ControlTransaction, NotControls,
 };
 use crate::outstation::control::select::{PendingSelect, Selection};
 use crate::outstation::database::DatabaseAccess;
@@ -88,9 +88,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             Ok(controls) => controls,
             Err(iin2) => return iin2,
         };
-        let limit = ControlLimit::new(self.config.max_controls_per_request);
-        let mut tx = ControlTransaction::new(&mut self.application, &mut self.db);
-        controls.operate_no_ack(&mut tx, limit).await;
+        let mode = ControlMode::Operate(OperateType::DirectOperateNoAck);
+        let mut tx = self.control_transaction(mode);
+        controls.execute(&mut tx).await;
         tx.finish().await;
         Iin2::default()
     }
@@ -128,17 +128,17 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         mode: ControlMode,
         controls: &ControlCollection<'_>,
     ) -> (Result<CommandStatus, scursor::WriteError>, Staged<'a>) {
-        let limit = ControlLimit::new(self.config.max_controls_per_request);
-        let mut tx = ControlTransaction::new(&mut self.application, &mut self.db);
+        let mut tx = self.control_transaction(mode);
         let built = sol
-            .build_async(async |cursor| {
-                controls
-                    .execute_with_response(cursor, mode, &mut tx, limit)
-                    .await
-            })
+            .build_async(async |cursor| controls.execute_with_response(cursor, &mut tx).await)
             .await;
         tx.finish().await;
         built
+    }
+
+    fn control_transaction(&mut self, mode: ControlMode) -> ControlTransaction<'_, A, D> {
+        let max = self.config.max_controls_per_request;
+        ControlTransaction::new(mode, max, &mut self.application, &mut self.db)
     }
 }
 
