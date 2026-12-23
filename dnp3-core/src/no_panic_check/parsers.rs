@@ -189,18 +189,6 @@ fn assemble(assembler: &mut Assembler, info: FrameInfo, segment: &[u8]) -> usize
     0
 }
 
-/// no physical address, or a UDP address, chosen by bits 2 to 7
-pub(super) fn phys_addr(flags: u8) -> PhysAddr {
-    if flags & 0x04 == 0 {
-        PhysAddr::NONE
-    } else {
-        PhysAddr::from(core::net::SocketAddr::from((
-            [127, 0, 0, 1],
-            u16::from(flags >> 3),
-        )))
-    }
-}
-
 /// the link layer's processing of one frame header, and the reply it formats
 #[no_panic::no_panic]
 fn process_link_header(layer: &mut Layer, header: LinkHeader, addr: PhysAddr) -> usize {
@@ -238,7 +226,7 @@ fn link_headers(data: &[u8]) {
     let [config, rest @ ..] = data else {
         return;
     };
-    let (locals, mut data) = locals(config >> 2, rest);
+    let (locals, data) = locals(config >> 2, rest);
     let role = if config & 0x01 == 0 {
         LinkRole::Master
     } else {
@@ -250,14 +238,14 @@ fn link_headers(data: &[u8]) {
         role,
         &locals,
     );
-    while let [control, dest_0, dest_1, source_0, source_1, flags, rest @ ..] = data {
+    let mut source = Source(data);
+    while !source.0.is_empty() {
         let header = LinkHeader::new(
-            ControlField::from(*control),
-            AnyAddress::from(u16::from_le_bytes([*dest_0, *dest_1])),
-            AnyAddress::from(u16::from_le_bytes([*source_0, *source_1])),
+            ControlField::from(source.u8()),
+            AnyAddress::from(source.u16()),
+            AnyAddress::from(source.u16()),
         );
-        black_box(process_link_header(&mut layer, header, phys_addr(*flags)));
-        data = rest;
+        black_box(process_link_header(&mut layer, header, source.phys_addr()));
     }
 }
 
@@ -312,7 +300,7 @@ fn reads(data: &[u8]) -> impl Iterator<Item = Read<'_>> {
         Some(Read {
             chunk,
             count,
-            source: phys_addr(flags),
+            source: source.phys_addr(),
         })
     })
 }
@@ -337,10 +325,13 @@ fn link_config(config: u8) -> LinkConfig {
 
 /// a frame reader configured from the input, given reads from the input
 fn link_reader(data: &[u8]) {
-    let [config, size, rest @ ..] = data else {
+    let [config, size_0, size_1, rest @ ..] = data else {
         return;
     };
-    let mut reader = Reader::new(link_config(*config), usize::from(*size).saturating_mul(16));
+    let mut reader = Reader::new(
+        link_config(*config),
+        usize::from(u16::from_le_bytes([*size_0, *size_1])),
+    );
     let mut payload = FramePayload::new();
     for read in reads(rest) {
         black_box(link_receive(&mut reader, &read));
@@ -380,7 +371,7 @@ fn receive_side(receiver: &mut Receiver, read: &Read) -> bool {
 /// a master's or outstation's receive side configured from the input, with zero to three local
 /// addresses, given reads from the input, each with an independent count
 fn receive_side_steps(data: &[u8]) {
-    let [config, size, count, rest @ ..] = data else {
+    let [config, size_0, size_1, count, rest @ ..] = data else {
         return;
     };
     let (locals, rest) = locals(*count, rest);
@@ -393,7 +384,7 @@ fn receive_side_steps(data: &[u8]) {
         link_config(*config),
         role,
         &locals,
-        usize::from(*size).saturating_mul(16),
+        usize::from(u16::from_le_bytes([*size_0, *size_1])),
     );
     for read in reads(rest) {
         black_box(receive_side(&mut receiver, &read));
@@ -414,26 +405,20 @@ fn link_identity(data: &[u8]) {
 
 /// segments cut from the input, each with a source, destination and physical address from the
 /// input
-fn segments(mut data: &[u8]) {
+fn segments(data: &[u8]) {
     let mut assembler = Assembler::new(black_box(2048));
-    while let [length, source, flags, rest @ ..] = data {
-        let (segment, next) = rest
-            .split_at_checked(usize::from(*length).min(rest.len()))
-            .unwrap_or((rest, &[]));
-        let destination = match flags % 4 {
+    let mut source = Source(data);
+    while !source.0.is_empty() {
+        let from = EndpointAddress::raw(source.u16());
+        let destination = match source.u8() % 4 {
             0 => Destination::Broadcast(BroadcastConfirmMode::Optional),
             1 => Destination::Broadcast(BroadcastConfirmMode::Mandatory),
             2 => Destination::Broadcast(BroadcastConfirmMode::NotRequired),
-            _ => Destination::Station(EndpointAddress::raw(u16::from(flags >> 4))),
+            _ => Destination::Station(EndpointAddress::raw(source.u16())),
         };
-        let info = FrameInfo::new(
-            EndpointAddress::raw(u16::from(*source)),
-            destination,
-            FrameType::Data,
-            phys_addr(*flags),
-        );
-        black_box(assemble(&mut assembler, info, segment));
-        data = next;
+        let info = FrameInfo::new(from, destination, FrameType::Data, source.phys_addr());
+        let length = usize::from(source.u8());
+        black_box(assemble(&mut assembler, info, source.take(length)));
     }
 }
 

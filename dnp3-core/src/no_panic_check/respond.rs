@@ -75,7 +75,6 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
 use crate::app::EventClasses;
 use crate::app::{Iin, Iin1, Iin2, QualifierCode, Sequence, Timestamp, Variation};
-use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::outstation::database::details::attrs::{write_attr_list, write_attribute};
 use crate::outstation::database::details::event::buffer::Event;
@@ -633,7 +632,7 @@ fn event_class(source: &mut Source) -> EventClass {
 fn fragment_addr(source: &mut Source) -> FragmentAddr {
     FragmentAddr {
         link: EndpointAddress::raw(source.u16()),
-        phys: PhysAddr::NONE,
+        phys: source.phys_addr(),
     }
 }
 
