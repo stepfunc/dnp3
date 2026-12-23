@@ -530,6 +530,28 @@ static bool assign_class_is_refused(dnp3_master_channel_t *channel, dnp3_associa
     return ok;
 }
 
+static void define_invalid_location(dnp3_database_t *database, void *ctx)
+{
+    dnp3_attr_def_error_t *result = (dnp3_attr_def_error_t *)ctx;
+    *result = dnp3_database_define_string_attr(database, 0, false, DNP3_ATTRIBUTE_VARIATIONS_USER_ASSIGNED_LOCATION, "Z\xFCrich");
+}
+
+// catches a string that isn't UTF-8 altered instead of refused, here one in Latin-1
+static bool invalid_utf8_is_refused(dnp3_outstation_t *outstation)
+{
+    dnp3_attr_def_error_t defined = DNP3_ATTR_DEF_ERROR_OK;
+    dnp3_database_transaction_t transaction = {.execute = &define_invalid_location, .ctx = &defined};
+    dnp3_outstation_transaction(outstation, transaction);
+
+    dnp3_request_t *request = dnp3_request_create();
+    dnp3_param_error_t added =
+        dnp3_request_add_string_attribute(request, DNP3_ATTRIBUTE_VARIATIONS_USER_ASSIGNED_LOCATION, 0, "Z\xFCrich");
+    dnp3_request_destroy(request);
+
+    return check(defined == DNP3_ATTR_DEF_ERROR_BAD_VALUE, "an attribute that isn't UTF-8 isn't defined") &&
+           check(added == DNP3_PARAM_ERROR_STRING_NOT_UTF8, "an attribute that isn't UTF-8 isn't added to a request");
+}
+
 int main(void)
 {
     state_t state = {.read_result = RESULT_PENDING, .command_result = RESULT_PENDING, .assign_result = RESULT_PENDING};
@@ -560,7 +582,7 @@ int main(void)
               start_master(runtime, &state, &channel, &association, &second_association) &&
               wait_for(&state, &is_connected, "the master to connect") && read_class0(channel, association, &state, &first_points) &&
               read_class0(channel, second_association, &state, &second_points) && direct_operate(channel, association, &state) &&
-              assign_class_is_refused(channel, association, &state);
+              assign_class_is_refused(channel, association, &state) && invalid_utf8_is_refused(first);
 
     // the destroy functions accept NULL
     dnp3_master_channel_destroy(channel);

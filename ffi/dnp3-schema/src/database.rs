@@ -962,7 +962,7 @@ pub(crate) fn define_database(
         )?
         .push(
             "bad_value",
-            "The value cannot be encoded, e.g. a string longer than 255 bytes, or the database is null",
+            "The value cannot be encoded, e.g. a string that is longer than 255 bytes or isn't UTF-8, or the database is null",
         )?
         .build()?;
 

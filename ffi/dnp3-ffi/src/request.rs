@@ -158,15 +158,12 @@ pub(crate) unsafe fn request_add_string_attribute(
     variation: u8,
     set: u8,
     value: &CStr,
-) {
-    if let Some(request) = request.as_mut() {
-        let attr = OwnedAttribute::new(
-            AttrSet::new(set),
-            variation,
-            OwnedAttrValue::VisibleString(value.to_string_lossy().to_string()),
-        );
-        request.update(|r| r.add_attribute(attr));
-    }
+) -> Result<(), ffi::ParamError> {
+    let request = request.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let value = OwnedAttrValue::VisibleString(value.to_str()?.to_string());
+    let attr = OwnedAttribute::new(AttrSet::new(set), variation, value);
+    request.update(|r| r.add_attribute(attr));
+    Ok(())
 }
 
 pub(crate) unsafe fn request_add_uint_attribute(
