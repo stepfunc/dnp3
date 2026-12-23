@@ -11,7 +11,7 @@ use tokio::sync::{watch, Notify};
 
 use crate::app::{BufferSize, Period};
 use crate::decode::DecodeLevel;
-use crate::outstation::database::{Database, DatabaseAccess, DatabaseHandle};
+use crate::outstation::database::{Database, DatabaseAccess, SharedDatabase};
 use crate::phys::DEFAULT_WRITE_TIMEOUT;
 use crate::util::run_state::{run_state, RunControl, RunObserver};
 
@@ -86,7 +86,7 @@ impl OutstationChannelConfig {
 pub struct OutstationChannel {
     control: RunControl,
     level: watch::Sender<DecodeLevel>,
-    /// wakes the task to take the level
+    /// wakes the task to take the level, or to look for events in a changed database
     changes: Arc<Notify>,
 }
 
@@ -187,9 +187,9 @@ impl OutstationChannel {
 /// [`OutstationChannel::shutdown`].
 #[derive(Clone)]
 pub struct OutstationHandle {
-    database: DatabaseHandle,
-    /// keeps the channel's task running while the handle lives
-    _channel: OutstationChannel,
+    database: SharedDatabase,
+    /// woken after a change, and kept running while the handle lives
+    channel: OutstationChannel,
 }
 
 impl std::fmt::Debug for OutstationHandle {
@@ -200,11 +200,8 @@ impl std::fmt::Debug for OutstationHandle {
 
 impl OutstationHandle {
     /// The handle of the outstation whose database is `database`, on `channel`
-    pub(crate) fn new(database: DatabaseHandle, channel: OutstationChannel) -> Self {
-        Self {
-            database,
-            _channel: channel,
-        }
+    pub(crate) fn new(database: SharedDatabase, channel: OutstationChannel) -> Self {
+        Self { database, channel }
     }
 
     /// Apply a set of changes to the outstation's database as a transaction
@@ -214,13 +211,38 @@ impl OutstationHandle {
     where
         F: FnOnce(&mut Database) -> R,
     {
-        self.database.transaction(func)
+        let ret = self.database.transaction(func);
+        self.channel.changes.notify_one();
+        ret
     }
 }
 
 /// Like [`OutstationHandle::transaction`]: the channel's task is told the database changed
 impl DatabaseAccess for OutstationHandle {
     fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R {
-        self.database.with_database(func)
+        self.transaction(func)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::pin;
+    use std::task::Poll;
+
+    use super::*;
+    use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
+    use crate::util::test_support::poll_once;
+
+    // catches the handle's `DatabaseAccess` not waking the channel's task, so an update through a
+    // helper on the handle would sit unreported
+    #[test]
+    fn a_change_through_the_handles_database_access_wakes_the_task() {
+        let (channel, observer) = OutstationChannel::create();
+        let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5)));
+        let mut handle = OutstationHandle::new(SharedDatabase::new(database), channel);
+
+        handle.with_database(|_| {});
+        let wake = pin!(observer.changes.notified());
+        assert!(matches!(poll_once(wake), Poll::Ready(())));
     }
 }

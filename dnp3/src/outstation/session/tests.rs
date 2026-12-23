@@ -31,7 +31,7 @@ use crate::decode::{AppDecodeLevel, DecodeLevel, PhysDecodeLevel};
 use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use crate::outstation::database::{
     Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, DatabaseAccess, DatabaseConfig,
-    DatabaseHandle, EventBufferConfig, EventClass, Update, UpdateOptions,
+    EventBufferConfig, EventClass, SharedDatabase, Update, UpdateOptions,
 };
 use crate::outstation::{
     ApplicationIin, BroadcastAction, BufferState, FreezeType, OperateType, OutstationApplication,
@@ -383,10 +383,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
 
     // the session's access and the callbacks' share the handle's lock
     let (channel, _messages) = OutstationChannel::create();
-    let db = OutstationHandle::new(
-        DatabaseHandle::with_notify(owner, Arc::new(tokio::sync::Notify::new())),
-        channel,
-    );
+    let db = OutstationHandle::new(SharedDatabase::new(owner), channel);
     let database = db.clone();
     let called = Arc::new(Mutex::new(BTreeSet::new()));
     let callbacks = ReentrantCallbacks::new(db.clone(), called.clone());
@@ -736,11 +733,13 @@ fn new_task<A: OutstationApplication>(
     let config = OutstationConfig::new(address(OUTSTATION))
         .master_address(address(MASTER))
         .support_unsolicited(unsolicited);
-    let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5)));
+    let database = SharedDatabase::new(Database::new(DatabaseConfig::new(
+        EventBufferConfig::all_classes(5),
+    )));
     let (mut setup, channel) =
         ChannelSetup::new(OutstationChannelConfig::default().keep_alive(None));
-    let database = setup
-        .add_outstation(config, database, |_| application)
+    setup
+        .add_outstation(config, database.clone(), application)
         .unwrap();
     channel.enable();
     let task = setup.into_runner(OutstationTransport::stream(LinkErrorMode::Close));
@@ -865,16 +864,20 @@ async fn a_change_to_any_outstations_database_wakes_the_channel() {
         const B: u16 = 20;
         let channel_config = OutstationChannelConfig::default().keep_alive(None);
         let (mut setup, channel) = ChannelSetup::new(channel_config);
-        let database = || Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5)));
+        let database = || {
+            let config = DatabaseConfig::new(EventBufferConfig::all_classes(5));
+            SharedDatabase::new(Database::new(config))
+        };
+        let b_database = database();
         let a = OutstationConfig::new(address(OUTSTATION)).master_address(address(MASTER));
         let b = OutstationConfig::new(address(B))
             .master_address(address(MASTER))
             .support_unsolicited(true);
         setup
-            .add_outstation(a, database(), |_| NullApplication)
+            .add_outstation(a, database(), NullApplication)
             .unwrap();
-        let b_database = setup
-            .add_outstation(b, database(), |_| NullApplication)
+        setup
+            .add_outstation(b, b_database.clone(), NullApplication)
             .unwrap();
         let b_handle = OutstationHandle::new(b_database, channel.clone());
         b_handle.transaction(|db| {

@@ -6,12 +6,11 @@
 
 use std::future::Future;
 
-use dnp3_core::outstation::database::Database;
 use dnp3_core::outstation::{Outstation, OutstationSetup, OutstationTransport};
 
 use super::driver::Driver;
 use crate::link::EndpointAddress;
-use crate::outstation::database::{DatabaseHandle, SilentDatabase};
+use crate::outstation::database::SharedDatabase;
 use crate::outstation::handle::ChannelObserver;
 use crate::outstation::{
     OutstationApplication, OutstationChannel, OutstationChannelConfig, OutstationConfig,
@@ -23,10 +22,10 @@ use crate::util::lifecycle::RunError;
 use crate::util::run_state::RunObserver;
 
 /// The core the driver runs, over the database its handles share
-pub(super) type Core<A> = Outstation<A, SilentDatabase>;
+pub(super) type Core<A> = Outstation<A, SharedDatabase>;
 
 /// A session of the core the driver runs
-pub(super) type Session<'a, A> = dnp3_core::outstation::Session<'a, A, SilentDatabase>;
+pub(super) type Session<'a, A> = dnp3_core::outstation::Session<'a, A, SharedDatabase>;
 
 /// Thin Tokio driver wiring [`Outstation`] to a [`PhysLayer`] and the databases of its outstations
 pub(crate) struct OutstationRunner<A: OutstationApplication> {
@@ -39,7 +38,7 @@ pub(crate) struct OutstationRunner<A: OutstationApplication> {
 pub(crate) struct ChannelSetup<A: OutstationApplication> {
     /// read only when the task is built, so the builder can change it until then
     pub(in crate::outstation) config: OutstationChannelConfig,
-    outstations: OutstationSetup<A, SilentDatabase>,
+    outstations: OutstationSetup<A, SharedDatabase>,
     observer: ChannelObserver,
 }
 
@@ -61,21 +60,17 @@ impl<A: OutstationApplication> ChannelSetup<A> {
         &self.config
     }
 
-    /// Add the outstation `config` describes, over `database`, with the application that
-    /// `application` builds from the handle to that database, and return the handle
+    /// Add the outstation `config` describes, over `database`
     ///
     /// Fails if the channel already has an outstation with the same address.
-    pub(crate) fn add_outstation<F: FnOnce(&DatabaseHandle) -> A>(
+    pub(crate) fn add_outstation(
         &mut self,
         config: OutstationConfig,
-        database: Database,
-        application: F,
-    ) -> Result<DatabaseHandle, OutstationError> {
-        let handle = DatabaseHandle::with_notify(database, self.observer.changes.clone());
-        let application = application(&handle);
+        database: SharedDatabase,
+        application: A,
+    ) -> Result<(), OutstationError> {
         self.outstations
-            .add_outstation(config, handle.silent(), application)?;
-        Ok(handle)
+            .add_outstation(config, database, application)
     }
 
     /// The task that runs the channel, reaching its master over `transport`

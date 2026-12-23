@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::outstation::database::Database;
+use crate::outstation::database::{Database, SharedDatabase};
 use crate::outstation::{
     OutstationApplication, OutstationBuilder, OutstationChannelConfig, OutstationConfig,
     OutstationError, OutstationHandle,
@@ -14,7 +14,7 @@ use crate::tcp::{AddressFilter, FilterError, Server};
 /// The handle to an outstation's database that the bindings' application adapter lends to
 /// foreign callbacks, which can't take the generic database access Rust callbacks are given
 #[derive(Clone)]
-pub struct DatabaseHandle(crate::outstation::database::DatabaseHandle);
+pub struct DatabaseHandle(SharedDatabase);
 
 impl std::fmt::Debug for DatabaseHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -23,7 +23,14 @@ impl std::fmt::Debug for DatabaseHandle {
 }
 
 impl DatabaseHandle {
-    /// Lock the database and apply `func` to it as a transaction, then tell the channel's task
+    /// The handle to `database`, for an outstation added with [`add_outstation`]
+    pub fn new(database: Database) -> Self {
+        Self(SharedDatabase::new(database))
+    }
+
+    /// Lock the database and apply `func` to it as a transaction
+    ///
+    /// This doesn't wake the channel's task, which looks for events before it next waits.
     pub fn transaction<F, R>(&self, func: F) -> R
     where
         F: FnOnce(&mut Database) -> R,
@@ -38,17 +45,14 @@ pub fn check_filter(server: &mut Server, filter: &AddressFilter) -> Result<(), F
     server.check_filter(filter)
 }
 
-/// [`OutstationBuilder::add_outstation`], with the application that `application` builds from the
-/// handle to the outstation's database
-pub fn add_outstation<A: OutstationApplication, F: FnOnce(DatabaseHandle) -> A>(
+/// [`OutstationBuilder::add_outstation`], over a database that `application` has a handle to
+pub fn add_outstation<A: OutstationApplication>(
     builder: &mut OutstationBuilder<A>,
     config: OutstationConfig,
-    database: Database,
-    application: F,
+    database: DatabaseHandle,
+    application: A,
 ) -> Result<OutstationHandle, OutstationError> {
-    builder.add_outstation_with(config, database, |handle| {
-        application(DatabaseHandle(handle.clone()))
-    })
+    builder.add_shared(config, database.0, application)
 }
 
 /// Replace the settings of the channel `builder` builds with what `change` makes of them, so the

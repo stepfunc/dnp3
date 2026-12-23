@@ -15,7 +15,7 @@ use tokio::task::coop::consume_budget;
 
 use super::task::{Core, Session};
 use crate::decode::DecodeLevel;
-use crate::outstation::database::SilentDatabase;
+use crate::outstation::database::SharedDatabase;
 use crate::outstation::handle::ChannelObserver;
 use crate::outstation::OutstationApplication;
 use crate::phys::{PhysLayer, PhysSettings};
@@ -101,7 +101,7 @@ impl Driver {
     fn set_decode_level<A: OutstationApplication>(
         &mut self,
         level: DecodeLevel,
-        mut manage: Management<'_, A, SilentDatabase>,
+        mut manage: Management<'_, A, SharedDatabase>,
     ) {
         tracing::info!("decode level changed to: {:?}", level);
         self.phys.level = level.physical;
