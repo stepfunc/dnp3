@@ -15,7 +15,7 @@ use dnp3::app::{
     BufferSize, ConnectStrategy, Listener, MaybeAsync, Period, PermissionSet, Permissions,
     RetryStrategy, Timestamp,
 };
-use dnp3::ffi::{requests, update_master_config};
+use dnp3::ffi::{requests, update_master_config, MasterHandle};
 use dnp3::link::{EndpointAddress, SpecialAddressError};
 use dnp3::master::*;
 use dnp3::tcp::ClientState;
@@ -71,51 +71,30 @@ pub(crate) unsafe fn file_info_iterator_next<'a>(
 }
 
 pub struct MasterChannel {
-    pub(crate) runtime: crate::runtime::RuntimeHandle,
-    /// Queues requests on the master, whichever kind of channel it is
-    pub(crate) handle: dnp3::ffi::Requests<Application>,
-    channel: Channel,
-}
-
-/// The master's own channel, whose type decides which kind of association it can add
-enum Channel {
-    Stream(dnp3::master::MasterChannel<Application>),
-    Udp(dnp3::master::UdpMasterChannel<Application>),
+    runtime: crate::runtime::RuntimeHandle,
+    handle: MasterHandle<Application>,
 }
 
 impl MasterChannel {
-    /// The channel of a master session that a master server accepted
-    pub(crate) fn accepted(
+    pub(crate) fn create(
         runtime: crate::runtime::RuntimeHandle,
-        channel: dnp3::master::MasterChannel<Application>,
+        handle: MasterHandle<Application>,
     ) -> *mut Self {
-        Self::create(runtime, Channel::Stream(channel))
-    }
-
-    fn create(runtime: crate::runtime::RuntimeHandle, channel: Channel) -> *mut Self {
-        let handle = match &channel {
-            Channel::Stream(x) => x.into(),
-            Channel::Udp(x) => x.into(),
-        };
-        Box::into_raw(Box::new(Self {
-            runtime,
-            handle,
-            channel,
-        }))
+        Box::into_raw(Box::new(Self { runtime, handle }))
     }
 }
 
 /// Builds the channel's master and spawns it with no associations, which the bindings add later
 fn spawn_stream_master(
-    runtime: &crate::runtime::RuntimeHandle,
+    runtime: crate::runtime::RuntimeHandle,
     config: MasterChannelConfig,
     terminal: impl FnOnce(MasterBuilder<Application>) -> MasterTask<Application>,
 ) -> Result<*mut MasterChannel, ffi::ParamError> {
     let (builder, channel) = MasterBuilder::new(config);
     runtime.spawn(terminal(builder).run())?;
     Ok(MasterChannel::create(
-        runtime.clone(),
-        Channel::Stream(channel),
+        runtime,
+        MasterHandle::Stream(channel),
     ))
 }
 
@@ -193,7 +172,7 @@ pub(crate) unsafe fn master_channel_start_tcp_client(
     let runtime = crate::runtime_handle(runtime)?;
     let config = Config::copy(config)?;
     let client = Slot::take_from(client)?;
-    spawn_stream_master(&runtime, config, |builder| builder.tcp_client(client))
+    spawn_stream_master(runtime, config, |builder| builder.tcp_client(client))
 }
 
 #[cfg(feature = "serial")]
@@ -205,7 +184,7 @@ pub(crate) unsafe fn master_channel_start_serial(
     let runtime = crate::runtime_handle(runtime)?;
     let config = Config::copy(config)?;
     let port = Slot::take_from(port)?;
-    spawn_stream_master(&runtime, config, |builder| builder.serial(port))
+    spawn_stream_master(runtime, config, |builder| builder.serial(port))
 }
 
 #[cfg(not(feature = "serial"))]
@@ -227,10 +206,7 @@ pub(crate) unsafe fn master_channel_start_udp(
     let endpoint = Slot::take_from(endpoint)?;
     let (builder, channel) = UdpMasterBuilder::new(config);
     runtime.spawn(builder.udp(endpoint).run())?;
-    Ok(MasterChannel::create(
-        runtime.clone(),
-        Channel::Udp(channel),
-    ))
+    Ok(MasterChannel::create(runtime, MasterHandle::Udp(channel)))
 }
 
 #[cfg(feature = "tls")]
@@ -334,7 +310,7 @@ pub(crate) unsafe fn master_channel_add_association(
     let address = EndpointAddress::try_new(address)?;
     let config = Config::copy(config)?;
 
-    let Channel::Stream(stream) = &channel.channel else {
+    let MasterHandle::Stream(stream) = &channel.handle else {
         return Err(ffi::ParamError::WrongChannelType);
     };
     let app = Application::new(read_handler, master_application);
@@ -359,7 +335,7 @@ pub(crate) unsafe fn master_channel_add_udp_association(
     let config = Config::copy(config)?;
     let destination: SocketAddr = destination.to_str()?.parse()?;
 
-    let Channel::Udp(udp) = &channel.channel else {
+    let MasterHandle::Udp(udp) = &channel.handle else {
         return Err(ffi::ParamError::WrongChannelType);
     };
     let app = Application::new(read_handler, master_application);

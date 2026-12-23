@@ -10,6 +10,7 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use dnp3::app::Period;
+use dnp3::ffi::MasterHandle;
 use dnp3::master::MasterChannel;
 use dnp3::tcp::{AcceptAction, AcceptConfig, AcceptedSession, LinkIdConfig, Reject, ServerHandle};
 
@@ -229,5 +230,8 @@ fn binding_channel(
 ) -> Option<(CString, *mut crate::MasterChannel)> {
     let addr = CString::new(addr.to_string()).ok()?;
     let runtime = crate::RuntimeHandle::new(tokio::runtime::Handle::current());
-    Some((addr, crate::MasterChannel::accepted(runtime, channel)))
+    Some((
+        addr,
+        crate::MasterChannel::create(runtime, MasterHandle::Stream(channel)),
+    ))
 }
