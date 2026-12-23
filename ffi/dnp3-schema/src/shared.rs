@@ -184,7 +184,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
         .define_universal_struct(control_code)?
         .add(&tcc_field, trip_close_code, "This field is used in conjunction with {struct:control_code.op_type} to specify a control operation")?
         .add(&clear_field, Primitive::Bool, "Support for this field is optional. When the clear bit is set, the device shall remove pending control commands for that index and stop any control operation that is in progress for that index. The indexed point shall go to the state that it would have if the command were allowed to complete normally.")?
-        .add(&queue_field, Primitive::Bool, "This field is obsolete and should always be 0")?
+        .add(&queue_field, Primitive::Bool, "This field is obsolete: leave it false. The master sends it as it is set, and the outstation refuses a control that sets it")?
         .add("op_type", op_type, "This field is used in conjunction with the {struct:control_code.tcc} field to specify a control operation")?
         .doc("CROB ({struct:group12_var1}) control code")?
         .end_fields()?

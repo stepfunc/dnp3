@@ -18,9 +18,8 @@ pub struct ControlCode {
     /// Remove pending commands for the point and stop any operation in progress. Outstations
     /// need not support it.
     pub clear: bool,
-    /// Obsolete: a master leaves it false, and an outstation application should answer
-    /// [`CommandStatus::NotSupported`](crate::app::control::CommandStatus::NotSupported) when it's
-    /// set
+    /// Obsolete: leave it false. The master sends it as it's set, and the outstation refuses a
+    /// control that sets it.
     pub queue: bool,
     /// Operation type, which with `tcc` specifies the operation
     pub op_type: OpType,
@@ -117,9 +116,9 @@ impl CommandObject for Group12Var1 {
         Self { status, ..self }
     }
 
-    /// An operation type the standard doesn't define is not supported
+    /// The obsolete queue bit, and an operation type the standard doesn't define, are not supported
     fn has_supported_value(&self) -> bool {
-        !matches!(self.code.op_type, OpType::Unknown(_))
+        !self.code.queue && !matches!(self.code.op_type, OpType::Unknown(_))
     }
 }
 

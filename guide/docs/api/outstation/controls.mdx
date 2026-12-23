@@ -35,8 +35,8 @@ the limit above, a `SELECT` or `DIRECT_OPERATE` echoes it with `FORMAT_ERROR`, a
 controls still run. A `SELECT` with such a control selects nothing.
 
 Otherwise, the outstation answers `NOT_SUPPORTED` itself, without a callback, to a g12v1 whose operation type isn't one of
-the five defined ones, and to a g41v3 or g41v4 whose value is NaN or infinite. A `SELECT` with such a control selects
-nothing.
+the five defined ones or that sets the obsolete queue bit, and to a g41v3 or g41v4 whose value is NaN or infinite. A
+`SELECT` with such a control selects nothing.
 
 Return `NOT_SUPPORTED` for an index that doesn't exist. A callback that throws an exception answers `HARDWARE_ERROR`.
 
