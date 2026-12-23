@@ -15,12 +15,13 @@
 use std::fmt::Debug;
 use std::future::Future;
 use std::io::Write;
-use std::pin::Pin;
+use std::pin::{pin, Pin};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+use tokio::io::{AsyncReadExt, DuplexStream};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -343,6 +344,20 @@ pub(crate) fn proptest_config(cases: u32) -> proptest::test_runner::Config {
 /// Poll a future once with a waker that does nothing
 pub(crate) fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// Read what `peer` has received, and return whether the other side has closed the connection. It
+/// doesn't wait, so a callback can look
+pub(crate) fn sees_close(peer: &Mutex<DuplexStream>) -> bool {
+    let mut peer = peer.lock().unwrap();
+    let mut buffer = [0; 1024];
+    loop {
+        match poll_once(pin!(peer.read(&mut buffer))) {
+            Poll::Ready(Ok(0)) => return true,
+            Poll::Ready(read) => assert_ne!(read.unwrap(), 0),
+            Poll::Pending => return false,
+        }
+    }
 }
 
 /// The longest delay that can be added to `now`, found by binary search since the latest instant

@@ -34,12 +34,9 @@ pub(crate) trait RoleSession {
     /// the channel down, and dropping it loses no message
     fn offline(&mut self) -> (&mut RunObserver, impl Future<Output = Shutdown>);
 
-    /// Run a session on the physical layer `io` that a connection opened with `settings`
-    fn run(
-        &mut self,
-        io: &mut PhysLayer,
-        settings: SessionSettings,
-    ) -> impl Future<Output = RunError>;
+    /// Run a session on the physical layer `io` that a connection opened with `settings`, and close
+    /// it when the session stops, before anything the session left unfinished fails
+    fn run(&mut self, io: PhysLayer, settings: SessionSettings) -> impl Future<Output = RunError>;
 
     /// End the session for good once it has stopped: requests still queued fail with `Shutdown`
     fn finish(self) -> impl Future<Output = ()>;
@@ -54,11 +51,7 @@ impl<A: MasterApplication> RoleSession for MasterRunner<A> {
         self.offline()
     }
 
-    fn run(
-        &mut self,
-        io: &mut PhysLayer,
-        settings: SessionSettings,
-    ) -> impl Future<Output = RunError> {
+    fn run(&mut self, io: PhysLayer, settings: SessionSettings) -> impl Future<Output = RunError> {
         if settings.master_address.is_some() {
             tracing::warn!("Attempted to change master address on a master session. This feature is only supported for outstation clients.");
         }
@@ -82,10 +75,10 @@ impl<A: OutstationApplication> RoleSession for OutstationRunner<A> {
 
     fn run(
         &mut self,
-        io: &mut PhysLayer,
+        mut io: PhysLayer,
         settings: SessionSettings,
     ) -> impl Future<Output = RunError> {
-        self.run(io, settings.master_address)
+        async move { self.run(&mut io, settings.master_address).await }
     }
 
     fn finish(self) -> impl Future<Output = ()> {

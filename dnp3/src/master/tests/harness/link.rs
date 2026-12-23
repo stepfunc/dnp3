@@ -116,9 +116,9 @@ pub(crate) type Running = JoinHandle<(RunError, Option<LinkTask>)>;
 fn spawn_session(mut task: LinkTask) -> (sfio_tokio_mock_io::Handle, Running) {
     let (io, io_handle) = sfio_tokio_mock_io::mock();
     let session = tokio::spawn(async move {
-        let mut io = PhysLayer::mock(io);
+        let io = PhysLayer::mock(io);
         let err = match wait_for_enabled(&mut task).await {
-            Ok(()) => task.run(&mut io, None).await,
+            Ok(()) => task.run(io, None).await,
             Err(_) => RunError::Stop(StopReason::Shutdown),
         };
         if err == RunError::Stop(StopReason::Shutdown) {
