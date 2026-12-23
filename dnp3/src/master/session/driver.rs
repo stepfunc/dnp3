@@ -87,17 +87,23 @@ impl<A: MasterApplication> Driver<A> {
 
     /// Run `session` until an error or a stop, which it returns. The loop keeps nothing from one
     /// step to the next: each step polls the master and does the one thing the poll returns
-    pub(super) async fn run_until_stopped(
-        &mut self,
-        io: &mut PhysLayer,
-        session: &mut Session<'_, A>,
-    ) -> Result<!, RunError> {
-        loop {
-            self.step(io, session).await?;
-            // a step can complete without waiting on anything that spends the budget, as when it
-            // handles input whose callbacks are ready, so steps that keep doing so would keep
-            // other tasks on the worker from running
-            consume_budget().await;
+    ///
+    /// It owns `io`, so the connection closes when it returns or is dropped, either way before the
+    /// session ends and its requests fail
+    // an `async fn` would hold `io` twice
+    pub(super) fn run_until_stopped<'a, 's>(
+        &'a mut self,
+        mut io: PhysLayer,
+        session: &'a mut Session<'s, A>,
+    ) -> impl Future<Output = Result<!, RunError>> + use<'a, 's, A> {
+        async move {
+            loop {
+                self.step(&mut io, session).await?;
+                // a step can complete without waiting on anything that spends the budget, as when
+                // it handles input whose callbacks are ready, so steps that keep doing so would
+                // keep other tasks on the worker from running
+                consume_budget().await;
+            }
         }
     }
 

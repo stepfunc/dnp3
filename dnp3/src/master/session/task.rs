@@ -70,14 +70,12 @@ impl<A: MasterApplication> MasterRunner<A> {
     // an `async fn` would hold `io` twice
     pub(crate) fn run(
         &mut self,
-        mut io: PhysLayer,
+        io: PhysLayer,
         identity: Option<LinkIdentity>,
     ) -> impl Future<Output = RunError> + '_ {
         async move {
             let mut session = self.core.begin_session(identity);
-            let Err(err) = self.driver.run_until_stopped(&mut io, &mut session).await;
-            // before the requests fail, whose callbacks can be slow
-            drop(io);
+            let Err(err) = self.driver.run_until_stopped(io, &mut session).await;
             session.end(err.into());
             match err {
                 RunError::Link(_) | RunError::Io(_)

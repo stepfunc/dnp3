@@ -269,14 +269,16 @@ enum Ending {
     EndOfFile,
     Disable,
     Shutdown,
+    /// the task that runs it is dropped, as when its runtime shuts down
+    Drop,
 }
 
 // catches a session that, however it ends, fails the task in progress or a queued request with its
 // connection still open: a slow callback would keep the peer from seeing the close
 #[tokio::test(start_paused = true)]
 async fn a_session_closes_its_connection_before_its_requests_fail() {
-    use Ending::{Disable, EndOfFile, LinkFault, Shutdown};
-    for ending in [LinkFault, EndOfFile, Disable, Shutdown] {
+    use Ending::{Disable, Drop, EndOfFile, LinkFault, Shutdown};
+    for ending in [LinkFault, EndOfFile, Disable, Shutdown, Drop] {
         watchdog(async move {
             let (channel, mut task) = master::<NullHandler>();
             let (io, peer) = connection(1024);
@@ -308,8 +310,9 @@ async fn a_session_closes_its_connection_before_its_requests_fail() {
                 }
                 Disable => channel.disable(),
                 Shutdown => channel.shutdown(),
+                Drop => driver.abort(),
             }
-            driver.await.unwrap();
+            assert_eq!(driver.await.is_err(), matches!(ending, Drop));
             for _ in 0..2 {
                 assert_eq!(closed.try_recv(), Ok((true, true)), "{ending:?}");
             }
