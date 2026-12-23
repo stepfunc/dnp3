@@ -233,14 +233,12 @@ impl From<TaskError> for FileError {
     }
 }
 
-/// How an OPEN request opens a file
+/// How an OPEN request opens a file for writing
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OpenMode {
-    /// Open an existing file for reading
-    Read,
-    /// Open the file for writing, truncating an existing file to length 0
+    /// Create the file, or truncate an existing one to length 0
     Write,
-    /// Open the file for writing, appending to the end of an existing file
+    /// Append to the end of an existing file, or create it
     Append,
 }
 
@@ -248,7 +246,6 @@ impl OpenMode {
     /// The mode's code in an OPEN request
     pub(crate) fn file_mode(self) -> FileMode {
         match self {
-            Self::Read => FileMode::Read,
             Self::Write => FileMode::Write,
             Self::Append => FileMode::Append,
         }

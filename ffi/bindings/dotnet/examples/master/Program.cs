@@ -379,16 +379,14 @@ class ExampleMaster
             case "wf":
                 {
                     // ANCHOR: write_file
+                    // everyone may read and write the file
+                    var readWrite = new PermissionSet { Read = true, Write = true };
+                    var permissions = new Permissions(readWrite, readWrite, readWrite);
+
+                    var request = new OpenFileRequest("hello_world.txt", FileMode.Write, permissions);
+                    request.SetMaxBlockSize(512);
+                    var file = await channel.OpenFile(association, request);
                     var line = System.Text.Encoding.UTF8.GetBytes("hello world\n");
-                    var file = await channel.OpenFile(
-                        association,
-                        "hello_world.txt",
-                        0, // no authentication key
-                        Permissions.None(),
-                        0xFFFFFFFF, // indicate that we don't know the size
-                        FileMode.Write,
-                        512
-                    );
 
                     // write the 'hello world' line to the file twice
                     await channel.WriteFileBlock(association, file.FileHandle, 0, false, line);

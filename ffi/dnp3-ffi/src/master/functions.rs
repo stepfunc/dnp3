@@ -830,26 +830,53 @@ pub(crate) unsafe fn master_channel_get_file_auth_key(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn open_file_request_create(
+    file_name: &CStr,
+    file_mode: ffi::FileMode,
+    permissions: ffi::Permissions,
+) -> Result<*mut crate::OpenFileRequest, ParamError> {
+    let mode = match file_mode {
+        ffi::FileMode::Write => OpenMode::Write,
+        ffi::FileMode::Append => OpenMode::Append,
+    };
+    let request = OpenFileRequest::new(file_name.to_str()?, mode, permissions.into());
+    Ok(Config::create(request))
+}
+
+pub(crate) unsafe fn open_file_request_destroy(instance: *mut crate::OpenFileRequest) {
+    Config::destroy(instance)
+}
+
+pub(crate) unsafe fn open_file_request_set_auth_key(
+    instance: *mut crate::OpenFileRequest,
+    value: u32,
+) -> Result<(), ParamError> {
+    Config::update(instance, |x| x.auth_key(AuthKey::new(value)))
+}
+
+pub(crate) unsafe fn open_file_request_set_file_size(
+    instance: *mut crate::OpenFileRequest,
+    value: u32,
+) -> Result<(), ParamError> {
+    Config::update(instance, |x| x.file_size(value))
+}
+
+pub(crate) unsafe fn open_file_request_set_max_block_size(
+    instance: *mut crate::OpenFileRequest,
+    value: u16,
+) -> Result<(), ParamError> {
+    Config::update(instance, |x| x.max_block_size(value))
+}
+
 pub(crate) unsafe fn master_channel_open_file(
     channel: *mut crate::MasterChannel,
     association: ffi::AssociationId,
-    file_name: &CStr,
-    auth_key: u32,
-    permissions: ffi::Permissions,
-    file_size: u32,
-    file_mode: ffi::FileMode,
-    max_block_size: u16,
+    request: *mut crate::OpenFileRequest,
     callback: ffi::FileOpenCallback,
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let file_name = file_name.to_str()?.to_string();
-    let request = OpenFileRequest::new(file_name, open_mode(file_mode))
-        .auth_key(AuthKey::new(auth_key))
-        .permissions(permissions.into())
-        .file_size(file_size)
-        .max_block_size(max_block_size);
+    let request = Config::copy(request)?;
     requests::open_file(&channel.handle, address, request, |result| {
         callback.complete(result)
     })?;
@@ -1065,14 +1092,6 @@ impl From<ffi::SerialSettings> for SerialSettings {
                 ffi::StopBits::One => StopBits::One,
                 ffi::StopBits::Two => StopBits::Two,
             })
-    }
-}
-
-fn open_mode(value: ffi::FileMode) -> OpenMode {
-    match value {
-        ffi::FileMode::Read => OpenMode::Read,
-        ffi::FileMode::Write => OpenMode::Write,
-        ffi::FileMode::Append => OpenMode::Append,
     }
 }
 
