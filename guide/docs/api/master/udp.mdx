@@ -88,6 +88,10 @@ The master binds its socket when the channel is enabled. If the bind fails, or t
 it again after the delay set by the endpoint's `RetryStrategy`, with `UdpEndpoint.setRetry` (Rust: `retry`;
 default: 1 second, backing off to 10).
 
+An IPv4 socket can't reach an IPv6 outstation, nor the reverse: requests to it time out, and the master logs a warning for
+each datagram it can't send. To reach both IPv4 and IPv6 outstations, use one master for each. On Linux, one master bound
+to `[::]` reaches both by default.
+
 By default, each link frame must arrive within one datagram. For an outstation that splits frames across datagrams, set
 the endpoint's `LinkReadMode` to `Stream` with `UdpEndpoint.setReadMode` (Rust: `read_mode`). The master
 discards a malformed frame either way.

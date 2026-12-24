@@ -19,17 +19,22 @@ use crate::util::test_support::quiet;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use dnp3_core::outstation::OutstationTransport;
 use tokio::net::UdpSocket;
 
 use crate::app::{Period, RetryStrategy};
-use crate::link::EndpointAddress;
+use crate::link::{EndpointAddress, LinkReadMode};
 use crate::master::{
     AssociationHandle, Classes, MasterChannelConfig, MasterConfig, ReadRequest, UdpMasterBuilder,
     UdpMasterChannel,
 };
-use crate::outstation::{OutstationChannel, OutstationConfig};
+use crate::outstation::database::{Database, DatabaseConfig, EventBufferConfig, SharedDatabase};
+use crate::outstation::session::task::ChannelSetup;
+use crate::outstation::{OutstationChannel, OutstationChannelConfig, OutstationConfig};
+use crate::udp::factory::UdpFactory;
+use crate::udp::task::UdpTask;
 use crate::udp::{OutstationUdpConfig, UdpEndpoint, UdpSocketMode};
-use crate::util::test_support::{null, NullHandler};
+use crate::util::test_support::{null, NullApplication, NullHandler};
 use crate::util::test_support::{
     outstation_builder, outstation_config, spawn_null_outstation, watchdog, MASTER_REPLY,
     MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
@@ -271,12 +276,25 @@ async fn outstation_binds_at_once_and_sends_to_the_remote_endpoint() {
     assert!(!is_bound(local));
 }
 
-/// An IPv4 socket can't send to the IPv6 remote endpoint, so the session fails at its first write
+/// The transport of a connected socket has no address to send to, so on a bound socket the session
+/// fails at its first write
 #[tokio::test(start_paused = true)]
 async fn outstation_closes_the_socket_before_waiting_to_retry_a_failed_session() {
     watchdog(async {
         let (local, _guard) = reserve();
-        let handle = spawn_outstation(local, "[::1]:20000".parse().unwrap());
+        let (mut setup, handle) = ChannelSetup::new(OutstationChannelConfig::default());
+        let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(0)));
+        setup
+            .add_outstation(
+                outstation_config(1024, 1),
+                SharedDatabase::new(database),
+                NullApplication,
+            )
+            .unwrap();
+        let session = setup.into_runner(OutstationTransport::connected_udp(LinkReadMode::Datagram));
+        let retry = RetryStrategy::new(Period::from_secs(2), Period::from_secs(3));
+        tokio::spawn(UdpTask::new(session, UdpFactory::Bound(local), retry).run());
+        handle.enable();
         tokio::time::sleep(secs(1)).await;
         assert!(!is_bound(local));
         assert_eq!(alive_tasks(), 1);
