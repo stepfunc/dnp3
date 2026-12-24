@@ -18,7 +18,7 @@ use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::RoleSession;
 use dnp3_core::driver::EndReason;
 
-pub(crate) struct SerialTask<S: RoleSession> {
+pub(crate) struct SerialTask<S> {
     session: S,
     port: SerialLink,
 }

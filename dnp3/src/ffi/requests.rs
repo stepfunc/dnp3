@@ -46,9 +46,9 @@ pub enum Refused {
 }
 
 /// The callback of a request, called once with its result
-pub trait Completion<T>: FnOnce(T) + Send + Sync + 'static {}
+pub trait Completion<T>: FnOnce(T) + Send + 'static {}
 
-impl<T, F: FnOnce(T) + Send + Sync + 'static> Completion<T> for F {}
+impl<T, F: FnOnce(T) + Send + 'static> Completion<T> for F {}
 
 /// A promise that calls `callback` with a shutdown error if it's dropped uncompleted, so it's made
 /// only for a request that has a slot

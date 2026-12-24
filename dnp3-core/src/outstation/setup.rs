@@ -19,7 +19,7 @@ use crate::outstation::{OutstationApplication, OutstationConfig};
 pub struct OutstationSetup<A: OutstationApplication, D: DatabaseAccess>(Vec<StationSetup<A, D>>);
 
 /// An outstation added to an [`OutstationSetup`]
-pub(crate) struct StationSetup<A: OutstationApplication, D: DatabaseAccess> {
+pub(crate) struct StationSetup<A, D> {
     pub(crate) config: OutstationConfig,
     pub(crate) database: D,
     pub(crate) application: A,

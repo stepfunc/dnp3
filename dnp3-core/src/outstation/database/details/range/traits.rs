@@ -76,7 +76,7 @@ pub(crate) trait StaticEncoder<T> {
         T: ToOctets;
 }
 
-pub(crate) trait StaticVariation<T>: Copy + PartialEq {
+pub(crate) trait StaticVariation<T>: Copy {
     // most of the time this just returns itself
     // but g1v1, g4v1, g10v1 will return a different variation
     // if the flags are not ONLINE

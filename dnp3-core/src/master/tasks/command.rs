@@ -43,7 +43,7 @@ impl CommandMode {
     }
 }
 
-impl<D: Complete<Result<(), CommandError>>> CommandTask<D> {
+impl<D> CommandTask<D> {
     pub(crate) fn from_mode(mode: CommandMode, headers: CommandHeaders, done: D) -> Self {
         Self {
             state: mode.to_state(),

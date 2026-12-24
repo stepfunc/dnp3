@@ -115,7 +115,7 @@ impl TlsServerConfig {
     pub(crate) fn handle_connection<S: Socket>(
         &self,
         socket: S,
-    ) -> impl Future<Output = Result<PhysLayer, HandshakeError>> + Send + 'static {
+    ) -> impl Future<Output = Result<PhysLayer, HandshakeError>> {
         let acceptor = tokio_rustls::TlsAcceptor::from(self.config.clone());
         let timeout = super::handshake_timeout();
         async move {

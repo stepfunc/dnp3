@@ -11,7 +11,7 @@ use scursor::{WriteCursor, WriteError};
 /// A field of an object header whose value is known only once the header's objects are written,
 /// such as its stop index or count: [`Self::reserve`] skips its bytes when the header starts, and
 /// [`Self::finish`] writes the value there once, when the header ends
-pub(crate) struct Patch<T: FixedSize> {
+pub(crate) struct Patch<T> {
     /// where the field's bytes are reserved
     pos: usize,
     /// the value [`Self::finish`] writes

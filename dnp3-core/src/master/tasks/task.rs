@@ -153,7 +153,7 @@ pub(crate) enum Step<T> {
 /// whether the task succeeds, its response is bad, or it fails some other way.
 /// The automatic tasks and time synchronization aren't response tasks: the association runs them,
 /// since their outcome updates its schedule.
-pub(crate) trait ResponseTask: Sized {
+pub(crate) trait ResponseTask {
     /// What the task produces when it succeeds
     type Output;
     /// Why the task failed, as its requester sees it
@@ -178,7 +178,7 @@ pub(crate) trait ResponseTask: Sized {
 /// Why a task failed, as its requester sees it
 pub(crate) trait RequestError: Copy + From<TaskErrorDetail> {
     /// Public opaque error returned to the caller
-    type Public: From<Self> + 'static;
+    type Public: From<Self>;
 
     /// The error the session and the association see when the task fails
     fn task_error(self) -> TaskErrorDetail;
@@ -282,7 +282,7 @@ fn fail<T: ResponseTask>(task: T, err: TaskErrorDetail) {
 
 /// A request that one response answers
 pub(crate) trait OneShotRequest: Sized {
-    type Output: 'static;
+    type Output;
     type Error: RequestError;
 
     fn function(&self) -> FunctionCode;
@@ -304,12 +304,12 @@ pub(crate) type OneShotResult<R> =
 pub(crate) type OneShotTask<R, S> = OneShot<R, <S as Completions>::Sink<OneShotResult<R>>>;
 
 /// A task that sends one request and passes the parsed response to its requester's `done`
-pub(crate) struct OneShot<R: OneShotRequest, D> {
+pub(crate) struct OneShot<R, D> {
     request: R,
     done: D,
 }
 
-impl<R: OneShotRequest, D: Complete<OneShotResult<R>>> OneShot<R, D> {
+impl<R: OneShotRequest, D> OneShot<R, D> {
     pub(crate) fn new(request: R, done: D) -> Self {
         Self { request, done }
     }

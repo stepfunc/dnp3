@@ -270,7 +270,7 @@ impl PackedByte {
 }
 
 /// A value packed into bytes, `NUM_BITS` at a time
-trait BitConverter: Copy {
+trait BitConverter {
     const NUM_BITS: u8;
     fn to_mask(&self) -> u8;
 }

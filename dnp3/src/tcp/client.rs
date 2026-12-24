@@ -34,7 +34,7 @@ fn connect(
     socket.connect(addr)
 }
 
-pub(crate) struct ClientTask<S: RoleSession> {
+pub(crate) struct ClientTask<S> {
     session: S,
     link: TcpClient,
 }

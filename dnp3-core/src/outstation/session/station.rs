@@ -24,7 +24,7 @@ use crate::util::clock::MonotonicTime;
 
 /// One outstation of a channel: its phase, response slots, session state, database and
 /// application, and the span it logs in
-pub(super) struct Station<A: OutstationApplication, D: DatabaseAccess> {
+pub(super) struct Station<A, D> {
     phase: Phase,
     slots: Slots,
     ctx: SessionContext<A, D>,
