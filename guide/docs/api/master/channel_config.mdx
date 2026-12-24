@@ -116,10 +116,9 @@ delivered after it. Shutting down the runtime is different: it stops each task a
 Requests wait in the channel's queue until the master takes them, and each association then queues its own, up to
 `AssociationConfig`'s `maxQueuedUserRequests` (beyond that, a request fails with `TooManyRequests` through its
 callback or future). In Rust, a request made while the channel's queue is full waits for space. In the bindings, a
-request that completes through a callback or future and `readFile` can't wait, so they're refused at
+request that completes through a callback or future, `readFile` and `demandPoll` don't wait, so they're refused at
 once with the `TooManyRequests` parameter error, before they're made: limit how many requests you have outstanding and
-retry later. Methods that wait for the master's answer, such as `addAssociation` or `addPoll`, wait for
-space instead. `enable`, `disable`, `shutdown`, `setDecodeLevel` and `getDecodeLevel` don't use the queue. `MasterChannelConfig`'s `requestQueueSize` sets how many
+retry later. The methods that add or remove an association or a poll wait for space instead, so a callback can't call them. `enable`, `disable`, `shutdown`, `setDecodeLevel` and `getDecodeLevel` don't use the queue. `MasterChannelConfig`'s `requestQueueSize` sets how many
 requests the channel's queue holds (default: 16).
 
 ## Logging at runtime

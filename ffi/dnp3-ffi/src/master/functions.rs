@@ -486,9 +486,7 @@ pub(crate) unsafe fn master_channel_demand_poll(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let endpoint = EndpointAddress::try_new(poll.association_id)?;
 
-    let poll = dnp3::ffi::poll(endpoint, poll.id, &channel.handle);
-
-    channel.runtime.block_on(poll.demand())??;
+    requests::demand_poll(&channel.handle, endpoint, poll.id)?;
 
     Ok(())
 }
