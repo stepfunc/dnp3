@@ -354,7 +354,7 @@ pub(crate) unsafe fn outstation_builder_set_decode_level(
     value: ffi::DecodeLevel,
 ) -> Result<(), ffi::ParamError> {
     let value = value.into();
-    Slot::with(instance, |x| x.update_config(|c| c.decode_level(value)))
+    Slot::with(instance, |x| x.channel.set_decode_level(value))
 }
 
 pub(crate) unsafe fn outstation_builder_set_write_timeout(

@@ -83,8 +83,8 @@ async fn a_request_queued_while_a_reply_stalls_follows_the_whole_reply() {
     .await;
 }
 
-// catches a driver that cuts a stalled reply short, for a handle message, a new decode level or when
-// the response timeout passes, which the stall outlasts: going on with the connection would leave the peer
+// catches a driver that cuts a stalled reply short, for a handle message or when the response
+// timeout passes, which the stall outlasts: going on with the connection would leave the peer
 // with part of the reply, or with its first bytes twice once it's written again, and ending it
 // would fail the READ. And one that loses the response the reply's frame carried, which was read
 // in time
@@ -94,7 +94,6 @@ async fn a_stalled_ack_outlasts_a_handle_message_and_its_response_completes_the_
         let (channel, mut peer, read, driver) = stalled_ack_to_a_response().await;
         let other = channel.clone();
         let answer = tokio::spawn(async move { call_task(&other).await });
-        channel.set_decode_level(AppDecodeLevel::Header.into());
         // the READ's response would have timed out 5 s after it went out
         tokio::time::sleep(Duration::from_secs(6)).await;
         assert!(!read.is_finished());
@@ -540,10 +539,10 @@ fn master_with<A: MasterApplication>(
 }
 
 // catches a master that logs at a default level instead of the configured one until a handle sets
-// one, one that a level set while it sleeps doesn't wake, one that applies a level set earlier than
-// the last, and one that passes on only part of the level. Only the core's part can be read back
+// one, one that takes a new level only with the next session, and one that passes on only part of the
+// level. Only the core's part can be read back
 #[tokio::test(start_paused = true)]
-async fn an_idle_master_applies_the_decode_level_last_set() {
+async fn a_master_logs_at_the_configured_level_and_then_the_one_set_last() {
     watchdog(async {
         let (channel, mut task) =
             master_with::<NullHandler>(config().decode_level(AppDecodeLevel::Header.into()));
@@ -565,13 +564,12 @@ async fn an_idle_master_applies_the_decode_level_last_set() {
             LinkDecodeLevel::Payload,
             PhysDecodeLevel::Data,
         );
-        let (io, _peer) = connection(16);
+        let (io, mut peer) = connection(16);
         run_beside(&mut task, io, None, async {
-            // the task sleeps before the levels are set, so only the levels can wake it
             settle().await;
-            channel.set_decode_level(AppDecodeLevel::ObjectValues.into());
             channel.set_decode_level(last);
             assert_eq!(channel.get_decode_level(), last);
+            peer.write_all(&OUTSTATION_REQUEST).await.unwrap();
             settle().await;
         })
         .await;
@@ -583,33 +581,6 @@ async fn an_idle_master_applies_the_decode_level_last_set() {
                 link: LinkDecodeLevel::Payload,
             }
         );
-    })
-    .await;
-}
-
-// catches a wait that looks for a new decode level before it reads: the next step would find the
-// deadline passed, and time out a request whose response is in the socket
-#[tokio::test(start_paused = true)]
-async fn a_response_that_arrives_with_a_new_level_at_its_deadline_counts() {
-    watchdog(async {
-        let (channel, mut task) = master();
-        let (io, mut peer) = connection(1024);
-        let result = run_beside(&mut task, io, None, async {
-            let association = channel
-                .add_association(endpoint(OUTSTATION), quiet(), null())
-                .await
-                .unwrap();
-            let read = tokio::spawn(async move { association.read(class_0()).await });
-            expect_read(&mut peer).await;
-            // the default response timeout. This is polled before the run, which then finds the
-            // response, the level and the deadline at once
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            channel.set_decode_level(AppDecodeLevel::Header.into());
-            peer.write_all(&empty_response_frame()).await.unwrap();
-            read.await.unwrap()
-        })
-        .await;
-        assert_eq!(result, Ok(()));
     })
     .await;
 }

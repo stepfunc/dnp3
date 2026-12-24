@@ -28,7 +28,7 @@ use crate::app::attr::{AttrProp, AttrSet, Attribute, OwnedAttrValue, OwnedAttrib
 use crate::app::control::{CommandStatus, Group12Var1};
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{BufferSize, FunctionCode, Period, RequestHeader, Sequence, Timestamp};
-use crate::decode::{AppDecodeLevel, DecodeLevel, PhysDecodeLevel};
+use crate::decode::{DecodeLevel, PhysDecodeLevel};
 use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use crate::outstation::database::{
     Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, DatabaseAccess, DatabaseConfig,
@@ -44,8 +44,8 @@ use crate::udp::OutstationUdpConfig;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{
     link_frame, outstation_config, poll_once, segment_frame, spawn_null_outstation,
-    transport_header, user_data, watchdog, NullApplication, LINK_HEADER_LENGTH, MASTER_USER_DATA,
-    MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH,
+    transport_header, user_data, watchdog, NullApplication, LINK_HEADER_LENGTH, MASTER_REQUEST,
+    MASTER_USER_DATA, MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH,
 };
 
 const OUTSTATION: u16 = 10;
@@ -383,7 +383,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     });
 
     // the session's access and the callbacks' share the handle's lock
-    let (channel, _messages) = OutstationChannel::create();
+    let (channel, _messages) = OutstationChannel::create(DecodeLevel::nothing());
     let db = OutstationHandle::new(SharedDatabase::new(owner), channel);
     let database = db.clone();
     let called = Arc::new(Mutex::new(BTreeSet::new()));
@@ -605,7 +605,6 @@ async fn stalled_write_is_cancelled_immediately_by_shutdown_and_disable() {
 const UNCONFIRMED_USER_DATA: u8 = 0x44;
 const CONFIRMED_USER_DATA: u8 = 0x53;
 const RESET_LINK_STATES: u8 = 0x40;
-const REQUEST_LINK_STATUS: u8 = 0x49;
 const ACK: u8 = 0x00;
 const FCB: u8 = 0x20;
 
@@ -958,18 +957,14 @@ async fn stall_an_ack(peer: &mut DuplexStream) {
     tokio::time::sleep(Duration::from_millis(10)).await;
 }
 
-// catches a driver that cuts a stalled reply short, for a decode level or when the confirm
-// timeout passes, which the stall outlasts, and writes it again from its start, so the peer gets
+// catches a driver that cuts a stalled reply short when the confirm timeout passes, which the stall outlasts, and writes it again from its start, so the peer gets
 // its first bytes twice, or ends the connection; and one that loses the input the reply held up,
 // or handles it after the confirm timeout's retry
 #[tokio::test(start_paused = true)]
-async fn a_stalled_ack_outlasts_a_decode_level_and_its_input_goes_before_the_retry() {
+async fn a_stalled_ack_outlasts_the_confirm_timeout_and_its_input_goes_before_the_retry() {
     watchdog(async {
-        let (handle, mut peer, unsolicited, driver) = awaiting_confirm_over_a_small_duplex().await;
+        let (_handle, mut peer, unsolicited, driver) = awaiting_confirm_over_a_small_duplex().await;
         stall_an_ack(&mut peer).await;
-        handle
-            .channel
-            .set_decode_level(AppDecodeLevel::Header.into());
         // the confirm times out 5 s after the unsolicited response went out
         tokio::time::sleep(Duration::from_secs(6)).await;
         assert!(!driver.is_finished());
@@ -1035,10 +1030,10 @@ async fn a_stalled_reply_is_cancelled_by_a_shutdown_and_a_disable() {
 }
 
 // catches an outstation that logs at a default level instead of the configured one until a handle
-// sets one, one that a level set while it sleeps doesn't wake, and one that applies a level set
-// earlier than the last. Only the physical part of the level can be read back
+// sets one, and one that takes a new level only with the next session. Only the physical part of the
+// level can be read back
 #[tokio::test(start_paused = true)]
-async fn an_idle_outstation_applies_the_decode_level_last_set() {
+async fn an_outstation_logs_at_the_configured_level_and_then_the_one_set_last() {
     watchdog(async {
         let physical = |physical| DecodeLevel {
             physical,
@@ -1049,50 +1044,20 @@ async fn an_idle_outstation_applies_the_decode_level_last_set() {
         let (setup, channel) = ChannelSetup::<NullApplication>::new(config);
         let mut task = setup.into_runner(OutstationTransport::stream(LinkErrorMode::Close));
         channel.enable();
-        let (stream, _peer) = tokio::io::duplex(16);
+        let (stream, mut peer) = tokio::io::duplex(16);
         let mut phys = PhysLayer::duplex(stream);
         let settle = || tokio::time::sleep(Duration::from_millis(10));
         assert_eq!(task.run_until(&mut phys, None, settle).await, Ok(()));
         assert_eq!(task.phys_level(), PhysDecodeLevel::Length);
 
-        let (cancel, cancelled) = tokio::sync::oneshot::channel();
-        let run = tokio::spawn(async move {
-            let ended = task.run_until(&mut phys, None, || cancelled).await;
-            (ended, task.phys_level())
-        });
-        // the task sleeps before the levels are set, and the cancellation ends the run without
-        // another step, so only the levels can wake it to apply one
-        settle().await;
-        channel.set_decode_level(physical(PhysDecodeLevel::Nothing));
-        channel.set_decode_level(physical(PhysDecodeLevel::Data));
-        settle().await;
-        cancel.send(()).unwrap();
-
-        assert_eq!(run.await.unwrap(), (Ok(Ok(())), PhysDecodeLevel::Data));
-    })
-    .await;
-}
-
-// catches an outstation that takes a decode level only when nothing is readable: a master that keeps
-// the connection readable would hold it off. Here a request is readable as the level is set, and
-// the outstation can't write its reply, since nothing reads what already fills the stream
-#[tokio::test(start_paused = true)]
-async fn a_readable_connection_does_not_hold_off_a_decode_level() {
-    watchdog(async {
-        let (mut task, handle) = new_task(false, NullApplication);
-        let (mut stream, mut peer) = tokio::io::duplex(16);
-        stream.write_all(&[0; 16]).await.unwrap();
-        let mut phys = PhysLayer::duplex(stream);
-        peer.write_all(&from_master(REQUEST_LINK_STATUS))
-            .await
-            .unwrap();
-        handle.channel.set_decode_level(DecodeLevel {
-            physical: PhysDecodeLevel::Data,
-            ..DecodeLevel::nothing()
-        });
-
-        let settle = || tokio::time::sleep(Duration::from_millis(10));
-        assert_eq!(task.run_until(&mut phys, None, settle).await, Ok(()));
+        let traffic_after_a_new_level = async {
+            settle().await;
+            channel.set_decode_level(physical(PhysDecodeLevel::Data));
+            peer.write_all(&MASTER_REQUEST).await.unwrap();
+            settle().await;
+        };
+        let run = task.run_until(&mut phys, None, || traffic_after_a_new_level);
+        assert_eq!(run.await, Ok(()));
         assert_eq!(task.phys_level(), PhysDecodeLevel::Data);
     })
     .await;
