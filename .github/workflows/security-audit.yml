@@ -94,7 +94,12 @@ jobs:
           jq -r '.warnings | to_entries[] | .key as $kind | .value[]
                  | "::warning::\($kind): \(.advisory.id) \(.package.name) \(.package.version)"' audit.json
 
-          count=$(jq -r '.vulnerabilities.count // 0' audit.json)
+          # A failed run whose report has no count, or counts nothing, isn't a clean result
+          count=$(jq -r '.vulnerabilities.count | numbers' audit.json)
+          if [ -z "${count}" ] || { [ "${status}" -ne 0 ] && [ "${count}" -eq 0 ]; }; then
+            echo "::error::cargo audit exited with ${status}, but its report counts no vulnerabilities; this is a tool failure"
+            exit 1
+          fi
           echo "count=${count}" >> $GITHUB_OUTPUT
 
           if [ "${count}" -gt 0 ]; then
@@ -178,6 +183,10 @@ jobs:
           if [ -n "${findings}" ]; then
             echo "${findings}"
             echo "::error::OSV-Scanner found vulnerable dependencies"
+            exit 1
+          fi
+          if [ "${status}" -ne 0 ]; then
+            echo "::error::osv-scanner exited with ${status}, but its report counts no vulnerabilities; this is a tool failure"
             exit 1
           fi
           echo "No vulnerable dependencies found."
