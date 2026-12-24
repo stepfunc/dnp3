@@ -21,6 +21,9 @@ pub struct UdpEndpoint {
 
 impl UdpEndpoint {
     /// A socket bound to `local`
+    ///
+    /// An IPv4 socket can't reach an IPv6 outstation, nor the reverse, except that on Linux a
+    /// socket bound to `[::]` reaches both by default.
     pub fn new(local: SocketAddr) -> Self {
         Self {
             local,
