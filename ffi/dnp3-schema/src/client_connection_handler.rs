@@ -81,33 +81,22 @@ fn define_connection_info(
 
     let constructor = lib
         .define_constructor(connection_info.clone())?
-        .doc("Create a new ConnectionInfo. You must call set_endpoint() before using it.")?
-        .build()?;
-
-    let set_endpoint = lib
-        .define_method("set_endpoint", connection_info.clone())?
         .param(
             "endpoint",
             StringType,
             "Endpoint to connect to (hostname or IP:port)",
         )?
         .fails_with(shared.error_type.clone())?
-        .doc(doc("Set the endpoint to connect to").details(
-            "This method must be called before passing the ConnectionInfo to connect_to()",
-        ))?
+        .doc("Create the description of a connection to an endpoint, with defaults for everything else")?
         .build()?;
 
     let set_timeout = lib
         .define_method("set_timeout", connection_info.clone())?
         .param("timeout_ms", DurationType::Milliseconds, TIMEOUT_VALUE)?
+        .fails_with(shared.error_type.clone())?
         .doc(doc("Set the connection timeout").details(
             "Optional: If not called, the operating system's default timeout will be used",
         ))?
-        .build()?;
-
-    let clear_timeout = lib
-        .define_method("clear_timeout", connection_info.clone())?
-        .doc("Clear any previously configured timeout so the OS default is used")?
         .build()?;
 
     let set_local_endpoint = lib
@@ -124,11 +113,6 @@ fn define_connection_info(
                 .details("This is primarily useful for enforcing network segmentation in multi-homed systems, such as OT gateways that bridge device and enterprise networks. By explicitly binding to a specific adapter, you ensure traffic goes out the correct interface regardless of routing table configuration.")
                 .details("Typically you should specify port 0 to let the OS assign an ephemeral port while forcing a specific network adapter. Using a specific non-zero port is rarely needed for client connections and may cause bind failures if the port is already in use.")
         )?
-        .build()?;
-
-    let clear_local_endpoint = lib
-        .define_method("clear_local_endpoint", connection_info.clone())?
-        .doc("Clear any previously configured local endpoint so the OS chooses the interface and port")?
         .build()?;
 
     let set_master_address = lib
@@ -150,17 +134,12 @@ fn define_connection_info(
         .define_class(&connection_info)?
         .constructor(constructor)?
         .destructor(destructor)?
-        .method(set_endpoint)?
         .method(set_timeout)?
-        .method(clear_timeout)?
         .method(set_local_endpoint)?
-        .method(clear_local_endpoint)?
         .method(set_master_address)?
         .doc(
-            doc("Builder for configuring connection parameters")
-                .details("Instances are passed to {class:next_endpoint_action.connect_to()} inside {interface:client_connection_handler.next()}.")
-                .details("You may construct a new instance for each callback to {interface:client_connection_handler.next()} or reuse a single instance to reduce allocations.")
-                .details("When reusing, call {class:connection_info.clear_timeout()} or {class:connection_info.clear_local_endpoint()} before setting new values if you need to revert to the default timeout or adapter selection.")
+            doc("Where and how to make the next connection attempt")
+                .details("Pass it to {class:next_endpoint_action.connect_to()} inside {interface:client_connection_handler.next()}, which copies it, so it can be reused or destroyed afterwards.")
                 .details("Not safe to use from more than one thread at a time."),
         )?
         .build()?;

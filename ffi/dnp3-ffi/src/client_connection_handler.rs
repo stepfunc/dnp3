@@ -5,139 +5,53 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::ffi::ParamError;
+use crate::slot::Config;
 use dnp3::app::Period;
 use dnp3::link::EndpointAddress;
+use dnp3::tcp::Endpoint;
 use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
 use std::time::Duration;
 
-pub struct ConnectionInfo {
-    endpoint: Option<dnp3::tcp::Endpoint>,
-    timeout: Option<Period>,
-    local_endpoint: Option<SocketAddr>,
-    master_address: Option<EndpointAddress>,
-}
+pub type ConnectionInfo = Config<dnp3::tcp::ConnectionInfo>;
 
-impl ConnectionInfo {
-    pub(crate) fn new() -> Self {
-        Self {
-            endpoint: None,
-            timeout: None,
-            local_endpoint: None,
-            master_address: None,
-        }
+pub(crate) unsafe fn connection_info_create(
+    endpoint: &CStr,
+) -> Result<*mut ConnectionInfo, ParamError> {
+    let endpoint = endpoint.to_str()?;
+    // refused here, where the caller can see why, and not once the client resolves it as a name
+    if endpoint.is_empty() {
+        return Err(ParamError::InvalidSocketAddress);
     }
-
-    pub(crate) fn set_endpoint(&mut self, endpoint: &str) -> Result<(), ParamError> {
-        if endpoint.is_empty() {
-            return Err(ParamError::InvalidSocketAddress);
-        }
-        self.endpoint = Some(dnp3::tcp::Endpoint::from(endpoint.to_string()));
-        Ok(())
-    }
-
-    pub(crate) fn set_timeout(&mut self, timeout: Duration) {
-        self.timeout = Some(Period::saturating(timeout));
-    }
-
-    pub(crate) fn clear_timeout(&mut self) {
-        self.timeout = None;
-    }
-
-    pub(crate) fn set_local_endpoint(&mut self, local: SocketAddr) {
-        self.local_endpoint = Some(local);
-    }
-
-    pub(crate) fn clear_local_endpoint(&mut self) {
-        self.local_endpoint = None;
-    }
-
-    pub(crate) fn set_master_address(&mut self, address: u16) -> Result<(), ParamError> {
-        self.master_address = Some(EndpointAddress::try_new(address)?);
-        Ok(())
-    }
-
-    pub(crate) fn build(&self) -> Result<dnp3::tcp::ConnectionInfo, ParamError> {
-        let endpoint = self
-            .endpoint
-            .clone()
-            .ok_or(ParamError::InvalidSocketAddress)?;
-
-        let mut info = dnp3::tcp::ConnectionInfo::new(endpoint);
-
-        if let Some(timeout) = self.timeout {
-            info = info.timeout(timeout);
-        }
-        if let Some(local) = self.local_endpoint {
-            info = info.local_endpoint(local);
-        }
-        if let Some(addr) = self.master_address {
-            info = info.master_address(addr);
-        }
-
-        Ok(info)
-    }
-}
-
-pub(crate) unsafe fn connection_info_create() -> *mut ConnectionInfo {
-    Box::into_raw(Box::new(ConnectionInfo::new()))
+    let endpoint = Endpoint::from(endpoint.to_string());
+    Ok(Config::create(dnp3::tcp::ConnectionInfo::new(endpoint)))
 }
 
 pub(crate) unsafe fn connection_info_destroy(instance: *mut ConnectionInfo) {
-    if !instance.is_null() {
-        drop(Box::from_raw(instance));
-    }
+    Config::destroy(instance)
 }
 
-pub(crate) unsafe fn connection_info_set_endpoint(
+pub(crate) unsafe fn connection_info_set_timeout(
     instance: *mut ConnectionInfo,
-    endpoint: &CStr,
+    timeout: Duration,
 ) -> Result<(), ParamError> {
-    let info = instance.as_mut().ok_or(ParamError::NullParameter)?;
-    info.set_endpoint(endpoint.to_str()?)
-}
-
-pub(crate) unsafe fn connection_info_set_timeout(instance: *mut ConnectionInfo, timeout: Duration) {
-    if let Some(info) = instance.as_mut() {
-        info.set_timeout(timeout);
-    } else {
-        tracing::warn!("connection_info_set_timeout called with null ConnectionInfo instance");
-    }
-}
-
-pub(crate) unsafe fn connection_info_clear_timeout(instance: *mut ConnectionInfo) {
-    if let Some(info) = instance.as_mut() {
-        info.clear_timeout();
-    } else {
-        tracing::warn!("connection_info_clear_timeout called with null ConnectionInfo instance");
-    }
+    Config::update(instance, |x| x.timeout(Period::saturating(timeout)))
 }
 
 pub(crate) unsafe fn connection_info_set_local_endpoint(
     instance: *mut ConnectionInfo,
     local_endpoint: &CStr,
 ) -> Result<(), ParamError> {
-    let info = instance.as_mut().ok_or(ParamError::NullParameter)?;
-    info.set_local_endpoint(local_endpoint.to_str()?.parse()?);
-    Ok(())
-}
-
-pub(crate) unsafe fn connection_info_clear_local_endpoint(instance: *mut ConnectionInfo) {
-    if let Some(info) = instance.as_mut() {
-        info.clear_local_endpoint();
-    } else {
-        tracing::warn!(
-            "connection_info_clear_local_endpoint called with null ConnectionInfo instance"
-        );
-    }
+    let local = local_endpoint.to_str()?.parse()?;
+    Config::update(instance, |x| x.local_endpoint(local))
 }
 
 pub(crate) unsafe fn connection_info_set_master_address(
     instance: *mut ConnectionInfo,
     address: u16,
 ) -> Result<(), ParamError> {
-    let info = instance.as_mut().ok_or(ParamError::NullParameter)?;
-    info.set_master_address(address)
+    let address = EndpointAddress::try_new(address)?;
+    Config::update(instance, |x| x.master_address(address))
 }
 
 pub struct NextEndpointAction {
@@ -159,8 +73,7 @@ pub(crate) unsafe fn next_endpoint_action_connect_to(
     info: *const ConnectionInfo,
 ) -> Result<(), ParamError> {
     let action = instance.as_mut().ok_or(ParamError::NullParameter)?;
-    let info = info.as_ref().ok_or(ParamError::NullParameter)?;
-    action.action = Ok(info.build()?);
+    action.action = Ok(Config::copy(info)?);
     Ok(())
 }
 

@@ -778,4 +778,51 @@ class LifecycleTest {
       runtime.shutdown();
     }
   }
+  // catches a client that doesn't connect where its handler says, and a ConnectionInfo that takes
+  // an
+  // empty endpoint, whose failure the handler would hear of only as a name that doesn't resolve
+  @Test
+  @Timeout(60)
+  void aConnectionHandlerPicksTheEndpoint() throws Exception {
+    assertParamError(ParamError.INVALID_SOCKET_ADDRESS, () -> new ConnectionInfo(""));
+
+    Runtime runtime = runtime(2);
+    try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+      String endpoint = endpoint(server.getLocalPort());
+      ClientConnectionHandler handler =
+          new ClientConnectionHandler() {
+            @Override
+            public Duration disconnected(String addr, String hostname) {
+              return Duration.ofSeconds(1);
+            }
+
+            @Override
+            public void connecting(String addr, String hostname) {}
+
+            @Override
+            public void connectFailed(String addr, String hostname) {}
+
+            @Override
+            public void connected(String addr, String hostname) {}
+
+            @Override
+            public void resolutionFailed(String hostname) {}
+
+            @Override
+            public void next(NextEndpointAction action) {
+              action.connectTo(new ConnectionInfo(endpoint));
+            }
+          };
+      TcpClient client = TcpClient.createWithHandler(handler, "handler");
+      MasterChannel channel =
+          MasterChannel.startTcpClient(runtime, new MasterChannelConfig(MASTER_ADDRESS), client);
+      channel.enable();
+      // times out unless the client connects here
+      server.setSoTimeout((int) TimeUnit.SECONDS.toMillis(WAIT_SECONDS));
+      server.accept().close();
+      channel.shutdown();
+    } finally {
+      runtime.shutdown();
+    }
+  }
 }

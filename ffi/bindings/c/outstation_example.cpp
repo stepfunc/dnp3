@@ -658,10 +658,9 @@ public:
         const auto target = endpoints[current_endpoint];
         std::cout << "connection handler: connecting to " << target.endpoint << " (endpoint " << (current_endpoint + 1) << " of "
                   << endpoints.size() << ")" << std::endl;
-        ConnectionInfo info;
-        info.set_timeout(std::chrono::seconds(10));
         try {
-            info.set_endpoint(target.endpoint);
+            ConnectionInfo info(target.endpoint);
+            info.set_timeout(std::chrono::seconds(10));
             // give each endpoint its own master address to demonstrate per-connection overrides
             info.set_master_address(target.master_address);
             action.connect_to(info);
