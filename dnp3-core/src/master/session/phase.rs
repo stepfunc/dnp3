@@ -409,11 +409,7 @@ impl<A: MasterApplication, S: Completions> Next<A, S> {
         associations: &mut AssociationMap<A, S>,
     ) -> Self {
         match confirm {
-            Some(control) => Self::Staged(StagedTx::Fragment(FragmentTx::Confirm {
-                to,
-                control,
-                then,
-            })),
+            Some(control) => Self::Staged(StagedTx::Confirm { to, control, then }),
             // input ran the application's callbacks since the master was entered
             None => then.proceed(associations, NextRun::FromNextEntry),
         }
@@ -443,11 +439,7 @@ fn request<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
 ) -> Option<StagedTx<A, S>> {
     match next_request(associations, task.meta.dest().link) {
-        Ok((seq, timeout)) => Some(StagedTx::Fragment(FragmentTx::Request {
-            task,
-            seq,
-            timeout,
-        })),
+        Ok((seq, timeout)) => Some(StagedTx::Request { task, seq, timeout }),
         Err(err) => {
             task.fail(associations, err);
             None
@@ -723,10 +715,28 @@ impl<A: MasterApplication, S: Completions> Sending<A, S> {
     }
 }
 
-/// A transmission not yet formatted, and what follows once it's written: a fragment, or a link
-/// status request
+/// A transmission not yet formatted, and what follows once it's written
 enum StagedTx<A: MasterApplication, S: Completions> {
-    Fragment(FragmentTx<A, S>),
+    /// a request whose response the task waits for, for up to `timeout` after it's written
+    Request {
+        task: Started<SolicitedTask<A, S>>,
+        seq: Sequence,
+        timeout: Period,
+    },
+    /// a command that completes once it's written
+    NoResponse {
+        task: Started<CommandNoAckTask<TaskSink<S>>>,
+        seq: Sequence,
+    },
+    /// a confirm to `to` of the response to the task that goes on after it, or of an unsolicited
+    /// response, which isn't the task's
+    Confirm {
+        to: FragmentAddr,
+        control: ControlField,
+        then: Then<A, S>,
+    },
+    /// a link status request, which carries no fragment, whose answer the check waits for, for up
+    /// to `timeout` after it's written
     LinkStatus {
         check: LinkCheck<TaskSink<S>>,
         timeout: Period,
@@ -766,7 +776,7 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         let meta = TaskMeta::start(dest, TaskType::Command, task.function(), associations);
         let task = Started { task, meta };
         match next_request(associations, dest.link) {
-            Ok((seq, _)) => Some(Self::Fragment(FragmentTx::NoResponse { task, seq })),
+            Ok((seq, _)) => Some(Self::NoResponse { task, seq }),
             Err(err) => {
                 task.fail(associations, err);
                 None
@@ -799,134 +809,37 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         tx: &mut Buffer,
         associations: &mut AssociationMap<A, S>,
     ) -> Option<Sending<A, S>> {
-        match self {
-            Self::Fragment(fragment) => match fragment.serialize(tx) {
-                Ok(len) => {
-                    fragment.take_sequence(associations);
-                    Some(Sending::new(Self::Fragment(fragment), Some(len)))
-                }
-                Err(err) => {
-                    fragment.fail_format(associations, err);
-                    None
-                }
-            },
-            link_status @ Self::LinkStatus { .. } => Some(Sending::new(link_status, None)),
-        }
-    }
-
-    /// Where the transmission goes
-    fn destination(&self) -> FragmentAddr {
-        match self {
-            Self::Fragment(fragment) => fragment.destination(),
-            Self::LinkStatus { check, .. } => check.dest,
-        }
-    }
-
-    /// Commit the transition once this transmission is written
-    fn on_sent(self, associations: &mut AssociationMap<A, S>) -> Next<A, S> {
-        match self {
-            Self::Fragment(fragment) => fragment.on_sent(associations),
-            Self::LinkStatus { check, timeout } => Next::Waiting(Waiting::AwaitLinkStatus {
-                check,
-                deadline: Deadline::after_write(timeout, associations.now()),
-            }),
-        }
-    }
-
-    /// Settle the transmission's task, as [`FragmentTx::settle`] does
-    fn settle(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
-        match self {
-            Self::Fragment(fragment) => fragment.settle(associations, err),
-            Self::LinkStatus { check, .. } => check.fail(err),
-        }
-    }
-
-    /// Whether a task goes on with the transmission, which a confirm of an unsolicited response
-    /// may have none of
-    fn has_task(&self) -> bool {
-        match self {
-            Self::Fragment(FragmentTx::Confirm { then, .. }) => then.has_task(),
-            Self::Fragment(FragmentTx::Request { .. } | FragmentTx::NoResponse { .. })
-            | Self::LinkStatus { .. } => true,
-        }
-    }
-
-    /// Settle the transmission as the association with `address` is removed. One for another
-    /// association is kept, though a confirm no longer goes on with a task of the removed one.
-    /// One for it is dropped, settling its task as [`Then::settle`] does, and what follows goes on, which after the confirm
-    /// of an unsolicited response is whatever the master was doing
-    fn remove(
-        self,
-        address: EndpointAddress,
-        associations: &mut AssociationMap<A, S>,
-    ) -> Settled<A, S> {
-        match self {
-            Self::Fragment(FragmentTx::Confirm { to, control, then }) => {
-                let then = then.remove(address, associations);
-                if to.link == address {
-                    return Settled::Dropped(then.proceed(associations, NextRun::FromEntry));
-                }
-                Settled::Kept(Self::Fragment(FragmentTx::Confirm { to, control, then }))
+        match self.serialize(tx) {
+            Ok(fragment_len) => {
+                self.take_sequence(associations);
+                Some(Sending::new(self, fragment_len))
             }
-            tx @ (Self::Fragment(FragmentTx::Request { .. } | FragmentTx::NoResponse { .. })
-            | Self::LinkStatus { .. }) => {
-                if tx.destination().link != address {
-                    return Settled::Kept(tx);
-                }
-                tx.settle(associations, TaskErrorDetail::NoSuchAssociation(address));
-                Settled::Dropped(Next::Idle)
+            Err(err) => {
+                self.fail_format(associations, err);
+                None
             }
         }
     }
-}
 
-/// A transmission as an association's removal leaves it
-enum Settled<A: MasterApplication, S: Completions> {
-    /// another association's, which goes on
-    Kept(StagedTx<A, S>),
-    /// dropped, and what follows instead
-    Dropped(Next<A, S>),
-}
-
-/// A transmission that carries an application fragment, and what follows once it's written
-enum FragmentTx<A: MasterApplication, S: Completions> {
-    /// a request whose response the task waits for, for up to `timeout` after it's written
-    Request {
-        task: Started<SolicitedTask<A, S>>,
-        seq: Sequence,
-        timeout: Period,
-    },
-    /// a command that completes once it's written
-    NoResponse {
-        task: Started<CommandNoAckTask<TaskSink<S>>>,
-        seq: Sequence,
-    },
-    /// a confirm to `to` of the response to the task that goes on after it, or of an unsolicited
-    /// response, which isn't the task's
-    Confirm {
-        to: FragmentAddr,
-        control: ControlField,
-        then: Then<A, S>,
-    },
-}
-
-impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
-    /// Format the fragment into `tx`, returning its length
-    fn serialize(&self, tx: &mut Buffer) -> Result<usize, TaskErrorDetail> {
+    /// Format the transmission's fragment into `tx`, returning its length, or none for a link
+    /// status request
+    fn serialize(&self, tx: &mut Buffer) -> Result<Option<usize>, TaskErrorDetail> {
         match self {
-            Self::Request { task, seq, .. } => format(tx, *seq, &task.task),
-            Self::NoResponse { task, seq } => format(tx, *seq, &task.task),
-            Self::Confirm { control, .. } => format_confirm(tx, *control),
+            Self::Request { task, seq, .. } => format(tx, *seq, &task.task).map(Some),
+            Self::NoResponse { task, seq } => format(tx, *seq, &task.task).map(Some),
+            Self::Confirm { control, .. } => format_confirm(tx, *control).map(Some),
+            Self::LinkStatus { .. } => Ok(None),
         }
     }
 
     /// Advance the association's sequence past a request's, once the request is formatted: from
     /// then on its frames may reach the outstation, so the sequence isn't used again even if the
     /// session ends before they're all written. A confirm echoes the response's sequence and takes
-    /// none
+    /// none, and a link status request has none
     fn take_sequence(&self, associations: &mut AssociationMap<A, S>) {
-        if let Self::Confirm { .. } = self {
-            return;
+        match self {
+            Self::Request { .. } | Self::NoResponse { .. } => {}
+            Self::Confirm { .. } | Self::LinkStatus { .. } => return,
         }
         // a staged request is dropped with its association, so the association is there
         if let Ok(association) = associations.get_mut(self.destination().link) {
@@ -946,20 +859,21 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
                     },
                 ..
             } => Started { task, meta }.fail_format(associations, err),
-            fragment => fragment.settle(associations, err),
+            tx => tx.settle(associations, err),
         }
     }
 
-    /// Where the fragment goes
+    /// Where the transmission goes
     fn destination(&self) -> FragmentAddr {
         match self {
             Self::Request { task, .. } => task.meta.dest(),
             Self::NoResponse { task, .. } => task.meta.dest(),
             Self::Confirm { to, .. } => *to,
+            Self::LinkStatus { check, .. } => check.dest,
         }
     }
 
-    /// Commit the transition once the fragment is written
+    /// Commit the transition once this transmission is written
     fn on_sent(self, associations: &mut AssociationMap<A, S>) -> Next<A, S> {
         match self {
             Self::Request { task, seq, timeout } => Next::Waiting(Waiting::AwaitFirst {
@@ -973,6 +887,10 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
             }
             // the confirm was written after the callbacks of what it confirms
             Self::Confirm { then, .. } => then.proceed(associations, NextRun::FromEntry),
+            Self::LinkStatus { check, timeout } => Next::Waiting(Waiting::AwaitLinkStatus {
+                check,
+                deadline: Deadline::after_write(timeout, associations.now()),
+            }),
         }
     }
 
@@ -983,8 +901,53 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
             Self::Request { task, .. } => task.fail(associations, err),
             Self::NoResponse { task, .. } => task.fail(associations, err),
             Self::Confirm { then, .. } => then.settle(associations, err),
+            Self::LinkStatus { check, .. } => check.fail(err),
         }
     }
+
+    /// Whether a task goes on with the transmission, which a confirm of an unsolicited response
+    /// may have none of
+    fn has_task(&self) -> bool {
+        match self {
+            Self::Confirm { then, .. } => then.has_task(),
+            Self::Request { .. } | Self::NoResponse { .. } | Self::LinkStatus { .. } => true,
+        }
+    }
+
+    /// Settle the transmission as the association with `address` is removed. One for another
+    /// association is kept, though a confirm no longer goes on with a task of the removed one.
+    /// One for it is dropped, settling its task as [`Then::settle`] does, and what follows goes on,
+    /// which after the confirm of an unsolicited response is whatever the master was doing
+    fn remove(
+        self,
+        address: EndpointAddress,
+        associations: &mut AssociationMap<A, S>,
+    ) -> Settled<A, S> {
+        match self {
+            Self::Confirm { to, control, then } => {
+                let then = then.remove(address, associations);
+                if to.link == address {
+                    return Settled::Dropped(then.proceed(associations, NextRun::FromEntry));
+                }
+                Settled::Kept(Self::Confirm { to, control, then })
+            }
+            tx @ (Self::Request { .. } | Self::NoResponse { .. } | Self::LinkStatus { .. }) => {
+                if tx.destination().link != address {
+                    return Settled::Kept(tx);
+                }
+                tx.settle(associations, TaskErrorDetail::NoSuchAssociation(address));
+                Settled::Dropped(Next::Idle)
+            }
+        }
+    }
+}
+
+/// A transmission as an association's removal leaves it
+enum Settled<A: MasterApplication, S: Completions> {
+    /// another association's, which goes on
+    Kept(StagedTx<A, S>),
+    /// dropped, and what follows instead
+    Dropped(Next<A, S>),
 }
 
 /// Format a confirm with `control` into `tx`, returning its length
