@@ -12,7 +12,7 @@ use dnp3_core::master::{AssociationSetup, Master, MasterSetup};
 use tracing::Instrument;
 
 use super::handler::UdpMasterChannel;
-use super::handler::{AssociationHandle, Channel, MasterChannel, MasterChannelConfig};
+use super::handler::{AssociationHandle, MasterChannel, MasterChannelConfig};
 use super::messages::Message;
 use super::poll::PollHandle;
 use super::promise::PromiseFamily;
@@ -40,7 +40,7 @@ use crate::util::clock::TokioClock;
 /// and poll handles, have been dropped, so keep at least one of them for as long as the master
 /// should run.
 pub struct MasterBuilder<A: MasterApplication> {
-    channel: Channel<A>,
+    channel: MasterChannel<A>,
     setup: Setup<A>,
 }
 
@@ -56,7 +56,7 @@ impl<A: MasterApplication> std::fmt::Debug for MasterBuilder<A> {
 ///
 /// Like [`MasterBuilder`], except that each association also names the outstation's UDP address.
 pub struct UdpMasterBuilder<A: MasterApplication> {
-    channel: Channel<A>,
+    channel: MasterChannel<A>,
     setup: Setup<A>,
 }
 
@@ -133,7 +133,7 @@ impl<A: MasterApplication> MasterBuilder<A> {
     pub fn new(config: MasterChannelConfig) -> (Self, MasterChannel<A>) {
         let (channel, rx) = MasterChannel::create(&config);
         let builder = Self {
-            channel: channel.inner().clone(),
+            channel: channel.clone(),
             setup: Setup::new(config, rx),
         };
         (builder, channel)
@@ -223,7 +223,7 @@ impl<A: MasterApplication> UdpMasterBuilder<A> {
 
 impl<'a, A: MasterApplication> AssociationBuilder<'a, A> {
     fn new(
-        channel: &Channel<A>,
+        channel: &MasterChannel<A>,
         address: EndpointAddress,
         entry: AssociationSetup<'a, A, PromiseFamily>,
     ) -> Self {

@@ -210,7 +210,7 @@ async fn a_stalled_reply_is_cancelled_by_a_shutdown_and_a_disable() {
 async fn a_disable_stops_a_stalled_write_while_the_handle_queue_is_full() {
     watchdog(async {
         let (channel, _peer, _read, driver) = stalled_ack_to_a_response().await;
-        let sender = &channel.inner().sender;
+        let sender = &channel.sender;
         let fill = || Message::Master(MasterMsg::RemoveAssociation(endpoint(NOBODY)));
         while sender.try_send_with(fill).is_ok() {}
         assert!(!driver.is_finished());
@@ -386,7 +386,7 @@ async fn a_ready_queue_does_not_hold_up_a_response_that_is_readable() {
             let read = tokio::spawn(async move { association.read(class_0()).await });
             expect_read(&mut peer).await;
             // both are ready when the master next waits: the response and the queue
-            let answers = Answers::queue(&channel.inner().sender);
+            let answers = Answers::queue(&channel.sender);
             peer.write_all(&empty_response_frame()).await.unwrap();
             assert_eq!(read.await.unwrap(), Ok(()));
             answers.answered.load(Ordering::Relaxed)
@@ -410,7 +410,7 @@ async fn a_peer_that_keeps_the_connection_readable_does_not_hold_up_a_handle_mes
         const REQUESTS: usize = 2048;
         let queue = NonZeroUsize::new(1).unwrap();
         let (channel, mut task) = master_with(config().request_queue_size(queue));
-        let sender = &channel.inner().sender;
+        let sender = &channel.sender;
         let (io, mut peer) = connection(1_048_576);
         peer.write_all(&OUTSTATION_REQUEST.repeat(REQUESTS))
             .await
@@ -487,7 +487,7 @@ async fn a_ready_queue_does_not_hold_up_a_request_that_is_due() {
     watchdog(async {
         let queue = NonZeroUsize::new(Answers::COUNT + 1).unwrap();
         let (channel, mut task) = master_with(config().request_queue_size(queue));
-        let sender = &channel.inner().sender;
+        let sender = &channel.sender;
         // the association's startup disables unsolicited responses
         let (added, _) = Promise::one_shot();
         let add = MasterMsg::AddAssociation(

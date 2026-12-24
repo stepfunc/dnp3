@@ -32,11 +32,10 @@ use crate::master::tests::harness::{
     RecordingReader, TestApp, TestFileReader, TestTime,
 };
 use crate::master::{
-    AssociationErrorKind, AssociationHandle, AuthKey, BlockNumber, Channel, CommandError,
-    CommandMode, DeadBandHeader, FileCredentials, FileError, FileHandle, FileReadConfig,
-    MasterChannel, MasterChannelConfig, MasterConfig, OpenFile, OpenFileRequest, OpenMode,
-    PollErrorKind, ReadRequest, Request, TaskError, TaskErrorKind, TaskType, TimeSyncError,
-    TimeSyncProcedure,
+    AssociationErrorKind, AssociationHandle, AuthKey, BlockNumber, CommandError, CommandMode,
+    DeadBandHeader, FileCredentials, FileError, FileHandle, FileReadConfig, MasterChannel,
+    MasterChannelConfig, MasterConfig, OpenFile, OpenFileRequest, OpenMode, PollErrorKind,
+    ReadRequest, Request, TaskError, TaskErrorKind, TaskType, TimeSyncError, TimeSyncProcedure,
 };
 use crate::phys::PhysLayer;
 use crate::util::lifecycle::{RunError, StopReason};
@@ -809,7 +808,7 @@ async fn a_directory_read_drained_at_shutdown_fails_with_the_shutdown() {
 #[tokio::test]
 async fn a_request_that_outlives_the_queue_fails_its_call_with_shutdown() {
     let config = MasterChannelConfig::new(MasterConfig::new(endpoint(1)));
-    let (channel, mut receiver) = Channel::<TestApp>::create(&config);
+    let (channel, mut receiver) = MasterChannel::<TestApp>::create(&config);
     let association = AssociationHandle::new(endpoint(OUTSTATION), channel);
     let mut read = pin!(association.read(class_0()));
     assert!(poll_once(read.as_mut()).is_pending());

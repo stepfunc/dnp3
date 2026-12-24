@@ -40,27 +40,30 @@ use crate::util::channel::{request_queue, RequestReceiver, RequestSender};
 /// The task shuts down when every clone, and every [`AssociationHandle`] and [`PollHandle`] made
 /// from it, has been dropped.
 pub struct MasterChannel<A: MasterApplication> {
-    inner: Channel<A>,
+    /// the queue to the master's task, which the handles made from the channel share
+    pub(crate) sender: RequestSender<Message<A>>,
 }
 
 /// Handle to a master task on a UDP channel
 ///
 /// Like [`MasterChannel`], except that each association also names the outstation's UDP address.
 pub struct UdpMasterChannel<A: MasterApplication> {
-    inner: Channel<A>,
+    /// the same handle as a stream's, which users don't get, because its `add_association` takes no
+    /// destination
+    inner: MasterChannel<A>,
 }
 
 /// Handle used to make requests against a particular outstation associated with the master channel
 pub struct AssociationHandle<A: MasterApplication> {
     address: EndpointAddress,
-    channel: Channel<A>,
+    channel: MasterChannel<A>,
 }
 
 // written out, since a derive would require `A: Clone`
 impl<A: MasterApplication> Clone for MasterChannel<A> {
     fn clone(&self) -> Self {
         Self {
-            inner: self.inner.clone(),
+            sender: self.sender.clone(),
         }
     }
 }
@@ -85,7 +88,7 @@ impl<A: MasterApplication> Clone for AssociationHandle<A> {
 impl<A: MasterApplication> std::fmt::Debug for MasterChannel<A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MasterChannel")
-            .field("inner", &self.inner)
+            .field("sender", &self.sender)
             .finish()
     }
 }
@@ -160,28 +163,7 @@ impl MasterChannelConfig {
     }
 }
 
-/// The queue to a master task that both kinds of channel, and the handles made from them, share
-pub(crate) struct Channel<A: MasterApplication> {
-    pub(crate) sender: RequestSender<Message<A>>,
-}
-
-impl<A: MasterApplication> Clone for Channel<A> {
-    fn clone(&self) -> Self {
-        Self {
-            sender: self.sender.clone(),
-        }
-    }
-}
-
-impl<A: MasterApplication> std::fmt::Debug for Channel<A> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Channel")
-            .field("sender", &self.sender)
-            .finish()
-    }
-}
-
-impl<A: MasterApplication> Channel<A> {
+impl<A: MasterApplication> MasterChannel<A> {
     /// Create a channel and what its task receives from it, with the queue size and the decode
     /// level of `config`
     pub(crate) fn create(config: &MasterChannelConfig) -> (Self, RequestReceiver<Message<A>>) {
@@ -189,27 +171,79 @@ impl<A: MasterApplication> Channel<A> {
         (Self { sender }, receiver)
     }
 
-    pub(crate) fn shutdown(&self) {
+    /// Shut down the master task
+    ///
+    /// Requests still queued, and any made later, fail with [`Shutdown`]. Shutdown is final:
+    /// [`Self::enable`] and [`Self::disable`] do nothing afterwards. The call doesn't wait for the
+    /// task.
+    pub fn shutdown(&self) {
         self.sender.control().shutdown();
     }
 
-    pub(crate) fn enable(&self) {
+    /// Enable communications
+    ///
+    /// A master starts disabled. Once enabled, it connects, or opens its serial port, and runs
+    /// until it's disabled or shut down. The call doesn't wait for the task.
+    ///
+    /// A request made right after this call can fail with
+    /// [`TaskErrorKind::NoConnection`](crate::master::TaskErrorKind::NoConnection) while a TCP or
+    /// TLS client is still connecting: wait for
+    /// [`ClientState::Connected`](crate::tcp::ClientState::Connected) first.
+    pub fn enable(&self) {
         self.sender.control().enable();
     }
 
-    pub(crate) fn disable(&self) {
+    /// Disable communications
+    ///
+    /// The master closes its connection, or stops connecting, fails the requests whose outcome is
+    /// still pending, and waits to be enabled again. The call doesn't wait for the task.
+    ///
+    /// Disabling the channel of a connection that a master server accepted ends it for good: its
+    /// later requests fail with [`Shutdown`].
+    pub fn disable(&self) {
         self.sender.control().disable();
     }
 
-    pub(crate) fn set_decode_level(&self, decode_level: DecodeLevel) {
+    /// Set the decode level of the channel
+    ///
+    /// It replaces the level the channel was configured with, and takes effect once the channel
+    /// finishes what it's doing. The call doesn't wait for that. Once the channel has
+    /// stopped, there is nothing more to log.
+    pub fn set_decode_level(&self, decode_level: DecodeLevel) {
         self.sender.set_decode_level(decode_level);
     }
 
-    pub(crate) fn get_decode_level(&self) -> DecodeLevel {
+    /// The decode level set last, or the one the channel was configured with
+    pub fn get_decode_level(&self) -> DecodeLevel {
         self.sender.decode_level()
     }
 
-    async fn add_association(
+    /// Add an association
+    ///
+    /// * `address` is the DNP3 link-layer address of the outstation
+    /// * `config` controls the behavior of the master for this outstation
+    /// * `app` receives the association's measurements and events
+    pub async fn add_association(
+        &self,
+        address: EndpointAddress,
+        config: AssociationConfig,
+        app: A,
+    ) -> Result<AssociationHandle<A>, AssociationError> {
+        self.add_association_at(address, PhysAddr::NONE, config, app)
+            .await
+    }
+
+    /// Remove an association
+    ///
+    /// * `address` is the DNP3 link-layer address of the outstation
+    pub async fn remove_association(&self, address: EndpointAddress) -> Result<(), Shutdown> {
+        self.sender
+            .send(Message::Master(MasterMsg::RemoveAssociation(address)))
+            .await
+    }
+
+    /// Add an association whose outstation is at `destination`, which only a UDP channel names
+    async fn add_association_at(
         &self,
         address: EndpointAddress,
         destination: PhysAddr,
@@ -230,14 +264,6 @@ impl<A: MasterApplication> Channel<A> {
         .map(|()| AssociationHandle::new(address, self.clone()))
     }
 
-    pub(crate) async fn remove_association(
-        &self,
-        address: EndpointAddress,
-    ) -> Result<(), Shutdown> {
-        self.send_master_message(MasterMsg::RemoveAssociation(address))
-            .await
-    }
-
     /// Send the message that `build` makes from the promise of its reply, and wait for the
     /// reply: the result, or `Shutdown` if the master can't take the message or can't answer
     async fn request<R, E, F>(&self, build: F) -> Result<R, E>
@@ -256,107 +282,18 @@ impl<A: MasterApplication> Channel<A> {
     ) -> impl Future<Output = Result<(), Shutdown>> + '_ {
         self.sender.send(Message::Poll(msg))
     }
-
-    fn send_master_message(
-        &self,
-        msg: MasterMsg<A>,
-    ) -> impl Future<Output = Result<(), Shutdown>> + '_ {
-        self.sender.send(Message::Master(msg))
-    }
-}
-
-impl<A: MasterApplication> MasterChannel<A> {
-    /// Create a channel and what its task receives from it, with the queue size and the decode
-    /// level of `config`
-    pub(crate) fn create(config: &MasterChannelConfig) -> (Self, RequestReceiver<Message<A>>) {
-        let (inner, rx) = Channel::create(config);
-        (Self { inner }, rx)
-    }
-
-    pub(crate) fn inner(&self) -> &Channel<A> {
-        &self.inner
-    }
-
-    /// Shut down the master task
-    ///
-    /// Requests still queued, and any made later, fail with [`Shutdown`]. Shutdown is final:
-    /// [`Self::enable`] and [`Self::disable`] do nothing afterwards. The call doesn't wait for the
-    /// task.
-    pub fn shutdown(&self) {
-        self.inner.shutdown();
-    }
-
-    /// Enable communications
-    ///
-    /// A master starts disabled. Once enabled, it connects, or opens its serial port, and runs
-    /// until it's disabled or shut down. The call doesn't wait for the task.
-    ///
-    /// A request made right after this call can fail with
-    /// [`TaskErrorKind::NoConnection`](crate::master::TaskErrorKind::NoConnection) while a TCP or
-    /// TLS client is still connecting: wait for
-    /// [`ClientState::Connected`](crate::tcp::ClientState::Connected) first.
-    pub fn enable(&self) {
-        self.inner.enable();
-    }
-
-    /// Disable communications
-    ///
-    /// The master closes its connection, or stops connecting, fails the requests whose outcome is
-    /// still pending, and waits to be enabled again. The call doesn't wait for the task.
-    ///
-    /// Disabling the channel of a connection that a master server accepted ends it for good: its
-    /// later requests fail with [`Shutdown`].
-    pub fn disable(&self) {
-        self.inner.disable();
-    }
-
-    /// Set the decode level of the channel
-    ///
-    /// It replaces the level the channel was configured with, and takes effect once the channel
-    /// finishes what it's doing. The call doesn't wait for that. Once the channel has
-    /// stopped, there is nothing more to log.
-    pub fn set_decode_level(&self, decode_level: DecodeLevel) {
-        self.inner.set_decode_level(decode_level);
-    }
-
-    /// The decode level set last, or the one the channel was configured with
-    pub fn get_decode_level(&self) -> DecodeLevel {
-        self.inner.get_decode_level()
-    }
-
-    /// Add an association
-    ///
-    /// * `address` is the DNP3 link-layer address of the outstation
-    /// * `config` controls the behavior of the master for this outstation
-    /// * `app` receives the association's measurements and events
-    pub async fn add_association(
-        &self,
-        address: EndpointAddress,
-        config: AssociationConfig,
-        app: A,
-    ) -> Result<AssociationHandle<A>, AssociationError> {
-        self.inner
-            .add_association(address, PhysAddr::NONE, config, app)
-            .await
-    }
-
-    /// Remove an association
-    ///
-    /// * `address` is the DNP3 link-layer address of the outstation
-    pub async fn remove_association(&self, address: EndpointAddress) -> Result<(), Shutdown> {
-        self.inner.remove_association(address).await
-    }
 }
 
 impl<A: MasterApplication> UdpMasterChannel<A> {
     /// Create a channel and what its task receives from it, with the queue size and the decode
     /// level of `config`
     pub(crate) fn create(config: &MasterChannelConfig) -> (Self, RequestReceiver<Message<A>>) {
-        let (inner, rx) = Channel::create(config);
+        let (inner, rx) = MasterChannel::create(config);
         (Self { inner }, rx)
     }
 
-    pub(crate) fn inner(&self) -> &Channel<A> {
+    /// The channel without the destination its associations need
+    pub(crate) fn inner(&self) -> &MasterChannel<A> {
         &self.inner
     }
 
@@ -404,7 +341,7 @@ impl<A: MasterApplication> UdpMasterChannel<A> {
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
         self.inner
-            .add_association(address, PhysAddr::from(destination), config, app)
+            .add_association_at(address, PhysAddr::from(destination), config, app)
             .await
     }
 
@@ -417,7 +354,7 @@ impl<A: MasterApplication> UdpMasterChannel<A> {
 }
 
 impl<A: MasterApplication> AssociationHandle<A> {
-    pub(crate) fn new(address: EndpointAddress, channel: Channel<A>) -> Self {
+    pub(crate) fn new(address: EndpointAddress, channel: MasterChannel<A>) -> Self {
         Self { address, channel }
     }
 
