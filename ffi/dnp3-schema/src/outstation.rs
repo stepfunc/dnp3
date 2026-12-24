@@ -112,6 +112,12 @@ pub(crate) fn define(
             .warning("Code that runs during this call, such as a logging callback, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
 
+    let get_local_port = lib.define_method("get_local_port", outstation_server.clone())?
+        .returns(Primitive::U16, "The port, or 0 if the server isn't bound")?
+        .doc(doc("Get the port the server is bound to")
+            .details("Use it to find the port the OS assigned to a server created with port 0. It's 0 before {class:outstation_server.bind()} succeeds and after {class:outstation_server.shutdown()}. A port doesn't mean that the server still accepts connections: shutting down the runtime stops it too."))?
+        .build()?;
+
     let shutdown = lib.define_method("shutdown", outstation_server.clone())?
         .doc(doc("Shut down the server and its channels")
             .details("The server stops accepting connections, and each of its channels stops once it observes the request. This method returns without waiting for them: a request in progress completes its callbacks first.")
@@ -132,6 +138,7 @@ pub(crate) fn define(
         .method(set_max_handshakes)?
         .method(add_channel)?
         .method(bind)?
+        .method(get_local_port)?
         .method(shutdown)?
         .doc(doc("TCP server that accepts connections and routes each to an outstation channel by the peer's address")
             .details("The server keeps each of its channels running until the channel is shut down with {class:outstation_channel.shutdown()}, or the server is shut down. {class:outstation_server.shutdown()} stops the server and all of its channels."))?
