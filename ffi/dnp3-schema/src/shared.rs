@@ -46,7 +46,6 @@ pub(crate) struct SharedDefinitions {
     pub frozen_counter_it: AbstractIteratorHandle,
     pub analog_point: UniversalStructHandle,
     pub analog_it: AbstractIteratorHandle,
-    pub _frozen_analog_point: UniversalStructHandle,
     pub frozen_analog_it: AbstractIteratorHandle,
     pub analog_output_status_point: UniversalStructHandle,
     pub analog_output_status_it: AbstractIteratorHandle,
@@ -54,7 +53,6 @@ pub(crate) struct SharedDefinitions {
     pub analog_command_event_it: AbstractIteratorHandle,
     pub unsigned_integer_it: AbstractIteratorHandle,
     pub analog_input_dead_band_it: AbstractIteratorHandle,
-    pub _octet_string: FunctionReturnStructHandle,
     pub octet_string_it: AbstractIteratorHandle,
     pub byte_it: AbstractIteratorHandle,
     pub byte_collection: CollectionHandle,
@@ -290,7 +288,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
         &flags_struct,
         &timestamp_struct,
     )?;
-    let (frozen_analog_point, frozen_analog_it) = build_iterator(
+    let (_, frozen_analog_it) = build_iterator(
         "frozen_analog_input",
         Primitive::Double,
         lib,
@@ -314,7 +312,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
     let unsigned_integer_it = define_unsigned_integer_iterator(lib)?;
     let analog_input_dead_band_it = define_analog_input_dead_band_iterator(lib)?;
 
-    let (octet_string, octet_string_it, byte_it) = build_octet_string(lib)?;
+    let (octet_string_it, byte_it) = build_octet_string(lib)?;
 
     let connect_strategy = define_connect_strategy(lib)?;
     let endpoint_list = define_endpoint_list(lib, error_type.clone(), connect_strategy.clone())?;
@@ -370,7 +368,6 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
         frozen_counter_it,
         analog_point,
         analog_it,
-        _frozen_analog_point: frozen_analog_point,
         frozen_analog_it,
         analog_output_status_point,
         analog_output_status_it,
@@ -378,7 +375,6 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
         analog_command_event_it,
         unsigned_integer_it,
         analog_input_dead_band_it,
-        _octet_string: octet_string,
         octet_string_it,
         byte_it,
         attr,
@@ -1021,7 +1017,7 @@ fn define_analog_output_command_iterator(
         .define_universal_struct(value_struct_decl)?
         .add("index", Primitive::U16, "Index of the command event")?
         .add("status", command_status.clone(), "Status from processing the command that triggered this event")?
-        .add("commanded_value", Primitive::Double, doc("Commanded state of the binary output")
+        .add("commanded_value", Primitive::Double, doc("Commanded value of the analog output")
             .details("All of the variations in group 43 are mapped to double-precision floats")
         )?
         .add("command_type", analog_command_type, "Describes how the value was encoded in the protocol")?
@@ -1089,14 +1085,7 @@ fn define_analog_input_dead_band_iterator(
 
 fn build_octet_string(
     lib: &mut LibraryBuilder,
-) -> Result<
-    (
-        FunctionReturnStructHandle,
-        AbstractIteratorHandle,
-        AbstractIteratorHandle,
-    ),
-    BindingError,
-> {
+) -> Result<(AbstractIteratorHandle, AbstractIteratorHandle), BindingError> {
     let byte_it = lib.define_iterator_with_lifetime("byte_iterator", Primitive::U8)?;
 
     let octet_string_struct_decl = lib.declare_function_return_struct("octet_string")?;
@@ -1110,9 +1099,9 @@ fn build_octet_string(
         .build()?;
 
     let octet_string_iterator =
-        lib.define_iterator_with_lifetime("octet_string_iterator", octet_string_struct.clone())?;
+        lib.define_iterator_with_lifetime("octet_string_iterator", octet_string_struct)?;
 
-    Ok((octet_string_struct, octet_string_iterator, byte_it))
+    Ok((octet_string_iterator, byte_it))
 }
 
 fn define_command_status(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
@@ -1148,7 +1137,7 @@ fn define_analog_command_type(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle
     let command_status = lib
         .define_enum("analog_command_type")?
         .push("i16", "16-bit integer")?
-        .push("i32", "16-bit integer")?
+        .push("i32", "32-bit integer")?
         .push("f32", "single-precision floating point")?
         .push("f64", "double-precision floating point")?
         .doc(doc("Describes the encoding of the commanded value"))?

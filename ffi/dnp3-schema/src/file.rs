@@ -213,30 +213,3 @@ fn define_file_type(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
 
     Ok(value)
 }
-
-/*
-fn define_file_status(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
-    let value = lib
-        .define_enum("file_status")?
-        .doc("File status enumeration used in Group 70 objects")?
-        .push("success", "Requested operation was successful")?
-        .push("permission_denied", "Permission was denied due to improper authentication key, user name, or password")?
-        .push("invalid_mode", "An unsupported or unknown operation mode was requested")?
-        .push("file_not_found", "Requested file does not exist")?
-        .push("file_locked", "Requested file is already in use")?
-        .push("too_many_open", "File could not be opened because of limit on the number of open files")?
-        .push("invalid_handle", "There is no file opened with the handle in the request")?
-        .push("write_block_size", "Outstation is unable to negotiate a suitable write block size")?
-        .push("comm_lost", "Communications were lost or cannot be establishes with end device where file resides")?
-        .push("cannot_abort", "An abort request was unsuccessful because the outstation is unable or not programmed to abort")?
-        .push("not_opened", "File handle does not reference an opened file")?
-        .push("handle_expired", "File closed due to inactivity timeout")?
-        .push("buffer_overrun", "Too much file data was received for outstation to process")?
-        .push("fatal", "An error occurred in the file processing that prevents any further activity with this file")?
-        .push("block_seq", "The block number did not have the expected sequence number")?
-        .push("undefined", "Some other error not listed here occurred")?
-        .build()?;
-
-    Ok(value)
-}
-*/

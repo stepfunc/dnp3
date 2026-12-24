@@ -807,10 +807,10 @@ fn define_restart_delay(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructH
     let restart_delay_type = lib
         .define_enum("restart_delay_type")?
         .push("not_supported", "Restart mode not supported")?
-        .push("seconds", "Value is in seconds (corresponds to g51v1)")?
+        .push("seconds", "Value is in seconds (corresponds to g52v1)")?
         .push(
             "milli_seconds",
-            "Value is in milliseconds (corresponds to g51v2)",
+            "Value is in milliseconds (corresponds to g52v2)",
         )?
         .doc("Type of restart delay value. Used by {struct:restart_delay}.")?
         .build()?;
