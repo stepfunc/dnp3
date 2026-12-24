@@ -86,8 +86,12 @@ fn requests_whose_objects_do_not_parse_or_take_another_qualifier_set_parameter_e
                 &[0x01, 2, 1, 0x28, 1, 0, 0, 0, 0x01],
             ),
             (
-                "READ of g1v2 with the unknown qualifier 0x02",
+                "READ of g1v2 with the unsupported qualifier 0x02",
                 &[0x01, 1, 2, 0x02],
+            ),
+            (
+                "READ of g1v2 with the invalid qualifier 0xFF",
+                &[0x01, 1, 2, 0xFF],
             ),
             ("READ of g1v2 from 5 to 4", &[0x01, 1, 2, 0x00, 5, 4]),
             (

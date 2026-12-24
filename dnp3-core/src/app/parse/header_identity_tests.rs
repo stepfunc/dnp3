@@ -531,6 +531,17 @@ fn truncated_headers_are_rejected() {
     }
 }
 
+/// Whether IEEE 1815-2012 Table 4-6 defines the qualifier: any range specifier through 9 without
+/// a prefix, counts with an index prefix, and the free format with a size prefix
+fn is_valid_qualifier(qualifier: u8) -> bool {
+    match (qualifier >> 4, qualifier & 0x0F) {
+        (0, range) => range <= 9,
+        (1..=3, range) => (7..=9).contains(&range),
+        (4..=6, range) => range == 0xB,
+        _ => false,
+    }
+}
+
 #[test]
 fn unknown_variations_and_qualifiers_are_rejected() {
     for function in FUNCTIONS {
@@ -550,7 +561,11 @@ fn unknown_variations_and_qualifiers_are_rejected() {
                 let input = [1, 2, qualifier, 0, 0, 0];
                 assert_eq!(
                     HeaderCollection::parse(ParseOptions::default(), function, &input).err(),
-                    Some(E::UnknownQualifier(qualifier))
+                    Some(if is_valid_qualifier(qualifier) {
+                        E::UnsupportedQualifier(qualifier)
+                    } else {
+                        E::InvalidQualifier(qualifier)
+                    })
                 );
             }
         }

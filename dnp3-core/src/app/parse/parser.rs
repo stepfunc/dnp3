@@ -743,7 +743,13 @@ impl Variation {
 impl QualifierCode {
     pub(crate) fn parse(cursor: &mut ReadCursor) -> Result<QualifierCode, ObjectParseError> {
         let x = cursor.read_u8()?;
-        Self::try_from(x).map_err(ObjectParseError::UnknownQualifier)
+        Self::try_from(x).map_err(|code| match code {
+            // the rest of the valid codes in IEEE 1815-2012 Table 4-6
+            0x02..=0x05 | 0x09 | 0x18 | 0x19 | 0x27 | 0x29 | 0x37..=0x39 | 0x4B | 0x6B => {
+                ObjectParseError::UnsupportedQualifier(code)
+            }
+            _ => ObjectParseError::InvalidQualifier(code),
+        })
     }
 }
 

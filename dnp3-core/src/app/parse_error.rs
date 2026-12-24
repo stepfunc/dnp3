@@ -29,9 +29,12 @@ pub(crate) enum ObjectParseError {
     /// Unknown group and variation
     #[error("unknown group/variation: g{0}v{1}")]
     UnknownGroupVariation(u8, u8),
-    /// Unknown qualifier code
-    #[error("unknown qualifier: 0x{0:02X}")]
-    UnknownQualifier(u8),
+    /// Qualifier code that is valid, but that the parser doesn't support
+    #[error("unsupported qualifier: 0x{0:02X}")]
+    UnsupportedQualifier(u8),
+    /// Qualifier code that is reserved
+    #[error("invalid qualifier: 0x{0:02X}")]
+    InvalidQualifier(u8),
     /// Insufficient bytes for object header or specified object values
     #[error("insufficient bytes for object header or its data")]
     InsufficientBytes,
@@ -77,11 +80,12 @@ impl ObjectParseError {
     pub(crate) fn cause(&self) -> ParseErrorCause {
         match self {
             ObjectParseError::UnknownGroupVariation(_, _)
+            | ObjectParseError::UnsupportedQualifier(_)
             | ObjectParseError::UnsupportedFreeFormatCount(_) => ParseErrorCause::Unsupported,
             ObjectParseError::InvalidQualifierForVariation(_, _) => {
                 ParseErrorCause::UnsupportedOrInvalid
             }
-            ObjectParseError::UnknownQualifier(_)
+            ObjectParseError::InvalidQualifier(_)
             | ObjectParseError::InsufficientBytes
             | ObjectParseError::InvalidRange(_, _)
             | ObjectParseError::ZeroLengthOctetData
@@ -164,7 +168,8 @@ mod test {
                 UnsupportedOrInvalid,
             ),
             (ObjectParseError::UnsupportedFreeFormatCount(2), Unsupported),
-            (ObjectParseError::UnknownQualifier(0xFF), Invalid),
+            (ObjectParseError::UnsupportedQualifier(0x02), Unsupported),
+            (ObjectParseError::InvalidQualifier(0xFF), Invalid),
             (ObjectParseError::InsufficientBytes, Invalid),
             (ObjectParseError::InvalidRange(2, 1), Invalid),
             (ObjectParseError::ZeroLengthOctetData, Invalid),

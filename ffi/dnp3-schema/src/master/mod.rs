@@ -1180,7 +1180,7 @@ const TASK_ERRORS: &[(&str, &str)] = &[
     // numbers in the enums these errors start
     (
         "unsupported_response",
-        "response contained objects that the library doesn't support, which may be valid DNP3 (e.g. an unknown group and variation)",
+        "response contained objects that the library doesn't support, which may be valid DNP3 (e.g. an unknown group and variation, or a valid qualifier code it doesn't handle)",
     ),
     (
         "unsupported_or_bad_response",
