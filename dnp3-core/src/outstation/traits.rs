@@ -625,10 +625,11 @@ pub trait OutstationApplication {
     )]
     fn on_wrong_solicited_confirm_seq(&mut self, ecsn: Sequence, seq: Sequence) {}
 
-    /// An unsolicited confirm arrived while the outstation waited for a solicited one
+    /// A confirm arrived that the outstation wasn't waiting for, and was ignored
     ///
-    /// `unsolicited` is always true. A confirm received while idle is reported through
-    /// [`Self::on_request_from_idle`].
+    /// `unsolicited` is true for the confirm of an unsolicited response. After
+    /// [`Self::on_solicited_confirm_wait`], a solicited confirm with the wrong sequence number is
+    /// reported through [`Self::on_wrong_solicited_confirm_seq`] instead.
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"

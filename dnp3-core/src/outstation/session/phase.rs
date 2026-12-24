@@ -561,16 +561,7 @@ impl Active {
                 Self::stage_idle(IdleTx::Transient(from))
             }
             Intake::Confirm(_, header) => {
-                ctx.application.on_request_from_idle(header);
-                let kind = if header.control.uns {
-                    "unsolicited"
-                } else {
-                    "solicited"
-                };
-                warn!(
-                    "ignoring {kind} CONFIRM from idle state with seq: {}",
-                    header.control.seq.value()
-                );
+                ctx.on_unexpected_confirm(header);
                 Self::idle()
             }
             Intake::Request(received) => {
@@ -595,8 +586,7 @@ impl Active {
     ) -> Self {
         let seq = header.control.seq;
         if header.control.uns {
-            ctx.application.on_unexpected_confirm(true, seq);
-            warn!("ignoring unsolicited confirm with seq: {}", seq.value());
+            ctx.on_unexpected_confirm(header);
             return Self::sol_wait(wait);
         }
         if seq != wait.series.ecsn {
@@ -666,15 +656,12 @@ impl Active {
             {
                 ctx.state.broadcast.confirmed(ResponseFunction::Response);
             } else {
-                warn!("ignoring solicited confirm with seq: {}", seq.value());
+                ctx.on_unexpected_confirm(header);
             }
             return Self::unsol_wait(wait);
         }
         if seq != wait.seq {
-            warn!(
-                "ignoring unsolicited confirm with wrong sequence number ({})",
-                seq.value()
-            );
+            ctx.on_unexpected_confirm(header);
             return Self::unsol_wait(wait);
         }
 

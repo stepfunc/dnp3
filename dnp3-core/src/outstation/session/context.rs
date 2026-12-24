@@ -6,6 +6,7 @@
 
 use super::state::SessionState;
 use crate::app::parse::options::ParseOptions;
+use crate::app::RequestHeader;
 use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::outstation::config::{OutstationConfig, SessionConfig};
@@ -102,5 +103,16 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             remaining
         });
         self.application.end_confirm(remaining).await;
+    }
+
+    /// Report the confirm of `header`, which isn't one the outstation waits for, and ignore it
+    pub(super) fn on_unexpected_confirm(&mut self, header: RequestHeader) {
+        let (uns, seq) = (header.control.uns, header.control.seq);
+        self.application.on_unexpected_confirm(uns, seq);
+        let kind = if uns { "unsolicited" } else { "solicited" };
+        warn!(
+            "ignoring unexpected {kind} confirm with seq: {}",
+            seq.value()
+        );
     }
 }

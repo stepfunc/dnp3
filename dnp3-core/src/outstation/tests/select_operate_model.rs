@@ -478,9 +478,12 @@ impl Model {
 
         match request {
             // not requests: no response, and nothing changes
-            Request::Confirm { .. } | Request::NotFirst(_) => {
-                return vec![(Outcome::nothing(), next)];
+            Request::Confirm { uns, seq } => {
+                let mut outcome = Outcome::nothing();
+                outcome.events.push(Event::UnexpectedConfirm(uns, seq));
+                return vec![(outcome, next)];
             }
+            Request::NotFirst(_) => return vec![(Outcome::nothing(), next)],
             // TB2016-001: answered with IIN2.0, and not the last valid request. It isn't a
             // SELECT or OPERATE, so it ends the selection (Table 4-9, last row)
             Request::UnknownFunction(_) => {

@@ -1378,8 +1378,9 @@ fn define_outstation_application(
             .param("seq", Primitive::U8, "Received sequence number")?
             .returns_nothing_by_default()?
             .end_callback()?
-        .begin_callback("unexpected_confirm", "Received an unsolicited confirm while waiting for a solicited one")?
-            .param("unsolicited", Primitive::Bool, "Always true")?
+        .begin_callback("unexpected_confirm", doc("Received a confirm that the outstation wasn't waiting for, and ignored it")
+                .details("After {interface:outstation_application.enter_solicited_confirm_wait()}, a solicited confirm with the wrong sequence number is reported through {interface:outstation_application.wrong_solicited_confirm_seq()} instead."))?
+            .param("unsolicited", Primitive::Bool, "True if it's the confirm of an unsolicited response, false if it's the confirm of a solicited one")?
             .param("seq", Primitive::U8, "Received sequence number")?
             .returns_nothing_by_default()?
             .end_callback()?

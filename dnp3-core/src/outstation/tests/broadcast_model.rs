@@ -497,7 +497,7 @@ impl Model {
                 self.callback(Event::SolicitedConfirmWaitNewRequest);
                 self.reset_database();
                 self.phase = Phase::Idle;
-                self.callback(from_idle(function, false, request.seq));
+                self.callback(from_idle(function, request.seq));
                 self.process(function, request);
                 self.idle_poll();
             }
@@ -516,7 +516,7 @@ impl Model {
                 }
             }
             Phase::Idle => {
-                self.callback(from_idle(function, false, request.seq));
+                self.callback(from_idle(function, request.seq));
                 self.process(function, request);
                 self.idle_poll();
             }
@@ -718,7 +718,7 @@ impl Model {
         let seq = self.next_request_seq();
         match self.phase {
             Phase::Idle => {
-                self.callback(from_idle(FunctionCode::Read, false, seq));
+                self.callback(from_idle(FunctionCode::Read, seq));
                 self.respond_to_read(seq);
                 self.idle_poll();
             }
@@ -726,7 +726,7 @@ impl Model {
                 self.callback(Event::SolicitedConfirmWaitNewRequest);
                 self.reset_database();
                 self.phase = Phase::Idle;
-                self.callback(from_idle(FunctionCode::Read, false, seq));
+                self.callback(from_idle(FunctionCode::Read, seq));
                 self.respond_to_read(seq);
                 self.idle_poll();
             }
@@ -738,7 +738,7 @@ impl Model {
     fn enable(&mut self) {
         assert_eq!(self.phase, Phase::Idle, "only generated in idle");
         let seq = self.next_request_seq();
-        self.callback(from_idle(FunctionCode::EnableUnsolicited, false, seq));
+        self.callback(from_idle(FunctionCode::EnableUnsolicited, seq));
         self.classes[usize::from(self.setup.class - 1)] = true;
         let (iin1, reported) = self.iin1();
         let con = reported.is_some();
@@ -748,14 +748,14 @@ impl Model {
 
     fn confirm(&mut self, uns: bool, seq: u8) {
         match self.phase {
-            Phase::Idle => self.callback(from_idle(FunctionCode::Confirm, uns, seq)),
+            Phase::Idle => self.callback(Event::UnexpectedConfirm(uns, seq)),
             Phase::Solicited {
                 seq: expected,
                 reported,
                 ..
             } => {
                 if uns {
-                    self.callback(Event::UnexpectedConfirm(true, seq));
+                    self.callback(Event::UnexpectedConfirm(uns, seq));
                 } else if seq != expected {
                     self.callback(Event::WrongSolicitedConfirmSeq(expected, seq));
                 } else {
@@ -777,6 +777,7 @@ impl Model {
             } => {
                 // no solicited response asked for a confirm during the wait
                 if !uns || seq != expected {
+                    self.callback(Event::UnexpectedConfirm(uns, seq));
                     return;
                 }
                 self.confirmed(reported);

@@ -19,7 +19,7 @@ for diagnosing a master that reads events but never confirms them.
 | The master sends a request | `processRequestFromIdle`<br/>`broadcastReceived` | Know when the master last talked to the outstation, and see broadcast requests |
 | The outstation waits for the master to confirm a response | `enterSolicitedConfirmWait`<br/>`solicitedConfirmReceived`<br/>`solicitedConfirmTimeout`<br/>`solicitedConfirmWaitNewRequest`<br/>`wrongSolicitedConfirmSeq` | Check that the master confirms the events it reads |
 | The outstation sends an unsolicited response | `enterUnsolicitedConfirmWait`<br/>`unsolicitedConfirmed`<br/>`unsolicitedConfirmTimeout` | Spot a master that doesn't confirm unsolicited responses, which keeps events in the buffer and the outstation retrying |
-| Something else happens | `unexpectedConfirm`<br/>`clearRestartIin` | Notice an unsolicited confirm that arrives while the outstation waits for a solicited one, and know when the master has seen that the outstation restarted |
+| Something else happens | `unexpectedConfirm`<br/>`clearRestartIin` | Count confirms the outstation wasn't waiting for, and know when the master has seen that the outstation restarted |
 
 :::tip
 For a "master active" indicator, record the time in `processRequestFromIdle`, and show the link as down when no

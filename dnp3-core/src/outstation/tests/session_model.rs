@@ -1149,7 +1149,7 @@ impl Model {
 
     fn confirm(&mut self, uns: bool, seq: u8) {
         match self.wait {
-            Wait::Idle => {}
+            Wait::Idle => self.callbacks.push(Event::UnexpectedConfirm(uns, seq)),
             Wait::Solicited {
                 ecsn,
                 fin,
@@ -1157,7 +1157,7 @@ impl Model {
                 ..
             } => {
                 if uns {
-                    self.callbacks.push(Event::UnexpectedConfirm(true, seq));
+                    self.callbacks.push(Event::UnexpectedConfirm(uns, seq));
                 } else if seq != ecsn {
                     self.callbacks
                         .push(Event::WrongSolicitedConfirmSeq(ecsn, seq));
@@ -1190,19 +1190,21 @@ impl Model {
                         self.clear_written();
                     }
                     self.end_unsolicited_wait();
-                } else if !uns {
+                } else if uns {
+                    self.callbacks.push(Event::UnexpectedConfirm(uns, seq));
+                } else {
                     // Table 6-1 rows 20, 21 and 30: only the confirm awaited, before its timeout,
                     // without a callback. Once it's late it's no longer awaited
                     let now = self.now;
                     let awaited = solicited.filter(|awaited| now < awaited.deadline);
-                    if let Some(awaited) = awaited.filter(|awaited| awaited.ecsn == seq) {
-                        self.confirmed(awaited.reported);
+                    match awaited.filter(|awaited| awaited.ecsn == seq) {
+                        Some(awaited) => self.confirmed(awaited.reported),
+                        None => self.callbacks.push(Event::UnexpectedConfirm(uns, seq)),
                     }
                     if let Wait::Unsolicited { solicited, .. } = &mut self.wait {
                         *solicited = awaited.filter(|awaited| awaited.ecsn != seq);
                     }
                 }
-                // anything else is ignored
             }
         }
     }
