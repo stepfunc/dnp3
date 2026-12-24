@@ -22,7 +22,7 @@ use crate::master::tests::harness::requests::{
 };
 use crate::master::tests::harness::{ReaderEvent, RecordingReader, TestApp, TestFileReader};
 use crate::master::{
-    AssociationHandle, Channel, FileCredentials, FileErrorKind, FileReadConfig,
+    AssociationHandle, FileCredentials, FileErrorKind, FileReadConfig, MasterChannel,
     MasterChannelConfig, MasterConfig, TaskError,
 };
 use crate::util::lifecycle::{RunError, StopReason};
@@ -282,7 +282,7 @@ async fn file_read_cancelled_while_waiting_for_room_aborts_the_reader_once() {
     watchdog(async {
         let config = MasterChannelConfig::new(MasterConfig::new(endpoint(1)))
             .request_queue_size(NonZeroUsize::MIN);
-        let (channel, _receiver) = Channel::<TestApp>::create(&config);
+        let (channel, _receiver) = MasterChannel::<TestApp>::create(&config);
         // takes the queue's only slot
         channel
             .remove_association(endpoint(OUTSTATION))

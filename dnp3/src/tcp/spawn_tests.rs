@@ -1074,7 +1074,7 @@ mod lifecycle {
 
             let association = AssociationHandle::new(
                 EndpointAddress::try_new(OUTSTATION).unwrap(),
-                gated.channel.inner().clone(),
+                gated.channel.clone(),
             );
             let (promise, request) = Promise::one_shot();
             association
@@ -1154,7 +1154,7 @@ mod lifecycle {
 
             let association = AssociationHandle::new(
                 EndpointAddress::try_new(OUTSTATION).unwrap(),
-                channel.inner().clone(),
+                channel.clone(),
             );
             drop(channel);
             let add_poll = association.add_poll(

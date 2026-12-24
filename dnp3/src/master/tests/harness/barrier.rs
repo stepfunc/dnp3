@@ -17,7 +17,7 @@ pub(crate) const NOBODY: u16 = 0xFFEF;
 /// changes nothing: it adds a poll to an association the master doesn't have. The answer is
 /// `NoSuchAssociation`, or `Shutdown` if the task can't give one
 pub(crate) async fn call_task<A: MasterApplication>(master: &MasterChannel<A>) -> PollErrorKind {
-    let nobody = AssociationHandle::new(endpoint(NOBODY), master.inner().clone());
+    let nobody = AssociationHandle::new(endpoint(NOBODY), master.clone());
     let added = nobody
         .add_poll(ReadRequest::new(), Period::from_secs(1))
         .await;

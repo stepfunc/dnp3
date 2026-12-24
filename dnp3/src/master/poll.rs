@@ -14,7 +14,7 @@ use dnp3_core::master::PollId;
 
 use crate::master::promise::Promise;
 
-use crate::master::Channel;
+use crate::master::MasterChannel;
 
 pub(crate) enum PollMsg {
     /// replies with the id of the new poll
@@ -34,7 +34,7 @@ pub(crate) enum PollMsg {
 /// keeps the master running while it exists.
 #[must_use = "dropping the handle leaves the poll running, but the master shuts down once its channel and every handle to it are dropped"]
 pub struct PollHandle<A: MasterApplication> {
-    channel: Channel<A>,
+    channel: MasterChannel<A>,
     pub(crate) id: PollId,
 }
 
@@ -57,7 +57,7 @@ impl<A: MasterApplication> std::fmt::Debug for PollHandle<A> {
 }
 
 impl<A: MasterApplication> PollHandle<A> {
-    pub(crate) fn new(channel: Channel<A>, id: PollId) -> Self {
+    pub(crate) fn new(channel: MasterChannel<A>, id: PollId) -> Self {
         Self { channel, id }
     }
 

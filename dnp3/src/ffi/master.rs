@@ -7,7 +7,6 @@
 use crate::app::Shutdown;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::Channel;
 use crate::master::{
     AssociationHandle, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig,
     PollHandle, UdpMasterChannel,
@@ -36,10 +35,10 @@ pub enum MasterHandle<A: MasterApplication> {
 }
 
 impl<A: MasterApplication> MasterHandle<A> {
-    /// The queue to the master's task, which both kinds of channel have
-    pub(super) fn inner(&self) -> &Channel<A> {
+    /// The channel, which a UDP channel wraps
+    pub(super) fn inner(&self) -> &MasterChannel<A> {
         match self {
-            Self::Stream(channel) => channel.inner(),
+            Self::Stream(channel) => channel,
             Self::Udp(channel) => channel.inner(),
         }
     }
