@@ -59,7 +59,7 @@ use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::test_fixtures::{null, test_result, NullHandler, TestCompletions, TestSink};
 use crate::master::tests::harness::requests::{
     class_0_request, delay_measure_response, empty_response, free_format_response, unsol_confirm,
-    unsol_null,
+    unsol_null, with_con,
 };
 use crate::master::{
     BlockNumber, FileAction, FileError, FileHandle, FileReadConfig, FileReader, MasterApplication,
@@ -607,6 +607,40 @@ fn a_task_that_fails_runs_again_from_after_the_callbacks() {
             );
         });
     }
+}
+
+// catches a failed time sync whose retry delay runs while its last response's confirm is written:
+// on a link so slow that the delay is over by then, it would be retried at once each time, and
+// never let a poll run
+#[test]
+fn a_failed_time_sync_is_retried_a_delay_after_its_confirm_is_written() {
+    let _bound = WallClockBound::new();
+    let clock = TestClock::with_wall_time(Some(Timestamp::new(0)));
+    let retry = Duration::from_secs(1);
+    let config = AssociationConfig::quiet()
+        .auto_time_sync(Some(TimeSyncProcedure::DirectWriteAbsTime))
+        .auto_tasks_retry_strategy(RetryStrategy::new(
+            Period::saturating(retry),
+            Period::saturating(retry),
+        ));
+    let mut master: Master<_, TestCompletions> = core_with(null(), config);
+    let mut session = master.begin_session(None);
+    let Ok(association) = session.associations().get_mut(OUTSTATION) else {
+        panic!("no association");
+    };
+    association.on_need_time_observed();
+
+    send(&mut session, clock.now());
+    // FIR, FIN and CON, and the outstation still needs the time
+    receive(&mut session, &[0xE0, 0x81, 0x10, 0x00], clock.now());
+    assert_eq!(poll(&mut session, clock.now()), Polled::Transmit);
+    clock.advance(Duration::from_secs(2));
+    send(&mut session, clock.now());
+    let confirmed = clock.now().monotonic;
+    assert_eq!(
+        poll(&mut session, clock.now()),
+        Polled::Wait(Some(confirmed.saturating_add(retry)))
+    );
 }
 
 // catches a time sync that fails to start, and arms its retry from the time read before the
@@ -1435,6 +1469,54 @@ fn a_restart_that_times_out_completes_before_its_failure_is_reported() {
             Event::Fail(TaskType::Restart, TaskErrorDetail::ResponseTimeout)
         ]
     );
+}
+
+// catches a task whose response asks for a confirm that isn't reported until the confirm is
+// written, is reported again then, or whose requester is told after its application
+#[test]
+fn a_restart_whose_response_asks_for_a_confirm_is_reported_before_the_confirm() {
+    let rejected = Iin::new(Iin1::default(), Iin2::PARAMETER_ERROR);
+    let done = with_con(delay_measure_response(Sequence::new(0), 100));
+    let error = TaskErrorDetail::RejectedByIin2(rejected);
+    let restart = TaskType::Restart;
+    let cases: [(&str, &[u8], [Event; 3]); 2] = [
+        (
+            "done",
+            &done,
+            [
+                Event::Start(restart),
+                Event::Completed("restart", true),
+                Event::Success(restart),
+            ],
+        ),
+        (
+            "rejected",
+            &[0xE0, 0x81, 0x00, 0x04],
+            [
+                Event::Start(restart),
+                Event::Completed("restart", false),
+                Event::Fail(restart, error),
+            ],
+        ),
+    ];
+    for (name, response, events) in cases {
+        named_case(name, || {
+            let _bound = WallClockBound::new();
+            let log = Log::default();
+            let mut master = logged_core(&log, AssociationConfig::quiet());
+            let mut session = master.begin_session(None);
+            session
+                .cold_restart(OUTSTATION, log.sink("restart"))
+                .unwrap();
+            send(&mut session, START);
+            receive(&mut session, response, START);
+            assert_eq!(log.take(), events);
+
+            // the confirm
+            send(&mut session, START);
+            assert_eq!(log.take(), []);
+        });
+    }
 }
 
 // catches a time sync whose requester is told after its success is reported
@@ -2895,12 +2977,11 @@ fn the_write_of_a_link_layer_reply_counts_as_the_last_entry() {
     );
 }
 
-// catches a master that leaves what a task left for the next entry until an owed link-layer
-// reply is written: a periodic poll whose READ completed would count its next run from the
-// entry after the reply's write, however long that took, not from the first entry after the
-// READ's callbacks
+// catches a periodic poll whose next run counts from an entry before the master looks for its next
+// task, such as one that only offers a link-layer reply, or is counted only once no request is
+// queued, so the read queued behind it would delay it further
 #[test]
-fn a_periodic_poll_counts_its_next_run_from_the_entry_that_offers_an_owed_reply() {
+fn a_periodic_poll_counts_its_next_run_from_when_the_master_looks_for_the_next_task() {
     let _bound = WallClockBound::new();
     let period = Duration::from_secs(10);
     let mut master = core_with_polls(null(), [class0_poll(period)]);
@@ -2916,13 +2997,13 @@ fn a_periodic_poll_counts_its_next_run_from_the_entry_that_offers_an_owed_reply(
         OUTSTATION_REQUEST.to_vec(),
     ]
     .concat();
-    let read = after(Duration::from_secs(11));
-    let input = read_input(&mut session, read, &frames).expect("the response");
-    assert_eq!(poll_once(pin!(input.handle(read))), Poll::Ready(()));
+    let completed = after(Duration::from_secs(11));
+    let input = read_input(&mut session, completed, &frames).expect("the response");
+    assert_eq!(poll_once(pin!(input.handle(completed))), Poll::Ready(()));
+    let _read = queue_read(&mut session, class0_poll(period).0);
 
-    // the first entry after the READ's callbacks offers the reply, which is written 5 s later
-    let offered = after(Duration::from_secs(12));
-    let Action::Transmit { tx, .. } = session.poll(offered) else {
+    // the link-layer reply goes first, and its write takes 5 s
+    let Action::Transmit { tx, .. } = session.poll(after(Duration::from_secs(12))) else {
         panic!("expected a reply");
     };
     let written = after(Duration::from_secs(17));
@@ -2932,9 +3013,14 @@ fn a_periodic_poll_counts_its_next_run_from_the_entry_that_offers_an_owed_reply(
     };
     assert_eq!(poll_once(pin!(input.handle(written))), Poll::Ready(()));
 
+    // the master looks for the next task, which is the read
+    let looked = after(Duration::from_secs(19));
+    send(&mut session, looked);
+    let answered = after(Duration::from_secs(20));
+    receive(&mut session, &empty_response(Sequence::new(1)), answered);
     assert_eq!(
-        poll(&mut session, written),
-        Polled::Wait(Some(offered.monotonic.saturating_add(period)))
+        poll(&mut session, answered),
+        Polled::Wait(Some(looked.monotonic.saturating_add(period)))
     );
 }
 

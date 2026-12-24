@@ -8,11 +8,11 @@
 
 use super::read::ReadOutcome;
 use crate::app::{FunctionCode, Sequence};
-use crate::master::association::{Association, AssociationMap};
+use crate::master::association::AssociationMap;
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{TaskError, TaskErrorDetail};
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
-use crate::master::tasks::{NonReadDone, NonReadTask, ReadTask, SolicitedTask};
+use crate::master::tasks::{NonReadTask, ReadTask, SolicitedTask};
 use crate::master::{MasterApplication, TaskType};
 use crate::transport::FragmentAddr;
 
@@ -54,14 +54,17 @@ impl TaskMeta {
         self.dest
     }
 
-    /// Tell the association's information callback how the task ended. On success, with the
-    /// function it started with and the sequence of its last request, or for a read, of its last
-    /// fragment
-    fn notify_end<A: MasterApplication, S: Completions>(
+    /// Tell the association's information callback how the task ended, unless the association was
+    /// removed. On success, with the function it started with and the sequence of its last
+    /// request, or for a read, of its last fragment
+    pub(super) fn notify_end<A: MasterApplication, S: Completions>(
         self,
-        association: &mut Association<A, S>,
+        associations: &mut AssociationMap<A, S>,
         result: Result<Sequence, TaskErrorDetail>,
     ) {
+        let Ok(association) = associations.get_mut(self.dest.link) else {
+            return;
+        };
         match result {
             Ok(seq) => association.notify_task_success(self.task_type, self.function, seq),
             Err(err) => association.notify_task_fail(self.task_type, err),
@@ -92,21 +95,21 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
         if let Err(err) = outcome.result(&self.task) {
             return self.fail(associations, err);
         }
-        let Ok(assoc) = associations.get_mut(self.meta.dest.link) else {
-            return self.task.succeed();
-        };
-        assoc.complete_read(self.task, outcome.events_without_request_errors());
-        self.meta.notify_end(assoc, Ok(seq));
+        match associations.get_mut(self.meta.dest.link) {
+            Ok(assoc) => {
+                assoc.complete_read(self.task, outcome.events_without_request_errors());
+            }
+            Err(_) => self.task.succeed(),
+        }
+        self.meta.notify_end(associations, Ok(seq));
     }
 
     pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match associations.get_mut(self.meta.dest.link) {
-            Ok(assoc) => {
-                assoc.fail_read(self.task, err);
-                self.meta.notify_end(assoc, Err(err));
-            }
+            Ok(assoc) => assoc.fail_read(self.task, err),
             Err(_) => drop(self.task.on_task_error(err)),
         }
+        self.meta.notify_end(associations, Err(err));
     }
 
     /// Fail a read whose request can't be formatted. A periodic poll's never will be, so it's
@@ -124,25 +127,10 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
 impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
     pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match associations.get_mut(self.meta.dest.link) {
-            Ok(assoc) => {
-                assoc.fail_non_read(self.task, err);
-                self.meta.notify_end(assoc, Err(err));
-            }
+            Ok(assoc) => assoc.fail_non_read(self.task, err),
             Err(_) => self.task.on_task_error(err),
         }
-    }
-}
-
-impl<A: MasterApplication, S: Completions> Started<NonReadDone<A, S>> {
-    /// Complete a non-read task that is done, whose last request had this sequence. Without its
-    /// association, which was removed, only its requester is told
-    pub(super) fn complete(self, associations: &mut AssociationMap<A, S>, seq: Sequence) {
-        let Ok(assoc) = associations.get_mut(self.meta.dest.link) else {
-            let _: Result<(), TaskErrorDetail> = self.task.report();
-            return;
-        };
-        let result = assoc.complete_non_read(self.task);
-        self.meta.notify_end(assoc, result.map(|()| seq));
+        self.meta.notify_end(associations, Err(err));
     }
 }
 
@@ -154,9 +142,7 @@ impl<D: Complete<Result<(), TaskError>>> Started<CommandNoAckTask<D>> {
         seq: Sequence,
     ) {
         self.task.complete();
-        if let Ok(assoc) = associations.get_mut(self.meta.dest.link) {
-            self.meta.notify_end(assoc, Ok(seq));
-        }
+        self.meta.notify_end(associations, Ok(seq));
     }
 
     pub(super) fn fail<A: MasterApplication, S: Completions>(
@@ -165,9 +151,7 @@ impl<D: Complete<Result<(), TaskError>>> Started<CommandNoAckTask<D>> {
         err: TaskErrorDetail,
     ) {
         self.task.on_task_error(err);
-        if let Ok(assoc) = associations.get_mut(self.meta.dest.link) {
-            self.meta.notify_end(assoc, Err(err));
-        }
+        self.meta.notify_end(associations, Err(err));
     }
 }
 

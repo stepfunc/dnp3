@@ -178,8 +178,8 @@ pub(crate) enum Step<T> {
 
 /// A task for a requester that sends requests and handles their responses until it's done
 ///
-/// The task never reports its own outcome: the session passes it to [`ResponseTask::complete`]
-/// exactly once, whether the task succeeds, its response is bad, or it fails some other way.
+/// The task never reports its own outcome: it's passed to [`ResponseTask::complete`] exactly once,
+/// whether the task succeeds, its response is bad, or it fails some other way.
 /// The automatic tasks and time synchronization aren't response tasks: the association runs them,
 /// since their outcome updates its schedule.
 pub(crate) trait ResponseTask: Sized {
@@ -273,107 +273,40 @@ impl RequestError for FileErrorDetail {
     }
 }
 
-/// Handle a response, returning the task if it has another request to send, or its outcome
+/// What a response leaves of a non-read task: the task, if it has another request to send, or
+/// nothing once it's done, or the error it failed with. Its requester was told of either end
+pub(crate) type Responded<A, S> = Result<Option<NonReadTask<A, S>>, TaskErrorDetail>;
+
+/// Handle a response, completing the task unless it has another request to send, which `next` wraps
 // an `async fn` would add 104 bytes to the future of the master's `Input::handle`
-pub(crate) fn respond<'a, A, S, T, N, D>(
+pub(crate) fn respond<'a, A, S, T, N>(
     mut task: T,
     response: Response<'a>,
     next: N,
-    done: D,
-) -> impl Future<Output = NonReadStep<A, S>> + 'a
+) -> impl Future<Output = Responded<A, S>> + 'a
 where
     A: MasterApplication,
     S: Completions,
     T: ResponseTask + 'a,
     N: FnOnce(T) -> NonReadTask<A, S> + 'a,
-    D: FnOnce(Done<T>) -> NonReadDone<A, S> + 'a,
 {
     async move {
-        let result = match task.on_response(response).await {
-            Ok(Step::Next) => return NonReadStep::Next(next(task)),
-            Ok(Step::Done(output)) => Ok(output),
-            Err(err) => Err(err),
-        };
-        NonReadStep::Done(done(Done { task, result }))
+        match task.on_response(response).await {
+            Ok(Step::Next) => Ok(Some(next(task))),
+            Ok(Step::Done(output)) => {
+                task.complete(Ok(output));
+                Ok(None)
+            }
+            Err(err) => {
+                task.complete(Err(err));
+                Err(err.task_error())
+            }
+        }
     }
 }
 
 fn fail<T: ResponseTask>(task: T, err: TaskErrorDetail) {
     task.complete(Err(err.into()))
-}
-
-/// A response task and its outcome, reported to its requester when it completes, after the
-/// response's confirm if it needs one
-pub(crate) struct Done<T: ResponseTask> {
-    task: T,
-    result: Result<T::Output, T::Error>,
-}
-
-impl<T: ResponseTask> Done<T> {
-    /// Report the outcome to the requester, returning it as the session sees it
-    fn complete(self) -> Result<(), TaskErrorDetail> {
-        let result = match &self.result {
-            Ok(_) => Ok(()),
-            Err(err) => Err(err.task_error()),
-        };
-        self.task.complete(self.result);
-        result
-    }
-}
-
-/// What a non-read task does after it handles a response
-pub(crate) enum NonReadStep<A: MasterApplication, S: Completions> {
-    /// send the task's next request
-    Next(NonReadTask<A, S>),
-    /// the task is done, and completes with this outcome
-    Done(NonReadDone<A, S>),
-}
-
-/// A non-read task that is done, holding its outcome until it completes
-pub(crate) enum NonReadDone<A: MasterApplication, S: Completions> {
-    Auto(AutoTask, Result<(), TaskErrorDetail>),
-    Command(Done<CommandTask<S::Sink<Result<(), CommandError>>>>),
-    TimeSync(
-        TimeSyncTask<TimeSyncSink<S>>,
-        Result<(), TimeSyncErrorDetail>,
-    ),
-    Restart(Done<OneShotTask<RestartType, S>>),
-    EmptyResponseTask(Done<OneShotTask<EmptyResponseRequest, S>>),
-    FileRead(Done<FileReadTask<A::FileReader, S::Sink<DirectoryResult>>>),
-    AuthFile(Done<OneShotTask<AuthFileRequest, S>>),
-    OpenFile(Done<OneShotTask<OpenFileRequest, S>>),
-    CloseFile(Done<OneShotTask<CloseFileRequest, S>>),
-    WriteFileBlock(Done<OneShotTask<WriteBlockRequest, S>>),
-    GetFileInfo(Done<OneShotTask<GetFileInfoRequest, S>>),
-    /// failed before or instead of handling a response, such as a rejection by IIN2
-    Failed(NonReadTask<A, S>, TaskErrorDetail),
-}
-
-impl<A: MasterApplication, S: Completions> NonReadDone<A, S> {
-    /// Report the outcome to the requester, without the association, which was removed, returning
-    /// it as the session sees it. An automatic task has no requester
-    pub(crate) fn report(self) -> Result<(), TaskErrorDetail> {
-        match self {
-            Self::Auto(_, result) => result,
-            Self::TimeSync(task, result) => {
-                task.report(result);
-                result.map_err(RequestError::task_error)
-            }
-            Self::Command(done) => done.complete(),
-            Self::Restart(done) => done.complete(),
-            Self::EmptyResponseTask(done) => done.complete(),
-            Self::FileRead(done) => done.complete(),
-            Self::AuthFile(done) => done.complete(),
-            Self::OpenFile(done) => done.complete(),
-            Self::CloseFile(done) => done.complete(),
-            Self::WriteFileBlock(done) => done.complete(),
-            Self::GetFileInfo(done) => done.complete(),
-            Self::Failed(task, err) => {
-                task.on_task_error(err);
-                Err(err)
-            }
-        }
-    }
 }
 
 /// A request that one response answers
@@ -656,38 +589,6 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             NonReadTask::Auto(task) => self.complete_auto_task(task, Err(err)),
             NonReadTask::TimeSync(task) => self.complete_time_sync(task, Err(err.into())),
             task => task.on_task_error(err),
-        }
-    }
-
-    /// Complete a non-read task that is done: an automatic task or time synchronization updates the
-    /// schedule, any other task reports to its requester. Returns the outcome as the session sees it
-    pub(crate) fn complete_non_read(
-        &mut self,
-        done: NonReadDone<A, S>,
-    ) -> Result<(), TaskErrorDetail> {
-        match done {
-            NonReadDone::Auto(task, result) => {
-                self.complete_auto_task(task, result);
-                result
-            }
-            NonReadDone::TimeSync(task, result) => {
-                self.complete_time_sync(task, result);
-                result.map_err(RequestError::task_error)
-            }
-            NonReadDone::Failed(task, err) => {
-                self.fail_non_read(task, err);
-                Err(err)
-            }
-            // only the requester is told
-            done @ (NonReadDone::Command(_)
-            | NonReadDone::Restart(_)
-            | NonReadDone::EmptyResponseTask(_)
-            | NonReadDone::FileRead(_)
-            | NonReadDone::AuthFile(_)
-            | NonReadDone::OpenFile(_)
-            | NonReadDone::CloseFile(_)
-            | NonReadDone::WriteFileBlock(_)
-            | NonReadDone::GetFileInfo(_)) => done.report(),
         }
     }
 }

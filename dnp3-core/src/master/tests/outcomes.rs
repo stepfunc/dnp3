@@ -870,6 +870,15 @@ impl Unsent {
         }
     }
 
+    /// What the application's diagnostics see of a task of `kind` whose response ended it with
+    /// `end`: a read ends only once its confirm is written or left unsent
+    fn events_of_ended(self, kind: Kind, end: AssocInfoEvent) -> Vec<AssocInfoEvent> {
+        match kind {
+            Kind::Read => self.events(end),
+            _ => vec![end],
+        }
+    }
+
     /// Leave the staged confirm unsent
     fn apply(self, harness: &mut MasterHarness) {
         match self {
@@ -878,8 +887,8 @@ impl Unsent {
         }
     }
 
-    /// What the application's diagnostics see of a task that ends with `end`: nothing once its
-    /// association was removed
+    /// What the application's diagnostics see of a task that ends with `end` once its confirm is
+    /// left unsent: nothing if its association was removed
     fn events(self, end: AssocInfoEvent) -> Vec<AssocInfoEvent> {
         match self {
             Unsent::SessionEnds => vec![end],
@@ -890,24 +899,23 @@ impl Unsent {
 
 /// Start a task of `kind` and process, without running the core, the response `respond` returns
 /// with CON set; then leave its confirm unsent with `unsent`. `respond` also returns, given the
-/// error `unsent` fails a task with more to request with, the reply the requester gets and the
-/// event that ends the task, which the application's diagnostics see unless the association was
-/// removed. Nothing is sent
+/// error `unsent` fails a task with more to request with, the reply the requester gets and what the
+/// application's diagnostics see. Nothing is sent
 fn leave_confirm_unsent<F>(kind: Kind, unsent: Unsent, respond: F)
 where
-    F: FnOnce(&mut Started<'_>, TaskErrorDetail) -> (Vec<u8>, Reply, AssocInfoEvent),
+    F: FnOnce(&mut Started<'_>, TaskErrorDetail) -> (Vec<u8>, Reply, Vec<AssocInfoEvent>),
 {
     named_case(format!("{unsent:?} {kind:?}"), || {
         let mut owner = owner();
         let mut started = start(&mut owner, kind);
-        let (response, reply, end) = respond(&mut started, unsent.error());
+        let (response, reply, events) = respond(&mut started, unsent.error());
         started
             .harness
             .process_response_without_running(&with_con(response));
 
         unsent.apply(&mut started.harness);
         assert_eq!(started.reply.take(), Some(reply));
-        assert_eq!(started.harness.assoc_events.pop(), unsent.events(end));
+        assert_eq!(started.harness.assoc_events.pop(), events);
         started.harness.expect_nothing_sent();
     });
 }
@@ -916,8 +924,8 @@ where
 // processed, with only the confirm that response asked for unsent, with its own error: the task's
 // requester would be led to retry what already ran, such as an OPERATE. And one that drops the
 // task, settles it with another outcome than the response established, success or the error the
-// response carried, or tells a removed association's application. A read its handler aborted on a
-// fragment that isn't the last is settled the same way, with the abort
+// response carried, or tells a removed association's application of a read, which ends only then. A
+// read its handler aborted on a fragment that isn't the last is settled the same way, with the abort
 #[test]
 fn every_task_settles_with_its_final_responses_outcome_when_its_confirm_is_left_unsent() {
     for unsent in UNSENT {
@@ -929,14 +937,18 @@ fn every_task_settles_with_its_final_responses_outcome_when_its_confirm_is_left_
             (
                 response,
                 Kind::Read.failed(aborted),
-                Kind::Read.failure_event(aborted),
+                unsent.events(Kind::Read.failure_event(aborted)),
             )
         });
         for kind in KINDS {
             leave_confirm_unsent(kind, unsent, |started, _| {
                 let (response, last) =
                     kind.final_response(&mut started.harness, &started.request, true);
-                (response, kind.ok(), kind.success_event(last))
+                (
+                    response,
+                    kind.ok(),
+                    unsent.events_of_ended(kind, kind.success_event(last)),
+                )
             });
             leave_confirm_unsent(kind, unsent, |_, _| {
                 let rejected = TaskErrorDetail::RejectedByIin2(REJECTED);
@@ -944,7 +956,7 @@ fn every_task_settles_with_its_final_responses_outcome_when_its_confirm_is_left_
                 (
                     response,
                     kind.failed(rejected),
-                    kind.failure_event(rejected),
+                    unsent.events_of_ended(kind, kind.failure_event(rejected)),
                 )
             });
         }
@@ -957,7 +969,7 @@ fn every_task_settles_with_its_final_responses_outcome_when_its_confirm_is_left_
                 (
                     response,
                     Reply::Command(Err(status.into())),
-                    kind.failure_event(TaskErrorDetail::OperationFailed),
+                    vec![kind.failure_event(TaskErrorDetail::OperationFailed)],
                 )
             });
         }
@@ -978,7 +990,11 @@ fn every_task_with_more_to_request_fails_when_its_confirm_is_left_unsent() {
         ] {
             leave_confirm_unsent(kind, unsent, |started, err| {
                 let response = kind.first_response(&started.request);
-                (response, kind.failed(err), kind.failure_event(err))
+                (
+                    response,
+                    kind.failed(err),
+                    unsent.events(kind.failure_event(err)),
+                )
             });
         }
         leave_confirm_unsent(Kind::Read, unsent, |_, err| {
@@ -987,7 +1003,7 @@ fn every_task_with_more_to_request_fails_when_its_confirm_is_left_unsent() {
             (
                 response,
                 Kind::Read.failed(err),
-                Kind::Read.failure_event(err),
+                unsent.events(Kind::Read.failure_event(err)),
             )
         });
     }

@@ -155,8 +155,8 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         self.end_session(EndReason::Shutdown);
     }
 
-    /// End the session for `reason`: fail the task in progress, unless only the confirm of its
-    /// final response, or of the fragment its read handler aborted a read on, is unsent, then
+    /// End the session for `reason`: fail the task in progress, unless it's a read with only the
+    /// confirm of its last fragment, or of the one its handler aborted it on, unsent, then
     /// each association's queued requests in the order they were queued, and start each
     /// association over for the next session. The associations and their polls stay
     fn end_session(&mut self, reason: EndReason) {
@@ -569,8 +569,7 @@ impl<A: MasterApplication, S: Completions> CoreOps for Master<A, S> {
         self.phase.written(&mut self.associations, now)
     }
 
-    /// Take the time, and count from it what the last task left to schedule: a periodic poll's
-    /// next run, or an automatic task's retry
+    /// Take the time
     fn enter(&mut self, now: Now) {
         self.associations.enter(now);
     }

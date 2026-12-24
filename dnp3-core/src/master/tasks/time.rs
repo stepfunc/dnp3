@@ -17,7 +17,7 @@ use crate::master::completion::{Complete, Completions};
 use crate::master::error::{TaskErrorDetail, TimeSyncError, TimeSyncErrorDetail};
 use crate::master::request::TimeSyncProcedure;
 use crate::master::tasks::empty_response::expect_empty;
-use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask, Step, Task};
+use crate::master::tasks::{NonReadTask, RequestError, Responded, SolicitedTask, Step, Task};
 use crate::master::{MasterApplication, TaskType};
 
 use crate::util::clock::{MonotonicTime, Now};
@@ -36,14 +36,8 @@ enum Requester<D> {
 impl<D: Complete<Result<(), TimeSyncError>>> Requester<D> {
     /// Fail a time synchronization without an association. An automatic one has no one to tell
     fn fail(self, err: TaskErrorDetail) {
-        self.report(Err(TimeSyncErrorDetail::from(err)));
-    }
-
-    /// Report how a time synchronization ended without an association. An automatic one has no
-    /// one to tell
-    fn report(self, result: Result<(), TimeSyncErrorDetail>) {
         match self {
-            Self::User(done) => done.complete(result.map_err(Into::into)),
+            Self::User(done) => done.complete(Err(err.into())),
             Self::Auto => {}
         }
     }
@@ -170,12 +164,6 @@ impl<D: Complete<Result<(), TimeSyncError>>> TimeSyncTask<D> {
     pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
         self.requester.fail(err)
     }
-
-    /// Report how the time synchronization ended to its requester, if it has one, without its
-    /// association, which was removed
-    pub(crate) fn report(self, result: Result<(), TimeSyncErrorDetail>) {
-        self.requester.report(result)
-    }
 }
 
 impl<A: MasterApplication, S: Completions> Association<A, S> {
@@ -208,20 +196,21 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         }
     }
 
-    /// Handle the response to a time synchronization, returning it if it has another request to
-    /// send, or its outcome
+    /// Handle the response to a time synchronization, completing it unless it has another request
+    /// to send
     pub(crate) fn respond_time_sync(
         &mut self,
         now: Now,
         mut task: TimeSyncTask<TimeSyncSink<S>>,
         response: Response<'_>,
-    ) -> NonReadStep<A, S> {
+    ) -> Responded<A, S> {
         let result = match self.time_sync_step(now, &mut task, response) {
-            Ok(Step::Next) => return NonReadStep::Next(NonReadTask::TimeSync(task)),
+            Ok(Step::Next) => return Ok(Some(NonReadTask::TimeSync(task))),
             Ok(Step::Done(())) => Ok(()),
             Err(err) => Err(err),
         };
-        NonReadStep::Done(NonReadDone::TimeSync(task, result))
+        self.complete_time_sync(task, result);
+        result.map(|()| None).map_err(RequestError::task_error)
     }
 
     /// Report the outcome of a time synchronization that ran
@@ -403,21 +392,6 @@ mod tests {
     }
     type TestTask = NonReadTask<TimeApp, TestCompletions>;
 
-    /// Answer `task` with a response that has this IIN and these object headers, completing it
-    /// if that ends it
-    fn respond<A: MasterApplication>(
-        task: NonReadTask<A, TestCompletions>,
-        association: &mut Association<A, TestCompletions>,
-        now: Now,
-        iin: Iin,
-        objects: &[u8],
-    ) -> Result<Option<NonReadTask<A, TestCompletions>>, TaskErrorDetail> {
-        match answer(task, association, now, iin, objects) {
-            NonReadStep::Next(task) => Ok(Some(task)),
-            NonReadStep::Done(done) => association.complete_non_read(done).map(|()| None),
-        }
-    }
-
     /// The request `task` writes, into `buffer`
     fn request<'a>(task: &TestTask, buffer: &'a mut [u8; 20]) -> Request<'a> {
         let mut cursor = WriteCursor::new(buffer);
@@ -432,24 +406,32 @@ mod tests {
     }
 
     /// Answer `task` with a response that has this IIN and these object headers
-    fn answer<A: MasterApplication>(
+    fn respond<A: MasterApplication>(
         task: NonReadTask<A, TestCompletions>,
         association: &mut Association<A, TestCompletions>,
         now: Now,
         iin: Iin,
         objects: &[u8],
-    ) -> NonReadStep<A, TestCompletions> {
+    ) -> Responded<A, TestCompletions> {
         let control = ControlField::response(Sequence::default(), true, true, false);
         let fragment = response(control, iin, objects);
-        let response = ParsedFragment::parse(ParseOptions::default(), &fragment)
+        association.respond_time_sync(now, time_sync(task), parse(&fragment))
+    }
+
+    fn time_sync<A: MasterApplication>(
+        task: NonReadTask<A, TestCompletions>,
+    ) -> TimeSyncTask<TimeSyncSink<TestCompletions>> {
+        match task {
+            NonReadTask::TimeSync(task) => task,
+            _ => panic!("not a time sync"),
+        }
+    }
+
+    fn parse(fragment: &[u8]) -> Response<'_> {
+        ParsedFragment::parse(ParseOptions::default(), fragment)
             .unwrap()
             .to_response()
-            .unwrap();
-
-        let NonReadTask::TimeSync(task) = task else {
-            panic!("not a time sync");
-        };
-        association.respond_time_sync(now, task, response)
+            .unwrap()
     }
 
     fn time_sync_setup(
@@ -1212,15 +1194,13 @@ mod tests {
                 };
                 let iin = Iin::new(Iin1::new(iin1), Iin2::new(0));
                 let bytes = objects.bytes(case.delay_ms);
-                let step = answer(task, &mut association, responded, iin, &bytes);
-                assert_eq!(result.take(), None);
-                match step {
-                    NonReadStep::Next(next) => task = next,
-                    NonReadStep::Done(done) => {
-                        // the session's view of the outcome is the session tests' concern
-                        let _: Result<(), TaskErrorDetail> = association.complete_non_read(done);
-                        return (requests, result.take());
+                // the session's view of the outcome is the session tests' concern
+                match respond(task, &mut association, responded, iin, &bytes) {
+                    Ok(Some(next)) => {
+                        assert_eq!(result.take(), None);
+                        task = next;
                     }
+                    Ok(None) | Err(_) => return (requests, result.take()),
                 }
             }
             // still running after the last answer: the request it would send next
