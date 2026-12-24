@@ -268,7 +268,7 @@ impl Pair {
 
     async fn spawn(config: TestConfig) -> Self {
         let (server, outstation) = Self::spawn_outstation(config).await;
-        let assigned_port = server.local_addr().unwrap().port();
+        let assigned_port = server.local_addr().port();
         let (master, assoc, measurements, rx) = Self::spawn_master(assigned_port, config).await;
 
         Self {

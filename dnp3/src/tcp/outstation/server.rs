@@ -25,7 +25,7 @@ use crate::tcp::task_pool::TaskPool;
 use crate::tcp::{AddressFilter, FilterError, ServerHandle, TcpServer};
 use crate::util::lifecycle::StopReason;
 use crate::util::run_state::RunObserver;
-use crate::util::shutdown::ShutdownListener;
+use crate::util::shutdown::{shutdown_signal, ShutdownListener, ShutdownSignal};
 
 /// How many TLS handshakes a server runs at once, unless [`Server::max_handshakes`] says otherwise
 const DEFAULT_MAX_HANDSHAKES: NonZeroUsize = NonZeroUsize::new(16).unwrap();
@@ -217,8 +217,10 @@ impl Server {
     /// Shutting the handle down, or dropping it, stops the server and shuts down its outstations.
     pub async fn bind(self) -> std::io::Result<(ServerHandle, ServerTask)> {
         let listener = self.tcp.bind().await?;
-        let addr = listener.local_addr().ok();
-        Ok(self.router.into_task(listener, addr))
+        let addr = listener.local_addr()?;
+        let span = tracing::info_span!("tcp-server", "listen" = ?addr);
+        let (signal, inner) = self.router.accept_task(listener);
+        Ok((ServerHandle { addr, signal }, ServerTask { inner, span }))
     }
 }
 
@@ -231,31 +233,15 @@ impl ServerTask {
 }
 
 impl Router {
-    fn into_task(
-        self,
-        listener: tokio::net::TcpListener,
-        addr: Option<SocketAddr>,
-    ) -> (ServerHandle, ServerTask) {
-        let span = match addr {
-            Some(addr) => tracing::info_span!("tcp-server", "listen" = ?addr),
-            None => tracing::info_span!("tcp-server"),
-        };
-        let (handle, inner) = self.accept_task(listener, addr);
-        (handle, ServerTask { inner, span })
-    }
-
-    fn accept_task<L: Listen>(
-        self,
-        listener: L,
-        addr: Option<SocketAddr>,
-    ) -> (ServerHandle, AcceptTask<L>) {
-        let (signal, shutdown_rx) = crate::util::shutdown::shutdown_signal();
+    /// The task that accepts on `listener`, and the signal that stops it
+    fn accept_task<L: Listen>(self, listener: L) -> (ShutdownSignal, AcceptTask<L>) {
+        let (signal, shutdown_rx) = shutdown_signal();
         let task = AcceptTask {
             router: self,
             listener,
             shutdown_rx,
         };
-        (ServerHandle { addr, signal }, task)
+        (signal, task)
     }
 
     async fn run<L: Listen>(&mut self, listener: L, mut shutdown_rx: ShutdownListener) -> Shutdown {
@@ -484,7 +470,7 @@ mod tests {
         use crate::util::test_support::{Timeline, NULL_UNSOLICITED_HEADER};
         use std::num::NonZeroUsize;
         use std::sync::Arc;
-        use tokio::net::{TcpListener, TcpStream};
+        use tokio::net::TcpStream;
         use tokio_rustls::rustls::pki_types::{IpAddr, ServerName};
 
         const fn secs(x: u64) -> Duration {
@@ -521,9 +507,8 @@ mod tests {
         async fn run_on_loopback(
             server: Server,
         ) -> (ServerHandle, SocketAddr, tokio::task::JoinHandle<Shutdown>) {
-            let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = socket.local_addr().unwrap();
-            let (handle, task) = server.router.accept_task(socket, None);
+            let (handle, task) = server.bind().await.unwrap();
+            let addr = handle.local_addr();
             (handle, addr, tokio::spawn(task.run()))
         }
 
@@ -636,7 +621,7 @@ mod tests {
                     .unwrap();
                     tokio::spawn(future);
                     let (accept, mut peers) = FaultyListener::new(&[]);
-                    let (_handle, task) = server.router.accept_task(accept, None);
+                    let (_handle, task) = server.router.accept_task(accept);
                     tokio::spawn(task.run());
 
                     // never sends its ClientHello
@@ -801,7 +786,7 @@ mod tests {
                 )
                 .unwrap();
                 let (listener, mut peers) = FaultyListener::new(&[]);
-                let (_handle, task) = server.router.accept_task(listener, None);
+                let (_handle, task) = server.router.accept_task(listener);
                 let task = tokio::spawn(task.run());
                 let mut stalled = stall_after_hello(&mut peers).await;
 
@@ -928,7 +913,7 @@ mod tests {
                     return;
                 };
                 let (server, mut states) = server_with_filter(filter);
-                let (_handle, task) = server.router.accept_task(listener, None);
+                let (_handle, task) = server.router.accept_task(listener);
                 tokio::spawn(task.run());
 
                 assert_eq!(states.recv().await, Some(ConnectionState::Connected));
@@ -943,9 +928,9 @@ mod tests {
 
     /// run the server on an in-memory listener, returning the handle that keeps it running and
     /// the peers that connect to it
-    fn run_in_memory(server: Server) -> (ServerHandle, Peers) {
+    fn run_in_memory(server: Server) -> (ShutdownSignal, Peers) {
         let (listener, peers) = FaultyListener::new(&[]);
-        let (handle, task) = server.router.accept_task(listener, None);
+        let (handle, task) = server.router.accept_task(listener);
         tokio::spawn(task.run());
         (handle, peers)
     }
@@ -1027,7 +1012,7 @@ mod tests {
             mut shutdown_rx,
         } = task.inner;
         let mut acceptor = Acceptor::new(listener);
-        let _client = tokio::net::TcpStream::connect(handle.local_addr().unwrap())
+        let _client = tokio::net::TcpStream::connect(handle.local_addr())
             .await
             .unwrap();
         match router.next_event(&mut acceptor, &mut shutdown_rx).await {
@@ -1064,7 +1049,7 @@ mod tests {
         watchdog(async {
             let (listener, mut peers) = FaultyListener::new(&[UNKNOWN]);
             let (server, _states) = server_with_outstation();
-            let (handle, task) = server.router.accept_task(listener, None);
+            let (handle, task) = server.router.accept_task(listener);
             let task = tokio::spawn(task.run());
 
             let failed_at = peers.attempts.recv().await.unwrap();
@@ -1089,7 +1074,7 @@ mod tests {
             let mut server = Server::new(TcpServer::from_listener(listener), LinkErrorMode::Close);
             let mut states = add_outstation(&mut server, AddressFilter::Any).unwrap();
             let (handle, task) = server.bind().await.unwrap();
-            assert_eq!(handle.local_addr(), Some(addr));
+            assert_eq!(handle.local_addr(), addr);
             let task = tokio::spawn(task.run());
 
             let _client = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -1167,7 +1152,7 @@ mod tests {
         const SETTLE: Duration = Duration::from_millis(1);
 
         struct Fixture {
-            server: ServerHandle,
+            server: ShutdownSignal,
             server_task: JoinHandle<Shutdown>,
             channel: OutstationChannel,
             outstation: OutstationHandle,
@@ -1227,7 +1212,7 @@ mod tests {
                 .unwrap();
             let outstation_task = run(task);
             let (accept, peers) = FaultyListener::new(&[]);
-            let (server, task) = server.router.accept_task(accept, None);
+            let (server, task) = server.router.accept_task(accept);
             Fixture {
                 server,
                 server_task: tokio::spawn(task.run()),

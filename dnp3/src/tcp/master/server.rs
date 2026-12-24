@@ -132,11 +132,8 @@ impl MasterServer {
     pub async fn bind(self) -> std::io::Result<(ServerHandle, MasterServerTask)> {
         let no_delay = self.server.no_delay;
         let listener = self.server.bind().await?;
-        let addr = listener.local_addr().ok();
-        let span = match addr {
-            Some(addr) => tracing::info_span!("master-tcp-server", addr = ?addr),
-            None => tracing::info_span!("master-tcp-server"),
-        };
+        let addr = listener.local_addr()?;
+        let span = tracing::info_span!("master-tcp-server", addr = ?addr);
         let (signal, shutdown) = crate::util::shutdown::shutdown_signal();
         let handle = ServerHandle { addr, signal };
         let task = MasterServerTask {
@@ -665,6 +662,7 @@ mod tests {
     use crate::master::tests::harness::link::{fragment, request_segment, MASTER, OUTSTATION};
     use crate::master::{AssociationError, PollErrorKind, TaskError, TaskErrorKind};
     use crate::tcp::accept::test_util::{assert_closed, Fault, FaultyListener, LOOPBACK, RESET};
+    use crate::util::shutdown::ShutdownSignal;
     use crate::util::test_support::{
         link_frame, null, quiet, sees_close, watchdog, NullHandler, MASTER_REPLY,
         NULL_UNSOLICITED_HEADER, OUTSTATION_REQUEST,
@@ -848,9 +846,7 @@ mod tests {
             .await
             .unwrap();
         let mut task = task.into_accept_task(AcceptAll);
-        let stream = TcpStream::connect(handle.local_addr().unwrap())
-            .await
-            .unwrap();
+        let stream = TcpStream::connect(handle.local_addr()).await.unwrap();
         match task.next_event().await {
             Ok(ServerEvent::Accepted(accepted, _)) => (accepted, stream, handle),
             _ => panic!("no connection accepted"),
@@ -954,9 +950,7 @@ mod tests {
             .await
             .unwrap();
             tokio::spawn(task.run(handler));
-            let stream = TcpStream::connect(server.local_addr().unwrap())
-                .await
-                .unwrap();
+            let stream = TcpStream::connect(server.local_addr()).await.unwrap();
             Self {
                 _server: server,
                 stream,
@@ -1155,7 +1149,7 @@ mod tests {
     }
 
     struct FaultyServer {
-        handle: ServerHandle,
+        handle: ShutdownSignal,
         task: tokio::task::JoinHandle<Result<!, Shutdown>>,
         events: mpsc::UnboundedReceiver<Event>,
         channels: mpsc::UnboundedReceiver<MasterChannel<NullHandler>>,
@@ -1217,7 +1211,7 @@ mod tests {
             let (signal, shutdown_listener) = crate::util::shutdown::shutdown_signal();
             let task = AcceptTask::new(listener, shutdown_listener, config, true, handler);
             Self {
-                handle: ServerHandle { addr: None, signal },
+                handle: signal,
                 task: tokio::spawn(task.run()),
                 events,
                 channels,
