@@ -127,6 +127,7 @@ The minimum version is Rust 1.100.
   are gone, didn't. For what `quiet` did, also set the classes of the startup requests to none, and `keep_alive` to `None`.
 * An outstation's master address is optional and defaults to 1. Set `master_address` if yours differs.
 * `write_device_attr` refuses the write by default, as the bindings already did.
+* Parsing an `EndpointAddress` from a string fails for the special addresses, as `try_new` does.
 * A UDP outstation's socket mode is optional and defaults to one-to-one. Set `OneToMany` if it answers more than one master.
 
 ### Setup
