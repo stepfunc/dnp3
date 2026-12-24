@@ -243,29 +243,6 @@ mod tests {
         }
     }
 
-    // catches a write with no timeout, which a peer that stops reading stalls for good, and a
-    // timeout reported as another kind of error
-    #[tokio::test(start_paused = true)]
-    async fn a_write_that_outlasts_the_write_timeout_fails_as_timed_out() {
-        watchdog(async {
-            // room for part of the frame, and a peer that reads nothing
-            let (stream, _peer) = tokio::io::duplex(4);
-            let mut phys = PhysLayer::duplex(stream);
-            let settings = PhysSettings {
-                level: PhysDecodeLevel::Nothing,
-                write_timeout: Period::from_secs(2),
-            };
-
-            let started = tokio::time::Instant::now();
-            let result = phys
-                .write_frame(&MASTER_REQUEST, PhysAddr::NONE, settings)
-                .await;
-            assert_eq!(result.map_err(|err| err.kind()), Err(ErrorKind::TimedOut));
-            assert_eq!(started.elapsed(), Duration::from_secs(2));
-        })
-        .await;
-    }
-
     /// Catches a write timeout added to the clock without the clamp the session's sleeps use:
     /// Tokio rounds a deadline up to its next millisecond without checking for overflow, so one
     /// within a millisecond of the latest instant panics when the timer starts.

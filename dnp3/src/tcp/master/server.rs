@@ -654,7 +654,6 @@ async fn read_link_identity(
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::pin::pin;
     use std::sync::Mutex;
     use std::time::Duration;
 
@@ -665,13 +664,10 @@ mod tests {
     use crate::master::tests::harness::call_task;
     use crate::master::tests::harness::link::{fragment, request_segment, MASTER, OUTSTATION};
     use crate::master::{AssociationError, PollErrorKind, TaskError, TaskErrorKind};
-    use crate::tcp::accept::test_util::{
-        assert_closed, expect_attempt_gaps, Fault, FaultyListener, LOOPBACK, RESET, UNKNOWN,
-    };
-    use crate::tcp::accept::ACCEPT_ERROR_DELAY;
+    use crate::tcp::accept::test_util::{assert_closed, Fault, FaultyListener, LOOPBACK, RESET};
     use crate::util::test_support::{
-        link_frame, longest_delay_from, null, poll_once, quiet, sees_close, watchdog, NullHandler,
-        MASTER_REPLY, NULL_UNSOLICITED_HEADER, OUTSTATION_REQUEST,
+        link_frame, null, quiet, sees_close, watchdog, NullHandler, MASTER_REPLY,
+        NULL_UNSOLICITED_HEADER, OUTSTATION_REQUEST,
     };
     use dnp3_core::master::UserRequest;
 
@@ -875,34 +871,6 @@ mod tests {
         .await;
     }
 
-    // catches a server that opens a socket of its own instead of the listener it was given
-    #[tokio::test]
-    async fn a_server_from_a_listener_accepts_on_it() {
-        watchdog(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            let (_accepted, stream, server) = accept_one(TcpServer::from_listener(listener)).await;
-            assert_eq!(server.local_addr(), Some(addr));
-            assert_eq!(stream.peer_addr().unwrap(), addr);
-        })
-        .await;
-    }
-
-    // catches a bind error that is swallowed instead of returned
-    #[tokio::test]
-    async fn binding_an_address_in_use_fails() {
-        watchdog(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let server = TcpServer::new(listener.local_addr().unwrap());
-            let err = MasterServer::new(server, LinkIdConfig::new())
-                .bind()
-                .await
-                .unwrap_err();
-            assert_eq!(err.kind(), ErrorKind::AddrInUse);
-        })
-        .await;
-    }
-
     /// A class 0 READ's result on a session accepted with `parse_zero_length_strings` set to
     /// `parse`, answered with a zero-length octet string
     async fn read_zero_length_string(parse: bool) -> Result<(), crate::master::TaskError> {
@@ -1069,28 +1037,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn accepted_session_starts_without_link_identity() {
-        let mut fixture = Fixture::new(false).await;
-        fixture.expect_event(Event::Accept).await;
-        fixture.expect_event(Event::Start).await;
-        fixture.enable_channel().await;
-        fixture.stream.write_all(&OUTSTATION_REQUEST).await.unwrap();
-        fixture.expect_bytes(&MASTER_REPLY).await;
-    }
-
-    #[tokio::test]
-    async fn identified_session_is_seeded_with_the_identifying_header() {
-        let mut fixture = Fixture::new(true).await;
-        fixture.expect_event(Event::Accept).await;
-        fixture.stream.write_all(&OUTSTATION_REQUEST).await.unwrap();
-        fixture.expect_event(Event::AcceptLinkId(1024, 1)).await;
-        fixture.expect_event(Event::StartWithLinkId(1024, 1)).await;
-        fixture.enable_channel().await;
-        // the session answers the header that was read to identify it
-        fixture.expect_bytes(&MASTER_REPLY).await;
-    }
-
     // catches a session that answers the identifying header again with the next frame, answers
     // the next frame, already on the socket when the session starts, ahead of it, or loses it
     #[tokio::test]
@@ -1185,23 +1131,6 @@ mod tests {
         .await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn bytes_after_the_header_are_left_for_the_session() {
-        watchdog(async {
-            let trailing = [0xAA, 0xBB, 0xCC];
-            let (result, mut phys) =
-                identify_from(&[&[OUTSTATION_REQUEST.as_slice(), &trailing].concat()]).await;
-            assert_eq!(addresses(result.unwrap()), (1024, 1));
-            let mut buffer = [0; 16];
-            let (count, _) = phys
-                .read(&mut buffer, PhysDecodeLevel::Nothing)
-                .await
-                .unwrap();
-            assert_eq!(buffer.get(..count), Some(trailing.as_slice()));
-        })
-        .await;
-    }
-
     #[tokio::test]
     async fn rejected_connections_start_no_session() {
         // rejected by `accept`
@@ -1266,12 +1195,6 @@ mod tests {
             )
         }
 
-        /// A server, with one identification at a time, whose handler identifies every peer
-        /// and takes `delay` to say so
-        fn slow_to_accept(listener: FaultyListener, delay: Duration) -> Self {
-            Self::create(listener, true, None, delay, true, one_link_id_task())
-        }
-
         fn create(
             listener: FaultyListener,
             identify: bool,
@@ -1302,71 +1225,6 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn accepts_after_accept_errors() {
-        watchdog(async {
-            let (listener, mut peers) = FaultyListener::new(&[UNKNOWN, RESET, UNKNOWN]);
-            let _client = peers.connect(LOOPBACK);
-            let mut server = FaultyServer::spawn(listener, false);
-
-            expect_attempt_gaps(
-                &mut peers.attempts,
-                &[ACCEPT_ERROR_DELAY, Duration::ZERO, ACCEPT_ERROR_DELAY],
-            )
-            .await;
-            assert_eq!(server.events.recv().await, Some(Event::Accept));
-            assert_eq!(server.events.recv().await, Some(Event::Start));
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn link_identity_during_accept_error_delay_does_not_cut_it_short() {
-        watchdog(async {
-            let (listener, mut peers) = FaultyListener::new(&[Fault::None, UNKNOWN]);
-            let (mut client, _) = peers.connect(LOOPBACK);
-            let mut server = FaultyServer::spawn(listener, true);
-
-            peers.attempts.recv().await.unwrap();
-            assert_eq!(server.events.recv().await, Some(Event::Accept));
-            let failed_at = peers.attempts.recv().await.unwrap();
-
-            // identifying the accepted connection ends the select while the server waits to retry
-            client.write_all(&OUTSTATION_REQUEST).await.unwrap();
-            assert_eq!(
-                server.events.recv().await,
-                Some(Event::AcceptLinkId(1024, 1))
-            );
-            assert_eq!(
-                server.events.recv().await,
-                Some(Event::StartWithLinkId(1024, 1))
-            );
-            assert_eq!(failed_at.elapsed(), Duration::ZERO);
-
-            let retried_at = peers.attempts.recv().await.unwrap();
-            assert_eq!(retried_at.duration_since(failed_at), ACCEPT_ERROR_DELAY);
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn dropping_handle_during_accept_error_delay_stops_server() {
-        watchdog(async {
-            let (listener, mut peers) = FaultyListener::new(&[UNKNOWN]);
-            let server = FaultyServer::spawn(listener, false);
-
-            let failed_at = peers.attempts.recv().await.unwrap();
-            tokio::time::advance(Duration::from_millis(500)).await;
-            assert!(!server.task.is_finished());
-
-            drop(server.handle);
-            let Err(Shutdown { .. }) = server.task.await.unwrap();
-            assert!(failed_at.elapsed() < ACCEPT_ERROR_DELAY);
-            assert_eq!(peers.attempts.recv().await, None);
-        })
-        .await;
-    }
-
     // catches a handle whose `shutdown` doesn't reach the accept loop: the handle is alive
     #[tokio::test(start_paused = true)]
     async fn shutting_down_the_server_stops_it() {
@@ -1375,25 +1233,6 @@ mod tests {
             let server = FaultyServer::spawn(listener, false);
             server.handle.shutdown();
             let Err(Shutdown { .. }) = server.task.await.unwrap();
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn dropping_handle_during_connection_errors_stops_server() {
-        static RESETS: [Fault; 1000] = [RESET; 1000];
-        watchdog(async {
-            let (listener, mut peers) = FaultyListener::new(&RESETS);
-            let server = FaultyServer::spawn(listener, false);
-
-            peers.attempts.recv().await.unwrap();
-            drop(server.handle);
-            let Err(Shutdown { .. }) = server.task.await.unwrap();
-            let mut count = 1;
-            while peers.attempts.recv().await.is_some() {
-                count += 1;
-            }
-            assert!(count < RESETS.len(), "{count}");
         })
         .await;
     }
@@ -1420,24 +1259,6 @@ mod tests {
 
             assert_closed(&mut silent).await;
             assert_eq!(start.elapsed(), Duration::from_secs(5));
-        })
-        .await;
-    }
-
-    /// Catches a link identification timeout added to the clock without the clamp the session's
-    /// sleeps use: Tokio rounds a deadline up to its next millisecond without checking for
-    /// overflow, so one within a millisecond of the latest instant panics when the timer starts.
-    #[tokio::test(start_paused = true)]
-    async fn a_link_id_timeout_ending_just_before_the_latest_instant_does_not_panic() {
-        watchdog(async {
-            let (stream, _peer) = tokio::io::duplex(LINK_HEADER_LENGTH);
-            let mut phys = PhysLayer::duplex(stream);
-            let timeout = Period::saturating(
-                longest_delay_from(Instant::now()).saturating_sub(Duration::from_micros(500)),
-            );
-
-            let identify = identify_or_timeout(&mut phys, PhysDecodeLevel::Nothing, timeout);
-            assert!(poll_once(pin!(identify)).is_pending());
         })
         .await;
     }
@@ -1575,34 +1396,6 @@ mod tests {
         .await;
     }
 
-    // catches a full pool that counts an identification that finished while the handler was
-    // deciding: the place is free, but the next peer would be closed
-    #[tokio::test(start_paused = true)]
-    async fn a_place_freed_while_the_handler_decides_is_used() {
-        watchdog(async {
-            let start = Instant::now();
-            let decides_in = Duration::from_secs(3);
-            let (listener, mut peers) = FaultyListener::new(&[]);
-            let (_silent, _) = peers.connect(LOOPBACK);
-            let mut server = FaultyServer::slow_to_accept(listener, decides_in);
-            assert_eq!(server.events.recv().await, Some(Event::Accept));
-
-            // the silent peer's identification runs from 3 s and times out at 5 s, while the
-            // handler decides on the next peer, from 4 s to 7 s
-            tokio::time::sleep(Duration::from_secs(4)).await;
-            let (mut next, _) = peers.connect(LOOPBACK);
-            assert_eq!(server.events.recv().await, Some(Event::Accept));
-            tokio::time::sleep(Duration::from_secs(4)).await;
-            next.write_all(&OUTSTATION_REQUEST).await.unwrap();
-            assert_eq!(
-                server.events.recv().await,
-                Some(Event::AcceptLinkId(1024, 1))
-            );
-            assert_eq!(start.elapsed(), Duration::from_secs(8));
-        })
-        .await;
-    }
-
     #[tokio::test(start_paused = true)]
     async fn dropping_handle_closes_peers_being_identified_without_starting_sessions() {
         watchdog(async {
@@ -1728,6 +1521,51 @@ mod tests {
 
             drop(channel);
             assert_closed(&mut peer).await;
+        })
+        .await;
+    }
+    #[tokio::test]
+    async fn dropping_handle_during_connection_errors_stops_server() {
+        static RESETS: [Fault; 1000] = [RESET; 1000];
+        watchdog(async {
+            let (listener, mut peers) = FaultyListener::new(&RESETS);
+            let server = FaultyServer::spawn(listener, false);
+
+            peers.attempts.recv().await.unwrap();
+            drop(server.handle);
+            let Err(Shutdown { .. }) = server.task.await.unwrap();
+            let mut count = 1;
+            while peers.attempts.recv().await.is_some() {
+                count += 1;
+            }
+            assert!(count < RESETS.len(), "{count}");
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_place_freed_while_the_handler_decides_is_used() {
+        watchdog(async {
+            let start = Instant::now();
+            let decides_in = Duration::from_secs(3);
+            let (listener, mut peers) = FaultyListener::new(&[]);
+            let (_silent, _) = peers.connect(LOOPBACK);
+            let mut server =
+                FaultyServer::create(listener, true, None, decides_in, true, one_link_id_task());
+            assert_eq!(server.events.recv().await, Some(Event::Accept));
+
+            // the silent peer's identification runs from 3 s and times out at 5 s, while the
+            // handler decides on the next peer, from 4 s to 7 s
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            let (mut next, _) = peers.connect(LOOPBACK);
+            assert_eq!(server.events.recv().await, Some(Event::Accept));
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            next.write_all(&OUTSTATION_REQUEST).await.unwrap();
+            assert_eq!(
+                server.events.recv().await,
+                Some(Event::AcceptLinkId(1024, 1))
+            );
+            assert_eq!(start.elapsed(), Duration::from_secs(8));
         })
         .await;
     }

@@ -16,7 +16,6 @@ use crate::phys::PhysLayer;
 use crate::serial::{PortState, SerialPort, SerialSettings};
 use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::{RoleSession, SessionSettings};
-use crate::util::run_state::RunObserver;
 use dnp3_core::driver::EndReason;
 
 pub(crate) struct SerialTask<S: RoleSession> {
@@ -70,21 +69,13 @@ impl SerialLink {
         delay
     }
 
-    async fn open(&mut self, stop: &RunObserver) -> Result<PhysLayer, OpenError> {
+    async fn open(&mut self) -> Result<PhysLayer, OpenError> {
         let result = match self.held.take() {
             Some(stream) => Ok(stream),
-            // opening is synchronous and can't be interrupted, so a stop is looked for before it,
-            // by the caller, and after it
             None => crate::serial::open(self.path.as_str(), self.serial_settings),
         };
         match result {
-            Err(err) => {
-                // a stop requested during the open isn't a failure to report and retry
-                if let Some(reason) = stop.stop() {
-                    return Err(OpenError::Stop(reason));
-                }
-                Err(OpenError::Retry(self.wait(err).await))
-            }
+            Err(err) => Err(OpenError::Retry(self.wait(err).await)),
             Ok(serial) => {
                 self.back_off.on_success();
                 tracing::info!("serial port open");
@@ -109,8 +100,7 @@ impl<S: RoleSession> Connection for SerialTask<S> {
     }
 
     async fn open(&mut self) -> Result<(PhysLayer, (), SessionSettings), OpenError> {
-        let stop = self.session.run_state();
-        Ok((self.port.open(stop).await?, (), SessionSettings::default()))
+        Ok((self.port.open().await?, (), SessionSettings::default()))
     }
 
     async fn failed(&mut self, _: (), err: EndReason) -> Duration {

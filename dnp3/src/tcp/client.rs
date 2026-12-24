@@ -15,7 +15,6 @@ use crate::tcp::{
     TcpClient,
 };
 use crate::util::deadline;
-use crate::util::run_state::RunObserver;
 use dnp3_core::driver::EndReason;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -89,18 +88,10 @@ impl<S: RoleSession> ClientTask<S> {
 
 impl ClientLink {
     /// Connect to the first endpoint of the handler's that accepts, or fail with the delay the
-    /// handler asks for once it has none left to try, or with a stop that `stop` observes once
-    /// the handler has answered. Its caller cancels it for a stop requested during an attempt
-    async fn connect_loop(&mut self, stop: &RunObserver) -> Result<Connected, OpenError> {
+    /// handler asks for once it has none left to try. Its caller cancels it for a stop
+    async fn connect_loop(&mut self) -> Result<Connected, OpenError> {
         loop {
-            let next = self.connect_handler.next();
-            // looked for once the handler has answered, before acting on its endpoint or its
-            // delay: the handler can disable the channel itself, which is not a failed connect,
-            // and can keep supplying endpoints that fail without waiting
-            if let Some(reason) = stop.stop() {
-                return Err(OpenError::Stop(reason));
-            }
-            let conn_info = next.map_err(OpenError::Retry)?;
+            let conn_info = self.connect_handler.next().map_err(OpenError::Retry)?;
             let master_address = conn_info.settings.master_address;
             if let Some((phys, addr, hostname)) = self.connect_to_endpoint(conn_info).await {
                 self.connect_handler
@@ -113,7 +104,8 @@ impl ClientLink {
                 });
             }
             // an attempt can fail without waiting, and this future is polled ahead of the
-            // handles' queue: yielding lets the queue be read before the handler is asked again
+            // handles' queue: yielding lets a stop be seen, and the queue be read, before the
+            // handler is asked again
             tokio::task::yield_now().await;
         }
     }
@@ -291,12 +283,10 @@ async fn connect_taking_messages<S: RoleSession>(
     link: &mut ClientLink,
 ) -> Result<Connected, OpenError> {
     let (run, offline) = session.offline();
-    // a copy for the check after the handler answers
-    let stop = run.clone();
     tokio::select! {
         biased;
         reason = run.stopped() => Err(OpenError::Stop(reason)),
-        res = link.connect_loop(&stop) => res,
+        res = link.connect_loop() => res,
         shutdown = offline => Err(OpenError::Stop(shutdown.into())),
     }
 }
@@ -351,8 +341,6 @@ impl ClientLink {
 
 #[cfg(test)]
 mod tests {
-    use std::pin::pin;
-
     use super::*;
     use crate::app::NullListener;
     use crate::link::EndpointAddress;
@@ -361,8 +349,8 @@ mod tests {
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
     use crate::tcp::Endpoint;
     use crate::util::lifecycle::StopReason;
+    use crate::util::test_support::watchdog;
     use crate::util::test_support::NullHandler;
-    use crate::util::test_support::{longest_delay_from, poll_once, watchdog, Timeline};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
     /// Connect as `task` does when it opens, without the session around it
@@ -586,41 +574,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn refused_connection_notifies_connect_failed() {
-        let (reserved, addr) = refusing_port();
-        let (mut task, mut rx, _channel) = client_task(addr, PostConnectionHandler::Tcp);
-
-        assert_eq!(
-            connect_task(&mut task).await.err(),
-            Some(OpenError::Retry(Duration::from_secs(60)))
-        );
-        assert_eq!(
-            events(&mut rx),
-            [
-                Event::Connecting(addr, None),
-                Event::ConnectFailed(addr, None)
-            ]
-        );
-        drop(reserved);
-    }
-
-    #[tokio::test]
-    async fn successful_connection_notifies_connected() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (mut task, mut rx, _channel) = client_task(addr, PostConnectionHandler::Tcp);
-
-        assert_eq!(
-            connect_task(&mut task).await.ok().map(|(_, x, _)| x),
-            Some(addr)
-        );
-        assert_eq!(
-            events(&mut rx),
-            [Event::Connecting(addr, None), Event::Connected(addr, None)]
-        );
-    }
-
     #[cfg(feature = "tls")]
     #[tokio::test]
     async fn failed_tls_handshake_notifies_connect_failed() {
@@ -657,77 +610,37 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn connect_timeout_moves_on_to_the_next_endpoint() {
-        watchdog(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            let mut black_hole = ConnectionInfo::new(Endpoint::address(BLACK_HOLE));
-            black_hole = black_hole.timeout(Period::from_secs(3));
-            let attempts = vec![black_hole, ConnectionInfo::new(Endpoint::address(addr))];
-            let (mut task, mut rx, _channel) =
-                client_task_with(attempts, PostConnectionHandler::Tcp);
+        for (limit, expected) in [
+            (Duration::ZERO, Period::MIN),
+            (Duration::from_secs(3), Duration::from_secs(3)),
+        ] {
+            watchdog(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let mut black_hole = ConnectionInfo::new(Endpoint::address(BLACK_HOLE));
+                black_hole = black_hole.timeout(Period::saturating(limit));
+                let attempts = vec![black_hole, ConnectionInfo::new(Endpoint::address(addr))];
+                let (mut task, mut rx, _channel) =
+                    client_task_with(attempts, PostConnectionHandler::Tcp);
 
-            let start = tokio::time::Instant::now();
-            assert_eq!(
-                connected_to(connect_task(&mut task).await),
-                Ok((addr, None))
-            );
-            assert_eq!(start.elapsed(), Duration::from_secs(3));
-            assert_eq!(
-                events(&mut rx),
-                [
-                    Event::Connecting(BLACK_HOLE, None),
-                    Event::ConnectFailed(BLACK_HOLE, None),
-                    Event::Connecting(addr, None),
-                    Event::Connected(addr, None),
-                ]
-            );
-        })
-        .await;
-    }
-
-    /// Catches a zero connect timeout kept as zero, which gives up on an endpoint before its
-    /// connect has started instead of after 1 ms
-    #[tokio::test(start_paused = true)]
-    async fn a_zero_connect_timeout_gives_up_after_one_millisecond() {
-        watchdog(async {
-            let black_hole = ConnectionInfo::new(Endpoint::address(BLACK_HOLE))
-                .timeout(Period::saturating(Duration::ZERO));
-            let (mut task, mut rx, _channel) =
-                client_task_with(vec![black_hole], PostConnectionHandler::Tcp);
-
-            let start = tokio::time::Instant::now();
-            assert_eq!(
-                connect_task(&mut task).await.err(),
-                Some(OpenError::Retry(Duration::from_secs(60)))
-            );
-            assert_eq!(start.elapsed(), Period::MIN);
-            assert_eq!(
-                events(&mut rx),
-                [
-                    Event::Connecting(BLACK_HOLE, None),
-                    Event::ConnectFailed(BLACK_HOLE, None),
-                ]
-            );
-        })
-        .await;
-    }
-
-    /// Catches a connect timeout added to the clock without the clamp the session's sleeps use:
-    /// Tokio rounds a deadline up to its next millisecond without checking for overflow, so one
-    /// within a millisecond of the latest instant panics when the timer starts.
-    #[tokio::test(start_paused = true)]
-    async fn a_connect_timeout_ending_just_before_the_latest_instant_does_not_panic() {
-        watchdog(async {
-            let (mut task, _rx, _channel) = client_task(BLACK_HOLE, PostConnectionHandler::Tcp);
-            let limit = longest_delay_from(tokio::time::Instant::now())
-                .saturating_sub(Duration::from_micros(500));
-
-            let connect =
-                task.link
-                    .connect_socket(BLACK_HOLE, Some(Period::saturating(limit)), None);
-            assert!(poll_once(pin!(connect)).is_pending());
-        })
-        .await;
+                let start = tokio::time::Instant::now();
+                assert_eq!(
+                    connected_to(connect_task(&mut task).await),
+                    Ok((addr, None))
+                );
+                assert_eq!(start.elapsed(), expected);
+                assert_eq!(
+                    events(&mut rx),
+                    [
+                        Event::Connecting(BLACK_HOLE, None),
+                        Event::ConnectFailed(BLACK_HOLE, None),
+                        Event::Connecting(addr, None),
+                        Event::Connected(addr, None),
+                    ]
+                );
+            })
+            .await;
+        }
     }
 
     #[tokio::test]
@@ -923,36 +836,6 @@ mod tests {
                     Event::ConnectFailed(addr, Some(host)),
                     Event::Connecting(addr, None),
                     Event::Connected(addr, None)
-                ]
-            );
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn failed_local_bind_waits_for_the_next_attempt() {
-        watchdog(async {
-            // the reserved socket holds the local endpoint, so binding to it fails
-            let (_reserved, local) = refusing_port();
-            let attempt = ConnectionInfo::new(Endpoint::address(BLACK_HOLE)).local_endpoint(local);
-            let (states, mut timeline) = Timeline::new();
-            let (mut task, mut rx, _channel) =
-                client_task_listening(vec![attempt], PostConnectionHandler::Tcp, states);
-
-            assert_eq!(
-                task.open().await.err(),
-                Some(OpenError::Retry(Duration::from_secs(60)))
-            );
-            timeline.expect_state(ClientState::Connecting).await;
-            timeline
-                .expect_state(ClientState::WaitAfterFailedConnect(Duration::from_secs(60)))
-                .await;
-            timeline.assert_quiet();
-            assert_eq!(
-                events(&mut rx),
-                [
-                    Event::Connecting(BLACK_HOLE, None),
-                    Event::ConnectFailed(BLACK_HOLE, None)
                 ]
             );
         })

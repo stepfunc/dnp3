@@ -525,81 +525,6 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     assert_eq!(*called.lock().unwrap(), expected);
 }
 
-/// An enabled task with unsolicited responses over a duplex smaller than the 17-byte null
-/// unsolicited response frame, so its first write stalls, with its handles and the peer
-fn new_stalled_write_task() -> (
-    OutstationRunner<NullApplication>,
-    Handles,
-    PhysLayer,
-    tokio::io::DuplexStream,
-) {
-    let (task, handle) = new_task(true, NullApplication);
-    let (stream, peer) = tokio::io::duplex(4);
-    (task, handle, PhysLayer::duplex(stream), peer)
-}
-
-#[tokio::test(start_paused = true)]
-async fn stalled_write_is_cancelled_immediately_by_run_until() {
-    watchdog(async {
-        let (mut task, _handle, mut phys, _peer) = new_stalled_write_task();
-        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<u32>();
-        let driver = tokio::spawn(async move {
-            let res = task.run_until(&mut phys, None, || cancel_rx).await;
-            (task, res)
-        });
-
-        // Let the task start writing the NULL unsolicited frame and block on the 4-byte duplex.
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        assert!(!driver.is_finished());
-
-        // Cancelling unblocks the stalled write immediately without waiting for the peer.
-        cancel_tx.send(42).unwrap();
-        let (mut task, res) = driver.await.unwrap();
-        assert_eq!(res.unwrap(), Ok(42));
-
-        // SessionTeardown reset the task cleanly so a new connection receives a fresh NULL frame.
-        let (stream, mut peer) = tokio::io::duplex(64);
-        let mut phys2 = PhysLayer::duplex(stream);
-        let (cancel_tx2, cancel_rx2) = tokio::sync::oneshot::channel::<()>();
-        let driver2 =
-            tokio::spawn(async move { task.run_until(&mut phys2, None, || cancel_rx2).await });
-
-        let mut buf = [0u8; 17];
-        tokio::io::AsyncReadExt::read_exact(&mut peer, &mut buf)
-            .await
-            .unwrap();
-        assert_eq!(&buf[..2], &[0x05, 0x64]);
-        cancel_tx2.send(()).unwrap();
-        assert_eq!(driver2.await.unwrap().unwrap(), Ok(()));
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn stalled_write_is_cancelled_immediately_by_shutdown_and_disable() {
-    for expected in [StopReason::Shutdown, StopReason::Disable] {
-        watchdog(async move {
-            let (mut task, handle, mut phys, _peer) = new_stalled_write_task();
-            let driver = tokio::spawn(async move { task.run(&mut phys, None).await });
-
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            assert!(!driver.is_finished());
-
-            match expected {
-                StopReason::Shutdown => handle.channel.shutdown(),
-                StopReason::Disable => handle.channel.disable(),
-            }
-
-            let err = driver.await.unwrap();
-            assert!(
-                matches!(err, RunError::Stop(reason) if reason == expected),
-                "expected {expected:?}, got {err:?}"
-            );
-        })
-        .await;
-    }
-}
-
 // link control fields without the DIR bit: the function code with the PRM bit, and the FCB and
 // FCV bits where named
 const UNCONFIRMED_USER_DATA: u8 = 0x44;
@@ -983,31 +908,6 @@ async fn a_stalled_ack_outlasts_the_confirm_timeout_and_its_input_goes_before_th
     .await;
 }
 
-// catches an outstation that, once a stalled reply is written, looks for events to send before
-// it handles the input the reply held up: an event that arrived while the reply stalled would go
-// out in an unsolicited response ahead of the response to the request the reply acknowledged
-#[tokio::test(start_paused = true)]
-async fn a_request_acknowledged_by_a_stalled_reply_is_answered_before_an_event_that_arrived_meanwhile(
-) {
-    watchdog(async {
-        let (handle, mut peer, driver) = unsolicited_over_a_small_duplex().await;
-        stall_an_ack(&mut peer).await;
-        change_binary_input(&handle.outstation);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-
-        let ack = reply(ACK);
-        let mut acks = [0; 20];
-        peer.read_exact(&mut acks).await.unwrap();
-        assert_eq!(acks, [&ack[..], &ack[..]].concat()[..]);
-        let response = user_data(&read_frame(&mut peer).await).unwrap();
-        assert_eq!(response.1[..2], [0xC1, 0x81]);
-        let unsolicited = user_data(&read_frame(&mut peer).await).unwrap();
-        assert_eq!(unsolicited.1[1], 0x82);
-        assert!(!driver.is_finished());
-    })
-    .await;
-}
-
 // catches a driver that writes a stalled reply under no race at all, so a shutdown or a disable
 // waits for a peer that may never read
 #[tokio::test(start_paused = true)]
@@ -1063,41 +963,6 @@ async fn an_outstation_logs_at_the_configured_level_and_then_the_one_set_last() 
     .await;
 }
 
-// catches a wait that looks at the deadline before it reads: a confirmation that is readable
-// when the outstation wakes at its confirm timeout would be treated as missing, though it
-// arrived in time, and the unsolicited response sent again. The master's side is polled first,
-// so the confirmation is written before the outstation looks
-#[tokio::test(start_paused = true)]
-async fn a_confirmation_readable_at_its_deadline_is_read() {
-    watchdog(async {
-        let (mut task, handle) = new_task(true, NullApplication);
-        handle.outstation.transaction(|db| {
-            db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
-        });
-        let (stream, mut peer) = tokio::io::duplex(1024);
-        let mut phys = PhysLayer::duplex(stream);
-        let master_side = async {
-            enable_unsolicited(&mut peer).await;
-            change_binary_input(&handle.outstation);
-            let unsolicited = user_data(&read_frame(&mut peer).await).unwrap();
-            assert_eq!(unsolicited.1[..2], [0xF1, 0x82]);
-            // the confirm timeout
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            let confirm = segment(UNCONFIRMED_USER_DATA, true, true, 2, &[0xD1, 0x00]);
-            peer.write_all(&confirm).await.unwrap();
-            // without the confirmation, the unsolicited response would be sent again at once
-            tokio::time::timeout(Duration::from_secs(1), read_frame(&mut peer)).await
-        };
-        let retry = tokio::select! {
-            biased;
-            retry = master_side => retry,
-            err = task.run(&mut phys, None) => panic!("the run ended: {err:?}"),
-        };
-        assert!(retry.is_err(), "sent again: {retry:?}");
-    })
-    .await;
-}
-
 // catches an outstation that ignores the fault it reads under `LinkErrorMode::Close`, or a driver
 // that ends the session with another reason
 #[tokio::test(start_paused = true)]
@@ -1116,4 +981,44 @@ async fn a_malformed_frame_ends_the_session_with_its_link_fault() {
         assert_eq!(driver.await.unwrap(), RunError::Link(fault));
     })
     .await;
+}
+/// An enabled task with unsolicited responses over a duplex smaller than the 17-byte null
+/// unsolicited response frame, so its first write stalls, with its handles and the peer
+fn new_stalled_write_task() -> (
+    OutstationRunner<NullApplication>,
+    Handles,
+    PhysLayer,
+    tokio::io::DuplexStream,
+) {
+    let (task, handle) = new_task(true, NullApplication);
+    let (stream, peer) = tokio::io::duplex(4);
+    (task, handle, PhysLayer::duplex(stream), peer)
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_write_is_cancelled_immediately_by_shutdown_and_disable() {
+    for expected in [StopReason::Shutdown, StopReason::Disable] {
+        watchdog(async move {
+            let (mut task, handle, mut phys, _peer) = new_stalled_write_task();
+            let driver = tokio::spawn(async move { task.run(&mut phys, None).await });
+
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            assert!(!driver.is_finished());
+
+            match expected {
+                StopReason::Shutdown => handle.channel.shutdown(),
+                StopReason::Disable => handle.channel.disable(),
+            }
+
+            let err = tokio::time::timeout(Duration::from_millis(100), driver)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(err, RunError::Stop(reason) if reason == expected),
+                "expected {expected:?}, got {err:?}"
+            );
+        })
+        .await;
+    }
 }

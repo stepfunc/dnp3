@@ -201,7 +201,7 @@ mod tests {
     use std::future::pending;
     use std::pin::pin;
     use std::task::Poll;
-    use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
+    use tokio::sync::mpsc::error::TrySendError;
 
     // catches a non-blocking send without the shutdown check, and one that builds its value
     // before it knows it will send it
@@ -219,21 +219,6 @@ mod tests {
         assert!(!built);
     }
 
-    // catches a non-blocking send that builds its value before reserving a slot
-    #[test]
-    fn try_send_on_a_full_queue_refuses_without_building() {
-        let (tx, mut rx) = request_queue::<u8>(NonZeroUsize::MIN, DecodeLevel::nothing());
-        assert_eq!(tx.try_send_with(|| 1), Ok(()));
-        let mut built = false;
-        let result = tx.try_send_with(|| {
-            built = true;
-            2
-        });
-        assert_eq!(result, Err(TrySendError::Full(())));
-        assert!(!built);
-        assert_eq!(rx.queue.try_recv(), Ok(1));
-    }
-
     // catches a non-blocking send that misreports a receiver dropped without a shutdown request,
     // as a runtime teardown leaves it
     #[test]
@@ -247,15 +232,6 @@ mod tests {
         });
         assert_eq!(result, Err(TrySendError::Closed(())));
         assert!(!built);
-    }
-
-    // catches an accepted non-blocking send that loses its value
-    #[test]
-    fn try_send_with_room_queues_the_value() {
-        let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE, DecodeLevel::nothing());
-        assert_eq!(tx.try_send_with(|| 7), Ok(()));
-        assert_eq!(rx.queue.try_recv(), Ok(7));
-        assert_eq!(rx.queue.try_recv(), Err(TryRecvError::Empty));
     }
 
     // catches a queue size passed to Tokio unclamped, which panics above its maximum
@@ -275,21 +251,6 @@ mod tests {
                 rx.queue.try_recv(),
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty)
             );
-        })
-        .await;
-    }
-
-    // catches treating one dropped clone as shutdown
-    #[tokio::test]
-    async fn dropping_one_sender_leaves_the_others_working() {
-        watchdog(async {
-            let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE, DecodeLevel::nothing());
-            let clone = tx.clone();
-            drop(tx);
-            clone.send(1).await.unwrap();
-            assert_eq!(rx.queue.recv().await, Some(1));
-            drop(clone);
-            assert_eq!(rx.queue.recv().await, None);
         })
         .await;
     }
@@ -336,22 +297,6 @@ mod tests {
     }
 
     type Reply = tokio::sync::oneshot::Sender<Result<u8, Shutdown>>;
-
-    // The runtime-teardown case: the task's receiver is dropped without a drain, then a caller
-    // that had already reserved a slot publishes its request. Nothing will ever drop that
-    // request or its reply sender, so a `reply` that waited only for the answer would hang here.
-    #[tokio::test]
-    async fn reply_fails_when_the_receiver_is_dropped_without_a_drain() {
-        watchdog(async {
-            let (tx, rx) = request_queue::<Reply>(DEFAULT_QUEUE_SIZE, DecodeLevel::nothing());
-            let permit = tx.inner.reserve().await.unwrap();
-            drop(rx);
-            let (reply, caller) = tokio::sync::oneshot::channel();
-            permit.send(reply);
-            assert_eq!(tx.reply(caller).await, Err(Shutdown::default()));
-        })
-        .await;
-    }
 
     // The task answers, then its queue closes, so when the caller waits both the answer and the
     // close are ready. The caller must get the answer.

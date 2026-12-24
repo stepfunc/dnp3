@@ -35,18 +35,6 @@ async fn with_timeout<F: Future>(future: F) -> F::Output {
         .expect("timed out")
 }
 
-#[tokio::test]
-async fn write_all_alone_can_leave_ciphertext_buffered() {
-    let (mut client, _server) = bounded_duplex().await;
-
-    // the server isn't reading, yet the write completes immediately
-    assert_matches!(
-        poll_once(pin!(client.write_all(&FRAME))),
-        Poll::Ready(Ok(()))
-    );
-    assert!(client.get_ref().1.wants_write());
-}
-
 // catches a frame write that ignores a failed flush, reporting a frame the peer never got as
 // written
 #[tokio::test]

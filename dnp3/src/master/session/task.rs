@@ -17,7 +17,7 @@ use crate::master::{MasterApplication, MasterChannelConfig};
 use crate::phys::PhysLayer;
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
-use crate::util::lifecycle::{RunError, StopReason};
+use crate::util::lifecycle::RunError;
 use crate::util::run_state::RunObserver;
 
 /// Thin Tokio driver wiring [`Master`] to a [`PhysLayer`] and the handles' messages.
@@ -54,9 +54,7 @@ impl<A: MasterApplication> MasterRunner<A> {
     /// was processed, then fail the queued requests. A connection identified by the link
     /// `identity` it received first starts with its header.
     ///
-    /// Returns what stopped the session. An I/O or link failure becomes a shutdown if one is
-    /// pending once the session has ended, as when the failed task's callbacks requested it, so
-    /// the connection doesn't wait to retry. [`Self::finish`] fails the handles' queued requests.
+    /// Returns what stopped the session. [`Self::finish`] fails the handles' queued requests.
     ///
     /// Dropping this future ends the session as shut down, as dropping the core's session does,
     /// except for a task whose input is being handled, its future awaiting an application
@@ -72,16 +70,7 @@ impl<A: MasterApplication> MasterRunner<A> {
             let mut session = self.core.begin_session(identity);
             let Err(err) = self.driver.run_until_stopped(io, &mut session).await;
             session.end(err.into());
-            match err {
-                RunError::Link(_) | RunError::Io(_)
-                    if self.run_state().stop() == Some(StopReason::Shutdown) =>
-                {
-                    RunError::Stop(StopReason::Shutdown)
-                }
-                // what stopped the session is reported as it is: after a disable the listener
-                // hears `Disabled`, and the wait to be enabled then sees the shutdown
-                _ => err,
-            }
+            err
         }
     }
 

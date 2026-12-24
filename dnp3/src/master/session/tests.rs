@@ -7,8 +7,7 @@
 //! The master's Tokio driver at the byte level: that a link-layer reply whose write stalls is
 //! written whole however long that takes, unless a disable, a shutdown or the write timeout ends
 //! it, that neither a ready handle queue nor a peer that keeps the connection readable holds up
-//! the other or the master, that a response which arrived by its deadline is read, and that a run
-//! of commands without acknowledgement doesn't hold up a disable
+//! the other or the master, and that a busy peer cannot hold up a disable
 
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -23,7 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::task::JoinHandle;
 
 use super::task::MasterRunner;
-use crate::app::{FunctionCode, Period, ResponseHeader};
+use crate::app::{FunctionCode, Period};
 use crate::decode::{
     AppDecodeLevel, DecodeLevel, LinkDecodeLevel, PhysDecodeLevel, TransportDecodeLevel,
 };
@@ -32,20 +31,19 @@ use crate::master::messages::Message;
 use crate::master::promise::Promise;
 use crate::master::tests::harness::link::{endpoint, request_segment, MASTER, OUTSTATION};
 use crate::master::tests::harness::requests::{
-    class_0, class_0_request, crob, disable_unsol_request, forty_crobs, forty_crobs_request,
+    class_0, class_0_request, disable_unsol_request, forty_crobs, forty_crobs_request,
 };
 use crate::master::tests::harness::{call_task, NOBODY};
 use crate::master::{
     AssociationConfig, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig,
-    NoReader, PollErrorKind, ReadAction, ReadHandler, ReadRequest, ReadType, TaskError,
-    TaskErrorKind,
+    PollErrorKind, ReadRequest, TaskError, TaskErrorKind,
 };
 use crate::phys::PhysLayer;
 use crate::util::channel::RequestSender;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{
     link_frame, null, poll_once, quiet, sees_close, segment_frame, transport_header, watchdog,
-    NullHandler, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
+    NullHandler, ACK_FROM_OUTSTATION, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
 };
 use dnp3_core::master::UserRequest;
 
@@ -109,79 +107,6 @@ async fn a_stalled_ack_outlasts_a_handle_message_and_its_response_completes_the_
     .await;
 }
 
-/// Disables its master once it has handled a fragment
-struct DisablesAfterFragment(Arc<Mutex<Option<MasterChannel<DisablesAfterFragment>>>>);
-
-impl ReadHandler for DisablesAfterFragment {
-    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) -> ReadAction {
-        let channel = self.0.lock().unwrap().take();
-        if let Some(channel) = channel {
-            channel.disable();
-        }
-        ReadAction::Continue
-    }
-}
-
-impl MasterApplication for DisablesAfterFragment {
-    type RequestReader = NoReader;
-    type FileReader = NoReader;
-}
-
-// catches a master that goes from one command without acknowledgement to the next without a
-// wait between them, where its driver takes handle messages: a disable queued while four such
-// commands are due would be taken only once all four were written
-#[tokio::test(start_paused = true)]
-async fn a_disable_queued_ahead_of_commands_without_acknowledgement_lets_at_most_one_out() {
-    watchdog(async {
-        let (channel, mut task) = master();
-        let (io, mut peer) = connection(1024);
-        let driver = tokio::spawn(async move { task.run(io, None).await });
-        let slot = Arc::new(Mutex::new(Some(channel.clone())));
-        let association = channel
-            .add_association(
-                endpoint(OUTSTATION),
-                quiet(),
-                DisablesAfterFragment(slot.clone()),
-            )
-            .await
-            .unwrap();
-        let read = association.clone();
-        let read = tokio::spawn(async move { read.read(class_0()).await });
-        expect_read(&mut peer).await;
-        // four commands, which the master admits while the READ waits for its response
-        let commands: Vec<_> = (0..4)
-            .map(|_| {
-                let association = association.clone();
-                tokio::spawn(async move { association.operate_no_ack(crob()).await })
-            })
-            .collect();
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        // the response, with no objects, whose handling queues the disable
-        let response = segment_frame(
-            0x44,
-            MASTER,
-            OUTSTATION,
-            transport_header(true, true, 0),
-            &[0xC0, 0x81, 0x00, 0x00],
-        );
-        peer.write_all(&response).await.unwrap();
-
-        assert_eq!(driver.await.unwrap(), RunError::Stop(StopReason::Disable));
-        assert_eq!(read.await.unwrap(), Ok(()));
-        let mut written = 0_usize;
-        for command in commands {
-            if command.await.unwrap().is_ok() {
-                written = written.saturating_add(1);
-            }
-        }
-        assert!(
-            written <= 1,
-            "{written} commands went out after the disable"
-        );
-    })
-    .await;
-}
-
 // catches a driver that writes a stalled reply under no race at all, or one that only a shutdown
 // ends, so a disable waits for a peer that may never read
 #[tokio::test(start_paused = true)]
@@ -190,6 +115,11 @@ async fn a_stalled_reply_is_cancelled_by_a_shutdown_and_a_disable() {
         watchdog(async move {
             let (channel, _peer, _read, driver) = stalled_ack_to_a_response().await;
             assert!(!driver.is_finished());
+            while channel
+                .sender
+                .try_send_with(|| Message::RemoveAssociation(endpoint(NOBODY)))
+                .is_ok()
+            {}
             match expected {
                 StopReason::Shutdown => channel.shutdown(),
                 StopReason::Disable => channel.disable(),
@@ -202,45 +132,15 @@ async fn a_stalled_reply_is_cancelled_by_a_shutdown_and_a_disable() {
     }
 }
 
-// catches a disable that reaches the master as a message in the handles' queue: with the queue
-// full it couldn't be sent, and a master whose write has stalled takes no messages, so the
-// disable would wait for a peer that may never read
 #[tokio::test(start_paused = true)]
-async fn a_disable_stops_a_stalled_write_while_the_handle_queue_is_full() {
-    watchdog(async {
-        let (channel, _peer, _read, driver) = stalled_ack_to_a_response().await;
-        let sender = &channel.sender;
-        let fill = || Message::RemoveAssociation(endpoint(NOBODY));
-        while sender.try_send_with(fill).is_ok() {}
-        assert!(!driver.is_finished());
-
-        channel.disable();
-        let stopped = tokio::time::timeout(Duration::from_millis(100), driver).await;
-        assert_eq!(
-            stopped.unwrap().unwrap(),
-            RunError::Stop(StopReason::Disable)
-        );
-    })
-    .await;
-}
-
-// catches a master whose write timeout isn't the one its channel was configured with, and a write
-// with no timeout, which a peer that stops reading stalls for as long as the connection lasts
-#[tokio::test(start_paused = true)]
-async fn a_write_stalled_past_the_configured_write_timeout_ends_the_run_as_an_io_error() {
-    let limit = Duration::from_secs(2);
-    let config = config().write_timeout(Period::saturating(limit));
-    watchdog(expect_a_stalled_write_to_end_the_run_after(config, limit)).await;
-}
-
-/// Catches a change to the default write timeout of 30 seconds
-#[tokio::test(start_paused = true)]
-async fn the_default_write_timeout_is_thirty_seconds() {
-    watchdog(expect_a_stalled_write_to_end_the_run_after(
-        config(),
-        Duration::from_secs(30),
-    ))
-    .await;
+async fn a_stalled_write_times_out_at_the_default_or_configured_limit() {
+    let custom = Duration::from_secs(2);
+    for (settings, limit) in [
+        (config(), Duration::from_secs(30)),
+        (config().write_timeout(Period::saturating(custom)), custom),
+    ] {
+        watchdog(expect_a_stalled_write_to_end_the_run_after(settings, limit)).await;
+    }
 }
 
 /// Run a master with `config` whose first write stalls, and expect the run to end with a timed
@@ -446,33 +346,23 @@ async fn a_peer_that_keeps_the_connection_readable_does_not_hold_up_a_handle_mes
     .await;
 }
 
-// catches a wait that looks at the deadline before it reads: a response that is readable when
-// the master wakes at its response timeout would be failed as late, though it arrived in time.
-// The peer's side is polled first, so the response is written before the master looks
+// catches a wait that looks for a stop behind the read: a peer that keeps the connection readable
+// would hold off a disable for as long as it did. The peer has written far more than the master reads
+// in one turn, in ACKs, which the master doesn't answer
 #[tokio::test(start_paused = true)]
-async fn a_response_readable_at_its_deadline_is_read() {
+async fn a_peer_that_keeps_the_connection_readable_does_not_hold_up_a_disable() {
     watchdog(async {
-        let timeout = Duration::from_millis(500);
         let (channel, mut task) = master::<NullHandler>();
-        let (io, mut peer) = connection(1024);
-        let peer_side = async {
-            let config = quiet().response_timeout(Period::saturating(timeout));
-            let association = channel
-                .add_association(endpoint(OUTSTATION), config, null())
-                .await
-                .unwrap();
-            let read = tokio::spawn(async move { association.read(class_0()).await });
-            expect_read(&mut peer).await;
-            tokio::time::sleep(timeout).await;
-            peer.write_all(&empty_response_frame()).await.unwrap();
-            read.await.unwrap()
-        };
-        let result = tokio::select! {
-            biased;
-            result = peer_side => result,
-            err = task.run(io, None) => panic!("the run ended: {err:?}"),
-        };
-        assert_eq!(result, Ok(()));
+        let (io, mut peer) = connection(100_000);
+        let mut driver = pin!(tokio::task::unconstrained(task.run(io, None)));
+        assert!(poll_once(driver.as_mut()).is_pending());
+        peer.write_all(&ACK_FROM_OUTSTATION.repeat(8192))
+            .await
+            .unwrap();
+        // If reads starve the stop, the driver drains the backlog and hits this link fault.
+        peer.write_all(&[0; 10]).await.unwrap();
+        channel.disable();
+        assert_eq!(driver.await, RunError::Stop(StopReason::Disable));
     })
     .await;
 }

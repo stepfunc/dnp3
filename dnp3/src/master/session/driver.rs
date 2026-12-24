@@ -72,8 +72,8 @@ impl<A: MasterApplication> Driver<A> {
         let work = async move {
             while let Some(message) = queue.recv().await {
                 process(message, Target::Offline(master), *clock);
-                // the caller looks at what it races this with before the next message, so that a
-                // callback's shutdown leaves the messages behind it to fail with `Shutdown`
+                // the caller looks at what it races this with before the next message, also on an
+                // executor without a budget
                 yield_now().await;
             }
             Shutdown::default()

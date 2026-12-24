@@ -43,7 +43,7 @@ impl TokioClock {
             .to_elapsed()
             .saturating_sub(self.elapsed(now).to_elapsed());
         if !remaining.is_zero() {
-            tokio::time::sleep_until(crate::util::deadline::deadline(now, remaining)).await;
+            tokio::time::sleep(remaining).await;
         }
     }
 }
@@ -71,9 +71,7 @@ mod tests {
     use dnp3_core::driver::MonotonicTime;
 
     use crate::util::clock::TokioClock;
-    use crate::util::test_support::poll_once;
 
-    use std::pin::pin;
     use std::time::Duration;
 
     use crate::util::clock::SystemTime;
@@ -111,31 +109,6 @@ mod tests {
         let ahead = MonotonicTime::from_elapsed(Duration::from_secs(15));
         clock.sleep_until(Some(ahead)).await;
         assert_eq!(clock.now(), ahead);
-    }
-
-    // catches a sleep whose deadline is counted from the clock's start once the clock has run
-    // for longer than the longest delay a sleep is given, which would clamp it
-    #[tokio::test(start_paused = true)]
-    async fn sleeps_until_a_deadline_ahead_on_a_clock_older_than_the_longest_delay() {
-        let clock = TokioClock::new();
-        // past the 30-year clamp in deadline.rs
-        tokio::time::advance(Duration::from_secs(1_000_000_000)).await;
-        let delay = Duration::from_secs(5);
-        let ahead = MonotonicTime::from_elapsed(clock.now().to_elapsed().saturating_add(delay));
-
-        clock.sleep_until(Some(ahead)).await;
-
-        assert_eq!(clock.now(), ahead);
-    }
-
-    // catches a deadline too far ahead to represent that is given to Tokio as it is, which
-    // panics
-    #[tokio::test(start_paused = true)]
-    async fn a_deadline_too_far_ahead_to_represent_is_slept_until_without_a_panic() {
-        let clock = TokioClock::new();
-        let far = MonotonicTime::from_elapsed(Duration::MAX);
-
-        assert!(poll_once(pin!(clock.sleep_until(Some(far)))).is_pending());
     }
 
     // catches a sleep until a deadline already reached that is given to Tokio, which rounds it

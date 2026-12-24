@@ -174,16 +174,10 @@ async fn next_session_starts_the_association_over(end: End) {
 }
 
 #[tokio::test]
-async fn reconnect_starts_the_association_over() {
-    watchdog(next_session_starts_the_association_over(
-        End::ConnectionDrop,
-    ))
-    .await;
-}
-
-#[tokio::test]
-async fn reenable_starts_the_association_over() {
-    watchdog(next_session_starts_the_association_over(End::Disable)).await;
+async fn reconnect_and_reenable_start_the_association_over() {
+    for end in [End::ConnectionDrop, End::Disable] {
+        watchdog(next_session_starts_the_association_over(end)).await;
+    }
 }
 
 // catches a dropped run that leaves its task, or a queued request, in the master: the next

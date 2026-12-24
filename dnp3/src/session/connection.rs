@@ -10,7 +10,6 @@ use std::future::Future;
 use std::time::Duration;
 
 use super::{wait_for_enabled, wait_for_retry, RoleSession, SessionSettings};
-use crate::app::Shutdown;
 use crate::phys::PhysLayer;
 use crate::util::lifecycle::{RunError, StopReason};
 use dnp3_core::driver::EndReason;
@@ -58,14 +57,14 @@ pub(crate) enum OpenError {
 /// every disable that stops the channel, after the physical layer is dropped, even when an enable
 /// has followed it already. Then the wait to be enabled allows the next run.
 pub(crate) async fn run_connection<C: Connection>(connection: &mut C) {
-    // a shutdown already requested ends the task without reporting `Disabled` first, and without
-    // waiting on that callback to drain the queue
+    // a shutdown already requested ends the task without waiting on the `Disabled` callback, which
+    // would hold up the requests in the queue
     if connection.session().run_state().stop() == Some(StopReason::Shutdown) {
         return;
     }
     loop {
         connection.disabled().await;
-        if admitted(connection).await.is_err() {
+        if wait_for_enabled(connection.session()).await.is_err() {
             return;
         }
         tracing::info!("communication enabled");
@@ -74,19 +73,6 @@ pub(crate) async fn run_connection<C: Connection>(connection: &mut C) {
             return;
         }
         tracing::info!("communication disabled");
-    }
-}
-
-/// Wait until the channel is enabled, and still is when the task looks again before it attempts
-/// anything. A disable that lands in between stopped nothing, so it is waited out here: reported,
-/// it would be a second `Disabled` with nothing since the first
-async fn admitted<C: Connection>(connection: &mut C) -> Result<(), Shutdown> {
-    loop {
-        wait_for_enabled(connection.session()).await?;
-        // a shutdown found here is final, so the next wait fails with it
-        if connection.session().run_state().stop().is_none() {
-            return Ok(());
-        }
     }
 }
 
@@ -106,11 +92,6 @@ async fn run_enabled<C: Connection>(connection: &mut C) -> Result<!, StopReason>
                     wait_for_retry(connection.session(), delay).await?;
                 }
             }
-        }
-        // before opening again: a failed session can be followed by no wait, and a serial port
-        // opens synchronously
-        if let Some(reason) = connection.session().run_state().stop() {
-            return Err(reason);
         }
     }
 }

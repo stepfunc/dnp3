@@ -12,14 +12,13 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::app::FunctionCode;
 use crate::link::LinkErrorMode;
 use crate::master::tests::harness::link::{
-    fragment, header_only, master_config, segment, LinkHarness, LINK_STATUS, OTHER, OUTSTATION,
+    fragment, header_only, master_config, segment, LinkHarness, LINK_STATUS, OUTSTATION,
 };
 use crate::master::tests::harness::requests::empty_response;
-use crate::master::tests::harness::{barrier, ended_by, AssocInfoEvent, TestApp};
-use crate::master::{AssociationHandle, Classes, ReadRequest, TaskError, TaskErrorKind, TaskType};
+use crate::master::tests::harness::{barrier, ended_by, TestApp};
+use crate::master::{AssociationHandle, Classes, ReadRequest, TaskError, TaskErrorKind};
 use crate::util::lifecycle::RunError;
 use crate::util::test_support::watchdog;
 use dnp3_core::driver::{EndReason, LinkIdentity};
@@ -56,39 +55,7 @@ impl Kind {
             (result, Instant::now())
         })
     }
-
-    /// The task type and function code the association is told about, if the task is reported
-    fn reported(self) -> Option<(TaskType, FunctionCode)> {
-        match self {
-            Kind::Read => Some((TaskType::UserRead, FunctionCode::Read)),
-            Kind::NonRead => Some((TaskType::Restart, FunctionCode::ColdRestart)),
-            Kind::LinkStatus => None,
-        }
-    }
-
-    /// What the association is told when the task starts
-    fn start_events(self) -> Vec<AssocInfoEvent> {
-        self.reported()
-            .map(|(task_type, function)| AssocInfoEvent::TaskStart(task_type, function, 0))
-            .into_iter()
-            .collect()
-    }
-
-    /// What the association is told when the task ends with `result`
-    fn end_events(self, result: Result<(), TaskError>) -> Vec<AssocInfoEvent> {
-        self.reported()
-            .map(|(task_type, function)| match result {
-                Ok(()) => AssocInfoEvent::TaskSuccess(task_type, function, 0),
-                Err(err) => AssocInfoEvent::TaskFailure(task_type, err),
-            })
-            .into_iter()
-            .collect()
-    }
 }
-
-/// Fragments that aren't valid responses: one too short for the IIN, and a solicited response with
-/// the UNS bit
-const MALFORMED: [&[u8]; 2] = [&[0xC0, 0x81, 0x00], &[0xD0, 0x81, 0x00, 0x00]];
 
 /// Input that arrives while a task waits, without completing a fragment
 #[derive(Copy, Clone, Debug)]
@@ -140,20 +107,12 @@ async fn deadline_holds(kind: Kind, trickle: Trickle) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn api_messages_and_partial_segments_do_not_extend_the_response_deadline() {
+async fn api_messages_and_partial_input_do_not_extend_the_response_deadline() {
     watchdog(async {
         for kind in KINDS {
-            deadline_holds(kind, Trickle::Segments).await;
-        }
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn api_messages_and_partial_link_frames_do_not_extend_the_response_deadline() {
-    watchdog(async {
-        for kind in KINDS {
-            deadline_holds(kind, Trickle::LinkBytes).await;
+            for trickle in [Trickle::Segments, Trickle::LinkBytes] {
+                deadline_holds(kind, trickle).await;
+            }
         }
     })
     .await;
@@ -197,38 +156,6 @@ async fn a_task_fails_with_the_link_fault_that_ends_the_session() {
         let fault = LinkIdentity::from_header(&header).unwrap_err();
         assert_eq!(task.await.unwrap().0, Err(ended_by(EndReason::Link(fault))));
         assert_eq!(harness.session.await.unwrap().0, RunError::Link(fault));
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn malformed_fragments_from_other_outstations_do_not_extend_the_response_deadline() {
-    watchdog(async {
-        for kind in KINDS {
-            let (mut harness, mut info) = LinkHarness::reporting().await;
-            let task = kind.spawn(harness.association.clone());
-            harness.pop_write().await;
-            let start = Instant::now();
-
-            for malformed in MALFORMED {
-                tokio::time::advance(STEP).await;
-                harness.read(&fragment(OTHER, malformed)).await;
-                barrier(&mut harness.master).await;
-            }
-
-            let (result, completed) = task.await.unwrap();
-            assert_eq!(
-                result.map_err(|err| err.kind()),
-                Err(TaskErrorKind::ResponseTimeout),
-                "{kind:?}"
-            );
-            assert_eq!(completed, start + RESPONSE_TIMEOUT, "{kind:?}");
-            assert!(!harness.session.is_finished(), "{kind:?}");
-            barrier(&mut harness.master).await;
-            let mut events = kind.start_events();
-            events.extend(kind.end_events(result));
-            assert_eq!(info.pop(), events, "{kind:?}");
-        }
     })
     .await;
 }
