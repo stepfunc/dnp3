@@ -83,6 +83,8 @@ impl TcpClient {
     }
 
     /// Secure the connection with TLS (default: plain TCP)
+    ///
+    /// A handshake that takes longer than 5 seconds fails the attempt.
     #[cfg(feature = "tls")]
     #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
     #[must_use]

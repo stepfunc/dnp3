@@ -220,6 +220,7 @@ pub(crate) fn define(
         .doc(
             doc("Add a periodic poll to an association")
                 .details("Each result of the poll will be sent to the {interface:read_handler} of the association.")
+                .details("A poll whose request can't be encoded, or doesn't fit in the transmit buffer, fails the first time it runs and is never run again.")
         )?
         .build()?;
 
@@ -238,7 +239,7 @@ pub(crate) fn define(
             doc("Demand the immediate execution of a poll previously created with {class:master_channel.add_poll()}.")
                 .details("The call never waits, so a callback can make it. While the channel's queue is full it fails with {enum:param_error.too_many_requests}, and the poll isn't demanded. The result will be sent to the registered {interface:read_handler}.")
                 .details("This method resets the internal timer of the poll.")
-                .details("If the poll is running, it runs again as soon as that run completes.")
+                .details("If the poll is running, it runs again as soon as that run completes. This has no effect, and doesn't fail, if the poll was removed or can never run because of its request.")
         )?
         .build()?;
 
@@ -1172,9 +1173,9 @@ const TASK_ERRORS: &[(&str, &str)] = &[
         "write_error",
         "insufficient buffer space to serialize the request",
     ),
-    ("no_connection", "no connection"),
+    ("no_connection", "there is no connection, it failed, or the master was disabled"),
     ("shutdown", "master was shutdown"),
-    ("association_removed", "association was removed mid-task"),
+    ("association_removed", "association was removed, or doesn't exist"),
     ("bad_encoding", "request data could not be encoded"),
     // appended rather than placed next to bad_response so that the values before them keep their
     // numbers in the enums these errors start

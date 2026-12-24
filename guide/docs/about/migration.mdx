@@ -79,9 +79,10 @@ needed for it, but raise the channel's `write_timeout` if your links need longer
   has a default implementation, so you implement only the callbacks you care about. In C#, this also means a method
   whose name or signature changed from 1.x, such as a read handler's `EndFragment`, no longer implements the callback:
   it builds, but the default runs instead. Check each callback you implement against its 2.0 interface.
-* **Completion callbacks run on the channel's task.** The callback or continuation of an asynchronous request now runs
-  on the task that runs its channel, so one that blocks stalls the channel, and one that waits for another request on
-  the same channel never returns. Hand long work to a thread of your own. Each channel also queues a bounded number of
+* **Completion callbacks run on the channel's task.** In C and C++, the callback of an asynchronous request now runs on the
+  task that runs its channel. In Java, that task completes the future, so a continuation may run on it too. One that blocks
+  stalls the channel, and one that waits for another request on the same channel can wait forever. Hand long work to a
+  thread of your own. In C#, the returned `Task` completes on the thread pool. Each channel also queues a bounded number of
   requests, 16 by default; when the queue is full, a request that completes through a callback or a future fails at once
   with `TooManyRequests`, and so does `demandPoll`, which a callback can now call.
 * **An exception in a callback no longer ends the process.** An exception that escapes a Java or C# callback is printed,

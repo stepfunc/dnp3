@@ -1378,8 +1378,8 @@ fn define_outstation_application(
             .param("seq", Primitive::U8, "Received sequence number")?
             .returns_nothing_by_default()?
             .end_callback()?
-        .begin_callback("unexpected_confirm", "Received a confirm when not expecting one")?
-            .param("unsolicited", Primitive::Bool, "True if it's an unsolicited response confirm, false if it's a solicited response confirm")?
+        .begin_callback("unexpected_confirm", "Received an unsolicited confirm while waiting for a solicited one")?
+            .param("unsolicited", Primitive::Bool, "Always true")?
             .param("seq", Primitive::U8, "Received sequence number")?
             .returns_nothing_by_default()?
             .end_callback()?
@@ -1389,7 +1389,7 @@ fn define_outstation_application(
             .end_callback()?
         .begin_callback("unsolicited_confirm_timeout", "Failed to receive an unsolicited confirm before the timeout occurred")?
             .param("ecsn", Primitive::U8, "Expected sequence number")?
-            .param("retry", Primitive::Bool, "Is it a retry")?
+            .param("retry", Primitive::Bool, "True if the outstation sends the same response again now, false if it gives up on it")?
             .returns_nothing_by_default()?
             .end_callback()?
         .begin_callback("unsolicited_confirmed", "Master confirmed an unsolicited message")?
@@ -1507,7 +1507,10 @@ fn define_address_filter(
         .define_method("add", address_filter.clone())?
         .param("address", StringType, "IP address to add")?
         .fails_with(shared_def.error_type.clone())?
-        .doc("Add an accepted IP address to the filter")?
+        .doc(
+            doc("Add an accepted IP address to the filter")
+                .details("The address can't be a wildcard. Fails with {enum:param_error.address_filter_conflict} if the filter was created with a wildcard or accepts any address."),
+        )?
         .build()?;
 
     let destructor = lib.define_destructor(address_filter.clone(), "Destroy an address filter")?;

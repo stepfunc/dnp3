@@ -64,7 +64,8 @@ pub(crate) fn define(
         .end_callback()?
         .begin_callback(
             "next",
-            "Called to get the next endpoint to connect to or to sleep for a duration. Use the provided action object to specify the response."
+            doc("Called to get the next endpoint to connect to or to sleep for a duration. Use the provided action object to specify the response.")
+                .details("If the client can't connect to an endpoint, it asks for the next one without waiting, so sleep once every endpoint has failed. If the response isn't specified, the client sleeps for 5 seconds.")
         )?
         .param("action", next_endpoint_action.declaration(), "Action object to specify next endpoint or sleep duration")?
         .end_callback()?
@@ -123,7 +124,7 @@ fn define_connection_info(
             doc("Change the master address for this and all subsequent connections")
                 .details("Optional: The master address change is persistent and remains active across reconnections until explicitly changed again.")
                 .details("This is useful when an outstation needs to communicate with different masters at different endpoints, such as during failover scenarios or when connecting to a backup master.")
-                .details("If not called, the outstation uses the master address specified in its configuration.")
+                .details("Until the client connects with an address set here, each outstation uses the master address of its configuration. To return to that address later, set it again. A master ignores this setting.")
         )?
         .build()?;
 

@@ -19,11 +19,13 @@ for diagnosing a master that reads events but never confirms them.
 | The master sends a request | `processRequestFromIdle`<br/>`broadcastReceived` | Know when the master last talked to the outstation, and see broadcast requests |
 | The outstation waits for the master to confirm a response | `enterSolicitedConfirmWait`<br/>`solicitedConfirmReceived`<br/>`solicitedConfirmTimeout`<br/>`solicitedConfirmWaitNewRequest`<br/>`wrongSolicitedConfirmSeq` | Check that the master confirms the events it reads |
 | The outstation sends an unsolicited response | `enterUnsolicitedConfirmWait`<br/>`unsolicitedConfirmed`<br/>`unsolicitedConfirmTimeout` | Spot a master that doesn't confirm unsolicited responses, which keeps events in the buffer and the outstation retrying |
-| Something else happens | `unexpectedConfirm`<br/>`clearRestartIin` | Count unexpected confirms, and know when the master has seen that the outstation restarted |
+| Something else happens | `unexpectedConfirm`<br/>`clearRestartIin` | Notice an unsolicited confirm that arrives while the outstation waits for a solicited one, and know when the master has seen that the outstation restarted |
 
 :::tip
 For a "master active" indicator, record the time in `processRequestFromIdle`, and show the link as down when no
-request arrives within a few of the master's poll periods.
+request arrives within a few of the master's poll periods. Requests that arrive while the outstation waits for the
+master to confirm an unsolicited response aren't reported there, so a master that polls but never confirms can look
+inactive. Repeated calls to `unsolicitedConfirmTimeout` tell you that its confirms aren't arriving.
 :::
 
 The callbacks run on the outstation's session, so keep them quick: record what you need and return.

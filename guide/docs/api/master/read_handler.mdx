@@ -54,7 +54,7 @@ For every READ response or unsolicited fragment the master accepts, even one wit
 are executed in the following order:
 
 1. `beginFragment`
-2. `handle<Type>`, such as `handleBinaryInput`, for each object header in the message
+2. `handle<Type>`, such as `handleBinaryInput`, for each header whose values the master passes on
 3. `endFragment`
 
 The begin and end methods receive the read type and the full header of the response.

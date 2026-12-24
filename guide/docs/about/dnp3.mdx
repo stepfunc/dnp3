@@ -28,7 +28,7 @@ Over TCP/IP, the outstation typically acts as a server, accepting connections fr
 
 :::note
 Unlike typical client/server architecture where multiple clients can access the same server, DNP3 statefully buffers event data for a specific master.
-If you plan to connect multiple masters to the same TCP endpoint, you must preconfigure each IP address in advance so that the outstation knows which event data set to replay to which master.
+To serve several masters on the same TCP endpoint, give each one its own outstation channel, with an address filter that matches only that master. Connections that match the same channel share its events, and a new one replaces the last.
 :::
 
 ### Virtual RTUs

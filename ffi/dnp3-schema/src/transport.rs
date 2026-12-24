@@ -199,7 +199,7 @@ fn define_serial_port(
         .fails_with(shared.error_type.clone())?
         .doc(
             doc("Create a serial port").details(
-                "The port is opened when the master or outstation starts, and reopened after it fails. Fails with {enum:param_error.no_support} if the library was built without serial support.",
+                "The port is opened when the channel is enabled, and reopened after it fails. Fails with {enum:param_error.no_support} if the library was built without serial support.",
             ),
         )?
         .build()?;

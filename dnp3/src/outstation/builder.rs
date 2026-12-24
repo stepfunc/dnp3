@@ -113,7 +113,7 @@ impl<A: OutstationApplication> OutstationBuilder<A> {
         self.into_task(PhysLayerKind::TcpClient(client))
     }
 
-    /// A channel on a serial port, opened when the task runs and reopened after it fails
+    /// A channel on a serial port, opened when the channel is enabled and reopened after it fails
     #[cfg(feature = "serial")]
     #[cfg_attr(docsrs, doc(cfg(feature = "serial")))]
     pub fn serial(self, port: crate::serial::SerialPort) -> OutstationTask<A> {

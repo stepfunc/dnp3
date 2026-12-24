@@ -72,7 +72,8 @@ that reports the client's state, and the `ClientConnectionHandler` that decides 
 
 On an outstation, a `ClientConnectionHandler` can also change the master's address, for every outstation of the channel,
 when it picks an endpoint: `ConnectionInfo.setMasterAddress` (Rust: `ConnectionInfo::master_address`). That suits an
-outstation that fails over to a backup master with an address of its own.
+outstation that fails over to a backup master with an address of its own. The address stays in effect for later
+connections, so set it for every endpoint, the primary's included.
 
 ## TLS
 

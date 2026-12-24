@@ -188,10 +188,11 @@ impl TypeCount {
 ///
 /// # Saving changes
 ///
-/// The master can write analog dead-bands, assign event classes and write device attributes. The
-/// outstation applies each change to its database itself and reports it, so the application can
-/// save it: [`Self::support_write_analog_dead_bands`] and its batch, [`Self::support_assign_class`]
-/// and its batch, and [`Self::write_device_attr`].
+/// The master can write analog dead-bands and assign event classes. The outstation applies each
+/// change to its database itself and reports it, so the application can save it:
+/// [`Self::support_write_analog_dead_bands`] and its batch, and [`Self::support_assign_class`] and
+/// its batch. For a device attribute, it asks [`Self::write_device_attr`] first, and updates the
+/// database only if that returns true.
 ///
 /// # Controls
 ///
@@ -317,6 +318,7 @@ pub trait OutstationApplication {
     /// Called for each dead-band written to an analog input that exists
     ///
     /// The outstation has already updated the database; this lets the application save the value.
+    /// A negative dead-band is stored, and reported here, as 0.
     ///
     /// This runs with the database locked, so it must not lock the database again, for example
     /// with `OutstationHandle::transaction` in the dnp3 crate, or through your own
@@ -623,7 +625,10 @@ pub trait OutstationApplication {
     )]
     fn on_wrong_solicited_confirm_seq(&mut self, ecsn: Sequence, seq: Sequence) {}
 
-    /// A confirm arrived when the outstation wasn't waiting for one
+    /// An unsolicited confirm arrived while the outstation waited for a solicited one
+    ///
+    /// `unsolicited` is always true. A confirm received while idle is reported through
+    /// [`Self::on_request_from_idle`].
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
@@ -638,6 +643,9 @@ pub trait OutstationApplication {
     fn on_unsolicited_confirm_wait(&mut self, ecsn: Sequence) {}
 
     /// No unsolicited confirm arrived before the timeout
+    ///
+    /// `retry` is true if the outstation sends the same response again now, and false if it gives
+    /// up on it.
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"

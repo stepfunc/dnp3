@@ -164,7 +164,7 @@ impl<A: MasterApplication> MasterBuilder<A> {
         self.setup.into_task(PhysLayerKind::Tcp(client))
     }
 
-    /// A master on a serial port, opened when the task runs
+    /// A master on a serial port, opened when the channel is enabled
     #[cfg(feature = "serial")]
     #[cfg_attr(docsrs, doc(cfg(feature = "serial")))]
     pub fn serial(self, port: crate::serial::SerialPort) -> MasterTask<A> {

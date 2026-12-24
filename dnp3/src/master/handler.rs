@@ -349,8 +349,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
 
     /// Add a poll that sends `request`, waiting `period` before each run
     ///
-    /// A poll whose request doesn't fit in the master's transmit buffer fails the first time it runs
-    /// and is never run again.
+    /// A poll whose request can't be encoded, or doesn't fit in the master's transmit buffer, fails
+    /// the first time it runs and is never run again.
     pub async fn add_poll(
         &self,
         request: ReadRequest,

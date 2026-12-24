@@ -9,7 +9,7 @@ use tokio_serial::SerialStream;
 use crate::app::{BoxedListener, Listener, NullListener, RetryStrategy};
 use crate::serial::{PortState, SerialSettings};
 
-/// A serial port, opened when the task runs and reopened after it fails
+/// A serial port, opened when its channel is enabled and reopened after it fails
 ///
 /// Masters and outstations both take one. A port that doesn't exist yet is retried until it
 /// appears.
