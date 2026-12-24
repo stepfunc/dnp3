@@ -33,29 +33,11 @@ enum Slot<T> {
     Used(Entry<T>),
 }
 
+/// The ends of a list that isn't empty
 #[derive(Copy, Clone)]
 struct State {
     head: usize,
     tail: usize,
-    size: usize,
-}
-
-impl State {
-    fn new(head: usize, tail: usize, size: usize) -> State {
-        State { head, tail, size }
-    }
-
-    fn append(&self, new_tail: usize) -> Option<State> {
-        Some(Self {
-            head: self.head,
-            tail: new_tail,
-            size: self.size.checked_add(1)?,
-        })
-    }
-
-    fn single(index: usize) -> State {
-        State::new(index, index, 1)
-    }
 }
 
 /// What [`VecList::visit_mut`] does after visiting an entry
@@ -91,28 +73,10 @@ impl<T> VecList<T> {
         }
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.state.map_or(0, |x| x.size)
-    }
-
-    pub(crate) fn is_full(&self) -> bool {
-        self.len() == self.slots.len()
-    }
-
     /// append an entry, returning false if the list is full
     #[must_use]
     pub(crate) fn add(&mut self, item: T) -> bool {
-        if self.is_full() {
-            return false;
-        }
         let Some(idx) = self.free else {
-            return false;
-        };
-        let state = match self.state {
-            Some(current) => current.append(idx),
-            None => Some(State::single(idx)),
-        };
-        let Some(state) = state else {
             return false;
         };
         let prev = self.state.map(|x| x.tail);
@@ -131,7 +95,10 @@ impl<T> VecList<T> {
         if let Some(tail) = prev.and_then(|i| self.entry_mut(i)) {
             tail.metadata.next = Some(idx);
         }
-        self.state = Some(state);
+        self.state = Some(State {
+            head: self.state.map_or(idx, |x| x.head),
+            tail: idx,
+        });
         true
     }
 
@@ -194,7 +161,6 @@ impl<T> VecList<T> {
     /// unlink the entry at `idx` and free its slot, returning its data
     fn unlink(&mut self, idx: usize) -> Option<T> {
         let current = self.state?;
-        let size = current.size.checked_sub(1)?;
 
         // free the slot, at the front of the free chain
         let slot = self.slots.get_mut(idx)?;
@@ -213,11 +179,17 @@ impl<T> VecList<T> {
             // it was the only entry
             (None, None) => None,
             // it was the tail
-            (Some(prev), None) => Some(State::new(current.head, prev, size)),
+            (Some(prev), None) => Some(State {
+                tail: prev,
+                ..current
+            }),
             // it was the head
-            (None, Some(next)) => Some(State::new(next, current.tail, size)),
+            (None, Some(next)) => Some(State {
+                head: next,
+                ..current
+            }),
             // it was in the middle
-            (Some(_), Some(_)) => Some(State::new(current.head, current.tail, size)),
+            (Some(_), Some(_)) => Some(current),
         };
 
         if let Some(prev) = metadata.prev.and_then(|i| self.entry_mut(i)) {
@@ -267,8 +239,9 @@ mod tests {
     ///
     /// After every generated op (add, remove_first, and visit_mut removing and changing entries by
     /// position until it stops at one), the list must hold the model's items in insertion order,
-    /// forward and backward through the same slots, with the model's ends, size and fullness.
-    /// `visit_mut` must visit the entries in order up to the one it stops at.
+    /// forward and backward through the same slots, with the model's ends and number of entries,
+    /// and be full when the model is. `visit_mut` must visit the entries in order up to the one it
+    /// stops at.
     ///
     /// The model is independent of the list. It looks inside only to check that the list has the
     /// capacity it was created with, and that each slot is either live, on the links, or free, on
@@ -414,8 +387,14 @@ mod tests {
             }
 
             fn check(&self, list: &VecList<Item>) {
-                assert_eq!(list.len(), self.live.len());
-                assert_eq!(list.is_full(), self.live.len() == self.capacity);
+                assert_eq!(
+                    list.slots
+                        .iter()
+                        .filter(|slot| matches!(slot, Slot::Used(_)))
+                        .count(),
+                    self.live.len()
+                );
+                assert_eq!(list.free.is_none(), self.live.len() == self.capacity);
 
                 // forward, bounded, so that a cycle in the links fails here instead of hanging
                 let forward: Vec<(usize, Item)> = list
@@ -442,12 +421,12 @@ mod tests {
                 backward.reverse();
                 assert_eq!(backward, forward);
 
-                // the stored ends and size
+                // the stored ends
                 let expected = match (forward.first(), forward.last()) {
-                    (Some((head, _)), Some((tail, _))) => Some((*head, *tail, forward.len())),
+                    (Some((head, _)), Some((tail, _))) => Some((*head, *tail)),
                     _ => None,
                 };
-                assert_eq!(list.state.map(|s| (s.head, s.tail, s.size)), expected);
+                assert_eq!(list.state.map(|s| (s.head, s.tail)), expected);
 
                 // the list has the capacity it was created with, and every slot is either live or
                 // free, never both: the chain of free slots, bounded so that a cycle fails here
