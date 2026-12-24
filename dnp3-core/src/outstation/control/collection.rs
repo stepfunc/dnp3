@@ -10,7 +10,7 @@ use crate::app::control::*;
 use crate::app::format::prefix::PrefixWriter;
 use crate::app::gen::prefixed::PrefixedVariation;
 use crate::app::parse::count::CountSequence;
-use crate::app::parse::parser::{HeaderCollection, HeaderIterator, ObjectHeader};
+use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::traits::Index;
 use crate::app::{QualifierCode, ResponseHeader, Variation};
@@ -178,17 +178,17 @@ impl<'a, I: Index> ControlObjects<'a, I> {
         }
     }
 
-    fn visit<T: ControlVisitor>(&self, visitor: &mut T) -> T::Output {
+    fn echo(&self, echo: &mut Echo<'_, '_>) -> Result<(), WriteError> {
         match self {
-            Self::Group12Var1(seq) => visitor.visit(seq),
-            Self::Group41Var1(seq) => visitor.visit(seq),
-            Self::Group41Var2(seq) => visitor.visit(seq),
-            Self::Group41Var3(seq) => visitor.visit(seq),
-            Self::Group41Var4(seq) => visitor.visit(seq),
+            Self::Group12Var1(seq) => echo.write(seq),
+            Self::Group41Var1(seq) => echo.write(seq),
+            Self::Group41Var2(seq) => echo.write(seq),
+            Self::Group41Var3(seq) => echo.write(seq),
+            Self::Group41Var4(seq) => echo.write(seq),
         }
     }
 
-    async fn visit_async<T: AsyncControlVisitor>(&self, visitor: &mut T) -> T::Output {
+    async fn visit<T: ControlVisitor>(&self, visitor: &mut T) -> T::Output {
         match self {
             Self::Group12Var1(seq) => visitor.visit(seq).await,
             Self::Group41Var1(seq) => visitor.visit(seq).await,
@@ -200,17 +200,17 @@ impl<'a, I: Index> ControlObjects<'a, I> {
 }
 
 impl ControlHeader<'_> {
-    fn visit<T: ControlVisitor>(&self, visitor: &mut T) -> T::Output {
+    fn echo(&self, echo: &mut Echo<'_, '_>) -> Result<(), WriteError> {
         match self {
-            Self::OneByte(objects) => objects.visit(visitor),
-            Self::TwoByte(objects) => objects.visit(visitor),
+            Self::OneByte(objects) => objects.echo(echo),
+            Self::TwoByte(objects) => objects.echo(echo),
         }
     }
 
-    async fn visit_async<T: AsyncControlVisitor>(&self, visitor: &mut T) -> T::Output {
+    async fn visit<T: ControlVisitor>(&self, visitor: &mut T) -> T::Output {
         match self {
-            Self::OneByte(objects) => objects.visit_async(visitor).await,
-            Self::TwoByte(objects) => objects.visit_async(visitor).await,
+            Self::OneByte(objects) => objects.visit(visitor).await,
+            Self::TwoByte(objects) => objects.visit(visitor).await,
         }
     }
 }
@@ -274,10 +274,9 @@ impl<'a> ControlCollection<'a> {
         Ok(ControlCollection { inner: headers })
     }
 
-    fn iter(&self) -> ControlHeaderIterator<'a> {
-        ControlHeaderIterator {
-            inner: self.inner.iter(),
-        }
+    fn iter(&self) -> impl Iterator<Item = ControlHeader<'a>> {
+        // the constructor checked that every header is a control, so none ends the iteration early
+        self.inner.iter().map_while(|x| x.to_control_header().ok())
     }
 
     /// Echo every control with `status`, without executing it
@@ -288,7 +287,7 @@ impl<'a> ControlCollection<'a> {
     ) -> Result<(), WriteError> {
         let mut echo = Echo { cursor, status };
         for header in self.iter() {
-            header.visit(&mut echo)?;
+            header.echo(&mut echo)?;
         }
         Ok(())
     }
@@ -306,7 +305,7 @@ impl<'a> ControlCollection<'a> {
         };
         let mut status = CommandStatus::Success;
         for header in self.iter() {
-            status = status.first_error(header.visit_async(&mut respond).await?);
+            status = status.first_error(header.visit(&mut respond).await?);
         }
         Ok(status)
     }
@@ -317,7 +316,7 @@ impl<'a> ControlCollection<'a> {
         transaction: &mut ControlTransaction<'_, A, D>,
     ) {
         for header in self.iter() {
-            header.visit_async(transaction).await;
+            header.visit(transaction).await;
         }
     }
 }
@@ -333,35 +332,9 @@ fn empty_length(header: &ObjectHeader) -> usize {
     }
 }
 
-#[derive(Copy, Clone)]
-pub(crate) struct ControlHeaderIterator<'a> {
-    inner: HeaderIterator<'a>,
-}
-
-impl<'a> Iterator for ControlHeaderIterator<'a> {
-    type Item = ControlHeader<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match self.inner.next() {
-            None => None,
-            // this should always be some b/c of pre-validation
-            Some(x) => x.to_control_header().ok(),
-        }
-    }
-}
-
-/// Processes the controls of one header, whose object type and index width are type parameters
+/// Processes the controls of one header, whose object type and index width are type parameters. It
+/// calls the application, so it awaits
 trait ControlVisitor {
-    type Output;
-
-    fn visit<I: Index, V: ControlType>(
-        &mut self,
-        seq: &CountSequence<Prefix<I, V>>,
-    ) -> Self::Output;
-}
-
-/// [`ControlVisitor`] for a visitor that calls the application, so it awaits
-trait AsyncControlVisitor {
     type Output;
 
     fn visit<I: Index, V: ControlType>(
@@ -376,13 +349,11 @@ struct Echo<'c, 'w> {
     status: CommandStatus,
 }
 
-impl ControlVisitor for Echo<'_, '_> {
-    type Output = Result<(), WriteError>;
-
-    fn visit<I: Index, V: ControlType>(
+impl Echo<'_, '_> {
+    fn write<I: Index, V: CommandObject>(
         &mut self,
         seq: &CountSequence<Prefix<I, V>>,
-    ) -> Self::Output {
+    ) -> Result<(), WriteError> {
         let mut writer = PrefixWriter::new(self.cursor);
         for item in seq.iter() {
             writer.write(item.value.with_status(self.status), item.index)?;
@@ -392,9 +363,7 @@ impl ControlVisitor for Echo<'_, '_> {
 }
 
 /// Executes each control
-impl<A: OutstationApplication, D: DatabaseAccess> AsyncControlVisitor
-    for ControlTransaction<'_, A, D>
-{
+impl<A: OutstationApplication, D: DatabaseAccess> ControlVisitor for ControlTransaction<'_, A, D> {
     type Output = ();
 
     async fn visit<I: Index, V: ControlType>(&mut self, seq: &CountSequence<'_, Prefix<I, V>>) {
@@ -410,9 +379,7 @@ struct Respond<'c, 'w, 't, 'a, A: OutstationApplication, D: DatabaseAccess> {
     transaction: &'t mut ControlTransaction<'a, A, D>,
 }
 
-impl<A: OutstationApplication, D: DatabaseAccess> AsyncControlVisitor
-    for Respond<'_, '_, '_, '_, A, D>
-{
+impl<A: OutstationApplication, D: DatabaseAccess> ControlVisitor for Respond<'_, '_, '_, '_, A, D> {
     type Output = Result<CommandStatus, WriteError>;
 
     async fn visit<I: Index, V: ControlType>(
