@@ -193,14 +193,14 @@ namespace dnp3_tests
             AssertParamError(ParamError.AlreadyShutdown, () => channel.RemoveAssociation(association));
             AssertParamError(ParamError.AlreadyShutdown, () => channel.AddPoll(association, Class0(), TimeSpan.FromSeconds(60)));
             AssertParamError(ParamError.AlreadyShutdown, () => channel.RemovePoll(poll));
-            AssertParamError(ParamError.AlreadyShutdown, () => channel.DemandPoll(poll));
 
             // a refused file read fails synchronously and never reports an abort
             var reader = new FileReader();
             AssertParamError(ParamError.AlreadyShutdown, () => channel.ReadFile(association, "file.txt", FileReadConfig.Defaults(), reader));
             Assert.AreEqual(0, reader.Aborts);
 
-            // async requests are refused synchronously too
+            // async requests and a demanded poll are refused synchronously too
+            AssertParamError(ParamError.AlreadyShutdown, () => channel.DemandPoll(poll));
             AssertParamError(ParamError.AlreadyShutdown, () => channel.Read(association, Class0()));
 
             // the outstation channel, and its outstation

@@ -25,6 +25,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.joou.UByte;
 import org.joou.UShort;
 import org.junit.jupiter.api.Test;
@@ -256,7 +257,6 @@ class LifecycleTest {
         ParamError.ALREADY_SHUTDOWN,
         () -> channel.addPoll(association, class0(), Duration.ofSeconds(60)));
     assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.removePoll(poll));
-    assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.demandPoll(poll));
 
     // a refused file read fails synchronously and never reports an abort
     FileReaderRecorder reader = new FileReaderRecorder();
@@ -265,7 +265,8 @@ class LifecycleTest {
         () -> channel.readFile(association, "file.txt", FileReadConfig.defaults(), reader));
     assertEquals(0, reader.aborts.get());
 
-    // async requests are refused synchronously too
+    // async requests and a demanded poll are refused synchronously too
+    assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.demandPoll(poll));
     assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.read(association, class0()));
     assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.checkLinkStatus(association));
 
@@ -721,6 +722,58 @@ class LifecycleTest {
       held.get(WAIT_SECONDS, TimeUnit.SECONDS);
       second.get(WAIT_SECONDS, TimeUnit.SECONDS);
       third.get(WAIT_SECONDS, TimeUnit.SECONDS);
+      channel.shutdown();
+      server.shutdown();
+    } finally {
+      runtime.shutdown();
+    }
+  }
+  // catches a demandPoll() that waits for the master, which fails in a callback: the poll demanded
+  // by the first read runs, and a second demand finds the queue of one full
+  @Test
+  @Timeout(60)
+  void aCallbackCanDemandAPoll() throws Exception {
+    Runtime runtime = runtime(2);
+    try {
+      OutstationServer server =
+          OutstationServer.create(runtime, new TcpServer(endpoint(20125)), LinkErrorMode.CLOSE);
+      addBinaryInput(addChannel(server, OUTSTATION_ADDRESS, AddressFilter.any()).outstation);
+      server.bind();
+
+      AtomicReference<Executable> demand = new AtomicReference<>();
+      AtomicInteger reads = new AtomicInteger();
+      CompletableFuture<Void> demanded = new CompletableFuture<>();
+      CountDownLatch polled = new CountDownLatch(1);
+      ReadHandler demanding =
+          new ReadHandler() {
+            @Override
+            public void handleBinaryInput(HeaderInfo info, List<BinaryInput> values) {
+              if (reads.incrementAndGet() > 1) {
+                polled.countDown();
+                return;
+              }
+              try {
+                demand.get().execute();
+                assertParamError(ParamError.TOO_MANY_REQUESTS, demand.get());
+                demanded.complete(null);
+              } catch (Throwable e) {
+                demanded.completeExceptionally(e);
+              }
+            }
+          };
+      MasterChannelConfig config = new MasterChannelConfig(MASTER_ADDRESS);
+      config.setRequestQueueSize(ushort(1));
+      Connected listener = new Connected();
+      MasterChannel channel = channel(runtime, endpoint(20125), listener, config);
+      AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, demanding);
+      PollId poll = channel.addPoll(association, class0(), Duration.ofHours(1));
+      demand.set(() -> channel.demandPoll(poll));
+      channel.enable();
+      listener.await();
+
+      channel.read(association, class0());
+      demanded.get(WAIT_SECONDS, TimeUnit.SECONDS);
+      assertTrue(polled.await(WAIT_SECONDS, TimeUnit.SECONDS));
       channel.shutdown();
       server.shutdown();
     } finally {

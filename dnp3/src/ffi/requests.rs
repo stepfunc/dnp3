@@ -19,11 +19,13 @@
 use std::mem::DropGuard;
 use std::time::Duration;
 
+use dnp3_core::master::PollId;
 use tokio::sync::mpsc::error::TrySendError;
 
 use crate::app::{FunctionCode, Shutdown};
 use crate::link::EndpointAddress;
 use crate::master::messages::{Message, RequestMsg};
+use crate::master::poll::PollMsg;
 use crate::master::promise::Promise;
 use crate::master::{
     AuthKey, BlockNumber, CommandHeaders, CommandMode, DeadBandHeader, FileCredentials, FileError,
@@ -66,10 +68,18 @@ fn try_request<A: MasterApplication, B: FnOnce() -> RequestMsg<A>>(
     address: EndpointAddress,
     build: B,
 ) -> Result<(), Refused> {
+    try_send(channel, || Message::Request(address, build()))
+}
+
+/// Queue the message `build` makes if the queue has room, building it only then
+fn try_send<A: MasterApplication, B: FnOnce() -> Message<A>>(
+    channel: &MasterHandle<A>,
+    build: B,
+) -> Result<(), Refused> {
     channel
         .inner()
         .sender
-        .try_send_with(|| Message::Request(address, build()))
+        .try_send_with(build)
         .map_err(|err| match err {
             TrySendError::Full(()) => Refused::QueueFull,
             TrySendError::Closed(()) => Refused::Shutdown,
@@ -305,6 +315,19 @@ pub fn read_file<A: MasterApplication>(
     })
 }
 
+/// See [`PollHandle::demand`](crate::master::PollHandle::demand)
+///
+/// The poll has the serial `serial` and belongs to the association with `address`. It has no
+/// callback: its measurements go to the association, as those of its other runs do.
+pub fn demand_poll<A: MasterApplication>(
+    channel: &MasterHandle<A>,
+    address: EndpointAddress,
+    serial: u64,
+) -> Result<(), Refused> {
+    let id = PollId::from_raw_parts(address, serial);
+    try_send(channel, || Message::Poll(PollMsg::Demand(id)))
+}
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
@@ -374,6 +397,24 @@ mod tests {
         assert_eq!(read_directory(), Err(Refused::Shutdown));
         assert_eq!(*aborted.lock().unwrap(), []);
         assert!(!*called.lock().unwrap());
+    }
+
+    // catches a demand that names another poll, or isn't refused by a full queue or a shutdown
+    #[test]
+    fn a_demanded_poll_is_queued_or_refused_like_a_request() {
+        let _bound = WallClockBound::new();
+        let (channel, mut receiver) = MasterChannel::<TestApp>::create(&config(NonZeroUsize::MIN));
+        let channel = MasterHandle::Stream(channel);
+        let demand = || demand_poll(&channel, endpoint(OUTSTATION), 7);
+
+        assert_eq!(demand(), Ok(()));
+        assert_eq!(demand(), Err(Refused::QueueFull));
+        let Ok(Message::Poll(PollMsg::Demand(id))) = receiver.queue.try_recv() else {
+            panic!("no demand was queued");
+        };
+        assert_eq!(id, PollId::from_raw_parts(endpoint(OUTSTATION), 7));
+        channel.shutdown();
+        assert_eq!(demand(), Err(Refused::Shutdown));
     }
 
     // catches a bridge that fails a request with a function code whose response isn't empty

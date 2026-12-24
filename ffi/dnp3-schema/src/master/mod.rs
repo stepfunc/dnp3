@@ -236,7 +236,7 @@ pub(crate) fn define(
         .fails_with(shared.error_type.clone())?
         .doc(
             doc("Demand the immediate execution of a poll previously created with {class:master_channel.add_poll()}.")
-                .details("This method returns immediately. The result will be sent to the registered {interface:read_handler}.")
+                .details("The call never waits, so a callback can make it. While the channel's queue is full it fails with {enum:param_error.too_many_requests}, and the poll isn't demanded. The result will be sent to the registered {interface:read_handler}.")
                 .details("This method resets the internal timer of the poll.")
                 .details("If the poll is running, it runs again as soon as that run completes.")
         )?
@@ -665,7 +665,7 @@ pub(crate) fn define(
         .doc(
             doc("Represents a communication channel for a master station")
                 .details("To communicate with a particular outstation, you need to add an association with {class:master_channel.add_association()}.")
-                .warning("Methods that wait for the master, such as {class:master_channel.add_association()} or {class:master_channel.remove_association()}, cannot be called from a callback running on the runtime's threads.")
+                .warning("The methods that add or remove an association or a poll wait for the channel, so they cannot be called from a callback running on the runtime's threads.")
         )?
         .build()?;
 
@@ -926,7 +926,7 @@ fn define_master_channel_config(
         .define_method("set_request_queue_size", config.clone())?
         .param("value", Primitive::U16, "Number of requests (0 is treated as 1)")?
         .fails_with(shared.error_type.clone())?
-        .doc(doc("Set how many requests the channel's queue holds (default: 16)").details("While the queue is full, a request that completes through a callback or a future and {class:master_channel.read_file()} fail with {enum:param_error.too_many_requests} without being made. Methods that wait for the master's answer wait for space instead."))?
+        .doc(doc("Set how many requests the channel's queue holds (default: 16)").details("While the queue is full, a request that completes through a callback or a future, {class:master_channel.read_file()} and {class:master_channel.demand_poll()} fail with {enum:param_error.too_many_requests} without being made. Methods that add or remove an association or a poll wait for space instead."))?
         .build()?;
 
     let set_write_timeout = lib
