@@ -112,7 +112,7 @@ async fn master_starts_disabled_and_retries_failed_opens_with_a_fixed_delay() {
 #[cfg(target_os = "linux")]
 mod pty {
     use super::*;
-    use crate::app::{Listener, MaybeAsync, Period};
+    use crate::app::{Listener, Period};
     use crate::master::MasterTask;
     use crate::outstation::OutstationConfig;
     use crate::util::test_support::{
@@ -323,10 +323,10 @@ mod pty {
 
     /// The task of a master with no associations, on the port at `path` opened now, reporting
     /// its port's states to `listener`
-    fn opened_master_with(
+    fn opened_master_with<L: Listener<PortState> + 'static>(
         path: &str,
         enabled: bool,
-        listener: Box<dyn Listener<PortState>>,
+        listener: L,
     ) -> (MasterTask<NullHandler>, MasterChannel<NullHandler>) {
         let port = SerialPort::new(path, SerialSettings::default())
             .retry(RetryStrategy::new(
@@ -410,19 +410,16 @@ mod pty {
     }
 
     impl Listener<PortState> for ShutdownGate {
-        fn update(&mut self, value: PortState) -> MaybeAsync<()> {
+        async fn update(&mut self, value: PortState) {
             if value != PortState::Shutdown {
-                return MaybeAsync::ready(());
+                return;
             }
             if let Some(shutdown) = self.shutdown.take() {
                 shutdown.send(()).unwrap();
             }
-            let release = self.release.take();
-            MaybeAsync::asynchronous(async move {
-                if let Some(release) = release {
-                    drop(release.await);
-                }
-            })
+            if let Some(release) = self.release.take() {
+                drop(release.await);
+            }
         }
     }
 
@@ -439,7 +436,7 @@ mod pty {
                 shutdown: Some(shutdown_tx),
                 release: Some(release_rx),
             };
-            let (task, channel) = opened_master_with(link.path(), false, Box::new(gate));
+            let (task, channel) = opened_master_with(link.path(), false, gate);
             let run = tokio::spawn(task.run());
 
             channel.shutdown();

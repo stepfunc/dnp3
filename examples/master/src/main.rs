@@ -354,7 +354,7 @@ fn add_event_poll(
 
 fn create_tcp_client(endpoint: SocketAddr) -> TcpClient {
     // ANCHOR: create_tcp_client
-    TcpClient::new(EndpointList::new(endpoint.to_string())).listener(LogListener::create("client"))
+    TcpClient::new(EndpointList::new(endpoint.to_string())).listener(LogListener { name: "client" })
     // ANCHOR_END: create_tcp_client
 }
 
@@ -374,14 +374,14 @@ fn create_serial_port(
         .parity(parity.into())
         .flow_control(flow_control.into());
 
-    SerialPort::new(port, settings).listener(LogListener::create("port"))
+    SerialPort::new(port, settings).listener(LogListener { name: "port" })
     // ANCHOR_END: create_serial_port
 }
 
 fn create_tls_client(endpoint: SocketAddr, config: TlsClientConfig) -> TcpClient {
     // ANCHOR: create_tls_client
     TcpClient::new(EndpointList::new(endpoint.to_string()))
-        .listener(LogListener::create("client"))
+        .listener(LogListener { name: "client" })
         .tls(config)
     // ANCHOR_END: create_tls_client
 }
@@ -1050,16 +1050,9 @@ struct LogListener {
     name: &'static str,
 }
 
-impl LogListener {
-    fn create<T: std::fmt::Debug>(name: &'static str) -> Box<dyn Listener<T>> {
-        Box::new(Self { name })
-    }
-}
-
-impl<T: std::fmt::Debug> Listener<T> for LogListener {
-    fn update(&mut self, value: T) -> MaybeAsync<()> {
+impl<T: std::fmt::Debug + Send> Listener<T> for LogListener {
+    async fn update(&mut self, value: T) {
         tracing::info!("{} state: {value:?}", self.name);
-        MaybeAsync::ready(())
     }
 }
 

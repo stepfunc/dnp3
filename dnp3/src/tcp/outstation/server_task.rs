@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 
 use tracing::Instrument;
 
-use crate::app::{Listener, Shutdown};
+use crate::app::{BoxedListener, Shutdown};
 use crate::link::LinkErrorMode;
 use crate::outstation::session::task::OutstationRunner;
 use crate::outstation::{ConnectionState, OutstationApplication};
@@ -36,7 +36,7 @@ impl NewSession {
 /// What an outstation added to a server needs to receive its connections, before it runs
 pub(crate) struct ServerRoute {
     inbox: SessionInbox,
-    listener: Box<dyn Listener<ConnectionState>>,
+    listener: Box<dyn BoxedListener<ConnectionState>>,
     pub(crate) link_error_mode: LinkErrorMode,
     /// the server's address, if it's known before the server binds
     listen: Option<SocketAddr>,
@@ -45,7 +45,7 @@ pub(crate) struct ServerRoute {
 impl ServerRoute {
     /// A route, and the sender through which the server hands it connections
     pub(crate) fn create(
-        listener: Box<dyn Listener<ConnectionState>>,
+        listener: Box<dyn BoxedListener<ConnectionState>>,
         link_error_mode: LinkErrorMode,
         listen: Option<SocketAddr>,
     ) -> (Self, SessionOffer) {
@@ -84,7 +84,7 @@ impl ServerRoute {
 pub(crate) struct SessionAdapter<A: OutstationApplication> {
     inbox: SessionInbox,
     task: OutstationRunner<A>,
-    listener: Box<dyn Listener<ConnectionState>>,
+    listener: Box<dyn BoxedListener<ConnectionState>>,
 }
 
 impl<A: OutstationApplication> SessionAdapter<A> {
@@ -114,7 +114,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
                 return Ok(None);
             }
             let (id, remote) = (session.id, session.remote);
-            self.listener.update(ConnectionState::Connected).get().await;
+            self.listener.update_boxed(ConnectionState::Connected).await;
             // input that is being handled finishes before a new connection replaces this one,
             // while writes and idle waits stay cancellable
             let result = self
@@ -125,8 +125,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
             // the connection is closed before the listener hears that it's gone
             drop(session);
             self.listener
-                .update(ConnectionState::Disconnected)
-                .get()
+                .update_boxed(ConnectionState::Disconnected)
                 .await;
 
             match result {

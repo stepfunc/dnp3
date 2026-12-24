@@ -6,7 +6,7 @@
 
 use tokio_serial::SerialStream;
 
-use crate::app::{Listener, NullListener, RetryStrategy};
+use crate::app::{BoxedListener, Listener, NullListener, RetryStrategy};
 use crate::serial::{PortState, SerialSettings};
 
 /// A serial port, opened when the task runs and reopened after it fails
@@ -17,7 +17,7 @@ pub struct SerialPort {
     pub(crate) path: String,
     pub(crate) settings: SerialSettings,
     pub(crate) retry: RetryStrategy,
-    pub(crate) listener: Box<dyn Listener<PortState>>,
+    pub(crate) listener: Box<dyn BoxedListener<PortState>>,
 }
 
 impl std::fmt::Debug for SerialPort {
@@ -37,7 +37,7 @@ impl SerialPort {
             path: path.into(),
             settings,
             retry: RetryStrategy::default(),
-            listener: NullListener::create(),
+            listener: Box::new(NullListener),
         }
     }
 
@@ -53,9 +53,9 @@ impl SerialPort {
 
     /// Receives the port's state (default: none)
     #[must_use]
-    pub fn listener(self, value: Box<dyn Listener<PortState>>) -> Self {
+    pub fn listener<L: Listener<PortState> + 'static>(self, value: L) -> Self {
         Self {
-            listener: value,
+            listener: Box::new(value),
             ..self
         }
     }

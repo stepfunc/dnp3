@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{Listener, Period};
+use crate::app::{BoxedListener, Period};
 use crate::link::EndpointAddress;
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
@@ -47,7 +47,7 @@ struct ClientLink {
     connect_handler: Box<dyn ClientConnectionHandler>,
     post_connection: PostConnectionHandler,
     no_delay: bool,
-    listener: Box<dyn Listener<ClientState>>,
+    listener: Box<dyn BoxedListener<ClientState>>,
     /// The master address of the last successful open whose handler supplied one: it lasts until
     /// a later successful open supplies another
     master_address: Option<EndpointAddress>,
@@ -81,7 +81,7 @@ impl<S: RoleSession> ClientTask<S> {
         async move {
             run_connection(&mut self).await;
             self.session.finish().await;
-            self.link.listener.update(ClientState::Shutdown).get().await;
+            self.link.listener.update_boxed(ClientState::Shutdown).await;
         }
     }
 }
@@ -245,7 +245,7 @@ impl<S: RoleSession> Connection for ClientTask<S> {
     }
 
     async fn disabled(&mut self) {
-        self.link.listener.update(ClientState::Disabled).get().await;
+        self.link.listener.update_boxed(ClientState::Disabled).await;
     }
 
     async fn open(&mut self) -> Result<(PhysLayer, Self::Peer, SessionSettings), OpenError> {
@@ -293,7 +293,7 @@ async fn connect_taking_messages<S: RoleSession>(
 
 impl ClientLink {
     async fn connecting(&mut self) {
-        self.listener.update(ClientState::Connecting).get().await;
+        self.listener.update_boxed(ClientState::Connecting).await;
     }
 
     /// Tell the listener how an attempt to connect ended, unless a stop cancelled it
@@ -303,15 +303,14 @@ impl ClientLink {
     ) -> Result<Connected, OpenError> {
         match result {
             Ok(connected) => {
-                self.listener.update(ClientState::Connected).get().await;
+                self.listener.update_boxed(ClientState::Connected).await;
                 Ok(connected)
             }
             Err(OpenError::Stop(reason)) => Err(OpenError::Stop(reason)),
             Err(OpenError::Retry(delay)) => {
                 tracing::info!("waiting {} ms to retry connection", delay.as_millis());
                 self.listener
-                    .update(ClientState::WaitAfterFailedConnect(delay))
-                    .get()
+                    .update_boxed(ClientState::WaitAfterFailedConnect(delay))
                     .await;
                 Err(OpenError::Retry(delay))
             }
@@ -328,8 +327,7 @@ impl ClientLink {
         let reconnect_delay = self.connect_handler.disconnected(addr, hostname);
 
         self.listener
-            .update(ClientState::WaitAfterDisconnect(reconnect_delay))
-            .get()
+            .update_boxed(ClientState::WaitAfterDisconnect(reconnect_delay))
             .await;
 
         if !reconnect_delay.is_zero() {
@@ -342,7 +340,7 @@ impl ClientLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::NullListener;
+    use crate::app::{Listener, NullListener};
     use crate::link::EndpointAddress;
     use crate::link::LinkErrorMode;
     use crate::master::session::task::MasterRunner;
@@ -466,15 +464,15 @@ mod tests {
         UnboundedReceiver<Event>,
         MasterChannel<NullHandler>,
     ) {
-        client_task_listening(attempts, post_connection, NullListener::create())
+        client_task_listening(attempts, post_connection, NullListener)
     }
 
     /// a task that makes the attempts once each and reports its state to `listener`, with the
     /// channel that keeps it from shutting down
-    fn client_task_listening(
+    fn client_task_listening<L: Listener<ClientState> + 'static>(
         attempts: Vec<ConnectionInfo>,
         post_connection: PostConnectionHandler,
-        listener: Box<dyn Listener<ClientState>>,
+        listener: L,
     ) -> (
         ClientTask<MasterRunner<NullHandler>>,
         UnboundedReceiver<Event>,

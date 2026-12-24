@@ -9,7 +9,7 @@ use std::net::AddrParseError;
 use std::num::NonZeroU16;
 use std::time::Duration;
 
-use dnp3::app::{BufferSize, Listener, MaybeAsync, Period};
+use dnp3::app::{BufferSize, Listener, Period};
 use dnp3::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use dnp3::outstation::database::{ClassZeroConfig, DatabaseConfig, EventBufferConfig};
 use dnp3::outstation::{
@@ -256,7 +256,7 @@ pub(crate) unsafe fn outstation_server_add_channel(
     let ChannelBuilder { builder, channel } = builder.take()?;
 
     // can't fail: the filter was checked under the same lock
-    let task = configuring.add_channel(builder, filter, Box::new(listener))?;
+    let task = configuring.add_channel(builder, filter, listener)?;
     // a runtime that can't take the task drops it, and the callbacks with it, outside the lock
     drop(state);
     spawn_channel(&server.runtime, channel, task)
@@ -648,9 +648,8 @@ pub(crate) unsafe fn database_config_set_max_read_selection(
 }
 
 impl Listener<ConnectionState> for ffi::ConnectionStateListener {
-    fn update(&mut self, value: ConnectionState) -> MaybeAsync<()> {
+    async fn update(&mut self, value: ConnectionState) {
         self.on_change(value.into());
-        MaybeAsync::ready(())
     }
 }
 

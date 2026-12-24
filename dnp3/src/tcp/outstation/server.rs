@@ -175,15 +175,15 @@ impl Server {
     ///
     /// On an untrusted network, prefer a filter naming the masters' addresses to
     /// [`AddressFilter::Any`].
-    pub fn add_channel<A: OutstationApplication>(
+    pub fn add_channel<A: OutstationApplication, L: Listener<ConnectionState> + 'static>(
         &mut self,
         builder: OutstationBuilder<A>,
         filter: AddressFilter,
-        listener: Box<dyn Listener<ConnectionState>>,
+        listener: L,
     ) -> Result<OutstationTask<A>, FilterError> {
         self.check_filter(&filter)?;
         let (route, sender) =
-            ServerRoute::create(listener, self.link_error_mode, self.tcp.address());
+            ServerRoute::create(Box::new(listener), self.link_error_mode, self.tcp.address());
         let channel = builder.channel().clone();
         let run = channel.observer();
         let task = builder.into_task(PhysLayerKind::Server(route));
@@ -388,7 +388,7 @@ impl<L: Listen> AcceptTask<L> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{MaybeAsync, NullListener};
+    use crate::app::NullListener;
     use crate::outstation::{
         OutstationApplication, OutstationChannel, OutstationConfig, OutstationHandle,
         OutstationTask,
@@ -423,11 +423,11 @@ mod tests {
 
     /// Add a channel of the outstation `config` describes to `server`, enabled, returning the
     /// channel and the future that runs it with `application`
-    fn add_outstation_no_spawn<A: OutstationApplication>(
+    fn add_outstation_no_spawn<A: OutstationApplication, L: Listener<ConnectionState> + 'static>(
         server: &mut Server,
         config: OutstationConfig,
         application: A,
-        listener: Box<dyn Listener<ConnectionState>>,
+        listener: L,
         filter: AddressFilter,
     ) -> Result<(OutstationChannel, impl Future<Output = ()>), FilterError> {
         let (builder, channel, _) = single_outstation(config, application);
@@ -438,9 +438,8 @@ mod tests {
 
     struct ConnectionListener(mpsc::UnboundedSender<ConnectionState>);
     impl Listener<ConnectionState> for ConnectionListener {
-        fn update(&mut self, value: ConnectionState) -> MaybeAsync<()> {
+        async fn update(&mut self, value: ConnectionState) {
             self.0.send(value).unwrap();
-            MaybeAsync::ready(())
         }
     }
 
@@ -470,7 +469,7 @@ mod tests {
             server,
             outstation_config(),
             NullApplication,
-            Box::new(ConnectionListener(tx)),
+            ConnectionListener(tx),
             filter,
         )?;
         tokio::spawn(future);
@@ -620,7 +619,7 @@ mod tests {
                         &mut server,
                         outstation_config(),
                         NullApplication,
-                        crate::app::NullListener::create(),
+                        crate::app::NullListener,
                         AddressFilter::Exact(LOOPBACK),
                     )
                     .unwrap();
@@ -797,7 +796,7 @@ mod tests {
                     &mut server,
                     outstation_config(),
                     NullApplication,
-                    NullListener::create(),
+                    NullListener,
                     AddressFilter::Any,
                 )
                 .unwrap();
@@ -1113,19 +1112,19 @@ mod tests {
 
         let (first, channel, _) = builder();
         let task = server
-            .add_channel(first, AddressFilter::Any, NullListener::create())
+            .add_channel(first, AddressFilter::Any, NullListener)
             .unwrap();
         drop(task);
         drop(channel);
         let (second, channel, _) = builder();
         let _task = server
-            .add_channel(second, AddressFilter::Any, NullListener::create())
+            .add_channel(second, AddressFilter::Any, NullListener)
             .unwrap();
 
         channel.shutdown();
         let (third, _channel, _) = builder();
         let _third = server
-            .add_channel(third, AddressFilter::Any, NullListener::create())
+            .add_channel(third, AddressFilter::Any, NullListener)
             .unwrap();
     }
 
@@ -1142,7 +1141,7 @@ mod tests {
                 &mut server,
                 outstation_config(),
                 NullApplication,
-                NullListener::create(),
+                NullListener,
                 AddressFilter::Any,
             )
             .unwrap();
@@ -1206,8 +1205,8 @@ mod tests {
         }
 
         /// [`spawn_disabled`] with an outstation that reports its connections to `listener`
-        fn spawn_listening<A, R>(
-            listener: Box<dyn Listener<ConnectionState>>,
+        fn spawn_listening<A, R, L>(
+            listener: L,
             states: Timeline<ConnectionState>,
             application: A,
             run: R,
@@ -1215,6 +1214,7 @@ mod tests {
         where
             A: OutstationApplication,
             R: FnOnce(OutstationTask<A>) -> JoinHandle<()>,
+            L: Listener<ConnectionState> + 'static,
         {
             let config = quiet_outstation_1024();
             let mut server = Server::new(
@@ -1341,14 +1341,10 @@ mod tests {
         struct HoldsDisconnected(Option<oneshot::Receiver<()>>);
 
         impl Listener<ConnectionState> for HoldsDisconnected {
-            fn update(&mut self, state: ConnectionState) -> MaybeAsync<()> {
-                match (state, self.0.take()) {
-                    (ConnectionState::Disconnected, Some(released)) => {
-                        MaybeAsync::asynchronous(async move { released.await.unwrap() })
-                    }
-                    (_, released) => {
-                        self.0 = released;
-                        MaybeAsync::ready(())
+            async fn update(&mut self, state: ConnectionState) {
+                if state == ConnectionState::Disconnected {
+                    if let Some(released) = self.0.take() {
+                        released.await.unwrap();
                     }
                 }
             }
@@ -1361,7 +1357,7 @@ mod tests {
         async fn a_session_that_ends_closes_its_connection_before_the_listener_hears_of_it() {
             watchdog(async {
                 let (release, released) = oneshot::channel();
-                let listener = Box::new(HoldsDisconnected(Some(released)));
+                let listener = HoldsDisconnected(Some(released));
                 let (_unused, states) = Timeline::new();
                 let run = |task: OutstationTask<_>| tokio::spawn(task.run());
                 let mut fixture = spawn_listening(listener, states, NullApplication, run);
@@ -1592,15 +1588,13 @@ mod tests {
         }
 
         impl Listener<ConnectionState> for HeldConnected {
-            fn update(&mut self, value: ConnectionState) -> MaybeAsync<()> {
+            async fn update(&mut self, value: ConnectionState) {
                 let (Some(entered), Some(gate)) = (self.entered.take(), self.gate.take()) else {
-                    return MaybeAsync::ready(());
+                    return;
                 };
                 assert_eq!(value, ConnectionState::Connected);
-                MaybeAsync::asynchronous(async move {
-                    entered.send(()).unwrap();
-                    gate.await.unwrap();
-                })
+                entered.send(()).unwrap();
+                gate.await.unwrap();
             }
         }
 
@@ -1623,10 +1617,10 @@ mod tests {
                     &mut server,
                     quiet_outstation_1024(),
                     NullApplication,
-                    Box::new(HeldConnected {
+                    HeldConnected {
                         entered: Some(entered_tx),
                         gate: Some(gate),
-                    }),
+                    },
                     AddressFilter::Exact(LOOPBACK),
                 )
                 .unwrap();
@@ -1665,7 +1659,7 @@ mod tests {
                     &mut server,
                     outstation_config(),
                     NullApplication,
-                    NullListener::create(),
+                    NullListener,
                     AddressFilter::Exact(LOOPBACK),
                 )
                 .unwrap();

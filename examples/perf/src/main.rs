@@ -324,7 +324,7 @@ impl Pair {
             .add_outstation(Self::get_outstation_config(), db, PerfOutstationApplication)
             .unwrap();
         let task = server
-            .add_channel(builder, AddressFilter::Any, NullListener::create())
+            .add_channel(builder, AddressFilter::Any, NullListener)
             .unwrap();
         tokio::spawn(task.run());
         channel.enable();
