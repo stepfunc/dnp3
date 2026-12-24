@@ -161,7 +161,6 @@ class LifecycleTest {
 
   static class FileReaderRecorder implements FileReader {
     final AtomicInteger aborts = new AtomicInteger();
-    volatile FileError error;
 
     @Override
     public boolean opened(org.joou.UInteger size) {
@@ -175,7 +174,6 @@ class LifecycleTest {
 
     @Override
     public void aborted(FileError error) {
-      this.error = error;
       aborts.incrementAndGet();
     }
 

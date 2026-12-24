@@ -91,15 +91,10 @@ namespace dnp3_tests
         class FileReader : IFileReader
         {
             public int Aborts;
-            public FileError? Error;
 
             public bool Opened(uint size) => true;
             public bool BlockReceived(uint blockNum, ICollection<byte> data) => true;
-            public void Aborted(FileError error)
-            {
-                Error = error;
-                Interlocked.Increment(ref Aborts);
-            }
+            public void Aborted(FileError error) => Interlocked.Increment(ref Aborts);
             public void Completed() { }
         }
 

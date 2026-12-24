@@ -642,7 +642,7 @@ std::unique_ptr<OutstationApplication> create_outstation_application()
     return std::make_unique<ExampleOutstationApplication>();
 }
 
-// cycles through several endpoints, each with its own master address, backing off after disconnects
+// cycles through several endpoints, each with its own master address
 class ExampleConnectionHandler : public ClientConnectionHandler {
 public:
     void next(NextEndpointAction &action) override
@@ -681,19 +681,14 @@ public:
 
     std::chrono::steady_clock::duration disconnected(const char *addr, const char *hostname) override
     {
-        connection_attempts++;
-        // 1, 2, 4, 8, 16 and then at most 30 seconds
-        const auto delay_seconds = std::min(30, 1 << std::min(connection_attempts - 1, 5));
-        std::cout << "connection handler: disconnected from " << addr << ", reconnecting in " << delay_seconds << " seconds (attempt "
-                  << connection_attempts << ")" << std::endl;
-        return std::chrono::seconds(delay_seconds);
+        std::cout << "connection handler: disconnected from " << addr << ", reconnecting in 1 second" << std::endl;
+        return std::chrono::seconds(1);
     }
 
     void connecting(const char *addr, const char *hostname) override { std::cout << "connection handler: connecting to " << addr << std::endl; }
 
     void connected(const char *addr, const char *hostname) override
     {
-        connection_attempts = 0;
         std::cout << "connection handler: connected to " << addr << std::endl;
     }
 
@@ -715,7 +710,6 @@ private:
 
     const std::vector<Target> endpoints = {{"127.0.0.1:20000", 1}, {"127.0.0.1:20001", 2}, {"127.0.0.1:20002", 3}};
     size_t current_endpoint = 0;
-    int connection_attempts = 0;
     bool cycle_completed = false;
 };
 

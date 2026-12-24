@@ -1593,7 +1593,7 @@ fn define_dir_read_config(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStr
 
     let config = lib
         .define_function_argument_struct(config)?
-        .doc("Configuration related to reading a file")?
+        .doc("Configuration related to reading a directory")?
         .add(
             max_block_size.clone(),
             Primitive::U16,

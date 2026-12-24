@@ -219,7 +219,7 @@ fn define_identified_link_handler(
 
     let accept_handler = lib
         .define_class(&handler)?
-        .doc(doc("Class used to accept a connection, reject it, or defer it to link identification").warning("Only valid during the callback that receives it, so don't keep it after the callback returns."))?
+        .doc(doc("Class used to accept or reject a connection whose link addresses were identified").warning("Only valid during the callback that receives it, so don't keep it after the callback returns."))?
         .method(accept)?
         .build()?;
 
