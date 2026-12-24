@@ -7,22 +7,9 @@
 use std::ffi::CStr;
 use std::net::IpAddr;
 
-use dnp3::outstation::RestartDelay;
 use dnp3::tcp::{BadIpv4Wildcard, WildcardIPv4};
 
 use crate::ffi;
-
-pub fn restart_delay_not_supported() -> ffi::RestartDelay {
-    None.into()
-}
-
-pub fn restart_delay_seconds(value: u16) -> ffi::RestartDelay {
-    Some(RestartDelay::Seconds(value)).into()
-}
-
-pub fn restart_delay_millis(value: u16) -> ffi::RestartDelay {
-    Some(RestartDelay::Milliseconds(value)).into()
-}
 
 pub enum AddressFilter {
     Any,
@@ -30,7 +17,7 @@ pub enum AddressFilter {
     AnyOf(std::collections::HashSet<std::net::IpAddr>),
 }
 
-pub fn address_filter_any() -> *mut AddressFilter {
+pub(crate) fn address_filter_any() -> *mut AddressFilter {
     Box::into_raw(Box::new(AddressFilter::Any))
 }
 
@@ -56,12 +43,12 @@ impl From<BadIpv4Wildcard> for ffi::ParamError {
     }
 }
 
-pub fn address_filter_create(address: &CStr) -> Result<*mut AddressFilter, ffi::ParamError> {
+pub(crate) fn address_filter_create(address: &CStr) -> Result<*mut AddressFilter, ffi::ParamError> {
     let address = parse_address_filter(address.to_str()?)?;
     Ok(Box::into_raw(Box::new(address)))
 }
 
-pub unsafe fn address_filter_add(
+pub(crate) unsafe fn address_filter_add(
     address_filter: *mut AddressFilter,
     address: &CStr,
 ) -> Result<(), ffi::ParamError> {
@@ -86,33 +73,9 @@ pub unsafe fn address_filter_add(
     Ok(())
 }
 
-pub unsafe fn address_filter_destroy(address_filter: *mut AddressFilter) {
+pub(crate) unsafe fn address_filter_destroy(address_filter: *mut AddressFilter) {
     if !address_filter.is_null() {
         drop(Box::from_raw(address_filter));
-    }
-}
-
-impl From<Option<RestartDelay>> for ffi::RestartDelay {
-    fn from(from: Option<RestartDelay>) -> Self {
-        match from {
-            None => ffi::RestartDelayFields {
-                restart_type: ffi::RestartDelayType::NotSupported,
-                value: 0,
-            }
-            .into(),
-            Some(delay) => match delay {
-                RestartDelay::Seconds(value) => ffi::RestartDelayFields {
-                    restart_type: ffi::RestartDelayType::Seconds,
-                    value,
-                }
-                .into(),
-                RestartDelay::Milliseconds(value) => ffi::RestartDelayFields {
-                    restart_type: ffi::RestartDelayType::MilliSeconds,
-                    value,
-                }
-                .into(),
-            },
-        }
     }
 }
 

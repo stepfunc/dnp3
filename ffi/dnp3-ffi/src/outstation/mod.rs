@@ -119,7 +119,7 @@ pub type Outstation = OutstationHandle;
 /// Control of a running channel
 pub type OutstationChannel = ChannelHandle;
 
-pub unsafe fn outstation_server_create(
+pub(crate) unsafe fn outstation_server_create(
     runtime: *mut Runtime,
     server: *mut crate::TcpServer,
     link_error_mode: ffi::LinkErrorMode,
@@ -133,13 +133,13 @@ pub unsafe fn outstation_server_create(
     ))))
 }
 
-pub unsafe fn outstation_server_destroy(server: *mut OutstationServer) {
+pub(crate) unsafe fn outstation_server_destroy(server: *mut OutstationServer) {
     if !server.is_null() {
         drop(Box::from_raw(server));
     }
 }
 
-pub unsafe fn outstation_server_shutdown(server: *mut OutstationServer) {
+pub(crate) unsafe fn outstation_server_shutdown(server: *mut OutstationServer) {
     if let Some(server) = server.as_ref() {
         // the lock covers only the transition, so dropping what was taken happens outside it
         let taken = std::mem::replace(&mut *server.state(), OutstationServerState::Shutdown);
@@ -149,7 +149,7 @@ pub unsafe fn outstation_server_shutdown(server: *mut OutstationServer) {
 }
 
 #[cfg(not(feature = "tls"))]
-pub unsafe fn outstation_server_set_tls(
+pub(crate) unsafe fn outstation_server_set_tls(
     _server: *mut OutstationServer,
     _config: ffi::TlsServerConfig,
 ) -> Result<(), ffi::ParamError> {
@@ -157,7 +157,7 @@ pub unsafe fn outstation_server_set_tls(
 }
 
 #[cfg(feature = "tls")]
-pub unsafe fn outstation_server_set_tls(
+pub(crate) unsafe fn outstation_server_set_tls(
     server: *mut OutstationServer,
     config: ffi::TlsServerConfig,
 ) -> Result<(), ffi::ParamError> {
@@ -172,7 +172,7 @@ pub unsafe fn outstation_server_set_tls(
 }
 
 #[cfg(not(feature = "tls"))]
-pub unsafe fn outstation_server_set_max_handshakes(
+pub(crate) unsafe fn outstation_server_set_max_handshakes(
     _server: *mut OutstationServer,
     _value: u16,
 ) -> Result<(), ffi::ParamError> {
@@ -180,7 +180,7 @@ pub unsafe fn outstation_server_set_max_handshakes(
 }
 
 #[cfg(feature = "tls")]
-pub unsafe fn outstation_server_set_max_handshakes(
+pub(crate) unsafe fn outstation_server_set_max_handshakes(
     server: *mut OutstationServer,
     value: u16,
 ) -> Result<(), ffi::ParamError> {
@@ -236,7 +236,7 @@ fn tls_server_config(config: ffi::TlsServerConfig) -> Result<TlsServerConfig, ff
     Ok(config)
 }
 
-pub unsafe fn outstation_server_add_channel(
+pub(crate) unsafe fn outstation_server_add_channel(
     server: *mut OutstationServer,
     builder: *mut crate::OutstationBuilder,
     filter: *mut AddressFilter,
@@ -262,7 +262,9 @@ pub unsafe fn outstation_server_add_channel(
     spawn_channel(&server.runtime, channel, task)
 }
 
-pub unsafe fn outstation_server_bind(server: *mut OutstationServer) -> Result<(), ffi::ParamError> {
+pub(crate) unsafe fn outstation_server_bind(
+    server: *mut OutstationServer,
+) -> Result<(), ffi::ParamError> {
     let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
 
     let mut state = server.state();
@@ -281,7 +283,7 @@ pub unsafe fn outstation_server_bind(server: *mut OutstationServer) -> Result<()
     Ok(())
 }
 
-pub unsafe fn outstation_destroy(outstation: *mut Outstation) {
+pub(crate) unsafe fn outstation_destroy(outstation: *mut Outstation) {
     if !outstation.is_null() {
         drop(Box::from_raw(outstation));
     }
@@ -298,19 +300,19 @@ pub(crate) unsafe fn outstation_transaction(
     }
 }
 
-pub unsafe fn outstation_channel_destroy(channel: *mut OutstationChannel) {
+pub(crate) unsafe fn outstation_channel_destroy(channel: *mut OutstationChannel) {
     if !channel.is_null() {
         drop(Box::from_raw(channel));
     }
 }
 
-pub unsafe fn outstation_channel_shutdown(channel: *mut OutstationChannel) {
+pub(crate) unsafe fn outstation_channel_shutdown(channel: *mut OutstationChannel) {
     if let Some(channel) = channel.as_ref() {
         channel.shutdown();
     }
 }
 
-pub unsafe fn outstation_channel_set_decode_level(
+pub(crate) unsafe fn outstation_channel_set_decode_level(
     channel: *mut OutstationChannel,
     level: ffi::DecodeLevel,
 ) -> Result<(), ffi::ParamError> {
@@ -319,13 +321,13 @@ pub unsafe fn outstation_channel_set_decode_level(
     Ok(())
 }
 
-pub unsafe fn outstation_channel_enable(channel: *mut OutstationChannel) {
+pub(crate) unsafe fn outstation_channel_enable(channel: *mut OutstationChannel) {
     if let Some(channel) = channel.as_ref() {
         channel.enable();
     }
 }
 
-pub unsafe fn outstation_channel_disable(channel: *mut OutstationChannel) {
+pub(crate) unsafe fn outstation_channel_disable(channel: *mut OutstationChannel) {
     if let Some(channel) = channel.as_ref() {
         channel.disable();
     }
