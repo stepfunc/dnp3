@@ -993,11 +993,11 @@ fn every_task_with_more_to_request_fails_when_its_confirm_is_left_unsent() {
     }
 }
 
-// catches a link status check that an unsolicited response from its outstation already failed,
-// with only the confirm of that response unsent, failing with the session's reason or the removal
-// instead
+// catches a link status check that is dropped, or completed, when the session ends or its association
+// is removed while the confirm of an unsolicited response that arrived first is unsent: the check
+// still waits for its reply
 #[test]
-fn a_failed_link_check_keeps_its_outcome_when_its_confirm_is_left_unsent() {
+fn a_link_check_fails_with_the_reason_that_leaves_an_unsolicited_confirm_unsent() {
     for unsent in UNSENT {
         named_case(format!("{unsent:?}"), || {
             let mut owner = owner();
@@ -1005,10 +1005,10 @@ fn a_failed_link_check_keeps_its_outcome_when_its_confirm_is_left_unsent() {
             let check = harness.check_link_status();
             harness.expect_link_status_request();
             harness.process_response_without_running(&unsol_null(Sequence::new(0), false));
+            assert_eq!(check.take(), None);
 
             unsent.apply(&mut harness);
-            let unexpected = TaskErrorDetail::UnexpectedResponseHeaders;
-            assert_eq!(check.take(), Some(Err(unexpected.into())));
+            assert_eq!(check.take(), Some(Err(unsent.error().into())));
             harness.expect_nothing_sent();
         });
     }

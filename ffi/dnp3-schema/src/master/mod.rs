@@ -623,7 +623,7 @@ pub(crate) fn define(
         .fails_with(shared.error_type.clone())?
         .doc(
             doc("Asynchronously perform a link status check")
-                .details("It fails with {enum:link_status_error.bad_response} if the outstation sends an application-layer message instead, which means the link may still be alive."),
+                .details("It succeeds when the outstation's link layer answers, and fails with {enum:link_status_error.response_timeout} if no answer arrives in time. Application-layer messages that arrive in the meantime are handled as usual and don't end it."),
         )?
         .build()?;
 
