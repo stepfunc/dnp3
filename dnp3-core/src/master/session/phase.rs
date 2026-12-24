@@ -581,19 +581,13 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
                 // discarded without a confirm, and the wait keeps its deadline (IEEE 1815-2012
                 // Table 6-2 row 3). It's solicited: an unsolicited one without FIR is malformed
                 // and never gets here
-                waiting @ (Self::AwaitFirst { .. } | Self::AwaitLinkStatus { .. })
-                    if !response.header.control.fir =>
-                {
+                waiting @ Self::AwaitFirst { .. } if !response.header.control.fir => {
                     warn!(
                         "ignoring a response fragment without FIR from {} with seq: {} while awaiting a response",
                         source.link,
                         response.header.control.seq.value()
                     );
                     Next::Waiting(waiting)
-                }
-                Self::AwaitLinkStatus { check, deadline } => {
-                    Self::on_link_check_fragment(check, deadline, associations, source, response)
-                        .await
                 }
                 waiting if response.header.function.is_unsolicited() => {
                     let confirm = handle_unsolicited(associations, source, response).await;
@@ -623,35 +617,20 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
                     }
                 }
                 Self::Unanswered { link, .. } if source.link == link => Next::Idle,
+                // a response isn't the reply a link status check waits for, whatever its source
+                waiting @ Self::AwaitLinkStatus { .. } => {
+                    warn!(
+                        "ignoring a response from {} with seq: {} while awaiting a link status reply",
+                        source.link,
+                        response.header.control.seq.value()
+                    );
+                    Next::Waiting(waiting)
+                }
                 // a response from another source, or with another sequence, leaves the wait as it
                 // was
                 waiting => Next::Waiting(waiting),
             }
         }
-    }
-
-    /// Any fragment from the outstation a link status request checks fails the check, once it's
-    /// processed and any confirm it needs is written, except one without FIR, which
-    /// [`Self::on_response`] discards. One from another outstation leaves the wait as it was
-    async fn on_link_check_fragment(
-        check: LinkCheck<TaskSink<S>>,
-        deadline: Deadline,
-        associations: &mut AssociationMap<A, S>,
-        source: FragmentAddr,
-        response: Response<'_>,
-    ) -> Next<A, S> {
-        let confirm = if response.header.function.is_unsolicited() {
-            handle_unsolicited(associations, source, response).await
-        } else {
-            warn_unexpected(response);
-            None
-        };
-        let then = if source.link == check.dest.link {
-            Then::FailLinkCheck(check)
-        } else {
-            Then::Wait(Self::AwaitLinkStatus { check, deadline })
-        };
-        Next::confirm_then(confirm, source, then, associations)
     }
 
     fn on_link_message(self, msg: LinkLayerMessage) -> Next<A, S> {
@@ -674,7 +653,7 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
     }
 
     /// A malformed fragment from the awaited outstation fails the task. One from another source,
-    /// or one while idle, is dropped
+    /// or while idle or awaiting a link status reply, is dropped
     fn on_malformed(
         self,
         associations: &mut AssociationMap<A, S>,
@@ -690,11 +669,14 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
                     .fail(associations, TaskErrorDetail::MalformedHeader);
                 Next::Idle
             }
-            Self::AwaitLinkStatus { check, .. } if fails_task(source, check.dest) => {
-                check.fail(TaskErrorDetail::UnexpectedResponseHeaders);
-                Next::Idle
-            }
             Self::Unanswered { link, .. } if source.link == link => Next::Idle,
+            waiting @ Self::AwaitLinkStatus { .. } => {
+                warn!(
+                    "ignoring a malformed fragment from {} while awaiting a link status reply",
+                    source.link
+                );
+                Next::Waiting(waiting)
+            }
             waiting => Next::Waiting(waiting),
         }
     }
@@ -1037,8 +1019,6 @@ enum Then<A: MasterApplication, S: Completions> {
     FinishRead(ReadProgress<A, S>),
     /// a non-read task sends its next request, or completes; its last request had this sequence
     NonRead(Started<NonReadStep<A, S>>, Sequence),
-    /// a fragment from the outstation being checked fails the check
-    FailLinkCheck(LinkCheck<TaskSink<S>>),
 }
 
 impl<A: MasterApplication, S: Completions> Then<A, S> {
@@ -1055,10 +1035,6 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
                 Next::Idle
             }
             Self::NonRead(step, seq) => step.proceed(associations, seq),
-            Self::FailLinkCheck(check) => {
-                check.fail(TaskErrorDetail::UnexpectedResponseHeaders);
-                Next::Idle
-            }
         }
     }
 
@@ -1067,10 +1043,7 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
         match self {
             Self::Idle => false,
             Self::Wait(waiting) => waiting.has_task(),
-            Self::Assemble(_)
-            | Self::FinishRead(_)
-            | Self::NonRead(..)
-            | Self::FailLinkCheck(_) => true,
+            Self::Assemble(_) | Self::FinishRead(_) | Self::NonRead(..) => true,
         }
     }
 
@@ -1082,7 +1055,6 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
             Self::Wait(waiting) => return Self::Wait(waiting.remove(address, associations)),
             Self::Assemble(ref read) | Self::FinishRead(ref read) => read.read.meta.dest().link,
             Self::NonRead(ref task, _) => task.meta.dest().link,
-            Self::FailLinkCheck(ref check) => check.dest.link,
         };
         if link != address {
             return self;
@@ -1110,10 +1082,7 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
             ) => Started { task, meta }.fail(associations, err),
             // what's finished leaves the master idle. The poll of a finished read runs next one
             // period after the master's last entry
-            finished @ (Self::Idle
-            | Self::FinishRead(_)
-            | Self::NonRead(..)
-            | Self::FailLinkCheck(_)) => {
+            finished @ (Self::Idle | Self::FinishRead(_) | Self::NonRead(..)) => {
                 drop(finished.proceed(associations, NextRun::FromEntry));
             }
         }

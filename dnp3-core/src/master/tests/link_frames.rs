@@ -253,30 +253,37 @@ fn link_status_request_succeeds_on_the_reply_after_other_link_layer_messages() {
     });
 }
 
-// catches a link status request that a fragment from its outstation doesn't fail, or fails with
-// another error, and an unsolicited response that isn't processed and confirmed while it waits
+// catches a link status request that a fragment from its outstation, which may have crossed the
+// request, completes or fails, so its reply finds nothing waiting, or gives more time, and an
+// unsolicited response that isn't processed and confirmed while it waits
 #[test]
-fn link_status_request_fails_on_a_fragment() {
+fn link_status_request_succeeds_on_the_reply_after_fragments() {
     at_each_level(|level| {
         let mut master = create_association(AssociationConfig::quiet());
         let mut harness = harness(&mut master, level);
-        let unexpected = Some(Err(TaskErrorDetail::UnexpectedResponseHeaders.into()));
+        let task = Kind::LinkStatus.start(&mut harness);
+        let deadline = harness.deadline();
+        harness.advance(Duration::from_millis(500));
         let empty = empty_response(Sequence::new(0));
         // a solicited response, one too short to be a response, and one with the UNS bit
         for data in [empty.as_slice(), MALFORMED[0], MALFORMED[1]] {
-            let task = Kind::LinkStatus.start(&mut harness);
             receive(&mut harness, &fragment(OUTSTATION, data));
-            assert_eq!(task.take(), unexpected, "{data:?}");
+            assert_eq!(task.take(), None, "{data:?}");
         }
-
-        // an unsolicited response, which is still processed and confirmed
-        let task = Kind::LinkStatus.start(&mut harness);
         receive(
             &mut harness,
             &fragment(OUTSTATION, &unsol_null(Sequence::new(3), false)),
         );
         harness.expect_write(&unsol_confirm(Sequence::new(3)));
-        assert_eq!(task.take(), unexpected);
+        assert_eq!(
+            harness.assoc_events.pop(),
+            [AssocInfoEvent::Unsolicited(false, Sequence::new(3))]
+        );
+        assert_eq!(task.take(), None);
+        assert_eq!(harness.deadline(), deadline);
+
+        receive(&mut harness, &link_status_from(OUTSTATION));
+        assert_eq!(task.take(), Some(Ok(())));
     });
 }
 
