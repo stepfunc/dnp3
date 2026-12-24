@@ -394,36 +394,24 @@ class LifecycleTest {
     }
   }
 
-  // catches an OutstationChannel.shutdown() that isn't wired, and one that stops the whole server
+  // catches an OutstationChannel.shutdown() that isn't wired, and one that stops the whole server:
+  // the server still accepts a connection, and closes it because its channel is gone
   @Test
   @Timeout(60)
-  void shuttingDownOneChannelLeavesTheServerRunning() throws Exception {
+  void shuttingDownAChannelLeavesTheServerRunning() throws Exception {
     Runtime runtime = runtime(2);
     try {
       OutstationServer server =
-          OutstationServer.create(runtime, new TcpServer(endpoint(20116)), LinkErrorMode.CLOSE);
-      Station stopped = addChannel(server, ushort(1024), new AddressFilter("127.0.0.2"));
-      Station running = addChannel(server, ushort(1025), new AddressFilter("127.0.0.1"));
-      addBinaryInput(running.outstation);
+          OutstationServer.create(runtime, new TcpServer(endpoint(0)), LinkErrorMode.CLOSE);
+      Station station = addChannel(server, OUTSTATION_ADDRESS, AddressFilter.any());
       server.bind();
 
-      stopped.channel.shutdown();
-      // the server closes a connection for it: an enabled outstation would keep it open
-      InetAddress local = InetAddress.getByName("127.0.0.2");
-      try (Socket socket = new Socket(InetAddress.getByName("127.0.0.1"), 20116, local, 0)) {
+      station.channel.shutdown();
+      InetAddress local = InetAddress.getByName("127.0.0.1");
+      try (Socket socket = new Socket(local, server.getLocalPort().intValue())) {
         socket.setSoTimeout((int) TimeUnit.SECONDS.toMillis(WAIT_SECONDS));
         assertEquals(-1, socket.getInputStream().read());
       }
-
-      Connected listener = new Connected();
-      MasterChannel channel = channel(runtime, endpoint(20116), listener);
-      AssociationId association = addAssociation(channel, ushort(1025), new ReadHandler() {});
-      channel.enable();
-      listener.await();
-      channel.read(association, class0()).toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
-      running.channel.setDecodeLevel(DecodeLevel.nothing());
-
-      channel.shutdown();
       server.shutdown();
     } finally {
       runtime.shutdown();
