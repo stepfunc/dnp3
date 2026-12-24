@@ -18,7 +18,6 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
 use crate::app::Shutdown;
-use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
 use crate::master::session::task::MasterRunner;
 use crate::master::tests::harness::link::{endpoint, fragment, LinkHarness, OUTSTATION};
@@ -33,6 +32,7 @@ use crate::master::{
 use crate::phys::PhysLayer;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{null, quiet, watchdog};
+use dnp3_core::master::UserRequest;
 
 /// How the first session ends
 #[derive(Copy, Clone, Debug)]
@@ -209,7 +209,7 @@ async fn a_dropped_run_fails_its_requests_and_leaves_nothing_for_the_next_connec
                 res = master.add_association(endpoint(OUTSTATION), quiet(), null()) => res.unwrap(),
             };
             association
-                .send_request(RequestMsg::Read(class_0(), active))
+                .send_request(UserRequest::read(class_0(), active))
                 .await
                 .unwrap();
             let mut request = [0; 64];
@@ -218,7 +218,7 @@ async fn a_dropped_run_fails_its_requests_and_leaves_nothing_for_the_next_connec
                 res = peer.read(&mut request) => assert_ne!(res.unwrap(), 0),
             }
             association
-                .send_request(RequestMsg::Read(class_0(), queued))
+                .send_request(UserRequest::read(class_0(), queued))
                 .await
                 .unwrap();
             tokio::select! {

@@ -22,7 +22,7 @@ use dnp3_core::driver::{Action, Core, Input, MonotonicTime, Now, PhysAddr, Read}
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::master::{
     self, AssociationConfig, Complete, Completions, HeaderInfo, Master, MasterApplication,
-    MasterConfig, MasterSetup, NoReader, ReadHandler, ReadRequest, TaskError,
+    MasterConfig, MasterSetup, NoReader, ReadHandler, ReadRequest, TaskError, UserRequest,
 };
 use dnp3_core::outstation::database::Database;
 use dnp3_core::outstation::{
@@ -164,7 +164,10 @@ impl Pair<'_> {
         self.observed.fold.set(Fold::EMPTY);
         self.observed.events_cleared.set(0);
         self.master
-            .read(outstation_address(), request, Slot(self.read.clone()))
+            .request(
+                outstation_address(),
+                UserRequest::read(request, Slot(self.read.clone())),
+            )
             .expect("the master queues the read");
         self.settle();
         let fold = self.observed.fold.get();

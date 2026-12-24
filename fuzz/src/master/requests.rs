@@ -24,7 +24,7 @@ use dnp3_core::master::{
     AssociationConfig, AuthKey, BlockNumber, Classes, CommandBuilder, CommandHeaders, CommandMode,
     CommandSupport, DeadBandHeader, EmptyResponseFunction, FileCredentials, FileHandle,
     FileReadConfig, OpenFileRequest, OpenMode, ReadRequest, Request, Session, TaskError,
-    TimeSyncProcedure,
+    TimeSyncProcedure, UserRequest as CoreRequest,
 };
 
 use super::app::{FuzzApp, FuzzFileReader, ReaderPlan, Sink, Sinks};
@@ -324,7 +324,7 @@ pub(crate) fn submit(
     request: &UserRequest,
     record: &Rc<RefCell<Record>>,
 ) {
-    let result = make(session, station, address, request, record);
+    let result = session.request(address, build(station, request, record));
     if result.is_err() {
         let record = record.borrow();
         match request {
@@ -334,24 +334,21 @@ pub(crate) fn submit(
     }
 }
 
-fn make(
-    session: &mut Session<'_, FuzzApp, Sinks>,
+fn build(
     station: usize,
-    address: EndpointAddress,
     request: &UserRequest,
     record: &Rc<RefCell<Record>>,
-) -> Result<(), TaskError> {
+) -> CoreRequest<FuzzApp, Sinks> {
     match request {
         UserRequest::Read(headers) => {
-            session.read(address, read_request(headers), sink(station, record))
+            CoreRequest::read(read_request(headers), sink(station, record))
         }
         UserRequest::ReadWith(headers) => {
             let reader = FuzzApp::new(station, record);
             let done = Sink::new(station, record, read_with_succeeded);
-            session.read_with(address, read_request(headers), reader, done)
+            CoreRequest::read_with(read_request(headers), reader, done)
         }
-        UserRequest::EmptyResponse { function, headers } => session.expect_empty_response(
-            address,
+        UserRequest::EmptyResponse { function, headers } => CoreRequest::expect_empty_response(
             empty_function(*function),
             general_request(headers),
             sink(station, record),
@@ -365,23 +362,23 @@ fn make(
             } else {
                 CommandMode::DirectOperate
             };
-            session.operate(address, mode, commands(cases), sink(station, record))
+            CoreRequest::operate(mode, commands(cases), sink(station, record))
         }
         UserRequest::OperateNoAck(cases) => {
-            session.operate_no_ack(address, commands(cases), sink(station, record))
+            CoreRequest::operate_no_ack(commands(cases), sink(station, record))
         }
-        UserRequest::ColdRestart => session.cold_restart(address, sink(station, record)),
-        UserRequest::WarmRestart => session.warm_restart(address, sink(station, record)),
+        UserRequest::ColdRestart => CoreRequest::cold_restart(sink(station, record)),
+        UserRequest::WarmRestart => CoreRequest::warm_restart(sink(station, record)),
         UserRequest::TimeSync(x) => {
-            session.synchronize_time(address, procedure(*x), sink(station, record))
+            CoreRequest::synchronize_time(procedure(*x), sink(station, record))
         }
         UserRequest::DeadBands(cases) => {
-            session.write_dead_bands(address, dead_bands(cases), sink(station, record))
+            CoreRequest::write_dead_bands(dead_bands(cases), sink(station, record))
         }
-        UserRequest::LinkStatus => session.check_link_status(address, sink(station, record)),
+        UserRequest::LinkStatus => CoreRequest::check_link_status(sink(station, record)),
         UserRequest::FileAuth { user, password } => {
             let credentials = FileCredentials::new(user.as_str(), password.as_str());
-            session.get_file_auth_key(address, credentials, sink(station, record))
+            CoreRequest::get_file_auth_key(credentials, sink(station, record))
         }
         UserRequest::OpenFile {
             name,
@@ -399,24 +396,23 @@ fn make(
                 .auth_key(AuthKey::new(*auth_key))
                 .file_size(*size)
                 .max_block_size(*max_block_size);
-            session.open_file(address, request, sink(station, record))
+            CoreRequest::open_file(request, sink(station, record))
         }
         UserRequest::WriteBlock {
             handle,
             block,
             data,
-        } => session.write_file_block(
-            address,
+        } => CoreRequest::write_file_block(
             FileHandle::new(*handle),
             BlockNumber::from_raw(*block),
             data.clone(),
             sink(station, record),
         ),
         UserRequest::CloseFile(handle) => {
-            session.close_file(address, FileHandle::new(*handle), sink(station, record))
+            CoreRequest::close_file(FileHandle::new(*handle), sink(station, record))
         }
         UserRequest::FileInfo(path) => {
-            session.get_file_info(address, path.clone(), sink(station, record))
+            CoreRequest::get_file_info(path.clone(), sink(station, record))
         }
         UserRequest::ReadFile {
             path,
@@ -430,17 +426,11 @@ fn make(
             };
             let reader = FuzzFileReader::new(station, plan, record);
             let (config, credentials) = file_read_config(config);
-            session.read_file(address, path.clone(), config, credentials, reader)
+            CoreRequest::read_file(path.clone(), config, credentials, reader)
         }
         UserRequest::ReadDirectory { path, config } => {
             let (config, credentials) = file_read_config(config);
-            session.read_directory(
-                address,
-                path.clone(),
-                config,
-                credentials,
-                sink(station, record),
-            )
+            CoreRequest::read_directory(path.clone(), config, credentials, sink(station, record))
         }
     }
 }

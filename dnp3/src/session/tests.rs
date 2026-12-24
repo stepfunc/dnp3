@@ -12,18 +12,19 @@ use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 use crate::link::{EndpointAddress, LinkErrorMode};
-use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
 use crate::master::session::task::MasterRunner;
 use crate::master::tests::harness::call_task;
 use crate::master::{
     AssociationHandle, MasterChannel, MasterChannelConfig, MasterConfig, PollErrorKind,
+    TaskErrorKind,
 };
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::{wait_for_retry, SessionSettings};
 use crate::util::lifecycle::StopReason;
 use crate::util::test_support::{watchdog, NullHandler};
+use dnp3_core::master::UserRequest;
 
 /// An enabled master with no associations, and the channel that controls it
 fn master() -> (MasterChannel<NullHandler>, MasterRunner<NullHandler>) {
@@ -88,15 +89,18 @@ async fn a_shutdown_made_by_a_refused_request_fails_the_request_behind_it() {
         let shut_down = Promise::callback(move |_| channel.shutdown());
         let (behind, result) = Promise::one_shot();
         for promise in [shut_down, behind] {
-            let request = RequestMsg::CheckLinkStatus(promise);
+            let request = UserRequest::check_link_status(promise);
             association.send_request(request).await.unwrap();
         }
 
         let wait = wait_for_retry(&mut session, Duration::from_secs(60)).await;
         assert_eq!(wait, Err(StopReason::Shutdown));
         session.finish().await;
-        // dropped unanswered, which the handle reports as the shutdown
-        result.await.unwrap_err();
+        let result = result.await.unwrap();
+        assert_eq!(
+            result.map_err(|err| err.kind()),
+            Err(TaskErrorKind::Shutdown)
+        );
     })
     .await;
 }

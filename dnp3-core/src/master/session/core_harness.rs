@@ -43,6 +43,7 @@ use crate::master::AssociationError;
 use crate::master::EmptyResponseFunction;
 use crate::master::MasterSetup;
 use crate::master::PollError;
+use crate::master::UserRequest;
 use alloc::collections::VecDeque;
 use core::pin::pin;
 use core::time::Duration;
@@ -107,6 +108,8 @@ type TestCore = Master<TestApp, TestCompletions>;
 
 /// A session of [`TestCore`]
 type TestSession<'a> = Session<'a, TestApp, TestCompletions>;
+
+type TestRequest = UserRequest<TestApp, TestCompletions>;
 
 /// A master with one association, whose application has the clock's system time, waiting a second
 /// for each response whatever `config` says
@@ -285,7 +288,7 @@ impl<'a> MasterHarness<'a> {
     // ---------- requests of the association ----------
 
     pub(crate) fn read(&mut self, request: ReadRequest) -> Slot<Result<(), TaskError>> {
-        self.request(|core, address, done| core.read(address, request, done))
+        self.request(|done| UserRequest::read(request, done))
     }
 
     /// Read with `reader`, which receives the response instead of the association's handler
@@ -294,7 +297,7 @@ impl<'a> MasterHarness<'a> {
         request: ReadRequest,
         reader: ReadEventHandler,
     ) -> Slot<Result<Box<ReadEventHandler>, TaskError>> {
-        self.request(|core, address, done| core.read_with(address, request, reader, done))
+        self.request(|done| UserRequest::read_with(request, reader, done))
     }
 
     pub(crate) fn operate(
@@ -302,14 +305,14 @@ impl<'a> MasterHarness<'a> {
         mode: CommandMode,
         headers: CommandHeaders,
     ) -> Slot<Result<(), CommandError>> {
-        self.request(|core, address, done| core.operate(address, mode, headers, done))
+        self.request(|done| UserRequest::operate(mode, headers, done))
     }
 
     pub(crate) fn operate_no_ack(
         &mut self,
         headers: CommandHeaders,
     ) -> Slot<Result<(), TaskError>> {
-        self.request(|core, address, done| core.operate_no_ack(address, headers, done))
+        self.request(|done| UserRequest::operate_no_ack(headers, done))
     }
 
     /// Make a command that completes once it's written, then poll the core once and drop the
@@ -322,7 +325,7 @@ impl<'a> MasterHarness<'a> {
         let (done, slot) = TestSink::kept();
         let (address, now) = (self.address, self.now());
         let session = self.session();
-        let _admission = session.operate_no_ack(address, headers, done);
+        let _admission = session.request(address, UserRequest::operate_no_ack(headers, done));
         let Action::Transmit { .. } = session.poll(now) else {
             panic!("expected the command");
         };
@@ -382,7 +385,7 @@ impl<'a> MasterHarness<'a> {
         &mut self,
         procedure: TimeSyncProcedure,
     ) -> Slot<Result<(), TimeSyncError>> {
-        self.request(|core, address, done| core.synchronize_time(address, procedure, done))
+        self.request(|done| UserRequest::synchronize_time(procedure, done))
     }
 
     pub(crate) fn send_and_expect_empty_response(
@@ -390,42 +393,40 @@ impl<'a> MasterHarness<'a> {
         function: EmptyResponseFunction,
         request: Request,
     ) -> Slot<Result<(), TaskError>> {
-        self.request(|core, address, done| {
-            core.expect_empty_response(address, function, request, done)
-        })
+        self.request(|done| UserRequest::expect_empty_response(function, request, done))
     }
 
     pub(crate) fn cold_restart(&mut self) -> Slot<Result<Duration, TaskError>> {
-        self.request(|core, address, done| core.cold_restart(address, done))
+        self.request(UserRequest::cold_restart)
     }
 
     pub(crate) fn warm_restart(&mut self) -> Slot<Result<Duration, TaskError>> {
-        self.request(|core, address, done| core.warm_restart(address, done))
+        self.request(UserRequest::warm_restart)
     }
 
     pub(crate) fn write_dead_bands(
         &mut self,
         headers: Vec<DeadBandHeader>,
     ) -> Slot<Result<(), TaskError>> {
-        self.request(|core, address, done| core.write_dead_bands(address, headers, done))
+        self.request(|done| UserRequest::write_dead_bands(headers, done))
     }
 
     pub(crate) fn check_link_status(&mut self) -> Slot<Result<(), TaskError>> {
-        self.request(|core, address, done| core.check_link_status(address, done))
+        self.request(UserRequest::check_link_status)
     }
 
     pub(crate) fn get_file_auth_key(
         &mut self,
         credentials: FileCredentials,
     ) -> Slot<Result<AuthKey, FileError>> {
-        self.request(|core, address, done| core.get_file_auth_key(address, credentials, done))
+        self.request(|done| UserRequest::get_file_auth_key(credentials, done))
     }
 
     pub(crate) fn open_file(
         &mut self,
         request: OpenFileRequest,
     ) -> Slot<Result<OpenFile, FileError>> {
-        self.request(|core, address, done| core.open_file(address, request, done))
+        self.request(|done| UserRequest::open_file(request, done))
     }
 
     pub(crate) fn write_file_block(
@@ -434,18 +435,16 @@ impl<'a> MasterHarness<'a> {
         block_number: BlockNumber,
         block_data: Vec<u8>,
     ) -> Slot<Result<(), FileError>> {
-        self.request(|core, address, done| {
-            core.write_file_block(address, handle, block_number, block_data, done)
-        })
+        self.request(|done| UserRequest::write_file_block(handle, block_number, block_data, done))
     }
 
     pub(crate) fn close_file(&mut self, handle: FileHandle) -> Slot<Result<(), FileError>> {
-        self.request(|core, address, done| core.close_file(address, handle, done))
+        self.request(|done| UserRequest::close_file(handle, done))
     }
 
     pub(crate) fn get_file_info(&mut self, file_path: &str) -> Slot<Result<FileInfo, FileError>> {
         let path = file_path.to_string();
-        self.request(|core, address, done| core.get_file_info(address, path, done))
+        self.request(|done| UserRequest::get_file_info(path, done))
     }
 
     pub(crate) fn read_directory(
@@ -455,9 +454,7 @@ impl<'a> MasterHarness<'a> {
         credentials: Option<FileCredentials>,
     ) -> Slot<Result<Vec<FileInfo>, FileError>> {
         let path = dir_path.to_string();
-        self.request(|core, address, done| {
-            core.read_directory(address, path, config, credentials, done)
-        })
+        self.request(|done| UserRequest::read_directory(path, config, credentials, done))
     }
 
     /// Read the file at `path` into `reader`, which is told how the read ends, then run the core
@@ -470,36 +467,33 @@ impl<'a> MasterHarness<'a> {
         credentials: Option<FileCredentials>,
     ) -> Result<(), TaskError> {
         let address = self.address;
-        let admission = self.session().read_file(
+        let admission = self.session().request(
             address,
-            path.to_string(),
-            config,
-            credentials,
-            Box::new(reader),
+            UserRequest::read_file(path.to_string(), config, credentials, Box::new(reader)),
         );
         self.run_until_idle(&mut Progress::new("read_file"));
         admission
     }
 
-    /// Make a request of the association with `submit`, then run the core until it waits
-    fn request<T, F>(&mut self, submit: F) -> Slot<T>
+    /// Make a request of the association that `build` makes, then run the core until it waits
+    fn request<T, F>(&mut self, build: F) -> Slot<T>
     where
         T: 'static,
-        F: FnOnce(&mut TestSession<'a>, EndpointAddress, TestSink<T>) -> Result<(), TaskError>,
+        F: FnOnce(TestSink<T>) -> TestRequest,
     {
-        self.request_to(self.address, submit)
+        self.request_to(self.address, build)
     }
 
-    /// Make a request of the association with the outstation at `address` with `submit`, then run
+    /// Make a request of the association with the outstation at `address` that `build` makes, then run
     /// the core until it waits
-    fn request_to<T, F>(&mut self, address: EndpointAddress, submit: F) -> Slot<T>
+    fn request_to<T, F>(&mut self, address: EndpointAddress, build: F) -> Slot<T>
     where
         T: 'static,
-        F: FnOnce(&mut TestSession<'a>, EndpointAddress, TestSink<T>) -> Result<(), TaskError>,
+        F: FnOnce(TestSink<T>) -> TestRequest,
     {
         let (done, slot) = TestSink::kept();
         // a refused request is completed at once, which its slot shows
-        let _admission = submit(self.session(), address, done);
+        let _admission = self.session().request(address, build(done));
         self.run_until_idle(&mut Progress::new("request"));
         slot
     }
@@ -1016,23 +1010,17 @@ pub(crate) struct OtherAssociation<'h, 'a> {
 impl OtherAssociation<'_, '_> {
     pub(crate) fn read(self, request: ReadRequest) -> Slot<Result<(), TaskError>> {
         self.harness
-            .request_to(self.address, |core, address, done| {
-                core.read(address, request, done)
-            })
+            .request_to(self.address, |done| UserRequest::read(request, done))
     }
 
     pub(crate) fn cold_restart(self) -> Slot<Result<Duration, TaskError>> {
         self.harness
-            .request_to(self.address, |core, address, done| {
-                core.cold_restart(address, done)
-            })
+            .request_to(self.address, UserRequest::cold_restart)
     }
 
     pub(crate) fn check_link_status(self) -> Slot<Result<(), TaskError>> {
         self.harness
-            .request_to(self.address, |core, address, done| {
-                core.check_link_status(address, done)
-            })
+            .request_to(self.address, UserRequest::check_link_status)
     }
 
     /// Add a poll of `request`, then run the core until it waits

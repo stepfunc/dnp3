@@ -4,12 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use alloc::boxed::Box;
-use alloc::string::String;
-use alloc::vec::Vec;
 use core::future::Future;
 use core::mem::DropGuard;
-use core::time::Duration;
 
 use super::phase::Phase;
 use crate::app::parse::options::ParseOptions;
@@ -26,30 +22,10 @@ use crate::master::association::MasterSetup;
 use crate::master::association::{AssociationConfig, AssociationMap, AssociationSetup};
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
-use crate::master::error::{AssociationError, PollError};
-use crate::master::error::{CommandError, PollErrorDetail, TimeSyncError};
+use crate::master::error::{AssociationError, PollError, PollErrorDetail};
 use crate::master::poll::PollId;
-use crate::master::request::{
-    CommandHeaders, CommandMode, PollRequest, ReadRequest, TimeSyncProcedure,
-};
-use crate::master::tasks::command::CommandTask;
-use crate::master::tasks::command_no_ack::CommandNoAckTask;
-use crate::master::tasks::empty_response::EmptyResponseFunction;
-use crate::master::tasks::empty_response::EmptyResponseRequest;
-use crate::master::tasks::file::authenticate::AuthFileRequest;
-use crate::master::tasks::file::close::CloseFileRequest;
-use crate::master::tasks::file::get_info::GetFileInfoRequest;
-use crate::master::tasks::file::open::OpenFileRequest;
-use crate::master::tasks::file::read::FileReadTask;
-use crate::master::tasks::file::write_block::WriteBlockRequest;
-use crate::master::tasks::read::SingleReadTask;
-use crate::master::tasks::restart::RestartType;
-use crate::master::tasks::time::PendingTimeSync;
-use crate::master::tasks::{OneShot, Task};
-use crate::master::{
-    AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
-    FileReadConfig, MasterApplication, MasterConfig, OpenFile, Request, TaskError,
-};
+use crate::master::request::{PollRequest, ReadRequest};
+use crate::master::{MasterApplication, MasterConfig, TaskError, UserRequest};
 use crate::transport::reader::Stack;
 use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicTime, Now};
@@ -59,12 +35,12 @@ use crate::util::end::EndReason;
 ///
 /// It has no clock and does no I/O: your I/O code passes the time into each call and moves the
 /// bytes. See the [`driver`](crate::driver) module for how. Each request carries a sink of the
-/// family `S`, which the master completes once, when the request ends. A request method that
-/// returns `Err(TaskError)` has already completed the sink with that error.
+/// family `S`, which the master completes once, when the request ends. If [`Session::request`]
+/// returns `Err(TaskError)`, it has already completed the sink with that error.
 ///
 /// [`Self::begin_session`] returns the [`Session`] that runs the master while a connection is up.
 /// Between sessions nothing is sent or read, but associations and polls can still be added and
-/// removed. Complete a request that arrives then with [`Self::refusal`].
+/// removed. Fail a request that arrives then with [`UserRequest::fail`] and [`Self::refusal`].
 pub struct Master<A: MasterApplication, S: Completions> {
     phase: Phase<A, S>,
     tx: Buffer,
@@ -314,221 +290,16 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         self.master().manage()
     }
 
-    /// Read `request` from the outstation at `address`, delivering its measurements to the
-    /// association's application
-    pub fn read(
+    /// Queue `request` on the association with `address`. If it's refused, it has already been
+    /// completed with the error this returns
+    pub fn request(
         &mut self,
         address: EndpointAddress,
-        request: ReadRequest,
-        done: S::Sink<Result<(), TaskError>>,
+        request: UserRequest<A, S>,
     ) -> Result<(), TaskError> {
-        let task = SingleReadTask::Application(request, done);
-        self.enqueue(address, task)
-    }
-
-    /// Read `request`, delivering its measurements to `reader` instead of the application, and
-    /// completing `done` with the reader if the read succeeds
-    pub fn read_with<B: Into<Box<A::RequestReader>>>(
-        &mut self,
-        address: EndpointAddress,
-        request: ReadRequest,
-        reader: B,
-        done: S::ReadSink<A::RequestReader>,
-    ) -> Result<(), TaskError> {
-        let task = SingleReadTask::Reader(request, reader.into(), done);
-        self.enqueue(address, task)
-    }
-
-    /// Send `request` with `function`, expecting an empty response
-    pub fn expect_empty_response(
-        &mut self,
-        address: EndpointAddress,
-        function: EmptyResponseFunction,
-        request: Request,
-        done: S::Sink<Result<(), TaskError>>,
-    ) -> Result<(), TaskError> {
-        let task = OneShot::new(EmptyResponseRequest::Generic(function, request), done);
-        self.enqueue(address, task)
-    }
-
-    /// Operate the controls of `headers` at the outstation at `address`, as `mode` says
-    pub fn operate(
-        &mut self,
-        address: EndpointAddress,
-        mode: CommandMode,
-        headers: CommandHeaders,
-        done: S::Sink<Result<(), CommandError>>,
-    ) -> Result<(), TaskError> {
-        let task = CommandTask::from_mode(mode, headers, done);
-        self.enqueue(address, task)
-    }
-
-    /// Operate with `DIRECT_OPERATE_NO_ACK`, which completes once it's written
-    pub fn operate_no_ack(
-        &mut self,
-        address: EndpointAddress,
-        headers: CommandHeaders,
-        done: S::Sink<Result<(), TaskError>>,
-    ) -> Result<(), TaskError> {
-        let task = CommandNoAckTask::new(headers, done);
-        self.enqueue(address, task)
-    }
-
-    /// Cold restart the outstation at `address`, completing with the delay it says it needs
-    pub fn cold_restart(
-        &mut self,
-        address: EndpointAddress,
-        done: S::Sink<Result<Duration, TaskError>>,
-    ) -> Result<(), TaskError> {
-        let task = OneShot::new(RestartType::ColdRestart, done);
-        self.enqueue(address, task)
-    }
-
-    /// Warm restart the outstation at `address`, completing with the delay it says it needs
-    pub fn warm_restart(
-        &mut self,
-        address: EndpointAddress,
-        done: S::Sink<Result<Duration, TaskError>>,
-    ) -> Result<(), TaskError> {
-        let task = OneShot::new(RestartType::WarmRestart, done);
-        self.enqueue(address, task)
-    }
-
-    /// Synchronize the time of the outstation at `address` with `procedure`
-    pub fn synchronize_time(
-        &mut self,
-        address: EndpointAddress,
-        procedure: TimeSyncProcedure,
-        done: S::Sink<Result<(), TimeSyncError>>,
-    ) -> Result<(), TaskError> {
-        self.enqueue(address, PendingTimeSync::user(procedure, done))
-    }
-
-    /// Write the analog input dead-bands of `headers` to the outstation at `address`
-    pub fn write_dead_bands(
-        &mut self,
-        address: EndpointAddress,
-        headers: Vec<DeadBandHeader>,
-        done: S::Sink<Result<(), TaskError>>,
-    ) -> Result<(), TaskError> {
-        let task = OneShot::new(EmptyResponseRequest::DeadBands(headers), done);
-        self.enqueue(address, task)
-    }
-
-    /// Send a link status request, which completes when the link answers
-    pub fn check_link_status(
-        &mut self,
-        address: EndpointAddress,
-        done: S::Sink<Result<(), TaskError>>,
-    ) -> Result<(), TaskError> {
-        self.enqueue(address, Task::LinkStatus(Some(done)))
-    }
-
-    /// Get the key that authenticates `credentials` at the outstation at `address`, for opening
-    /// files
-    pub fn get_file_auth_key(
-        &mut self,
-        address: EndpointAddress,
-        credentials: FileCredentials,
-        done: S::Sink<Result<AuthKey, FileError>>,
-    ) -> Result<(), TaskError> {
-        let task = OneShot::new(AuthFileRequest { credentials }, done);
-        self.enqueue(address, task)
-    }
-
-    /// Open a file at the outstation at `address`
-    pub fn open_file(
-        &mut self,
-        address: EndpointAddress,
-        request: OpenFileRequest,
-        done: S::Sink<Result<OpenFile, FileError>>,
-    ) -> Result<(), TaskError> {
-        let task = OneShot::new(request, done);
-        self.enqueue(address, task)
-    }
-
-    /// Write `block_data` as block `block_number` of the open file `handle` at the outstation at
-    /// `address`
-    ///
-    /// If the outstation answers with an error status, [`FileErrorKind::BadStatus`], it has closed
-    /// the file and the file's contents are undefined: don't write more blocks to it or close it.
-    /// After any other failure the file may still be open, and [`Self::close_file`] releases it.
-    ///
-    /// [`FileErrorKind::BadStatus`]: crate::master::FileErrorKind::BadStatus
-    pub fn write_file_block(
-        &mut self,
-        address: EndpointAddress,
-        handle: FileHandle,
-        block_number: BlockNumber,
-        block_data: Vec<u8>,
-        done: S::Sink<Result<(), FileError>>,
-    ) -> Result<(), TaskError> {
-        let request = WriteBlockRequest {
-            handle,
-            block_number,
-            block_data,
-        };
-        self.enqueue(address, OneShot::new(request, done))
-    }
-
-    /// Close the open file `handle` at the outstation at `address`
-    pub fn close_file(
-        &mut self,
-        address: EndpointAddress,
-        handle: FileHandle,
-        done: S::Sink<Result<(), FileError>>,
-    ) -> Result<(), TaskError> {
-        let task = OneShot::new(CloseFileRequest { handle }, done);
-        self.enqueue(address, task)
-    }
-
-    /// Get the information of the file at `file_path` at the outstation at `address`
-    pub fn get_file_info(
-        &mut self,
-        address: EndpointAddress,
-        file_path: String,
-        done: S::Sink<Result<FileInfo, FileError>>,
-    ) -> Result<(), TaskError> {
-        let task = OneShot::new(GetFileInfoRequest::new(file_path), done);
-        self.enqueue(address, task)
-    }
-
-    /// Read the file at `path` into `reader`, which is told exactly once how the read ended
-    pub fn read_file<B: Into<Box<A::FileReader>>>(
-        &mut self,
-        address: EndpointAddress,
-        path: String,
-        config: FileReadConfig,
-        credentials: Option<FileCredentials>,
-        reader: B,
-    ) -> Result<(), TaskError> {
-        // built before it's queued, so a refused read tells the reader why
-        let task = FileReadTask::file(path, config, reader.into(), credentials);
-        self.enqueue(address, task)
-    }
-
-    /// Read the listing of the directory at `path` and report it to `done`
-    pub fn read_directory(
-        &mut self,
-        address: EndpointAddress,
-        path: String,
-        config: FileReadConfig,
-        credentials: Option<FileCredentials>,
-        done: S::Sink<Result<Vec<FileInfo>, FileError>>,
-    ) -> Result<(), TaskError> {
-        // built before it's queued, so a refused read tells `done` why
-        let task = FileReadTask::directory(path, config, done, credentials);
-        self.enqueue(address, task)
-    }
-
-    /// Queue a user request on the association with `address`, or complete it with why it's
-    /// refused
-    fn enqueue<T: Into<Task<A, S>>>(
-        &mut self,
-        address: EndpointAddress,
-        task: T,
-    ) -> Result<(), TaskError> {
-        self.master().associations.enqueue(address, task.into())
+        self.master()
+            .associations
+            .enqueue(address, request.into_task())
     }
 
     /// The master the session runs

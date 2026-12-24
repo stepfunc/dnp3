@@ -4,29 +4,12 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::Period;
 use crate::app::Shutdown;
-use crate::link::EndpointAddress;
+use crate::master::messages::Message;
 use crate::master::MasterApplication;
-use crate::master::PollError;
-use crate::master::ReadRequest;
 use dnp3_core::master::PollId;
 
-use crate::master::promise::Promise;
-
 use crate::master::MasterChannel;
-
-pub(crate) enum PollMsg {
-    /// replies with the id of the new poll
-    Add(
-        EndpointAddress,
-        ReadRequest,
-        Period,
-        Promise<Result<PollId, PollError>>,
-    ),
-    Remove(PollId),
-    Demand(PollId),
-}
 
 /// Handle to a poll bound to a master association
 ///
@@ -65,15 +48,11 @@ impl<A: MasterApplication> PollHandle<A> {
     ///
     /// If the poll is running, it runs again as soon as that run completes.
     pub async fn demand(&self) -> Result<(), Shutdown> {
-        self.channel
-            .send_poll_message(PollMsg::Demand(self.id))
-            .await
+        self.channel.sender.send(Message::DemandPoll(self.id)).await
     }
 
     /// Remove the poll from the association
     pub async fn remove(self) -> Result<(), Shutdown> {
-        self.channel
-            .send_poll_message(PollMsg::Remove(self.id))
-            .await
+        self.channel.sender.send(Message::RemovePoll(self.id)).await
     }
 }

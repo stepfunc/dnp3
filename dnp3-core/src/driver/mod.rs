@@ -208,11 +208,11 @@
 //! Everything else your application asks of a core needs `&mut` access to it, so it happens
 //! between two polls. Where the loop waits, drop the [`Read`] first, then poll again.
 //!
-//! - **A master's requests**, such as [`Session::read`] or [`Session::operate`], are methods of
-//!   its session. Each reports its result once, to a sink of the family you choose with the
+//! - **A master's requests**, such as [`UserRequest::read`] or [`UserRequest::operate`], go to
+//!   [`Session::request`]. Each reports its result once, to a sink of the family you choose with the
 //!   master's [`Completions`] parameter (a file read reports to its [`FileReader`]). A refused
 //!   request has already been reported to its sink, so the returned error is only for a log.
-//!   Between sessions, complete a request with the error from [`Master::refusal`].
+//!   Between sessions, [`UserRequest::fail`] a request with the error from [`Master::refusal`].
 //! - **A master's associations and polls** are managed through [`Session::manage`] during a
 //!   session and [`Master::manage`] between sessions.
 //! - **An outstation's database** is reached through [`outstation::Session::manage`] during a
@@ -230,30 +230,26 @@
 //!
 //! use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr};
 //! use dnp3_core::link::EndpointAddress;
-//! use dnp3_core::master::{Completions, MasterApplication, ReadRequest, Session, TaskError};
+//! use dnp3_core::master::{Completions, MasterApplication, Session, UserRequest};
 //!
 //! /// What ended a wait. A closed connection and a failed read are left out: see the loop above
-//! enum Woken<S: Completions> {
+//! enum Woken<A: MasterApplication, S: Completions> {
 //!     /// This many bytes were read
 //!     Bytes(NonZeroUsize),
 //!     /// The deadline passed
 //!     Deadline,
-//!     /// The application asked for a read, whose result goes to `done`
-//!     Read {
-//!         address: EndpointAddress,
-//!         request: ReadRequest,
-//!         done: S::Sink<Result<(), TaskError>>,
-//!     },
+//!     /// The application made a request of the outstation at this address
+//!     Request(EndpointAddress, UserRequest<A, S>),
 //! }
 //!
 //! /// What this step needs from your platform
-//! trait Platform<S: Completions> {
+//! trait Platform<A: MasterApplication, S: Completions> {
 //!     /// The time on a clock that never goes backwards, and the wall time
 //!     fn now(&self) -> Now;
 //!
-//!     /// Read into `space` until bytes arrive, `deadline` passes or the application asks for a
-//!     /// read, whichever comes first
-//!     async fn wait(&mut self, space: &mut [u8], deadline: Option<MonotonicTime>) -> Woken<S>;
+//!     /// Read into `space` until bytes arrive, `deadline` passes or the application makes a
+//!     /// request, whichever comes first
+//!     async fn wait(&mut self, space: &mut [u8], deadline: Option<MonotonicTime>) -> Woken<A, S>;
 //! }
 //!
 //! /// Poll `session` and do the one thing it returns
@@ -261,18 +257,18 @@
 //! where
 //!     A: MasterApplication,
 //!     S: Completions,
-//!     P: Platform<S>,
+//!     P: Platform<A, S>,
 //! {
 //!     match session.poll(io.now()) {
 //!         Action::Wait { mut read, deadline, .. } => {
 //!             match io.wait(read.space(), deadline).await {
 //!                 Woken::Bytes(count) => read.received(count.get(), PhysAddr::NONE),
 //!                 Woken::Deadline => {}
-//!                 Woken::Read { address, request, done } => {
+//!                 Woken::Request(address, request) => {
 //!                     // giving up the read gives the session back
 //!                     drop(read);
-//!                     // a session that refuses the read has already completed `done` with why
-//!                     let _refused = session.read(address, request, done);
+//!                     // a session that refuses the request has already completed it with why
+//!                     let _refused = session.request(address, request);
 //!                 }
 //!             }
 //!         }
@@ -315,9 +311,11 @@
 //! [`Master::refusal`]: crate::master::Master::refusal
 //! [`Session`]: crate::master::Session
 //! [`Session::end`]: crate::master::Session::end
-//! [`Session::read`]: crate::master::Session::read
-//! [`Session::operate`]: crate::master::Session::operate
+//! [`Session::request`]: crate::master::Session::request
 //! [`Session::manage`]: crate::master::Session::manage
+//! [`UserRequest::read`]: crate::master::UserRequest::read
+//! [`UserRequest::operate`]: crate::master::UserRequest::operate
+//! [`UserRequest::fail`]: crate::master::UserRequest::fail
 //! [`Completions`]: crate::master::Completions
 //! [`FileReader`]: crate::master::FileReader
 //! [`MasterApplication::current_time`]: crate::master::MasterApplication::current_time

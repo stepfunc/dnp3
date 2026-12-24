@@ -16,6 +16,7 @@ pub use request::*;
 pub use session::core::*;
 pub use tasks::empty_response::*;
 pub use tasks::file::open::*;
+pub use tasks::user_request::*;
 
 mod association;
 mod config;
