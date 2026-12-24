@@ -33,36 +33,25 @@ object RangedVariationModule extends Module {
   private def rangedVariationEnumDefinition(implicit indent: Indentation) : Iterator[String] = {
 
     def getVarDefinition(v: Variation) : Iterator[String] = {
-      def nameOnly = s"${v.name},".eol
-
       v match {
         case _ : SingleBitField => s"${v.name}(BitSequence<'a>),".eol
         case _ : DoubleBitField => s"${v.name}(DoubleBitSequence<'a>),".eol
-        case _ : AnyVariation => nameOnly
         case _ : FixedSize => s"${v.name}(RangedSequence<'a, ${v.name}>),".eol
         case _ : SizedByVariation if v.parent.groupType.isStatic =>  {
           s"${v.parent.name}VarX(u8, RangedBytesSequence<'a>),".eol
         }
         case SpecificAttribute => s"${v.parent.name}(crate::app::attr::AttrSequence<'a>),".eol
-        case AllAttributesRequest => nameOnly
       }
     }
 
     "#[derive(Debug, PartialEq)]".eol ++
       bracket("pub(crate) enum RangedVariation<'a>") {
-        variations.iterator.flatMap(v =>  commented(v.fullDesc).eol ++ getVarDefinition(v))
+        withObjects.iterator.flatMap(v =>  commented(v.fullDesc).eol ++ getVarDefinition(v))
       }
 
   }
 
   private def rangedVariationEnumImpl(implicit indent: Indentation) : Iterator[String] = {
-
-    def getNonReadVarDefinition(v: Variation) : String = v match {
-      case AllAttributesRequest => ""
-      case SpecificAttribute => "(crate::app::attr::AttrSequence::parse_from_range(var, range, cursor)?)"
-      case _ : AnyVariation => ""
-      case _ : FixedSize => "(RangedSequence::parse(range, cursor)?)"
-    }
 
     def getNonReadMatcher(v: Variation): Iterator[String] = v match {
       case _ : SingleBitField =>  {
@@ -79,26 +68,20 @@ object RangedVariationModule extends Module {
         }
       }
       case SpecificAttribute => {
-        s"Variation::${v.parent.name}(var) => Ok(RangedVariation::${v.parent.name}${getNonReadVarDefinition(v)}),".eol
+        s"Variation::${v.parent.name}(var) => Ok(RangedVariation::${v.parent.name}(crate::app::attr::AttrSequence::parse_from_range(var, range, cursor)?)),".eol
       }
-      case _ => s"Variation::${v.name} => Ok(RangedVariation::${v.name}${getNonReadVarDefinition(v)}),".eol
+      case _ : FixedSize => s"Variation::${v.name} => Ok(RangedVariation::${v.name}(RangedSequence::parse(range, cursor)?)),".eol
     }
 
     def getVariationMatcher(v: Variation): Iterator[String] = v match {
-      case AllAttributesRequest => s"RangedVariation::${v.name} => Variation::${v.name},".eol
       case SpecificAttribute => s"RangedVariation::${v.parent.name}(attr) => attr.variation(),".eol
-      case _ : AnyVariation => s"RangedVariation::${v.name} => Variation::${v.name},".eol
       case _ : SizedByVariation => s"RangedVariation::${v.parent.name}VarX(x, _) => Variation::${v.parent.name}(*x),".eol
       case _ => s"RangedVariation::${v.name}(_) => Variation::${v.name},".eol
     }
 
     def getFmtMatcher(v: Variation): Iterator[String] = {
-      def nothing = s"RangedVariation::${v.name} => Ok(()),".eol
-
       v match {
-        case AllAttributesRequest => nothing
         case SpecificAttribute => s"RangedVariation::${v.parent.name}(x) => x.format(f),".eol
-        case _ : AnyVariation => nothing
         case _ : SizedByVariation => {
           s"RangedVariation::${v.parent.name}VarX(_, seq) => format_indexed_items(f, seq.iter().map(|(x, i)| (Bytes::new(x), i))),".eol
         }
@@ -108,19 +91,27 @@ object RangedVariationModule extends Module {
     }
 
     bracket("impl<'a> RangedVariation<'a>") {
-      oneArmPerVariation ++ bracket("pub(crate) fn parse_non_read(v: Variation, qualifier: QualifierCode, range: Range, options: ParseOptions, cursor: &mut ReadCursor<'a>) -> Result<RangedVariation<'a>, ObjectParseError>") {
+      "/// true if a range header of the variation names points or attributes and carries no objects".eol ++
+      bracket("pub(crate) fn has_no_objects(v: Variation) -> bool") {
+        "matches!(".eol ++ indent {
+          "v,".eol ++ withoutObjects.iterator.zipWithIndex.map { case (v, i) =>
+            if (i == 0) s"Variation::${v.name}" else s"| Variation::${v.name}"
+          }
+        } ++ ")".eol
+      } ++ space ++
+      bracket("pub(crate) fn parse_non_read(v: Variation, qualifier: QualifierCode, range: Range, options: ParseOptions, cursor: &mut ReadCursor<'a>) -> Result<RangedVariation<'a>, ObjectParseError>") {
         bracket("match v") {
-          variations.flatMap(getNonReadMatcher).iterator ++ "_ => Err(ObjectParseError::InvalidQualifierForVariation(v, qualifier)),".eol
+          withObjects.flatMap(getNonReadMatcher).iterator ++ "_ => Err(ObjectParseError::InvalidQualifierForVariation(v, qualifier)),".eol
         }
       } ++ space ++
-        oneArmPerVariation ++ bracket("pub(crate) fn variation(&self) -> Variation") {
+        bracket("pub(crate) fn variation(&self) -> Variation") {
           bracket("match self") {
-            variations.flatMap(getVariationMatcher).iterator
+            withObjects.flatMap(getVariationMatcher).iterator
           }
         } ++ space ++
-        oneArmPerVariation ++ bracket("pub(crate) fn format_objects(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result") {
+        bracket("pub(crate) fn format_objects(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result") {
           bracket("match self") {
-            variations.flatMap(getFmtMatcher).iterator
+            withObjects.flatMap(getFmtMatcher).iterator
           }
         }
 
@@ -163,16 +154,10 @@ object RangedVariationModule extends Module {
       def packedExtract(v: Variation, measurement: String): Iterator[String] =
         extract(v, s"crate::app::measurement::${measurement}::packed(v)")
 
-      def notSupported = bracket(s"RangedVariation::${v.name} =>") {
-        "false // extraction not supported".eol
-      }
-
       v match {
-        case AllAttributesRequest => notSupported
         case SpecificAttribute => bracket(s"RangedVariation::${v.parent.name}(attr) =>") {
           "crate::master::handle_attributes(HeaderInfo::new(self.variation(), qualifier, false, false), attr, handler)".eol
         }
-        case _ : AnyVariation => notSupported
         case Group80Var1 => {
           bracket(s"RangedVariation::${v.name}(_) =>") {
             "false // internal indications".eol
@@ -196,12 +181,25 @@ object RangedVariationModule extends Module {
     bracket("impl<'a> RangedVariation<'a>") {
         oneArmPerVariation ++ bracket("pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, qualifier: QualifierCode, handler: &mut H) -> bool") {
           bracket("match self") {
-            variations.flatMap(getExtractMatcher).iterator
+            withObjects.flatMap(getExtractMatcher).iterator
           }
         }
     }
   }
 
+  // a range header of these names points or attributes, in a READ or any other function, and
+  // carries no objects
+  private def isObjectless(v: Variation): Boolean = v match {
+    case _ : AnyVariation => true
+    case AllAttributesRequest => true
+    case _ => false
+  }
+
+  // the variations a range header can name: those that name points or attributes, and those whose
+  // objects it carries outside a READ
+  private lazy val (withoutObjects, withObjects) = variations.partition(isObjectless)
+
+  // the variations a range header can name
   def variations : List[Variation] = {
     ObjectGroup.allVariations.flatMap { v =>
       v match {

@@ -386,10 +386,21 @@ fn each_qualifier_accepts_these_variations_outside_read() {
                     let header = headers.get_only_header().unwrap();
                     assert_eq!(header.variation(), *variation);
                     assert_eq!(header.qualifier(), *qualifier);
-                    // only an all-objects header carries no objects
+                    // a header carries no objects if it names all objects, or a range of a type
+                    // of point or of every attribute
+                    let (group, var) = variation.to_group_and_var();
+                    let names_no_objects = match qualifier {
+                        Q::AllObjects => true,
+                        Q::Range8 | Q::Range16 => match group {
+                            0 => var == 254,
+                            110 => false,
+                            _ => var == 0,
+                        },
+                        _ => false,
+                    };
                     assert_eq!(
                         matches!(header, ObjectHeader::HeaderOnly(..)),
-                        matches!(qualifier, Q::AllObjects)
+                        names_no_objects
                     );
                     assert_eq!(
                         header.count().is_some(),

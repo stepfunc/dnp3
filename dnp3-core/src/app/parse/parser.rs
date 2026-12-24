@@ -629,19 +629,20 @@ impl<'a> ObjectParser<'a> {
         let start = width.read(&mut self.cursor)?;
         let stop = width.read(&mut self.cursor)?;
         let range = Range::from(start, stop)?;
+        let header_only = HeaderOnlyQualifier::Range(width, range);
         if self.function == FunctionCode::Read {
-            return Self::parse_header_only(v, HeaderOnlyQualifier::Range(width, range));
+            return Self::parse_header_only(v, header_only);
         }
         // ASSIGN_CLASS names octet strings by a g110v0 range (IEEE 1815-2012 Table 4-12), which
         // is indices, never values, so the option to parse zero-length strings doesn't apply
         if self.function == FunctionCode::AssignClass && v == Variation::Group110(0) {
-            return Ok(ObjectHeader::HeaderOnly(
-                v,
-                HeaderOnlyQualifier::Range(width, range),
-            ));
+            return Ok(ObjectHeader::HeaderOnly(v, header_only));
         }
         if self.names_one_attribute_per_header(v) {
             AttrSet::from_range(range)?;
+        }
+        if RangedVariation::has_no_objects(v) {
+            return Ok(ObjectHeader::HeaderOnly(v, header_only));
         }
         let data = RangedVariation::parse_non_read(
             v,
