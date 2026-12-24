@@ -255,7 +255,13 @@ fn fragments_that_are_not_requests_are_dropped_from_any_master() {
         let mut harness = outstation.begin();
         for source in [MASTER, OTHER_MASTER] {
             for app in NOT_REQUESTS {
-                harness.send_dropped(source, OUTSTATION, app);
+                harness.send_from(source, OUTSTATION, app);
+                // the application hears only of its own master's confirms
+                if let (MASTER, [control, 0x00]) = (source, app) {
+                    let unsolicited = control & 0x10 != 0;
+                    harness.check_events(&[Event::UnexpectedConfirm(unsolicited, 1)]);
+                }
+                harness.expect_nothing();
             }
         }
         harness.probe();
@@ -388,7 +394,9 @@ fn unknown_function_from_the_master_ends_the_solicited_confirm_wait() {
         harness.expect_nothing();
 
         // the wait is over
-        harness.send_dropped(MASTER, OUTSTATION, &confirm(0));
+        harness.send_from_master(&confirm(0));
+        harness.check_events(&[Event::UnexpectedConfirm(false, 0)]);
+        harness.expect_nothing();
     }
 }
 
