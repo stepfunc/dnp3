@@ -23,7 +23,7 @@ use scursor::{WriteCursor, WriteError};
 /// The execution of one request's controls: how the application executes each, while the limit
 /// admits it. Calls `begin_controls` before the first control reaches the application, and
 /// `end_controls` from [`Self::finish`] if one did
-pub(crate) struct ControlTransaction<'a, A: OutstationApplication, D: DatabaseAccess> {
+pub(crate) struct ControlTransaction<'a, A, D> {
     mode: ControlMode,
     limit: ControlLimit,
     started: bool,
@@ -374,7 +374,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> ControlVisitor for ControlTran
 }
 
 /// Executes each control and echoes it with the status of its execution
-struct Respond<'c, 'w, 't, 'a, A: OutstationApplication, D: DatabaseAccess> {
+struct Respond<'c, 'w, 't, 'a, A, D> {
     cursor: &'c mut WriteCursor<'w>,
     transaction: &'t mut ControlTransaction<'a, A, D>,
 }

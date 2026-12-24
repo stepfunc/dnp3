@@ -27,7 +27,7 @@ pub(crate) enum Promise<T> {
             reason = "only the FFI bridge completes requests through a callback"
         )
     )]
-    Callback(Box<dyn FnOnce(T) + Send + Sync>),
+    Callback(Box<dyn FnOnce(T) + Send>),
 }
 
 impl<T> Promise<T> {
@@ -44,7 +44,7 @@ impl<T> Promise<T> {
             reason = "only the FFI bridge completes requests through a callback"
         )
     )]
-    pub(crate) fn callback<F: FnOnce(T) + Send + Sync + 'static>(callback: F) -> Self {
+    pub(crate) fn callback<F: FnOnce(T) + Send + 'static>(callback: F) -> Self {
         Self::Callback(Box::new(callback))
     }
 }

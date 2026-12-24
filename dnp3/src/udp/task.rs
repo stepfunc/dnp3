@@ -15,7 +15,7 @@ use crate::session::RoleSession;
 use crate::udp::factory::UdpFactory;
 use dnp3_core::driver::EndReason;
 
-pub(crate) struct UdpTask<S: RoleSession> {
+pub(crate) struct UdpTask<S> {
     session: S,
     socket: UdpLink,
 }

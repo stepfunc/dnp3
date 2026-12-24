@@ -21,7 +21,7 @@ use crate::transport::writer::Chunk;
 use crate::util::clock::{MonotonicTime, Now};
 
 /// What the tokens need from a core
-pub(crate) trait CoreOps: Sized {
+pub(crate) trait CoreOps {
     /// The core's stack
     fn stack(&self) -> &Stack;
 

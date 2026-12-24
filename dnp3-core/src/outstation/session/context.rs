@@ -17,7 +17,7 @@ use crate::util::clock::MonotonicTime;
 /// Protocol state, database access, handlers, and the time of the current call, owned by a
 /// [`super::station::Station`] separately from its active [`super::phase::Phase`] and response
 /// [`super::response::Slots`].
-pub(super) struct SessionContext<A: OutstationApplication, D: DatabaseAccess> {
+pub(super) struct SessionContext<A, D> {
     pub(super) config: SessionConfig,
     pub(super) parse_options: ParseOptions,
     /// Where unsolicited responses and link status requests go, read for each of their frames.

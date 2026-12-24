@@ -167,7 +167,7 @@ where
 
 impl<T> Point<T>
 where
-    T: Family + Default,
+    T: Family,
 {
     pub(crate) fn new(config: PointConfig<T>) -> Self {
         Self {

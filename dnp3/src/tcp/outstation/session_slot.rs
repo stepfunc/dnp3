@@ -83,7 +83,7 @@ impl SessionOffer {
     /// A future that ends once the outstation drops its side, which owns what it needs, so that a
     /// task can wait on it. Until it's dropped, the outstation sees the server as present.
     #[cfg(feature = "tls")]
-    pub(crate) fn closed(&self) -> impl Future<Output = ()> + Send + 'static {
+    pub(crate) fn closed(&self) -> impl Future<Output = ()> {
         let slot = self.slot.clone();
         async move { slot.closed().await }
     }

@@ -24,18 +24,16 @@ use crate::util::shutdown::ShutdownListener;
 pub(crate) const ACCEPT_ERROR_DELAY: Duration = Duration::from_secs(1);
 
 /// Source of accepted TCP connections
-pub(crate) trait Listen: Send {
+pub(crate) trait Listen {
     type Stream: Socket;
 
-    fn accept(
-        &mut self,
-    ) -> impl Future<Output = std::io::Result<(Self::Stream, SocketAddr)>> + Send;
+    fn accept(&mut self) -> impl Future<Output = std::io::Result<(Self::Stream, SocketAddr)>>;
 }
 
 impl Listen for TcpListener {
     type Stream = TcpStream;
 
-    fn accept(&mut self) -> impl Future<Output = std::io::Result<(TcpStream, SocketAddr)>> + Send {
+    fn accept(&mut self) -> impl Future<Output = std::io::Result<(TcpStream, SocketAddr)>> {
         TcpListener::accept(self)
     }
 }

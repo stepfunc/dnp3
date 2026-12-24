@@ -377,7 +377,7 @@ impl<A: MasterApplication> AcceptedSession<A> {
 
 type LinkIdResult = std::io::Result<(PhysLayer, SocketAddr, LinkIdentity)>;
 
-struct AcceptTask<C: ConnectionHandler, L: Listen> {
+struct AcceptTask<C, L> {
     conn_id: u64,
     link_id_config: LinkIdConfig,
     no_delay: bool,
