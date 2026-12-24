@@ -1,0 +1,102 @@
+---
+id: core
+title: dnp3-core
+sidebar_label: dnp3-core
+slug: /core
+---
+
+import sitedata from '../../sitedata.json'
+
+dnp3-core is the protocol engine beneath this library, published as a Rust crate of its own. It's a complete DNP3 master
+and outstation that does no I/O, reads no clock and starts no threads or tasks. Your code does those things, so it runs
+where the dnp3 library can't, such as in firmware.
+
+```mermaid
+flowchart TB
+    app[Your application]
+    app --> dnp3[dnp3<br/>TCP, TLS, UDP, serial]
+    app --> yours[Your own I/O]
+    dnp3 --> core[dnp3-core<br/>the DNP3 protocol]
+    yours --> core
+```
+
+## Which one to use
+
+**Most applications should use dnp3**, or one of its [bindings](../languages/bindings.mdx). It opens and reopens
+connections, secures them with TLS, and runs any number of masters and outstations at once. The rest of this guide is about
+it.
+
+| | dnp3 | dnp3-core |
+|---|---|---|
+| Needs | An operating system and Tokio | A memory allocator |
+| Languages | Rust, C, C++, Java, C# | Rust |
+| Connections | Built in | Yours |
+| TLS | Built in | Yours |
+| Concurrency | Tokio | Yours |
+
+Use dnp3-core when dnp3 doesn't fit:
+
+* **Firmware**, with or without an operating system. The crate is `no_std` and needs a global allocator.
+* **Another runtime**, such as an embedded executor, or plain blocking threads.
+* **A transport of your own**, such as a proprietary radio or a TLS stack that your platform requires.
+
+Both speak the same DNP3, and share the [supported levels](./interoperability.mdx#subset-levels), the measurement types, the
+outstation's database and the Rust callbacks. This guide describes how dnp3 runs them. With dnp3-core, the scheduling, the
+locking and the I/O are yours.
+
+## How it works
+
+Once a connection is up, your code begins a session and polls it in a loop. Each poll returns the one thing to do next:
+
+```mermaid
+flowchart LR
+    up([Connection is up]) --> poll{Poll the session}
+    poll -- Transmit --> write[Write these bytes]
+    poll -- Input --> input[Run the callbacks]
+    poll -- Wait --> read[Wait for bytes, a deadline<br/>or your application]
+    write --> poll
+    input --> poll
+    read --> poll
+    poll -- Close --> close([Close the connection])
+```
+
+The core decides the order of everything it sends, handles and times out. Your loop keeps no protocol state, so it stays
+short, and it does the same four things for both roles and every transport.
+
+You provide:
+
+* **The connection:** opening it, reading, writing, and closing it when the session ends.
+* **The time**, from a clock that never goes backwards. You pass it to each call. A master that synchronizes its
+  outstations' clocks also needs the time of day.
+* **Wakeups**, when your application makes a request, changes the database or asks to stop while the loop waits.
+* **A limit on writes**, if a peer that stops reading must not hold your loop forever. dnp3 adds one of its own, and
+  dnp3-core doesn't.
+
+## Start from an example
+
+Two programs each run the whole integration in one loop, on a blocking TCP socket, with only the standard library:
+
+* <a href={`${sitedata.github_url}/blob/${sitedata.version}/dnp3-core/examples/blocking_outstation.rs`}>blocking_outstation.rs</a>
+* <a href={`${sitedata.github_url}/blob/${sitedata.version}/dnp3-core/examples/blocking_master.rs`}>blocking_master.rs</a>
+
+They talk to each other, so you can run both from a checkout of the repository:
+
+```sh
+cargo run -p dnp3-core --features std --example blocking_outstation
+cargo run -p dnp3-core --features std --example blocking_master
+```
+
+Then read <a href={`https://docs.stepfunc.io/dnp3/${sitedata.version}/rust/dnp3_core/driver/`}>the guide to writing the
+loop</a> in the crate's documentation. It covers each action, what your code may interrupt, sessions, requests and UDP.
+
+## Targets and features
+
+The crate builds for microcontrollers such as the Cortex-M4 and M7 (thumbv7em), the Cortex-M0 and M0+ (thumbv6m), and
+RISC-V (riscv32imc). On the last two, the master isn't `Send`, so it stays on the thread that created it.
+
+Its Cargo features are all off by default, and without a logging feature nothing is logged:
+
+* **std** adds I/O errors from `std::io`, and the wall time from `SystemTime`.
+* **tracing** logs through the tracing crate.
+* **log** logs through the log crate instead. It can't be combined with tracing. The Cortex-M0 and RISC-V targets above
+  need it for logging, since tracing doesn't build for them.

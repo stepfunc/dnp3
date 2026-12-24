@@ -9,6 +9,7 @@ module.exports = {
     {About: [
         'about/guide',
         'about/dnp3',
+        'about/core',
         'about/interop',
         'about/security',
     ]},
