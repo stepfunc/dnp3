@@ -44,7 +44,7 @@ pub(crate) fn define(
         .end_callback()?
         .begin_callback(
             "connect_failed",
-            "Notification that connection operation failed"
+            "Notification that a connection attempt failed, including one whose local address couldn't be used"
         )?
         .param("addr", StringType, "Socket address that failed to connect")?
         .param("hostname", StringType, "Optional hostname (empty string if none)")?
@@ -58,7 +58,7 @@ pub(crate) fn define(
         .end_callback()?
         .begin_callback(
             "resolution_failed",
-            "Notification that DNS resolution failed"
+            "Notification that DNS resolution failed, or found no addresses"
         )?
         .param("hostname", StringType, "Hostname that failed to resolve")?
         .end_callback()?
