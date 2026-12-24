@@ -27,14 +27,8 @@ impl<'a> RangedVariation<'a> {
     #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, qualifier: QualifierCode, handler: &mut H) -> bool {
         match self {
-            RangedVariation::Group0Var254 => {
-                false // extraction not supported
-            }
             RangedVariation::Group0(attr) => {
                 crate::master::handle_attributes(HeaderInfo::new(self.variation(), qualifier, false, false), attr, handler)
-            }
-            RangedVariation::Group1Var0 => {
-                false // extraction not supported
             }
             RangedVariation::Group1Var1(seq) => {
                 handler.handle_binary_input(
@@ -50,9 +44,6 @@ impl<'a> RangedVariation<'a> {
                 );
                 true
             }
-            RangedVariation::Group3Var0 => {
-                false // extraction not supported
-            }
             RangedVariation::Group3Var1(seq) => {
                 handler.handle_double_bit_binary_input(
                     HeaderInfo::new(self.variation(), qualifier, false, false),
@@ -67,9 +58,6 @@ impl<'a> RangedVariation<'a> {
                 );
                 true
             }
-            RangedVariation::Group10Var0 => {
-                false // extraction not supported
-            }
             RangedVariation::Group10Var1(seq) => {
                 handler.handle_binary_output_status(
                     HeaderInfo::new(self.variation(), qualifier, false, false),
@@ -83,12 +71,6 @@ impl<'a> RangedVariation<'a> {
                     &mut seq.iter().map(|(v,i)| (v.into(), i))
                 );
                 true
-            }
-            RangedVariation::Group12Var0 => {
-                false // extraction not supported
-            }
-            RangedVariation::Group20Var0 => {
-                false // extraction not supported
             }
             RangedVariation::Group20Var1(seq) => {
                 handler.handle_counter(
@@ -117,9 +99,6 @@ impl<'a> RangedVariation<'a> {
                     &mut seq.iter().map(|(v,i)| (v.into(), i))
                 );
                 true
-            }
-            RangedVariation::Group21Var0 => {
-                false // extraction not supported
             }
             RangedVariation::Group21Var1(seq) => {
                 handler.handle_frozen_counter(
@@ -163,9 +142,6 @@ impl<'a> RangedVariation<'a> {
                 );
                 true
             }
-            RangedVariation::Group30Var0 => {
-                false // extraction not supported
-            }
             RangedVariation::Group30Var1(seq) => {
                 handler.handle_analog_input(
                     HeaderInfo::new(self.variation(), qualifier, false, true),
@@ -207,9 +183,6 @@ impl<'a> RangedVariation<'a> {
                     &mut seq.iter().map(|(v,i)| (v.into(), i))
                 );
                 true
-            }
-            RangedVariation::Group31Var0 => {
-                false // extraction not supported
             }
             RangedVariation::Group31Var1(seq) => {
                 handler.handle_frozen_analog_input(
@@ -267,9 +240,6 @@ impl<'a> RangedVariation<'a> {
                 );
                 true
             }
-            RangedVariation::Group34Var0 => {
-                false // extraction not supported
-            }
             RangedVariation::Group34Var1(seq) => {
                 handler.handle_analog_input_dead_band(
                     HeaderInfo::new(self.variation(), qualifier, false, false),
@@ -290,9 +260,6 @@ impl<'a> RangedVariation<'a> {
                     &mut seq.iter().map(|(v,i)| (v.into(), i))
                 );
                 true
-            }
-            RangedVariation::Group40Var0 => {
-                false // extraction not supported
             }
             RangedVariation::Group40Var1(seq) => {
                 handler.handle_analog_output_status(
@@ -322,14 +289,8 @@ impl<'a> RangedVariation<'a> {
                 );
                 true
             }
-            RangedVariation::Group41Var0 => {
-                false // extraction not supported
-            }
             RangedVariation::Group80Var1(_) => {
                 false // internal indications
-            }
-            RangedVariation::Group102Var0 => {
-                false // extraction not supported
             }
             RangedVariation::Group102Var1(seq) => {
                 handler.handle_unsigned_integer(
