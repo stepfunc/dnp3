@@ -32,8 +32,8 @@ configured in the `AssociationConfig`, and each one is skipped if its classes ar
 
 ## Your requests and polls
 
-* **Requests** are everything you call on an association, such as reads, controls and restarts. They run in the order you
-  make them, and the result, success or failure, goes back to you. A request fails at once if the channel isn't connected or
+* **Requests** are everything you call on an association, such as reads, controls and restarts. An association's requests run in the
+  order you make them, and the result, success or failure, goes back to you. A request fails at once if the channel isn't connected or
   the association already has too many queued.
 * **Polls** are periodic reads that you [add to an association](./association_polls.mdx). They keep their schedule across
   reconnects. Each run is due one period after the previous run ends, so on a busy channel polls slow down rather than pile
@@ -50,7 +50,7 @@ channel is free, it picks the next request like this:
 ```mermaid
 flowchart LR
     free([Channel is free]) --> user{Queued request?}
-    user -- yes --> runUser[Run the oldest one]
+    user -- yes --> runUser[Run the next association's oldest one]
     user -- no --> auto{Anything else due?}
     auto -- yes --> runAuto[Run the most important one]
     auto -- no --> sleep([Sleep until something is due])
@@ -66,8 +66,8 @@ flowchart LR
 | Work | What happens |
 |------|--------------|
 | Your requests | The error goes back to you. The master doesn't retry. |
-| Polls | The poll runs again one period later. |
-| Automatic tasks | Retried after a delay that grows with each failure, within the retry strategy's bounds, unless the outstation rejects it. While one waits, the association's polls wait too. A failed time synchronization doesn't hold anything up. |
+| Polls | The poll runs again one period later, unless its request can't be encoded or doesn't fit in the transmit buffer: then it never runs again. |
+| Automatic tasks | Retried after a delay that grows with each failure, within the retry strategy's bounds. The association's polls wait for these retries, except for a time synchronization's. If the outstation rejects a task, the master retries only a time synchronization, and clearing a restart bit that stays set. |
 | Keep-alive | Sent again until the outstation answers. It doesn't close the connection. |
 
 The task callbacks of [MasterApplication](./master_application.mdx) report the start and outcome of each task except
@@ -79,8 +79,8 @@ keep-alives and link status checks, which shows which automatic task is failing.
   full response timeout on every request, which delays every other association on the channel.
 * **Set the response timeout above the outstation's unsolicited confirm timeout.** An outstation waiting for the master to
   confirm an unsolicited response holds any READ until the confirm arrives or its confirm timeout passes, as the standard
-  requires. Right after it connects, the master confirms no unsolicited response until its startup integrity poll completes,
-  so if the outstation has events to report, that poll can wait a full outstation confirm timeout. With a response timeout
+  requires. Right after it connects, the master ignores unsolicited responses with data until its startup integrity poll
+  completes, so if the outstation has events to report, that poll can wait a full outstation confirm timeout. With a response timeout
   no longer than that, the poll may time out once and be retried.
 * **Size poll periods for the whole channel.** The time between two runs of a poll is its period, plus the time it waits for
   the channel, plus its response time. If the channel's work in one cycle takes about as long as your poll periods, polls

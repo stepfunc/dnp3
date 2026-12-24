@@ -35,7 +35,7 @@ fn define_update_options(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStru
         .add(
             &update_static,
             Primitive::Bool,
-            "Optionally bypass updating the static database (the current value)",
+            "Whether to update the static database (the current value)",
         )?
         .add(
             &event_mode,

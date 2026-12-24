@@ -98,7 +98,8 @@ impl AssociationConfig {
 
     /// Keep-alive period (default: 60 seconds)
     ///
-    /// When no bytes are received for this period, a `REQUEST_LINK_STATUS` request is sent.
+    /// When nothing valid is received from the outstation for this period, a
+    /// `REQUEST_LINK_STATUS` request is sent.
     /// `None` disables keep-alives.
     #[must_use]
     pub fn keep_alive(self, value: Option<Period>) -> Self {

@@ -91,7 +91,7 @@ pub struct TaskError(pub(crate) TaskErrorDetail);
 pub enum TaskErrorKind {
     /// Too many user requests are queued
     TooManyRequests,
-    /// There is no connection, or it failed at the link or transport layer
+    /// There is no connection, it failed, or the master was disabled
     NoConnection,
     /// The objects of the response use an encoding the master doesn't support
     UnsupportedResponse,

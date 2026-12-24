@@ -11,7 +11,7 @@ use crate::link::LinkReadMode;
 
 /// The local UDP socket of a master
 ///
-/// The socket is bound when the task runs. A failure to bind it, or to use it, is retried.
+/// The socket is bound when the channel is enabled. A failure to bind it, or to use it, is retried.
 #[derive(Copy, Clone, Debug)]
 pub struct UdpEndpoint {
     pub(crate) local: SocketAddr,

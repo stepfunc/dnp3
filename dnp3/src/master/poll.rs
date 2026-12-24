@@ -46,7 +46,8 @@ impl<A: MasterApplication> PollHandle<A> {
 
     /// Flag the poll for immediate execution prior to its period elapsing
     ///
-    /// If the poll is running, it runs again as soon as that run completes.
+    /// If the poll is running, it runs again as soon as that run completes. This has no
+    /// effect, and doesn't fail, if the poll was removed or can never run because of its request.
     pub async fn demand(&self) -> Result<(), Shutdown> {
         self.channel.sender.send(Message::DemandPoll(self.id)).await
     }

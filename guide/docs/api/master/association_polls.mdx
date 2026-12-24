@@ -98,4 +98,7 @@ To send one read's values somewhere else, call `readWithHandler` (Rust: `read_wi
 That read's values go to the handler you pass instead of the association's. In Rust, it's a value of the application's
 `RequestReader` type, and `read_with` returns it when the read succeeds.
 
+A read can succeed even if the outstation rejects part of it, as long as some values arrive. If you need all of them, check
+the IIN of each fragment in `beginFragment`, and that you received the values you asked for.
+
 The [device attributes example](./attributes.mdx#reading-attributes) is a one-time read.

@@ -124,6 +124,9 @@ pub trait ClientConnectionHandler: Send {
     fn disconnected(&mut self, addr: SocketAddr, hostname: Option<&str>) -> Duration;
 
     /// The next endpoint to connect to, or how long to wait before asking again
+    ///
+    /// If the client can't connect to an endpoint, it asks for the next one without waiting, so
+    /// return a delay once every endpoint has failed.
     fn next(&mut self) -> Result<ConnectionInfo, Duration>;
 
     /// Notification that a connection attempt is being made

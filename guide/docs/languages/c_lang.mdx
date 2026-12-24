@@ -149,7 +149,7 @@ as this will guarantee that fields you don't explicitly initialize are set to NU
 A NULL function pointer does what the callback's documentation gives as its default, which for most callbacks is
 nothing. Callbacks without a default must be set for their feature to work: `get_current_time` of a
 `master_application` (NULL supplies no time, so time synchronization fails), `opened` and `block_received` of a
-`file_reader` (NULL aborts the read), and those of a master server's `connection_handler` (NULL closes the
+`file_reader` (NULL aborts the read), `next` of a `client_connection_handler` (NULL never connects), and those of a master server's `connection_handler` (NULL closes the
 connection). The `ctx` value may be NULL as well if your interface is stateless.
 
 ### Iterators

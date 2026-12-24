@@ -32,7 +32,7 @@ end
 Create a `TcpServer` with the endpoint to bind, and the server from it with
 `OutstationServer.create(runtime, tcpServer, linkErrorMode)` (Rust: `Server::new(TcpServer::new(..), LinkErrorMode)`).
 Creating the server doesn't bind it: that waits for `bind`, once its channels are added. Specify the endpoint as
-`<address>:<port>`, where the address is any valid IPv4 or IPv6 local address:
+`<address>:<port>`, where the address is any valid IPv4 or IPv6 local address, with brackets around an IPv6 one (`[::1]:20000`):
 
 * `127.0.0.1` for localhost only
 * `0.0.0.0` for all adapters
@@ -224,7 +224,8 @@ values={[
 </Tabs>
 
 :::note
-Binding may fail if the underlying socket bind/listen calls fail, such as when another process is already bound to that port.
+Binding may fail if the underlying socket bind/listen calls fail, such as when another process is already bound to that port. In the bindings, if `bind` fails with
+`ServerBindError`, create a new server and add its channels again.
 
 In Rust, `bind` returns the server's handle and the `ServerTask` whose `run` future accepts connections.
 :::
