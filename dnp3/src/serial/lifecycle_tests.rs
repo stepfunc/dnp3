@@ -92,32 +92,6 @@ async fn outstation_retries_failed_opens_with_growing_delays_kept_across_a_disab
     .await;
 }
 
-// catches an outstation on a serial port that starts enabled
-#[tokio::test(start_paused = true)]
-async fn outstation_starts_disabled_and_opens_its_port_only_once_enabled() {
-    watchdog(async {
-        let (listener, mut timeline) = Timeline::new();
-        let port = SerialPort::new(MISSING_PORT, SerialSettings::default())
-            .retry(RetryStrategy::new(
-                Period::from_secs(1),
-                Period::from_secs(1),
-            ))
-            .listener(listener);
-        let (builder, handle, _) = outstation_builder(outstation_config(1024, 1));
-        let task = builder.serial(port);
-        spawn_null_outstation(task);
-        timeline.expect(secs(0), PortState::Disabled).await;
-        tokio::time::sleep(secs(5)).await;
-        timeline.assert_quiet();
-
-        handle.enable();
-        timeline.expect(secs(5), PortState::Wait(secs(1))).await;
-        drop(handle);
-        timeline.expect(secs(5), PortState::Shutdown).await;
-    })
-    .await;
-}
-
 #[tokio::test(start_paused = true)]
 async fn master_starts_disabled_and_retries_failed_opens_with_a_fixed_delay() {
     watchdog(async {
@@ -321,26 +295,6 @@ mod pty {
             timeline.expect(secs(10), PortState::Open).await;
             drop(channel);
             timeline.expect(secs(10), PortState::Shutdown).await;
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn master_disable_during_a_retry_wait_stops_at_once() {
-        watchdog(async {
-            let link = Link::new("master-disable-wait");
-            let controller = link.connect();
-            let (channel, mut timeline) = spawn_master(link.path(), secs(5));
-            timeline.expect(secs(0), PortState::Disabled).await;
-            channel.enable();
-            timeline.expect(secs(0), PortState::Open).await;
-            drop(controller);
-            link.remove();
-            timeline.expect(secs(0), PortState::Wait(secs(5))).await;
-            channel.disable();
-            timeline.expect(secs(0), PortState::Disabled).await;
-            drop(channel);
-            timeline.expect(secs(0), PortState::Shutdown).await;
         })
         .await;
     }

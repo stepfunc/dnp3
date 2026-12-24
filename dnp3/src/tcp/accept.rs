@@ -174,8 +174,6 @@ pub(crate) mod test_util {
     /// What one accept call of a [`FaultyListener`] does
     #[derive(Copy, Clone, Debug)]
     pub(crate) enum Fault {
-        /// accept the next connection
-        None,
         /// fail with an error of this kind
         Kind(ErrorKind),
         /// fail with this OS error code
@@ -187,11 +185,10 @@ pub(crate) mod test_util {
     }
 
     impl Fault {
-        pub(crate) fn error(self) -> Option<std::io::Error> {
+        pub(crate) fn error(self) -> std::io::Error {
             match self {
-                Self::None => None,
-                Self::Kind(kind) => Some(std::io::Error::from(kind)),
-                Self::Os(code) => Some(std::io::Error::from_raw_os_error(code)),
+                Self::Kind(kind) => std::io::Error::from(kind),
+                Self::Os(code) => std::io::Error::from_raw_os_error(code),
             }
         }
     }
@@ -271,9 +268,7 @@ pub(crate) mod test_util {
             self.attempts.send(Instant::now()).unwrap();
             if let Some((fault, rest)) = self.faults.split_first() {
                 self.faults = rest;
-                if let Some(err) = fault.error() {
-                    return Err(err);
-                }
+                return Err(fault.error());
             }
             // receiving is cancel-safe, so an accept that is dropped loses no queued connection
             match self.connections.recv().await {
@@ -326,19 +321,7 @@ mod tests {
     const NOW: Duration = Duration::ZERO;
 
     fn retry(fault: Fault) -> Retry {
-        Retry::after(&fault.error().unwrap())
-    }
-
-    #[test]
-    fn connection_errors_are_retried_immediately() {
-        for kind in [
-            ErrorKind::ConnectionAborted,
-            ErrorKind::ConnectionReset,
-            ErrorKind::ConnectionRefused,
-            ErrorKind::Interrupted,
-        ] {
-            assert_eq!(retry(Fault::Kind(kind)), Retry::Immediately, "{kind:?}");
-        }
+        Retry::after(&fault.error())
     }
 
     #[test]

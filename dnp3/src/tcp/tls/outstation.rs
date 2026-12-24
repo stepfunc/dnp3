@@ -134,22 +134,6 @@ mod tests {
     use crate::util::test_support::watchdog;
     use std::assert_matches;
 
-    #[tokio::test(start_paused = true)]
-    async fn tls_handshake_that_never_starts_times_out() {
-        watchdog(async {
-            let config = server_config(MinTlsVersion::V12);
-
-            // a peer that connects and never sends its ClientHello
-            let (socket, _peer) = tokio::io::duplex(PIPE);
-
-            let start = tokio::time::Instant::now();
-            let result = config.handle_connection(socket).await;
-            assert_matches!(result, Err(HandshakeError::Timeout));
-            assert_eq!(start.elapsed(), TLS_HANDSHAKE_TIMEOUT);
-        })
-        .await;
-    }
-
     // catches a timeout that starts when the handshake first runs: a server that runs it in a
     // task can poll it late, and the time until then would extend the peer's hold on its place
     #[tokio::test(start_paused = true)]

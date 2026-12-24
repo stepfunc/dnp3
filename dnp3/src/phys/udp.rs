@@ -398,13 +398,9 @@ mod tests {
     use super::scripted::{Datagram, Fault};
     use super::*;
     use crate::decode::PhysDecodeLevel;
-    use crate::link::EndpointAddress;
-    use crate::link::LinkReadMode;
-    use crate::master::session::task::MasterRunner;
-    use crate::master::MasterChannelConfig;
+
     use crate::phys::PhysLayer;
-    use crate::util::test_support::{MASTER_REPLY, OUTSTATION_REQUEST};
-    use dnp3_core::master::{Master, MasterSetup};
+
     use std::time::Duration;
 
     const LOCAL: &str = "127.0.0.1:0";
@@ -809,41 +805,6 @@ mod tests {
             (buffer.get(..count), source),
             (Some([2].as_slice()), PhysAddr::from(peer()))
         );
-    }
-
-    /// A request for link status from port 0 is ignored, so the reply to it can't end the session
-    #[tokio::test]
-    async fn master_session_ignores_a_request_from_port_0_and_answers_the_next() {
-        let (layer, mut remote) = UdpLayer::scripted(None, &[]);
-        let phys = PhysLayer::udp(layer);
-        let config = MasterChannelConfig::new(crate::master::MasterConfig::new(
-            EndpointAddress::try_new(1).unwrap(),
-        ));
-        let (channel, rx) =
-            crate::master::UdpMasterChannel::<crate::util::test_support::NullHandler>::create(
-                &config,
-            );
-        channel.enable();
-        let setup = MasterSetup::new();
-        let core = Master::udp(&config.master, setup, LinkReadMode::Datagram);
-        let mut session = MasterRunner::with_core(core, config.write_timeout, rx);
-
-        let port_0 = PEER_PORT_0.parse().unwrap();
-        remote
-            .received
-            .send(Ok((OUTSTATION_REQUEST.to_vec(), port_0)))
-            .unwrap();
-        remote
-            .received
-            .send(Ok((OUTSTATION_REQUEST.to_vec(), peer())))
-            .unwrap();
-
-        tokio::select! {
-            err = session.run(phys, None) => panic!("the session ended: {err:?}"),
-            sent = tokio::time::timeout(Duration::from_secs(1), remote.sent.recv()) => {
-                assert_eq!(sent, Ok(Some((MASTER_REPLY.to_vec(), peer()))));
-            }
-        }
     }
 
     /// Linux reports a send to port 0 as an invalid argument

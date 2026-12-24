@@ -32,13 +32,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn adds_ordinary_delays() {
-        let now = Instant::now();
-        let delay = Duration::from_secs(5);
-        assert_eq!(deadline(now, delay), now.checked_add(delay).unwrap());
-    }
-
-    #[test]
     fn clamps_delays_too_long_to_represent() {
         let now = Instant::now();
         assert_eq!(

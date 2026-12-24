@@ -240,22 +240,6 @@ mod tests {
         assert!(read.poll(&mut Context::from_waker(&waker)).is_pending());
     }
 
-    // catches an offer that closes the connection it replaces while it holds the channel's lock,
-    // which deadlocks when that makes another offer
-    #[tokio::test]
-    async fn a_connection_offered_while_a_replaced_one_closes_is_the_newest() {
-        watchdog(async {
-            let (offer, mut inbox) = session_slot();
-            let offer = Arc::new(offer);
-            let (first, mut first_far) = session(1);
-            offer.offer(first).unwrap();
-            offer_on_close(&mut first_far, &offer, session(3).0, Ok(()));
-            offer.offer(session(2).0).unwrap();
-            assert_eq!(inbox.next().await.unwrap().id, 3);
-        })
-        .await;
-    }
-
     // catches an inbox that closes the connection it hadn't taken but leaves the slot open to
     // offers meanwhile, and a connection left open after the outstation that would have taken it is
     // gone

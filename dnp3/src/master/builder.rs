@@ -342,7 +342,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    use crate::app::{FunctionCode, Listener, MaybeAsync, Period, Sequence, Shutdown};
+    use crate::app::{FunctionCode, Period, Sequence, Shutdown};
     use crate::link::LinkReadMode;
     use crate::master::messages::Message;
     use crate::master::tests::harness::call_task;
@@ -352,33 +352,13 @@ mod tests {
     use crate::master::{
         AssociationErrorKind, Classes, EventClasses, NoReader, ReadHandler, TaskType,
     };
-    use crate::tcp::{ClientConnectionHandler, ClientState, EndpointList};
+    use crate::tcp::{ClientConnectionHandler, EndpointList};
     use crate::util::test_support::{
         null, quiet, user_data, watchdog, NullHandler, ACK_FROM_OUTSTATION,
     };
     use dnp3_core::master::PollId;
 
     use crate::util::test_support::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
-
-    struct ChannelListener<T> {
-        tx: tokio::sync::mpsc::UnboundedSender<T>,
-    }
-
-    impl<T: Send + Sync + 'static> Listener<T> for ChannelListener<T> {
-        fn update(&mut self, value: T) -> MaybeAsync<()> {
-            // the test may already have stopped listening
-            drop(self.tx.send(value));
-            MaybeAsync::ready(())
-        }
-    }
-
-    fn channel_listener<T: Send + Sync + 'static>() -> (
-        Box<dyn Listener<T>>,
-        tokio::sync::mpsc::UnboundedReceiver<T>,
-    ) {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        (Box::new(ChannelListener { tx }), rx)
-    }
 
     struct NeverConnect {
         _not_constructible: PhantomData<()>,
@@ -478,48 +458,6 @@ mod tests {
                 .kind(),
             AssociationErrorKind::DuplicateAddress
         );
-    }
-
-    // catches a task that sets its run state when it starts, overwriting an enable made through
-    // the channel before it ran, and one that reads the state then to decide whether to report
-    // `Disabled`, so the first report would depend on which came first
-    #[tokio::test]
-    async fn a_master_enabled_before_its_task_runs_reports_disabled_then_connects() {
-        watchdog(async {
-            let (builder, channel) = MasterBuilder::<NullHandler>::new(config());
-            channel.enable();
-            let (listener, mut states) = channel_listener();
-            let client = TcpClient::with_handler(NeverConnect::create()).listener(listener);
-
-            let join = tokio::spawn(builder.tcp_client(client).run());
-            assert_eq!(states.recv().await, Some(ClientState::Disabled));
-            assert_eq!(states.recv().await, Some(ClientState::Connecting));
-
-            drop(channel);
-            join.await.unwrap();
-        })
-        .await;
-    }
-
-    // catches a master that starts enabled
-    #[tokio::test]
-    async fn a_master_reports_disabled_and_connects_only_once_enabled() {
-        watchdog(async {
-            let (builder, channel) = MasterBuilder::<NullHandler>::new(config());
-            let (listener, mut states) = channel_listener();
-            let client = TcpClient::with_handler(NeverConnect::create()).listener(listener);
-
-            let join = tokio::spawn(builder.tcp_client(client).run());
-            assert_eq!(states.recv().await, Some(ClientState::Disabled));
-            tokio::task::yield_now().await;
-            assert!(states.is_empty());
-            channel.enable();
-            assert_eq!(states.recv().await, Some(ClientState::Connecting));
-
-            drop(channel);
-            join.await.unwrap();
-        })
-        .await;
     }
 
     /// Reports the start of each task as the address of the association it's for

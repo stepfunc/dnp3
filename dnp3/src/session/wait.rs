@@ -14,7 +14,6 @@ use std::time::Duration;
 
 use crate::app::Shutdown;
 use crate::session::RoleSession;
-use crate::util::deadline::deadline;
 use crate::util::lifecycle::StopReason;
 
 /// Wait until the channel of `session` is enabled, which allows it to run, or fail if it's shut
@@ -34,14 +33,13 @@ pub(crate) async fn wait_for_retry<S: RoleSession>(
     session: &mut S,
     duration: Duration,
 ) -> Result<(), StopReason> {
-    let deadline = deadline(tokio::time::Instant::now(), duration);
     let (run, offline) = session.offline();
     // biased: the deadline fires once, so ahead of the messages it can't starve them, while
     // handle calls that keep the queue ready would hold off a deadline behind it
     tokio::select! {
         biased;
         stop = run.stopped() => Err(stop),
-        () = tokio::time::sleep_until(deadline) => Ok(()),
+        () = tokio::time::sleep(duration) => Ok(()),
         shutdown = offline => Err(shutdown.into()),
     }
 }

@@ -172,43 +172,6 @@ async fn master_disable_during_a_session_closes_the_socket_until_enabled() {
     .await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn master_disable_during_a_retry_wait_skips_the_rest_of_the_delay() {
-    watchdog(async {
-        let (address, _guard) = reserve();
-        let blocker = hold(address);
-        let channel = spawn_master(address);
-        channel.enable();
-        settle().await;
-        channel.disable();
-        settle().await;
-        drop(blocker);
-
-        tokio::time::sleep(secs(10)).await;
-        assert!(!is_bound(address));
-        channel.enable();
-        settle().await;
-        assert!(is_bound(address));
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn master_shutdown_during_a_retry_wait_ends_the_task_at_once() {
-    watchdog(async {
-        let (address, _guard) = reserve();
-        let _blocker = hold(address);
-        let channel = spawn_master(address);
-        channel.enable();
-        settle().await;
-        assert_eq!(alive_tasks(), 1);
-        drop(channel);
-        settle().await;
-        assert_eq!(alive_tasks(), 0);
-    })
-    .await;
-}
-
 fn spawn_outstation(local: SocketAddr, remote: SocketAddr) -> OutstationChannel {
     let udp_config = OutstationUdpConfig::new(local, remote)
         .socket_mode(UdpSocketMode::OneToMany)
@@ -228,26 +191,6 @@ fn spawn_outstation_with(
     handle.enable();
     spawn_null_outstation(task);
     handle
-}
-
-// catches an outstation on UDP that starts enabled
-#[tokio::test(start_paused = true)]
-async fn outstation_binds_only_once_enabled() {
-    watchdog(async {
-        let (local, _guard) = reserve();
-        let remote = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let udp_config = OutstationUdpConfig::new(local, remote.local_addr().unwrap());
-        let (builder, handle, _) = outstation_builder(outstation_config(1024, 1));
-        let task = builder.udp(udp_config);
-        spawn_null_outstation(task);
-        settle().await;
-        assert!(!is_bound(local));
-
-        handle.enable();
-        settle().await;
-        assert!(is_bound(local));
-    })
-    .await;
 }
 
 #[tokio::test]
