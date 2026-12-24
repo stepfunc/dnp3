@@ -97,8 +97,8 @@ pub enum TaskErrorKind {
     UnsupportedResponse,
     /// The response is malformed or doesn't match the request
     BadResponse,
-    /// The objects of the response use a qualifier the master doesn't support, or one that is
-    /// invalid
+    /// The objects of the response use a qualifier that isn't valid for their type, or that the
+    /// master doesn't support for it
     UnsupportedOrBadResponse,
     /// No response was received within the timeout
     ResponseTimeout,
