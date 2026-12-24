@@ -23,6 +23,7 @@ use crate::outstation::database::{DatabaseConfig, EventBufferConfig, SharedDatab
 use crate::outstation::session::task::{ChannelSetup, OutstationRunner};
 use crate::outstation::{OutstationChannelConfig, OutstationConfig, OutstationHandle};
 use crate::phys::PhysLayer;
+use crate::session::RoleSession;
 use crate::util::lifecycle::RunError;
 use crate::util::test_support::{
     segment_frame, transport_header, MASTER_USER_DATA, OUTSTATION_USER_DATA,
@@ -65,8 +66,8 @@ type Session = JoinHandle<(LinkTask, RunError)>;
 fn spawn_session(mut task: LinkTask) -> (sfio_tokio_mock_io::Handle, Session) {
     let (io, io_handle) = sfio_tokio_mock_io::mock();
     let session = tokio::spawn(async move {
-        let mut io = PhysLayer::mock(io);
-        let err = task.run(&mut io, None).await;
+        let io = PhysLayer::mock(io);
+        let err = task.run(io).await;
         (task, err)
     });
     (io_handle, session)

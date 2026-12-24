@@ -15,7 +15,7 @@ use tokio_serial::SerialStream;
 use crate::phys::PhysLayer;
 use crate::serial::{PortState, SerialPort, SerialSettings};
 use crate::session::connection::{run_connection, Connection, OpenError};
-use crate::session::{RoleSession, SessionSettings};
+use crate::session::RoleSession;
 use dnp3_core::driver::EndReason;
 
 pub(crate) struct SerialTask<S: RoleSession> {
@@ -48,7 +48,7 @@ impl<S: RoleSession> SerialTask<S> {
         }
     }
 
-    // an `async fn` would hold `self` twice: 1,200 more bytes for a master, 848 for an outstation
+    // an `async fn` would hold `self` twice, about 1 KB more
     pub(crate) fn run(mut self) -> impl Future<Output = ()> {
         async move {
             run_connection(&mut self).await;
@@ -99,8 +99,8 @@ impl<S: RoleSession> Connection for SerialTask<S> {
         self.port.listener.update_boxed(PortState::Disabled).await;
     }
 
-    async fn open(&mut self) -> Result<(PhysLayer, (), SessionSettings), OpenError> {
-        Ok((self.port.open().await?, (), SessionSettings::default()))
+    async fn open(&mut self) -> Result<(PhysLayer, ()), OpenError> {
+        Ok((self.port.open().await?, ()))
     }
 
     async fn failed(&mut self, _: (), err: EndReason) -> Duration {

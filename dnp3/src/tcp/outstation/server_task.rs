@@ -14,6 +14,7 @@ use crate::link::LinkErrorMode;
 use crate::outstation::session::task::OutstationRunner;
 use crate::outstation::{ConnectionState, OutstationApplication};
 use crate::phys::PhysLayer;
+use crate::session::RoleSession;
 use crate::tcp::session_slot::{session_slot, SessionInbox, SessionOffer};
 use crate::util::lifecycle::{RunError, StopReason};
 
@@ -119,7 +120,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
             // while writes and idle waits stay cancellable
             let result = self
                 .task
-                .run_until(&mut session.phys, None, || self.inbox.next())
+                .run_until(&mut session.phys, || self.inbox.next())
                 .instrument(tracing::info_span!("session", "id" = id, "remote" = ?remote))
                 .await;
             // the connection is closed before the listener hears that it's gone

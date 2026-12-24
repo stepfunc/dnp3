@@ -6,7 +6,6 @@
 
 use crate::app::Period;
 use crate::link::EndpointAddress;
-use crate::session::SessionSettings;
 use crate::tcp::EndpointList;
 use dnp3_core::app::ExponentialBackOff;
 use std::net::SocketAddr;
@@ -60,7 +59,7 @@ pub struct ConnectionInfo {
     pub(crate) endpoint: Endpoint,
     pub(crate) timeout: Option<Period>,
     pub(crate) local_endpoint: Option<SocketAddr>,
-    pub(crate) settings: SessionSettings,
+    pub(crate) master_address: Option<EndpointAddress>,
 }
 
 impl ConnectionInfo {
@@ -71,7 +70,7 @@ impl ConnectionInfo {
             endpoint,
             timeout: None,
             local_endpoint: None,
-            settings: Default::default(),
+            master_address: None,
         }
     }
 
@@ -106,9 +105,7 @@ impl ConnectionInfo {
     #[must_use]
     pub fn master_address(self, address: EndpointAddress) -> Self {
         Self {
-            settings: SessionSettings {
-                master_address: Some(address),
-            },
+            master_address: Some(address),
             ..self
         }
     }

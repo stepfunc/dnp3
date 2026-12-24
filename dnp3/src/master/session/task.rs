@@ -11,10 +11,11 @@ use dnp3_core::master::{Master, MasterSetup};
 
 use super::driver::{Core, Driver};
 use crate::app::{Period, Shutdown};
-use crate::link::LinkErrorMode;
+use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::master::messages::Message;
 use crate::master::{MasterApplication, MasterChannelConfig};
 use crate::phys::PhysLayer;
+use crate::session::RoleSession;
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::RunError;
@@ -73,24 +74,30 @@ impl<A: MasterApplication> MasterRunner<A> {
             err
         }
     }
+}
 
-    /// The channel's run state
-    pub(crate) fn run_state(&mut self) -> &mut RunObserver {
+impl<A: MasterApplication> RoleSession for MasterRunner<A> {
+    fn run_state(&mut self) -> &mut RunObserver {
         self.driver.run_state()
     }
 
-    /// The channel's run state, and the processing of the handles' messages while there is no
-    /// session, which completes once every handle is gone
-    pub(crate) fn offline(&mut self) -> (&mut RunObserver, impl Future<Output = Shutdown> + '_) {
+    fn offline(&mut self) -> (&mut RunObserver, impl Future<Output = Shutdown>) {
         self.driver.offline(&mut self.core)
     }
 
-    /// End the task for good: drain the request queue, so every queued request fails. Between
-    /// sessions the associations have none queued
+    fn set_master_address(&mut self, _: EndpointAddress) {
+        tracing::warn!("Attempted to change master address on a master session. This feature is only supported for outstation clients.");
+    }
+
+    fn run(&mut self, io: PhysLayer) -> impl Future<Output = RunError> {
+        self.run(io, None)
+    }
+
     // an `async fn` would add 432 bytes to the future of a serial or UDP master
-    pub(crate) fn finish(self) -> impl Future<Output = ()> {
+    fn finish(self) -> impl Future<Output = ()> {
         let Self { core, driver } = self;
         async move {
+            // every queued request fails: between sessions the associations have none queued
             driver.close_and_drain().await;
             // the core drops after the queue drains, as it did
             drop(core);

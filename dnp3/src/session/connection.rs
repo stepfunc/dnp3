@@ -9,7 +9,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use super::{wait_for_enabled, wait_for_retry, RoleSession, SessionSettings};
+use super::{wait_for_enabled, wait_for_retry, RoleSession};
 use crate::phys::PhysLayer;
 use crate::util::lifecycle::{RunError, StopReason};
 use dnp3_core::driver::EndReason;
@@ -30,11 +30,9 @@ pub(crate) trait Connection {
     /// The session is disabled
     fn disabled(&mut self) -> impl Future<Output = ()>;
 
-    /// Open the physical layer, with the settings of the session it runs, or fail with the delay
-    /// before trying again, or with the disable or shutdown that stopped it
-    fn open(
-        &mut self,
-    ) -> impl Future<Output = Result<(PhysLayer, Self::Peer, SessionSettings), OpenError>>;
+    /// Open the physical layer, or fail with the delay before trying again, or with the disable or
+    /// shutdown that stopped it
+    fn open(&mut self) -> impl Future<Output = Result<(PhysLayer, Self::Peer), OpenError>>;
 
     /// The session failed and its physical layer is closed, returning the delay before opening
     /// again, which can be zero
@@ -82,8 +80,8 @@ async fn run_enabled<C: Connection>(connection: &mut C) -> Result<!, StopReason>
         match connection.open().await {
             Err(OpenError::Stop(reason)) => return Err(reason),
             Err(OpenError::Retry(delay)) => wait_for_retry(connection.session(), delay).await?,
-            Ok((phys, peer, settings)) => {
-                let err = connection.session().run(phys, settings).await;
+            Ok((phys, peer)) => {
+                let err = connection.session().run(phys).await;
                 if let RunError::Stop(reason) = err {
                     return Err(reason);
                 }

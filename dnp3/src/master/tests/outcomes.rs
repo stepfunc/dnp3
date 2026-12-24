@@ -36,6 +36,7 @@ use crate::master::{
     ReadRequest, Request, TaskError, TaskErrorKind, TaskType, TimeSyncError, TimeSyncProcedure,
 };
 use crate::phys::PhysLayer;
+use crate::session::RoleSession;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{poll_once, quiet, watchdog};
 use dnp3_core::driver::{EndReason, IoFault};

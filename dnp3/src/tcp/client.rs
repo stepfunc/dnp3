@@ -4,16 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{BoxedListener, Period};
+use crate::app::Period;
 use crate::link::EndpointAddress;
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
-use crate::session::{RoleSession, SessionSettings};
+use crate::session::RoleSession;
 use crate::tcp::no_delay::configure_no_delay;
-use crate::tcp::{
-    ClientConnectionHandler, ClientState, ConnectionInfo, EndpointInner, PostConnectionHandler,
-    TcpClient,
-};
+use crate::tcp::{ClientState, ConnectionInfo, EndpointInner, TcpClient};
 use crate::util::deadline;
 use dnp3_core::driver::EndReason;
 use std::future::Future;
@@ -39,18 +36,7 @@ fn connect(
 
 pub(crate) struct ClientTask<S: RoleSession> {
     session: S,
-    link: ClientLink,
-}
-
-/// Everything about connecting that doesn't depend on the session, so it's compiled once
-struct ClientLink {
-    connect_handler: Box<dyn ClientConnectionHandler>,
-    post_connection: PostConnectionHandler,
-    no_delay: bool,
-    listener: Box<dyn BoxedListener<ClientState>>,
-    /// The master address of the last successful open whose handler supplied one: it lasts until
-    /// a later successful open supplies another
-    master_address: Option<EndpointAddress>,
+    link: TcpClient,
 }
 
 /// A connection the handler's endpoint accepted
@@ -58,6 +44,8 @@ struct Connected {
     phys: PhysLayer,
     addr: SocketAddr,
     hostname: Option<Arc<String>>,
+    /// The master address the handler supplied with the endpoint, if it did
+    master_address: Option<EndpointAddress>,
 }
 
 impl<S: RoleSession> ClientTask<S> {
@@ -66,17 +54,11 @@ impl<S: RoleSession> ClientTask<S> {
     pub(crate) fn new(session: S, client: TcpClient) -> Self {
         Self {
             session,
-            link: ClientLink {
-                connect_handler: client.handler,
-                post_connection: client.post_connection,
-                no_delay: client.no_delay,
-                listener: client.listener,
-                master_address: None,
-            },
+            link: client,
         }
     }
 
-    // an `async fn` would hold `self` twice: 1,112 more bytes for a master, 760 for an outstation
+    // an `async fn` would hold `self` twice, about 1 KB more
     pub(crate) fn run(mut self) -> impl Future<Output = ()> {
         async move {
             run_connection(&mut self).await;
@@ -86,21 +68,21 @@ impl<S: RoleSession> ClientTask<S> {
     }
 }
 
-impl ClientLink {
+impl TcpClient {
     /// Connect to the first endpoint of the handler's that accepts, or fail with the delay the
     /// handler asks for once it has none left to try. Its caller cancels it for a stop
     async fn connect_loop(&mut self) -> Result<Connected, OpenError> {
         loop {
-            let conn_info = self.connect_handler.next().map_err(OpenError::Retry)?;
-            let master_address = conn_info.settings.master_address;
+            let conn_info = self.handler.next().map_err(OpenError::Retry)?;
+            let master_address = conn_info.master_address;
             if let Some((phys, addr, hostname)) = self.connect_to_endpoint(conn_info).await {
-                self.connect_handler
+                self.handler
                     .connected(addr, hostname.as_ref().map(|x| x.as_str()));
-                self.master_address = master_address.or(self.master_address);
                 return Ok(Connected {
                     phys,
                     addr,
                     hostname,
+                    master_address,
                 });
             }
             // an attempt can fail without waiting, and this future is polled ahead of the
@@ -127,7 +109,7 @@ impl ClientLink {
             Ok(addrs) => addrs,
             Err(err) => {
                 tracing::warn!("Unable to resolve: '{hostname}', err: {err}");
-                self.connect_handler.resolution_failed(hostname.as_str());
+                self.handler.resolution_failed(hostname.as_str());
                 return None;
             }
         };
@@ -158,11 +140,11 @@ impl ClientLink {
             None => tracing::info!("connecting to {addr}"),
             Some(host) => tracing::info!("connecting to {addr} ({host})"),
         }
-        self.connect_handler.connecting(addr, hostname);
+        self.handler.connecting(addr, hostname);
 
         let phys = self.connect_socket(addr, timeout, local_endpoint).await;
         if phys.is_none() {
-            self.connect_handler.connect_failed(addr, hostname);
+            self.handler.connect_failed(addr, hostname);
         }
         phys
     }
@@ -248,20 +230,16 @@ impl<S: RoleSession> Connection for ClientTask<S> {
         self.link.listener.update_boxed(ClientState::Disabled).await;
     }
 
-    async fn open(&mut self) -> Result<(PhysLayer, Self::Peer, SessionSettings), OpenError> {
+    async fn open(&mut self) -> Result<(PhysLayer, Self::Peer), OpenError> {
         // the listener hears of the attempt and of its outcome outside the connect, which a stop
         // cancels
         self.link.connecting().await;
         let result = connect_taking_messages(&mut self.session, &mut self.link).await;
         let connected = self.link.opened(result).await?;
-        let settings = SessionSettings {
-            master_address: self.link.master_address,
-        };
-        Ok((
-            connected.phys,
-            (connected.addr, connected.hostname),
-            settings,
-        ))
+        if let Some(address) = connected.master_address {
+            self.session.set_master_address(address);
+        }
+        Ok((connected.phys, (connected.addr, connected.hostname)))
     }
 
     async fn failed(&mut self, peer: Self::Peer, err: EndReason) -> Duration {
@@ -280,7 +258,7 @@ impl<S: RoleSession> Connection for ClientTask<S> {
 /// queued as the connect completes is taken by the session, and runs.
 async fn connect_taking_messages<S: RoleSession>(
     session: &mut S,
-    link: &mut ClientLink,
+    link: &mut TcpClient,
 ) -> Result<Connected, OpenError> {
     let (run, offline) = session.offline();
     tokio::select! {
@@ -291,7 +269,7 @@ async fn connect_taking_messages<S: RoleSession>(
     }
 }
 
-impl ClientLink {
+impl TcpClient {
     async fn connecting(&mut self) {
         self.listener.update_boxed(ClientState::Connecting).await;
     }
@@ -324,7 +302,7 @@ impl ClientLink {
     ) -> Duration {
         tracing::warn!("connection to {addr} failed: {err}");
         let hostname = hostname.as_ref().map(|x| x.as_str());
-        let reconnect_delay = self.connect_handler.disconnected(addr, hostname);
+        let reconnect_delay = self.handler.disconnected(addr, hostname);
 
         self.listener
             .update_boxed(ClientState::WaitAfterDisconnect(reconnect_delay))
@@ -345,7 +323,7 @@ mod tests {
     use crate::link::LinkErrorMode;
     use crate::master::session::task::MasterRunner;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
-    use crate::tcp::Endpoint;
+    use crate::tcp::{ClientConnectionHandler, Endpoint, PostConnectionHandler};
     use crate::util::lifecycle::StopReason;
     use crate::util::test_support::watchdog;
     use crate::util::test_support::NullHandler;
