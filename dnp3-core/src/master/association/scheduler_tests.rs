@@ -84,7 +84,7 @@ use crate::master::tasks::auto::AutoTask;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::time::PendingTimeSync;
 use crate::master::tasks::{AssociationTask, ReadTask, Task};
-use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask};
+use crate::master::tasks::{NonReadTask, SolicitedTask};
 use crate::master::test_fixtures::{Slot, TestCompletions, TestSink};
 use crate::master::MasterApplication;
 use crate::master::{NoReader, ReadAction, ReadHandler};
@@ -1018,10 +1018,11 @@ impl System {
                     let fragment = ResponseHeader::solicited(Sequence::default(), iin).to_bytes();
                     let response = parse_response(&fragment);
                     // the session's dispatch for the tasks here, which need no callback
-                    let step = match task {
+                    let responded = match task {
                         NonReadTask::Auto(task) => {
                             let result = task.check_response(response);
-                            NonReadStep::Done(NonReadDone::Auto(task, result))
+                            association.complete_auto_task(task, result);
+                            Ok(None)
                         }
                         NonReadTask::TimeSync(task) => {
                             association.respond_time_sync(now, task, response)
@@ -1029,10 +1030,9 @@ impl System {
                         _ => return Err(TestCaseError::fail("a task needs a callback")),
                     };
                     // every automatic task and the time sync procedure used here take one request
-                    let NonReadStep::Done(done) = step else {
+                    if let Ok(Some(_)) = responded {
                         return Err(TestCaseError::fail("a task took a second request"));
-                    };
-                    let _: Result<(), TaskErrorDetail> = association.complete_non_read(done);
+                    }
                 }
             }
             Task::NoResponse(task) => task.on_task_error(TaskErrorDetail::ResponseTimeout),
@@ -1209,8 +1209,9 @@ fn run(case: Case) -> Result<(), TestCaseError> {
                             association.complete(&running, outcome, now);
                         }
                         system.complete(task, outcome)?;
-                        // what the task left to schedule counts from the next entry
+                        // the next task may be looked for later: what this one left counts from now
                         system.map.enter(system.now());
+                        system.map.schedule_ended();
                         if let Some(id) = running.user {
                             // the request the model expected is the one that ran
                             let reply = system.requests[usize::try_from(id)?].take();

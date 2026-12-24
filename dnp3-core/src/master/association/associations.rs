@@ -310,7 +310,7 @@ pub(crate) struct Association<A: MasterApplication, S: Completions> {
     next_link_status_deadline: Option<MonotonicTime>,
     startup_integrity_done: bool,
     events_available: EventClasses,
-    /// what the task that ended since the master was last entered left to schedule
+    /// what the last task left to schedule when it ended, until the master looks for the next
     reschedule: Option<Reschedule>,
 }
 
@@ -366,8 +366,8 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         self.app.current_time(clock_time)
     }
 
-    /// Enter the master at `now`, from which what the last task left to schedule counts
-    pub(crate) fn enter(&mut self, now: Now) {
+    /// Schedule what the last task left when it ended, counted from `now`
+    fn schedule_ended(&mut self, now: Now) {
         let state = match self.reschedule.take() {
             None => return,
             Some(Reschedule::Poll(run)) => return self.polls.complete(run, now.monotonic),
@@ -379,7 +379,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         state.failure(self.config.auto_tasks_retry_strategy, now.monotonic);
     }
 
-    /// Leave `what` to schedule at the master's next entry
+    /// Leave `what` to schedule when the master looks for the next task
     pub(crate) fn reschedule(&mut self, what: Reschedule) {
         self.reschedule = Some(what);
     }
@@ -762,8 +762,8 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for AssociationSetup
     }
 }
 
-/// What a task that ended leaves to schedule. It counts from the master's next entry, because the
-/// application's callbacks may have run since the time the master has
+/// What a task that ended leaves to schedule. It counts from when the master looks for the next
+/// task: the application's callbacks have run by then, and the task's last confirm was written
 pub(crate) enum Reschedule {
     /// the next run of a periodic poll, one period later
     Poll(PollRun),
@@ -795,8 +795,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// End the session: fail the queued requests with `err`, and start each association over for
     /// the next session. The timers keep running from one session to the next
     pub(crate) fn end_session(&mut self, err: TaskErrorDetail) {
-        // what the last task left to schedule counts from the time the master has
-        self.enter(self.now);
+        self.schedule_ended();
         for association in &mut self.map.values_mut() {
             association.reset(err);
         }
@@ -810,8 +809,12 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// Enter the master at `now`
     pub(crate) fn enter(&mut self, now: Now) {
         self.now = now;
+    }
+
+    /// Schedule what the last task left when it ended, counted from the time the master has
+    pub(super) fn schedule_ended(&mut self) {
         for association in self.map.values_mut() {
-            association.enter(now);
+            association.schedule_ended(self.now);
         }
     }
 
@@ -934,6 +937,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// application's callbacks that reported it; the next scan, at the next entry, goes on from
     /// there.
     pub(crate) fn next_task(&mut self) -> Result<Next<AssociationTask<A, S>>, StartFailed> {
+        self.schedule_ended();
         if let Some(task) = self.start_next_request()? {
             return Ok(Next::Now(task));
         }

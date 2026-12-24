@@ -28,8 +28,7 @@ use crate::master::extract::ProcessableResponse;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::time::StartFailed;
 use crate::master::tasks::{
-    respond, AssociationTask, NonReadDone, NonReadStep, NonReadTask, ReadTask, RequestWriter,
-    SolicitedTask, Task, TaskSink,
+    respond, AssociationTask, NonReadTask, ReadTask, RequestWriter, SolicitedTask, Task, TaskSink,
 };
 use crate::master::{MasterApplication, TaskType};
 use crate::transport::reader::{Frame, Receiver, Stack};
@@ -46,7 +45,7 @@ static NO_TASK: Span = Span::none();
 /// Encapsulated master application-layer phase state machine.
 ///
 /// All phase reads and transitions live in this module. What it does for a task runs in the
-/// task's span, which the task's states carry, so it ends with the task.
+/// task's span, which the task's states carry, up to the write of its last confirm.
 pub(super) struct Phase<A: MasterApplication, S: Completions> {
     state: State<A, S>,
 }
@@ -66,9 +65,9 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     }
 
     /// Settle the task wherever the phase holds it, as the session ends with `err`, ending its span
-    /// with it: a task whose final response was processed, or a read whose handler aborted it on
-    /// a fragment, with only the confirm of it unsent, keeps the outcome that response
-    /// established, and any other fails with `err`
+    /// with it: a read whose last fragment was processed, or whose handler aborted it on a
+    /// fragment, with only the confirm of that unsent, keeps its outcome, and any other task
+    /// fails with `err`
     pub(super) fn settle(&mut self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self.take() {
             State::Idle | State::Sent => {}
@@ -79,10 +78,9 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     }
 
     /// Settle what the phase holds for the association with `address`, which was removed: its task
-    /// fails, or ends with the outcome of its final response, or of the fragment its read handler
-    /// aborted it on, if only the confirm of that is unsent, and a transmission
-    /// for it is dropped, even partly written, so the peer drops a
-    /// fragment it got part of. A request already written keeps its response window, without its
+    /// fails, or a read whose last fragment was processed, or whose handler aborted it on a
+    /// fragment, keeps its outcome if only the confirm of that is unsent. A transmission for it is
+    /// dropped, even partly written, so the peer drops a fragment it got part of. A request already written keeps its response window, without its
     /// task. Dropping the confirm of an unsolicited response leaves what the master was doing as
     /// it was, and another association's confirm is kept, though the task behind it fails. What
     /// is left without a task drops the failed task's span, so later input isn't logged under it
@@ -343,8 +341,9 @@ enum State<A: MasterApplication, S: Completions> {
     Sent,
     /// A task waiting for a response
     Waiting(Waiting<A, S>, Span),
-    /// A transmission not yet formatted: a task's, or a confirm of an unsolicited response that
-    /// arrived while no task was in progress, whose span is none
+    /// A transmission not yet formatted: a task's, the confirm of the response that ended a task,
+    /// or one of an unsolicited response that arrived while no task was in progress, whose span
+    /// is none
     Staged(StagedTx<A, S>, Span),
     /// A transmission formatted into the transmit buffer, whose frames are being written
     Sending(Sending<A, S>, Span),
@@ -385,7 +384,7 @@ enum Next<A: MasterApplication, S: Completions> {
 
 impl<A: MasterApplication, S: Completions> Next<A, S> {
     /// The phase's state, with `span`, the span of the task that led here, which is dropped once
-    /// no task is in progress
+    /// the task ended and nothing of it is left to write
     fn with(self, span: Span) -> State<A, S> {
         match self {
             Self::Idle => State::Idle,
@@ -728,8 +727,8 @@ enum StagedTx<A: MasterApplication, S: Completions> {
         task: Started<CommandNoAckTask<TaskSink<S>>>,
         seq: Sequence,
     },
-    /// a confirm to `to` of the response to the task that goes on after it, or of an unsolicited
-    /// response, which isn't the task's
+    /// a confirm to `to` of the response to the task that goes on after it, of the response that
+    /// ended a task, or of an unsolicited response, which isn't the task's
     Confirm {
         to: FragmentAddr,
         control: ControlField,
@@ -904,12 +903,15 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         }
     }
 
-    /// Whether a task goes on with the transmission, which a confirm of an unsolicited response
-    /// may have none of
+    /// Whether the transmission is still of the task whose span it has, which the confirm of an
+    /// unsolicited response isn't once that task's association was removed
     fn has_task(&self) -> bool {
         match self {
-            Self::Confirm { then, .. } => then.has_task(),
-            Self::Request { .. } | Self::NoResponse { .. } | Self::LinkStatus { .. } => true,
+            Self::Confirm {
+                then: Then::Wait(waiting),
+                ..
+            } => waiting.has_task(),
+            _ => true,
         }
     }
 
@@ -971,7 +973,7 @@ fn format<T: RequestWriter>(
 
 /// What follows a confirm, or the response that needed none
 enum Then<A: MasterApplication, S: Completions> {
-    /// an unsolicited confirm that arrived while no task was in progress: still none
+    /// no task: none was in progress, or the response ended it
     Idle,
     /// an unsolicited confirm resumes the same state and deadline
     Wait(Waiting<A, S>),
@@ -979,8 +981,8 @@ enum Then<A: MasterApplication, S: Completions> {
     Assemble(ReadProgress<A, S>),
     /// the read's final fragment, or the one its handler aborted it on: the read ends
     FinishRead(ReadProgress<A, S>),
-    /// a non-read task sends its next request, or completes; its last request had this sequence
-    NonRead(Started<NonReadStep<A, S>>, Sequence),
+    /// a non-read task sends its next request
+    Request(Started<NonReadTask<A, S>>),
 }
 
 impl<A: MasterApplication, S: Completions> Then<A, S> {
@@ -991,19 +993,13 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
             Self::Wait(waiting) => Next::Waiting(waiting),
             Self::Assemble(read) => read.await_next(associations.now()),
             Self::FinishRead(read) => {
-                read.read.complete(associations, &read.outcome, read.seq);
+                read.finish(associations);
                 Next::Idle
             }
-            Self::NonRead(step, seq) => step.proceed(associations, seq),
-        }
-    }
-
-    /// Whether a task goes on
-    fn has_task(&self) -> bool {
-        match self {
-            Self::Idle => false,
-            Self::Wait(waiting) => waiting.has_task(),
-            Self::Assemble(_) | Self::FinishRead(_) | Self::NonRead(..) => true,
+            Self::Request(Started { task, meta }) => {
+                let task = SolicitedTask::NonRead(task);
+                request(Started { task, meta }, associations).map_or(Next::Idle, Next::Staged)
+            }
         }
     }
 
@@ -1014,7 +1010,7 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
             Self::Idle => return self,
             Self::Wait(waiting) => return Self::Wait(waiting.remove(address, associations)),
             Self::Assemble(ref read) | Self::FinishRead(ref read) => read.read.meta.dest().link,
-            Self::NonRead(ref task, _) => task.meta.dest().link,
+            Self::Request(ref task) => task.meta.dest().link,
         };
         if link != address {
             return self;
@@ -1024,46 +1020,15 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
     }
 
     /// Settle what goes on after a confirm that won't be sent, because the session ended or the
-    /// association was removed, and is dropped: what the master would do once the confirm is written, unless that
-    /// is to wait for more of the task's responses or to send its next request, which fails it with
-    /// `err`. So a task the confirmed response finished, or a read its handler aborted on the
-    /// confirmed fragment, keeps the outcome that response established, and its requester isn't
-    /// led to retry what already ran, such as an OPERATE
+    /// association was removed, and is dropped: a task that would go on fails with `err`, while a
+    /// read the confirmed fragment finished, or its handler aborted on it, keeps its outcome
     fn settle(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
             Self::Wait(waiting) => waiting.fail(associations, err),
             Self::Assemble(read) => read.read.fail(associations, err),
-            Self::NonRead(
-                Started {
-                    task: NonReadStep::Next(task),
-                    meta,
-                },
-                _,
-            ) => Started { task, meta }.fail(associations, err),
-            // what's finished leaves the master idle
-            finished @ (Self::Idle | Self::FinishRead(_) | Self::NonRead(..)) => {
-                drop(finished.proceed(associations));
-            }
-        }
-    }
-}
-
-impl<A: MasterApplication, S: Completions> Started<NonReadStep<A, S>> {
-    /// Send the task's next request, or complete it; its last request had sequence `seq`
-    fn proceed(self, associations: &mut AssociationMap<A, S>, seq: Sequence) -> Next<A, S> {
-        let Started { task, meta } = self;
-        match task {
-            NonReadStep::Next(task) => {
-                let task = Started {
-                    task: SolicitedTask::NonRead(task),
-                    meta,
-                };
-                request(task, associations).map_or(Next::Idle, Next::Staged)
-            }
-            NonReadStep::Done(task) => {
-                Started { task, meta }.complete(associations, seq);
-                Next::Idle
-            }
+            Self::Request(task) => task.fail(associations, err),
+            Self::FinishRead(read) => read.finish(associations),
+            Self::Idle => {}
         }
     }
 }
@@ -1087,6 +1052,11 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
             seq,
             timeout: deadline.timeout,
         }
+    }
+
+    /// End the read with the outcome of the fragments it got
+    fn finish(self, associations: &mut AssociationMap<A, S>) {
+        self.read.complete(associations, &self.outcome, self.seq);
     }
 
     /// The read, unless `response`, a fragment that continues it, has FIR, which fails it
@@ -1194,37 +1164,41 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
             // dispatched here, where the time sync's clock reading isn't held across the callbacks
             // the other tasks await. A response with IIN2 bits that reject the request fails the
             // task
-            use NonReadDone as D;
             use NonReadTask as T;
-            let step = match self.task {
+            let result = match self.task {
                 task if iin.has_bad_request_error() => {
-                    NonReadStep::Done(D::Failed(task, TaskErrorDetail::RejectedByIin2(iin)))
+                    let err = TaskErrorDetail::RejectedByIin2(iin);
+                    association.fail_non_read(task, err);
+                    Err(err)
                 }
                 T::Auto(task) => {
                     // an automatic task takes one request
                     let result = task.check_response(response);
-                    NonReadStep::Done(D::Auto(task, result))
+                    association.complete_auto_task(task, result);
+                    result.map(|()| None)
                 }
                 T::TimeSync(task) => association.respond_time_sync(now, task, response),
-                T::Command(task) => respond(task, response, T::Command, D::Command).await,
-                T::Restart(task) => respond(task, response, T::Restart, D::Restart).await,
-                T::EmptyResponseTask(task) => {
-                    respond(task, response, T::EmptyResponseTask, D::EmptyResponseTask).await
-                }
-                T::FileRead(task) => respond(task, response, T::FileRead, D::FileRead).await,
-                T::GetFileInfo(task) => {
-                    respond(task, response, T::GetFileInfo, D::GetFileInfo).await
-                }
-                T::OpenFile(task) => respond(task, response, T::OpenFile, D::OpenFile).await,
-                T::CloseFile(task) => respond(task, response, T::CloseFile, D::CloseFile).await,
-                T::WriteFileBlock(task) => {
-                    respond(task, response, T::WriteFileBlock, D::WriteFileBlock).await
-                }
-                T::AuthFile(task) => respond(task, response, T::AuthFile, D::AuthFile).await,
+                T::Command(task) => respond(task, response, T::Command).await,
+                T::Restart(task) => respond(task, response, T::Restart).await,
+                T::EmptyResponseTask(task) => respond(task, response, T::EmptyResponseTask).await,
+                T::FileRead(task) => respond(task, response, T::FileRead).await,
+                T::GetFileInfo(task) => respond(task, response, T::GetFileInfo).await,
+                T::OpenFile(task) => respond(task, response, T::OpenFile).await,
+                T::CloseFile(task) => respond(task, response, T::CloseFile).await,
+                T::WriteFileBlock(task) => respond(task, response, T::WriteFileBlock).await,
+                T::AuthFile(task) => respond(task, response, T::AuthFile).await,
             };
 
             let meta = self.meta;
-            let then = Then::NonRead(Started { task: step, meta }, seq);
+            // a task that ends is reported here, not once the response's confirm is written, so
+            // it keeps its outcome if the confirm never is
+            let then = match result {
+                Ok(Some(task)) => Then::Request(Started { task, meta }),
+                ended => {
+                    meta.notify_end(associations, ended.map(|_| seq));
+                    Then::Idle
+                }
+            };
             let confirm = (response.header.control.con && response.objects.is_ok())
                 .then(|| ControlField::request(seq));
             Next::confirm_then(confirm, meta.dest(), then, associations)
