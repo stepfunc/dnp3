@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! A task the scheduler started, and every way it ends
+//! A task that was started, and every way it ends
 
 use super::read::ReadOutcome;
 use crate::app::{FunctionCode, Sequence};
@@ -16,7 +16,7 @@ use crate::master::tasks::{NonReadTask, ReadTask, SolicitedTask};
 use crate::master::{MasterApplication, TaskType};
 use crate::transport::FragmentAddr;
 
-/// A task the scheduler started
+/// A task that was started
 pub(super) struct Started<T> {
     pub(super) task: T,
     pub(super) meta: TaskMeta,

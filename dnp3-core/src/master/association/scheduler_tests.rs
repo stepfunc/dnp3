@@ -896,9 +896,22 @@ impl System {
         let mut failed_starts = 0;
         loop {
             self.map.enter(self.now());
-            match self.map.next_task() {
-                Ok(next) => return (next, failed_starts),
-                Err(_) => failed_starts += 1,
+            let (dest, pending) = match self.map.next_task() {
+                Next::Now(AssociationTask {
+                    dest,
+                    details: Task::TimeSync(pending),
+                }) => (dest, pending),
+                next => return (next, failed_starts),
+            };
+            let now = self.now();
+            let association = self.map.get_mut(dest.link).ok().unwrap();
+            match association.start_time_sync(now, pending) {
+                Some(task) => {
+                    let task = SolicitedTask::NonRead(NonReadTask::TimeSync(task));
+                    let task = AssociationTask::new(dest, Task::Solicited(task));
+                    return (Next::Now(task), failed_starts);
+                }
+                None => failed_starts += 1,
             }
         }
     }
@@ -912,7 +925,7 @@ impl System {
             UserTask::Read => {
                 let (done, reply) = TestSink::kept();
                 let read = ReadRequest::new().add_classes(Classes::all());
-                let task = Task::from(SingleReadTask::Application(read, done)).into();
+                let task = Task::from(SingleReadTask::Application(read, done));
                 (task, Reply::Read(reply))
             }
             UserTask::TimeSync => {
@@ -960,7 +973,7 @@ impl System {
                     Work::User
                 }
             }
-            Task::Solicited(_) | Task::NoResponse(_) => Work::Unexpected,
+            Task::Solicited(_) | Task::TimeSync(_) | Task::NoResponse(_) => Work::Unexpected,
         };
         Observed::Run { assoc, work }
     }
@@ -1035,6 +1048,7 @@ impl System {
                     }
                 }
             }
+            Task::TimeSync(_) => return Err(TestCaseError::fail("a time sync didn't start")),
             Task::NoResponse(task) => task.on_task_error(TaskErrorDetail::ResponseTimeout),
         }
         Ok(())

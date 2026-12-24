@@ -45,7 +45,7 @@ use crate::master::tasks::file::write_block::WriteBlockRequest;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::restart::RestartType;
 use crate::master::tasks::time::PendingTimeSync;
-use crate::master::tasks::{OneShot, QueuedTask, Task};
+use crate::master::tasks::{OneShot, Task};
 use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
     FileReadConfig, MasterApplication, MasterConfig, OpenFile, Request, TaskError,
@@ -401,9 +401,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         procedure: TimeSyncProcedure,
         done: S::Sink<Result<(), TimeSyncError>>,
     ) -> Result<(), TaskError> {
-        // not ready to run: it takes the time its request is based on when it starts
-        let task = QueuedTask::TimeSync(PendingTimeSync::user(procedure, done));
-        self.master().associations.enqueue(address, task)
+        self.enqueue(address, PendingTimeSync::user(procedure, done))
     }
 
     /// Write the analog input dead-bands of `headers` to the outstation at `address`
@@ -523,15 +521,14 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         self.enqueue(address, task)
     }
 
-    /// Queue a user request, ready to run, on the association with `address`, or complete it
-    /// with why it's refused
+    /// Queue a user request on the association with `address`, or complete it with why it's
+    /// refused
     fn enqueue<T: Into<Task<A, S>>>(
         &mut self,
         address: EndpointAddress,
         task: T,
     ) -> Result<(), TaskError> {
-        let task = QueuedTask::Ready(task.into());
-        self.master().associations.enqueue(address, task)
+        self.master().associations.enqueue(address, task.into())
     }
 
     /// The master the session runs

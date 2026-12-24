@@ -29,8 +29,8 @@ use crate::master::extract::{extract_measurements, Delivered, ProcessableRespons
 use crate::master::poll::{ActivePoll, PollId, PollMap, PollRun};
 use crate::master::request::{Classes, PollRequest, TimeSyncProcedure};
 use crate::master::tasks::auto::AutoTask;
-use crate::master::tasks::time::{PendingTimeSync, StartFailed};
-use crate::master::tasks::{AssociationTask, QueuedTask, ReadTask, Task};
+use crate::master::tasks::time::PendingTimeSync;
+use crate::master::tasks::{AssociationTask, ReadTask, Task};
 use crate::master::{MasterApplication, ReadAction, ReadType, TaskType};
 use crate::transport::FragmentAddr;
 use crate::util::bounded::{BoundedQueue, Full};
@@ -281,15 +281,15 @@ enum Scheduled {
 }
 
 impl Scheduled {
-    fn into_task<A: MasterApplication, S: Completions>(self) -> QueuedTask<A, S> {
+    fn into_task<A: MasterApplication, S: Completions>(self) -> Task<A, S> {
         match self {
-            Self::Auto(task) => task.wrap().into(),
-            Self::StartupIntegrity(classes) => ReadTask::StartupIntegrity(classes).wrap().into(),
-            Self::EventScan(classes) => ReadTask::EventScan(classes).wrap().into(),
-            Self::TimeSync(procedure) => PendingTimeSync::auto(procedure).into(),
-            Self::Poll(poll) => ReadTask::PeriodicPoll(poll).wrap().into(),
+            Self::Auto(task) => task.wrap(),
+            Self::StartupIntegrity(classes) => ReadTask::StartupIntegrity(classes).wrap(),
+            Self::EventScan(classes) => ReadTask::EventScan(classes).wrap(),
+            Self::TimeSync(procedure) => Task::TimeSync(PendingTimeSync::auto(procedure)),
+            Self::Poll(poll) => ReadTask::PeriodicPoll(poll).wrap(),
             // a keep-alive, which no one waits for
-            Self::LinkStatus => Task::LinkStatus(None).into(),
+            Self::LinkStatus => Task::LinkStatus(None),
         }
     }
 }
@@ -302,7 +302,7 @@ pub(crate) struct Association<A: MasterApplication, S: Completions> {
     seq: Sequence,
     last_unsol_frag: Option<LastUnsolFragment>,
     /// the user requests waiting to run, allocated once at the configured maximum
-    request_queue: BoundedQueue<QueuedTask<A, S>>,
+    request_queue: BoundedQueue<Task<A, S>>,
     auto_tasks: TaskStates,
     app: A,
     config: AssociationConfig,
@@ -579,13 +579,13 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
     }
 
     /// The next request the user queued
-    fn next_request(&mut self) -> Option<QueuedTask<A, S>> {
+    fn next_request(&mut self) -> Option<Task<A, S>> {
         self.request_queue.pop_front()
     }
 
     /// The task the schedule has due `now`, or when the next one is: the association's automatic
     /// tasks, then its polls, then its link status request
-    fn next_scheduled(&self, now: Now) -> Next<QueuedTask<A, S>> {
+    fn next_scheduled(&self, now: Now) -> Next<Task<A, S>> {
         let now = now.monotonic;
         let (next, time_sync_retry) =
             self.auto_tasks
@@ -908,7 +908,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     pub(crate) fn enqueue(
         &mut self,
         address: EndpointAddress,
-        task: QueuedTask<A, S>,
+        task: Task<A, S>,
     ) -> Result<(), TaskError> {
         let (task, err) = match self.map.get_mut(&address) {
             None => (task, TaskErrorDetail::NoSuchAssociation(address)),
@@ -932,37 +932,32 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         }
     }
 
-    /// Select the next task at the time the master was entered, and start it. A time sync that
-    /// fails to start ends the scan, so nothing is scheduled at a time from before the
-    /// application's callbacks that reported it; the next scan, at the next entry, goes on from
-    /// there.
-    pub(crate) fn next_task(&mut self) -> Result<Next<AssociationTask<A, S>>, StartFailed> {
+    /// Select the next task at the time the master was entered
+    pub(crate) fn next_task(&mut self) -> Next<AssociationTask<A, S>> {
         self.schedule_ended();
-        if let Some(task) = self.start_next_request()? {
-            return Ok(Next::Now(task));
+        match self.next_request() {
+            Some(task) => Next::Now(task),
+            None => self.next_scheduled(),
         }
-        self.start_next_scheduled()
     }
 
-    /// Start the oldest request of the first association in line with one, and move that
-    /// association to the back of the line, as the schedule's pass does, even if its time sync
-    /// fails to start
-    fn start_next_request(&mut self) -> Result<Option<AssociationTask<A, S>>, StartFailed> {
+    /// The oldest request of the first association in line with one, which moves to the back of
+    /// the line, as in the schedule's pass
+    fn next_request(&mut self) -> Option<AssociationTask<A, S>> {
         for (index, address) in self.priority.iter().enumerate() {
             let Some(association) = self.map.get_mut(address) else {
                 continue;
             };
             if let Some(task) = association.next_request() {
                 move_to_back(&mut self.priority, index);
-                return start_task(association, self.now, task).map(Some);
+                return Some(AssociationTask::new(association.dest(), task));
             }
         }
-        Ok(None)
+        None
     }
 
-    /// Start the task the schedule of the first association in line has due, or return when the
-    /// earliest one is
-    fn start_next_scheduled(&mut self) -> Result<Next<AssociationTask<A, S>>, StartFailed> {
+    /// The task the schedule of the first association in line has due, or when the earliest one is
+    fn next_scheduled(&mut self) -> Next<AssociationTask<A, S>> {
         let mut next = Next::None;
         for (index, address) in self.priority.iter().enumerate() {
             let Some(association) = self.map.get_mut(address) else {
@@ -974,13 +969,13 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
                     // scan then starts after it, so associations whose time syncs keep failing
                     // can't hold up the others
                     move_to_back(&mut self.priority, index);
-                    return start_task(association, self.now, task).map(Next::Now);
+                    return Next::Now(AssociationTask::new(association.dest(), task));
                 }
                 Next::NotBefore(time) => next = next.or_not_before(time),
                 Next::None => {}
             }
         }
-        Ok(next)
+        next
     }
 }
 
@@ -989,16 +984,6 @@ fn move_to_back(priority: &mut VecDeque<EndpointAddress>, index: usize) {
     if let Some(address) = priority.remove(index) {
         priority.push_back(address);
     }
-}
-
-/// Start a task, or report that it failed to start, which its requester was told
-fn start_task<A: MasterApplication, S: Completions>(
-    association: &mut Association<A, S>,
-    now: Now,
-    task: QueuedTask<A, S>,
-) -> Result<AssociationTask<A, S>, StartFailed> {
-    let task = association.start_task(now, task)?;
-    Ok(AssociationTask::new(association.dest(), task))
 }
 
 #[cfg(test)]
