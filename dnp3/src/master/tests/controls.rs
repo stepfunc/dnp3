@@ -15,7 +15,6 @@ use tokio::time::Instant;
 
 use crate::app::{BufferSize, FunctionCode};
 use crate::link::LinkErrorMode;
-use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
 use crate::master::tests::harness::link::{
     fragment, master_config, request_segment, segment, LinkHarness, OUTSTATION,
@@ -29,6 +28,7 @@ use crate::master::{CommandMode, TaskType};
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{user_data, watchdog, MAX_APP_BYTES_PER_FRAME};
 use dnp3_core::driver::{EndReason, IoFault};
+use dnp3_core::master::UserRequest;
 
 const NO_ACK: FunctionCode = FunctionCode::DirectOperateNoResponse;
 
@@ -58,7 +58,7 @@ async fn an_unsolicited_response_readable_as_a_queued_batch_starts_is_confirmed_
             let (promise, rx) = Promise::one_shot();
             harness
                 .association
-                .send_request(RequestMsg::OperateNoAck(crob(), promise))
+                .send_request(UserRequest::operate_no_ack(crob(), promise))
                 .await
                 .unwrap();
             batch.push(rx);
@@ -136,7 +136,7 @@ async fn disabling_fails_the_queued_operate_no_ack_and_one_made_while_disabled_i
         let (promise, mut no_ack) = Promise::one_shot();
         harness
             .association
-            .send_request(RequestMsg::OperateNoAck(crob(), promise))
+            .send_request(UserRequest::operate_no_ack(crob(), promise))
             .await
             .unwrap();
         // the master takes the request before the disable stops it: a request still in the

@@ -345,7 +345,6 @@ mod tests {
     use crate::app::{FunctionCode, Listener, MaybeAsync, Period, Sequence, Shutdown};
     use crate::link::LinkReadMode;
     use crate::master::messages::Message;
-    use crate::master::poll::PollMsg;
     use crate::master::tests::harness::call_task;
     use crate::master::tests::harness::link::{fragment, request_segment, OUTSTATION};
     use crate::master::tests::harness::requests::{disable_unsol_request, empty_response};
@@ -438,7 +437,7 @@ mod tests {
         poll.demand().await.unwrap();
 
         match builder.setup.rx.queue.recv().await.unwrap() {
-            Message::Poll(PollMsg::Demand(id)) => assert_eq!(id, poll.id),
+            Message::DemandPoll(id) => assert_eq!(id, poll.id),
             _ => panic!("expected a poll message"),
         }
     }

@@ -63,7 +63,7 @@ use crate::master::tests::harness::requests::{
 };
 use crate::master::{
     BlockNumber, FileAction, FileError, FileHandle, FileReadConfig, FileReader, MasterApplication,
-    MasterConfig, NoReader, ReadAction, ReadHandler, ReadType, TaskError, TaskType,
+    MasterConfig, NoReader, ReadAction, ReadHandler, ReadType, TaskError, TaskType, UserRequest,
 };
 use crate::transport::sequence::Sequence as TransportSequence;
 use crate::transport::writer::{Chunk, Transmission};
@@ -314,12 +314,9 @@ fn core_runs_a_borrowed_application_and_reader_that_are_not_send() {
         let mut session = master.begin_session(None);
         let config = FileReadConfig::default();
         session
-            .read_file(
+            .request(
                 OUTSTATION,
-                "f.txt".to_string(),
-                config,
-                None,
-                Box::new(reader),
+                UserRequest::read_file("f.txt".to_string(), config, None, Box::new(reader)),
             )
             .unwrap();
 
@@ -404,7 +401,10 @@ fn queue_time_sync<A: MasterApplication>(
 ) -> Receiver<Result<(), TimeSyncError>> {
     let (promise, rx) = test_result();
     session
-        .synchronize_time(OUTSTATION, procedure, promise)
+        .request(
+            OUTSTATION,
+            UserRequest::synchronize_time(procedure, promise),
+        )
         .unwrap();
     rx
 }
@@ -713,7 +713,9 @@ fn queue_read<A: MasterApplication>(
     request: ReadRequest,
 ) -> Receiver<Result<(), TaskError>> {
     let (promise, rx) = test_result();
-    session.read(OUTSTATION, request, promise).unwrap();
+    session
+        .request(OUTSTATION, UserRequest::read(request, promise))
+        .unwrap();
     rx
 }
 
@@ -1362,7 +1364,9 @@ fn queue_logged_read(
     log: &Log,
     name: &'static str,
 ) {
-    session.read(OUTSTATION, class0(), log.sink(name)).unwrap();
+    session
+        .request(OUTSTATION, UserRequest::read(class0(), log.sink(name)))
+        .unwrap();
 }
 
 // catches a read whose requester is told before the read's callbacks run, before the confirm its
@@ -1427,7 +1431,7 @@ fn a_restart_completes_before_its_success_is_reported() {
     let mut master = logged_core(&log, AssociationConfig::quiet());
     let mut session = master.begin_session(None);
     session
-        .cold_restart(OUTSTATION, log.sink("restart"))
+        .request(OUTSTATION, UserRequest::cold_restart(log.sink("restart")))
         .unwrap();
 
     send(&mut session, START);
@@ -1455,7 +1459,7 @@ fn a_restart_that_times_out_completes_before_its_failure_is_reported() {
     let mut master = logged_core(&log, AssociationConfig::quiet());
     let mut session = master.begin_session(None);
     session
-        .cold_restart(OUTSTATION, log.sink("restart"))
+        .request(OUTSTATION, UserRequest::cold_restart(log.sink("restart")))
         .unwrap();
 
     send(&mut session, START);
@@ -1506,7 +1510,7 @@ fn a_restart_whose_response_asks_for_a_confirm_is_reported_before_the_confirm() 
             let mut master = logged_core(&log, AssociationConfig::quiet());
             let mut session = master.begin_session(None);
             session
-                .cold_restart(OUTSTATION, log.sink("restart"))
+                .request(OUTSTATION, UserRequest::cold_restart(log.sink("restart")))
                 .unwrap();
             send(&mut session, START);
             receive(&mut session, response, START);
@@ -1528,7 +1532,10 @@ fn a_user_time_sync_completes_before_its_success_is_reported() {
     let mut session = master.begin_session(None);
     let procedure = TimeSyncProcedure::DirectWriteAbsTime;
     session
-        .synchronize_time(OUTSTATION, procedure, log.sink("time"))
+        .request(
+            OUTSTATION,
+            UserRequest::synchronize_time(procedure, log.sink("time")),
+        )
         .unwrap();
     let now = Now {
         wall: Some(FIRST_WALL_TIME),
@@ -1556,7 +1563,10 @@ fn a_user_time_sync_that_fails_to_start_completes_without_task_callbacks() {
     let mut master = logged_core(&log, AssociationConfig::quiet());
     let mut session = master.begin_session(None);
     session
-        .synchronize_time(OUTSTATION, TimeSyncProcedure::Lan, log.sink("time"))
+        .request(
+            OUTSTATION,
+            UserRequest::synchronize_time(TimeSyncProcedure::Lan, log.sink("time")),
+        )
         .unwrap();
 
     // without a wall time, it fails to start
@@ -1576,7 +1586,10 @@ fn a_command_without_acknowledgement_completes_once_written_before_its_success_i
     let mut session = master.begin_session(None);
     let headers = CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
     session
-        .operate_no_ack(OUTSTATION, headers, log.sink("command"))
+        .request(
+            OUTSTATION,
+            UserRequest::operate_no_ack(headers, log.sink("command")),
+        )
         .unwrap();
 
     assert_eq!(poll(&mut session, START), Polled::Transmit);
@@ -1600,7 +1613,7 @@ fn a_link_status_request_completes_on_its_answer_without_task_callbacks() {
     let mut master = logged_core(&log, AssociationConfig::quiet());
     let mut session = master.begin_session(None);
     session
-        .check_link_status(OUTSTATION, log.sink("link"))
+        .request(OUTSTATION, UserRequest::check_link_status(log.sink("link")))
         .unwrap();
 
     send(&mut session, START);
@@ -1620,7 +1633,10 @@ fn a_directory_read_completes_with_its_last_block_before_the_file_is_closed() {
     let config = FileReadConfig::default();
     let done = log.sink("directory");
     session
-        .read_directory(OUTSTATION, "dir".to_string(), config, None, done)
+        .request(
+            OUTSTATION,
+            UserRequest::read_directory("dir".to_string(), config, None, done),
+        )
         .unwrap();
 
     send(&mut session, START);
@@ -1659,12 +1675,18 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
     let unknown = EndpointAddress::raw(2048);
 
     assert_eq!(
-        session.read(OUTSTATION, class0(), log.task_sink("queued")),
+        session.request(
+            OUTSTATION,
+            UserRequest::read(class0(), log.task_sink("queued"))
+        ),
         Ok(())
     );
     assert_eq!(log.take(), []);
     assert_eq!(
-        session.read(OUTSTATION, class0(), log.task_sink("full")),
+        session.request(
+            OUTSTATION,
+            UserRequest::read(class0(), log.task_sink("full"))
+        ),
         Err(TaskErrorDetail::TooManyRequests.into())
     );
     assert_eq!(
@@ -1672,7 +1694,10 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
         [Event::Failed("full", TaskErrorDetail::TooManyRequests)]
     );
     assert_eq!(
-        session.read(unknown, class0(), log.task_sink("unknown")),
+        session.request(
+            unknown,
+            UserRequest::read(class0(), log.task_sink("unknown"))
+        ),
         Err(TaskErrorDetail::NoSuchAssociation(unknown).into())
     );
     assert_eq!(
@@ -1687,7 +1712,10 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
     drop(session.manage().remove_association(OUTSTATION));
     assert_eq!(log.take(), [Event::Failed("queued", removed)]);
     assert_eq!(
-        session.check_link_status(OUTSTATION, log.task_sink("removed")),
+        session.request(
+            OUTSTATION,
+            UserRequest::check_link_status(log.task_sink("removed"))
+        ),
         Err(removed.into())
     );
     assert_eq!(log.take(), [Event::Failed("removed", removed)]);
@@ -1708,12 +1736,18 @@ fn a_file_read_refused_when_queued_tells_its_reader_once_why() {
     let dir_config = FileReadConfig::default();
 
     assert_eq!(
-        session.read_file(unknown, "f".to_string(), config, None, log.reader("file")),
+        session.request(
+            unknown,
+            UserRequest::read_file("f".to_string(), config, None, log.reader("file"))
+        ),
         Err(TaskErrorDetail::NoSuchAssociation(unknown).into())
     );
     let done = log.directory_sink("dir");
     assert_eq!(
-        session.read_directory(unknown, "d".to_string(), dir_config, None, done),
+        session.request(
+            unknown,
+            UserRequest::read_directory("d".to_string(), dir_config, None, done)
+        ),
         Err(TaskErrorDetail::NoSuchAssociation(unknown).into())
     );
     let err = FileError::from(TaskErrorDetail::NoSuchAssociation(unknown));
@@ -1745,7 +1779,7 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
         .unwrap();
     for name in ["active", "first", "second"] {
         session
-            .read(OUTSTATION, class0(), log.task_sink(name))
+            .request(OUTSTATION, UserRequest::read(class0(), log.task_sink(name)))
             .unwrap();
     }
     send(&mut session, START);
@@ -1800,19 +1834,23 @@ fn ending_a_session_fails_the_running_task_then_each_associations_queue_in_addre
             .unwrap();
         // started, it sends its association to the back of the line, behind the higher address
         session
-            .read(OUTSTATION, class0(), log.read_done(0))
+            .request(OUTSTATION, UserRequest::read(class0(), log.read_done(0)))
             .unwrap();
         send(&mut session, START);
-        session.check_link_status(higher, log.read_done(1)).unwrap();
         session
-            .read(OUTSTATION, class0(), log.read_done(2))
-            .unwrap();
-        session.read(higher, class0(), log.read_done(3)).unwrap();
-        session
-            .check_link_status(OUTSTATION, log.read_done(4))
+            .request(higher, UserRequest::check_link_status(log.read_done(1)))
             .unwrap();
         session
-            .read(OUTSTATION, class0(), log.read_done(5))
+            .request(OUTSTATION, UserRequest::read(class0(), log.read_done(2)))
+            .unwrap();
+        session
+            .request(higher, UserRequest::read(class0(), log.read_done(3)))
+            .unwrap();
+        session
+            .request(OUTSTATION, UserRequest::check_link_status(log.read_done(4)))
+            .unwrap();
+        session
+            .request(OUTSTATION, UserRequest::read(class0(), log.read_done(5)))
             .unwrap();
         log.take();
 
@@ -1876,14 +1914,23 @@ fn dropping_a_session_fails_its_work_as_shut_down() {
             let reader = log.reader("file");
             if !file_first {
                 session
-                    .read(OUTSTATION, class0(), log.task_sink("read"))
+                    .request(
+                        OUTSTATION,
+                        UserRequest::read(class0(), log.task_sink("read")),
+                    )
                     .unwrap();
             }
             session
-                .read_file(OUTSTATION, "f".to_string(), config, None, reader)
+                .request(
+                    OUTSTATION,
+                    UserRequest::read_file("f".to_string(), config, None, reader),
+                )
                 .unwrap();
             session
-                .read(OUTSTATION, class0(), log.task_sink("queued"))
+                .request(
+                    OUTSTATION,
+                    UserRequest::read(class0(), log.task_sink("queued")),
+                )
                 .unwrap();
             send(&mut session, START);
             log.take();
@@ -2002,7 +2049,8 @@ fn run_queue_case(capacity: NonZeroU16, sessions: &[QueueSession]) -> Result<(),
                         } else {
                             Err(TaskErrorDetail::TooManyRequests.into())
                         };
-                        let result = session.read(OUTSTATION, class0(), log.read_done(id));
+                        let result = session
+                            .request(OUTSTATION, UserRequest::read(class0(), log.read_done(id)));
                         prop_assert_eq!(result, expected);
                         let told: Vec<_> = expected
                             .err()
@@ -2145,11 +2193,26 @@ fn each_association_queues_up_to_its_own_capacity() {
     let mut session = master.begin_session(None);
     let full = Err(TaskErrorDetail::TooManyRequests.into());
 
-    assert_eq!(session.read(OUTSTATION, class0(), log.read_done(0)), Ok(()));
-    assert_eq!(session.read(OUTSTATION, class0(), log.read_done(1)), full);
-    assert_eq!(session.read(other, class0(), log.read_done(2)), Ok(()));
-    assert_eq!(session.read(other, class0(), log.read_done(3)), Ok(()));
-    assert_eq!(session.read(other, class0(), log.read_done(4)), full);
+    assert_eq!(
+        session.request(OUTSTATION, UserRequest::read(class0(), log.read_done(0))),
+        Ok(())
+    );
+    assert_eq!(
+        session.request(OUTSTATION, UserRequest::read(class0(), log.read_done(1))),
+        full
+    );
+    assert_eq!(
+        session.request(other, UserRequest::read(class0(), log.read_done(2))),
+        Ok(())
+    );
+    assert_eq!(
+        session.request(other, UserRequest::read(class0(), log.read_done(3))),
+        Ok(())
+    );
+    assert_eq!(
+        session.request(other, UserRequest::read(class0(), log.read_done(4))),
+        full
+    );
     assert_eq!(
         log.take(),
         [Event::ReadDone(1, full), Event::ReadDone(4, full)]
@@ -2189,7 +2252,10 @@ fn a_file_read_dropped_while_its_reader_takes_a_block_tells_the_reader_it_was_sh
     let reader = Box::new(HoldsBlock(log.clone()));
     let config = FileReadConfig::default();
     session
-        .read_file(OUTSTATION, "f".to_string(), config, None, reader)
+        .request(
+            OUTSTATION,
+            UserRequest::read_file("f".to_string(), config, None, reader),
+        )
         .unwrap();
     send(&mut session, START);
     receive(&mut session, &open_response(0), START);
@@ -2422,11 +2488,9 @@ fn queue_forty_crobs<A: MasterApplication>(
 ) -> Receiver<Result<(), CommandError>> {
     let (promise, rx) = test_result();
     session
-        .operate(
+        .request(
             OUTSTATION,
-            CommandMode::DirectOperate,
-            forty_crobs(),
-            promise,
+            UserRequest::operate(CommandMode::DirectOperate, forty_crobs(), promise),
         )
         .unwrap();
     rx
@@ -2543,7 +2607,10 @@ fn a_command_without_acknowledgement_completes_once_its_last_frame_is_written() 
     let mut session = master.begin_session(None);
     let (promise, rx) = test_result();
     session
-        .operate_no_ack(OUTSTATION, forty_crobs(), promise)
+        .request(
+            OUTSTATION,
+            UserRequest::operate_no_ack(forty_crobs(), promise),
+        )
         .unwrap();
 
     for _ in 0..2 {
@@ -2573,7 +2640,7 @@ fn a_command_completed_by_its_write_is_followed_by_a_wait_before_the_next_task()
         let headers =
             CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
         session
-            .operate_no_ack(OUTSTATION, headers, promise)
+            .request(OUTSTATION, UserRequest::operate_no_ack(headers, promise))
             .unwrap();
         rx
     };
@@ -2600,12 +2667,14 @@ fn a_request_in_more_frames_than_the_default_buffer_holds_is_collected_whole() {
     let block = vec![0x55; 3000];
     let (promise, _rx) = test_result();
     session
-        .write_file_block(
+        .request(
             OUTSTATION,
-            FileHandle::new(HANDLE),
-            BlockNumber::default(),
-            block.clone(),
-            promise,
+            UserRequest::write_file_block(
+                FileHandle::new(HANDLE),
+                BlockNumber::default(),
+                block.clone(),
+                promise,
+            ),
         )
         .unwrap();
 
@@ -3052,7 +3121,9 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
     let reply = hold_reply(&mut session, START, &OUTSTATION_REQUEST, other);
     assert_eq!(reply, (MASTER_REPLY.to_vec(), other));
     let (promise, _rx) = test_result();
-    session.check_link_status(OUTSTATION, promise).unwrap();
+    session
+        .request(OUTSTATION, UserRequest::check_link_status(promise))
+        .unwrap();
 
     write_owed_reply(&mut session, START, &reply);
     let Action::Input { input, .. } = session.poll(START) else {
@@ -3089,7 +3160,9 @@ fn a_udp_master_on_a_connected_socket_sends_its_requests_without_a_destination()
         )
         .unwrap();
     let (promise, _rx) = test_result();
-    session.check_link_status(OUTSTATION, promise).unwrap();
+    session
+        .request(OUTSTATION, UserRequest::check_link_status(promise))
+        .unwrap();
 
     let Action::Transmit { tx, .. } = session.poll(START) else {
         panic!("nothing to transmit");
@@ -3172,4 +3245,46 @@ fn a_new_session_starts_without_what_the_last_one_read() {
         let mut session = master.begin_session(None);
         assert_eq!(read_space(&mut session), whole);
     }
+}
+
+// catches a request dropped with a driver's queue whose requester never hears of it, and one failed
+// with another error than the driver's
+#[test]
+fn an_unsubmitted_request_reports_shutdown_unless_explicitly_failed() {
+    let _bound = WallClockBound::new();
+    type R = UserRequest<Logged<LoggedReader>, TestCompletions>;
+    let log = Log::default();
+    drop(R::read(class0(), log.task_sink("read")));
+    drop(R::synchronize_time(
+        TimeSyncProcedure::Lan,
+        log.sink("time"),
+    ));
+    drop(R::read_directory(
+        "d".to_string(),
+        FileReadConfig::default(),
+        None,
+        log.directory_sink("dir"),
+    ));
+    drop(R::read_file(
+        "f".to_string(),
+        FileReadConfig::default(),
+        None,
+        log.reader("file"),
+    ));
+    let err = FileError::from(TaskErrorDetail::Shutdown);
+    assert_eq!(
+        log.take(),
+        [
+            Event::Failed("read", TaskErrorDetail::Shutdown),
+            Event::Completed("time", false),
+            Event::Aborted("dir", err),
+            Event::Aborted("file", err),
+        ]
+    );
+    let master = logged_core(&log, AssociationConfig::quiet());
+    R::read(class0(), log.task_sink("refused")).fail(master.refusal(OUTSTATION));
+    assert_eq!(
+        log.take(),
+        [Event::Failed("refused", TaskErrorDetail::NoConnection)]
+    );
 }

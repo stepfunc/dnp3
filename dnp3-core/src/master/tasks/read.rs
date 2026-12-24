@@ -40,7 +40,11 @@ impl<R, S: Completions> SingleReadTask<R, S> {
         let result = result.map_err(TaskError::from);
         match self {
             Self::Application(_, done) => done.complete(result),
-            Self::Reader(_, reader, done) => done.complete(result.map(|()| reader)),
+            // the reader of a failed read is dropped after the failure is reported
+            Self::Reader(_, reader, done) => match result {
+                Ok(()) => done.complete(Ok(reader)),
+                Err(err) => done.complete(Err(err)),
+            },
         }
     }
 }

@@ -15,7 +15,7 @@ use crate::master::{DeadBandHeader, Request, TaskType};
 use alloc::vec::Vec;
 
 /// The function code of a request that expects an empty response, for
-/// [`Session::expect_empty_response`](crate::master::Session::expect_empty_response)
+/// [`UserRequest::expect_empty_response`](crate::master::UserRequest::expect_empty_response)
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EmptyResponseFunction {

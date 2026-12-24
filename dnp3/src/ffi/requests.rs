@@ -24,8 +24,7 @@ use tokio::sync::mpsc::error::TrySendError;
 
 use crate::app::{FunctionCode, Shutdown};
 use crate::link::EndpointAddress;
-use crate::master::messages::{Message, RequestMsg};
-use crate::master::poll::PollMsg;
+use crate::master::messages::{MasterRequest, Message};
 use crate::master::promise::Promise;
 use crate::master::{
     AuthKey, BlockNumber, CommandHeaders, CommandMode, DeadBandHeader, FileCredentials, FileError,
@@ -33,6 +32,7 @@ use crate::master::{
     ReadRequest, Request, TimeSyncProcedure,
 };
 use crate::master::{CommandError, TaskError, TimeSyncError};
+use dnp3_core::master::UserRequest;
 
 use super::MasterHandle;
 
@@ -63,7 +63,7 @@ fn promise<R, E: From<Shutdown>, C: Completion<Result<R, E>>>(
 
 /// Queue the request `build` makes to the association with `address` if the queue has room,
 /// building it only then
-fn try_request<A: MasterApplication, B: FnOnce() -> RequestMsg<A>>(
+fn try_request<A: MasterApplication, B: FnOnce() -> MasterRequest<A>>(
     channel: &MasterHandle<A>,
     address: EndpointAddress,
     build: B,
@@ -94,7 +94,7 @@ pub fn read<A: MasterApplication, C: Completion<Result<(), TaskError>>>(
     callback: C,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::Read(request, promise(callback))
+        UserRequest::read(request, promise(callback))
     })
 }
 
@@ -110,7 +110,7 @@ pub fn read_with_handler<
     callback: C,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::ReadWith(request, Box::new(reader), promise(callback))
+        UserRequest::read_with(request, Box::new(reader), promise(callback))
     })
 }
 
@@ -125,8 +125,8 @@ pub fn send_and_expect_empty_response<
     request: Request,
     callback: C,
 ) -> Result<(), Refused> {
-    try_request(channel, address, || {
-        RequestMsg::ExpectEmptyResponse(function, request, promise(callback))
+    try_send(channel, || {
+        Message::empty_response_request(address, function, request, promise(callback))
     })
 }
 
@@ -139,7 +139,7 @@ pub fn operate<A: MasterApplication, C: Completion<Result<(), CommandError>>>(
     callback: C,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::Operate(mode, headers, promise(callback))
+        UserRequest::operate(mode, headers, promise(callback))
     })
 }
 
@@ -151,7 +151,7 @@ pub fn operate_no_ack<A: MasterApplication, C: Completion<Result<(), TaskError>>
     callback: C,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::OperateNoAck(headers, promise(callback))
+        UserRequest::operate_no_ack(headers, promise(callback))
     })
 }
 
@@ -162,7 +162,7 @@ pub fn cold_restart<A: MasterApplication, C: Completion<Result<Duration, TaskErr
     callback: C,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::ColdRestart(promise(callback))
+        UserRequest::cold_restart(promise(callback))
     })
 }
 
@@ -173,7 +173,7 @@ pub fn warm_restart<A: MasterApplication, C: Completion<Result<Duration, TaskErr
     callback: C,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::WarmRestart(promise(callback))
+        UserRequest::warm_restart(promise(callback))
     })
 }
 
@@ -185,7 +185,7 @@ pub fn synchronize_time<A: MasterApplication, C: Completion<Result<(), TimeSyncE
     callback: C,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::SynchronizeTime(procedure, promise(callback))
+        UserRequest::synchronize_time(procedure, promise(callback))
     })
 }
 
@@ -202,7 +202,7 @@ pub fn write_dead_bands<
 ) -> Result<(), Refused> {
     // built only once queued, so a refused request leaves the caller's builder as it was
     try_request(channel, address, || {
-        RequestMsg::WriteDeadBands(headers(), promise(callback))
+        UserRequest::write_dead_bands(headers(), promise(callback))
     })
 }
 
@@ -213,7 +213,7 @@ pub fn check_link_status<A: MasterApplication, C: Completion<Result<(), TaskErro
     callback: C,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::CheckLinkStatus(promise(callback))
+        UserRequest::check_link_status(promise(callback))
     })
 }
 
@@ -225,7 +225,7 @@ pub fn get_file_auth_key<A: MasterApplication, C: Completion<Result<AuthKey, Fil
     callback: C,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::GetFileAuthKey(credentials, promise(callback))
+        UserRequest::get_file_auth_key(credentials, promise(callback))
     })
 }
 
@@ -237,7 +237,7 @@ pub fn open_file<A: MasterApplication, C: Completion<Result<OpenFile, FileError>
     callback: C,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::OpenFile(request, promise(callback))
+        UserRequest::open_file(request, promise(callback))
     })
 }
 
@@ -256,7 +256,7 @@ pub fn write_file_block<
 ) -> Result<(), Refused> {
     // copied only once queued, so a refused request holds no copy of the block
     try_request(channel, address, || {
-        RequestMsg::WriteFileBlock(handle, block_number, block_data(), promise(callback))
+        UserRequest::write_file_block(handle, block_number, block_data(), promise(callback))
     })
 }
 
@@ -268,7 +268,7 @@ pub fn close_file<A: MasterApplication, C: Completion<Result<(), FileError>>>(
     callback: C,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::CloseFile(handle, promise(callback))
+        UserRequest::close_file(handle, promise(callback))
     })
 }
 
@@ -280,7 +280,7 @@ pub fn get_file_info<A: MasterApplication, C: Completion<Result<FileInfo, FileEr
     callback: C,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::GetFileInfo(file_path, promise(callback))
+        UserRequest::get_file_info(file_path, promise(callback))
     })
 }
 
@@ -294,7 +294,7 @@ pub fn read_directory<A: MasterApplication, C: Completion<Result<Vec<FileInfo>, 
     callback: C,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::ReadDirectory(dir_path, config, credentials, promise(callback))
+        UserRequest::read_directory(dir_path, config, credentials, promise(callback))
     })
 }
 
@@ -311,7 +311,7 @@ pub fn read_file<A: MasterApplication>(
     credentials: Option<FileCredentials>,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::read_file(remote_file_path, config, credentials, reader)
+        UserRequest::read_file(remote_file_path, config, credentials, Box::new(reader))
     })
 }
 
@@ -325,15 +325,13 @@ pub fn demand_poll<A: MasterApplication>(
     serial: u64,
 ) -> Result<(), Refused> {
     let id = PollId::from_raw_parts(address, serial);
-    try_send(channel, || Message::Poll(PollMsg::Demand(id)))
+    try_send(channel, || Message::DemandPoll(id))
 }
 
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
-    use std::pin::pin;
     use std::sync::{Arc, Mutex};
-    use std::task::Poll;
 
     use dnp3_core::master::Complete;
 
@@ -345,7 +343,7 @@ mod tests {
         CommandBuilder, CommandErrorKind, CommandSupport, FileErrorKind, MasterChannel,
         MasterChannelConfig, MasterConfig, TaskErrorKind, TimeSyncErrorKind,
     };
-    use crate::util::test_support::{poll_once, WallClockBound};
+    use crate::util::test_support::WallClockBound;
 
     /// The settings of a channel whose queue holds `size` requests
     fn config(size: NonZeroUsize) -> MasterChannelConfig {
@@ -409,7 +407,7 @@ mod tests {
 
         assert_eq!(demand(), Ok(()));
         assert_eq!(demand(), Err(Refused::QueueFull));
-        let Ok(Message::Poll(PollMsg::Demand(id))) = receiver.queue.try_recv() else {
+        let Ok(Message::DemandPoll(id)) = receiver.queue.try_recv() else {
             panic!("no demand was queued");
         };
         assert_eq!(id, PollId::from_raw_parts(endpoint(OUTSTATION), 7));
@@ -446,13 +444,11 @@ mod tests {
         // queued with its callback, which isn't called until the master processes it
         assert_eq!(request(), Ok(()));
         assert_eq!(*results.lock().unwrap(), []);
-        assert!(matches!(
-            poll_once(pin!(receiver.queue.recv())),
-            Poll::Ready(Some(Message::Request(
-                _,
-                RequestMsg::ExpectEmptyResponse(FunctionCode::Read, ..)
-            )))
-        ));
+        let Ok(Message::InvalidRequest(err, promise)) = receiver.queue.try_recv() else {
+            panic!("no invalid request was queued");
+        };
+        assert_eq!(err.kind(), TaskErrorKind::BadEncoding);
+        drop(promise);
         // refused by the full queue, then by the shutdown, without a call
         check_link_status(&channel, endpoint(OUTSTATION), |_| ()).unwrap();
         assert_eq!(request(), Err(Refused::QueueFull));

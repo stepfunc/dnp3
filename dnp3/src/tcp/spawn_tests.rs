@@ -450,11 +450,11 @@ mod tls {
 mod lifecycle {
     use super::*;
     use crate::app::{Listener, MaybeAsync};
-    use crate::master::messages::RequestMsg;
     use crate::master::promise::Promise;
     use crate::master::{AssociationHandle, Classes, FileReadConfig, ReadRequest, TaskError};
     use crate::master::{FileErrorKind, TaskErrorKind};
     use crate::util::test_support::watchdog;
+    use dnp3_core::master::UserRequest;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpSocket;
@@ -918,8 +918,8 @@ mod lifecycle {
         fn update(&mut self, state: ClientState) -> MaybeAsync<()> {
             if state == ClientState::Shutdown {
                 if let Some(mut request) = self.request.lock().unwrap().take() {
-                    // the drain drops the request's promise, which closes its reply
-                    let failed = request.try_recv() == Err(oneshot::error::TryRecvError::Closed);
+                    let result = request.try_recv().expect("the request wasn't completed");
+                    let failed = result.is_err_and(|err| err.kind() == TaskErrorKind::Shutdown);
                     self.log.lock().unwrap().push(Seen::RequestFailed(failed));
                 }
             }
@@ -1078,7 +1078,7 @@ mod lifecycle {
             );
             let (promise, request) = Promise::one_shot();
             association
-                .send_request(RequestMsg::Read(
+                .send_request(UserRequest::read(
                     ReadRequest::new().add_classes(Classes::class0()),
                     promise,
                 ))

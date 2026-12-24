@@ -18,7 +18,6 @@ use tokio::task::JoinHandle;
 
 use crate::app::{FunctionCode, Period, PermissionSet, Permissions, Shutdown, Variation};
 use crate::link::LinkErrorMode;
-use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
 use crate::master::session::task::MasterRunner;
 use crate::master::tests::harness::link::{
@@ -41,6 +40,7 @@ use crate::phys::PhysLayer;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{poll_once, quiet, watchdog};
 use dnp3_core::driver::{EndReason, IoFault};
+use dnp3_core::master::UserRequest;
 
 /// Fragments that aren't valid responses: one too short for the IIN, and a solicited response with
 /// the UNS bit
@@ -398,7 +398,7 @@ async fn a_dropped_connection_fails_the_task_in_progress_and_the_queued_requests
         let (promise, queued) = Promise::one_shot();
         harness
             .association
-            .send_request(RequestMsg::Read(class_0(), promise))
+            .send_request(UserRequest::read(class_0(), promise))
             .await
             .unwrap();
         barrier(&mut harness.master).await;
@@ -554,7 +554,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
         let (promise, running) = Promise::one_shot();
         harness
             .association
-            .send_request(RequestMsg::Operate(
+            .send_request(UserRequest::operate(
                 CommandMode::DirectOperate,
                 crob(),
                 promise,
@@ -566,7 +566,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
         let (promise, queued_command) = Promise::one_shot();
         harness
             .association
-            .send_request(RequestMsg::Operate(
+            .send_request(UserRequest::operate(
                 CommandMode::SelectBeforeOperate,
                 crob(),
                 promise,
@@ -576,13 +576,13 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
         let (promise, queued_read) = Promise::one_shot();
         harness
             .association
-            .send_request(RequestMsg::Read(class_0(), promise))
+            .send_request(UserRequest::read(class_0(), promise))
             .await
             .unwrap();
         let (promise, queued_link_status) = Promise::one_shot();
         harness
             .association
-            .send_request(RequestMsg::CheckLinkStatus(promise))
+            .send_request(UserRequest::check_link_status(promise))
             .await
             .unwrap();
         let reader = RecordingReader::default();

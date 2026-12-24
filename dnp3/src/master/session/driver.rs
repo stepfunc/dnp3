@@ -7,19 +7,17 @@
 //! The Tokio loop of a master's sessions, and the handle messages it takes during and between them
 
 use std::future::Future;
-use std::mem::DropGuard;
 
 use dnp3_core::driver::Action;
-use dnp3_core::master::{Complete, EmptyResponseFunction, Management, Master};
+use dnp3_core::master::{Complete, Management, Master};
 use tokio::task::coop::consume_budget;
 use tokio::task::yield_now;
 
 use crate::app::{Period, Shutdown};
 use crate::link::EndpointAddress;
-use crate::master::messages::{MasterMsg, Message, RequestMsg};
-use crate::master::poll::PollMsg;
+use crate::master::messages::{MasterRequest, Message};
 use crate::master::promise::PromiseFamily;
-use crate::master::MasterApplication;
+use crate::master::{MasterApplication, TaskError};
 use crate::phys::{PhysLayer, PhysSettings};
 use crate::session::io::{transmit, wait};
 use crate::util::channel::RequestReceiver;
@@ -174,115 +172,45 @@ impl<A: MasterApplication> Driver<A> {
 }
 
 /// Process a handle message at the time `clock` reads
+///
+/// A handle that demands or removes a poll is told only that its message was queued, so a poll that
+/// no longer exists is only logged. A session completes a request it refuses, so a refusal is only
+/// logged too
 fn process<A: MasterApplication>(
     message: Message<A>,
     target: Target<'_, '_, A>,
     clock: TokioClock,
 ) {
     match message {
-        Message::Master(msg) => process_master_message(msg, target.manage(), clock),
-        Message::Request(address, request) => match target {
-            Target::Online(session) => process_request(session, address, request),
-            Target::Offline(master) => request.refuse(address, master.refusal(address)),
-        },
-        Message::Poll(msg) => process_poll_message(msg, target.manage(), clock),
-    }
-}
-
-fn process_master_message<A: MasterApplication>(
-    msg: MasterMsg<A>,
-    mut manage: Management<'_, A, PromiseFamily>,
-    clock: TokioClock,
-) {
-    match msg {
-        MasterMsg::AddAssociation(address, destination, config, app, promise) => {
+        Message::AddAssociation(address, destination, config, app, done) => {
+            let mut manage = target.manage();
             let added = manage.add_association(address, destination, config, *app, clock.now());
-            promise.complete(added.map(|_| ()));
+            done.complete(added.map(|_| ()));
         }
-        MasterMsg::RemoveAssociation(address) => {
-            // the driver has no use for the application
-            drop(manage.remove_association(address));
+        // the driver has no use for the application
+        Message::RemoveAssociation(address) => {
+            drop(target.manage().remove_association(address));
         }
-    }
-}
-
-/// Pass a request to the session's method for its kind. The session completes a request it
-/// refuses, so a refusal is only logged
-fn process_request<A: MasterApplication>(
-    session: &mut Session<'_, A>,
-    address: EndpointAddress,
-    request: RequestMsg<A>,
-) {
-    use RequestMsg as R;
-    let result = match request {
-        R::Read(request, done) => session.read(address, request, done),
-        R::ReadWith(request, reader, done) => session.read_with(address, request, reader, done),
-        // a function code whose response isn't empty fails the request here, unsent, once the
-        // queue admitted it, as the master would fail a request it can't encode
-        R::ExpectEmptyResponse(function, request, done) => {
-            match EmptyResponseFunction::try_from(function) {
-                Ok(function) => session.expect_empty_response(address, function, request, done),
-                Err(err) => {
-                    done.complete(Err(err));
-                    Ok(())
-                }
-            }
+        Message::AddPoll(address, request, period, done) => {
+            let mut manage = target.manage();
+            done.complete(manage.add_poll(address, request, period, clock.now()));
         }
-        R::Operate(mode, headers, done) => session.operate(address, mode, headers, done),
-        R::OperateNoAck(headers, done) => session.operate_no_ack(address, headers, done),
-        R::ColdRestart(done) => session.cold_restart(address, done),
-        R::WarmRestart(done) => session.warm_restart(address, done),
-        R::SynchronizeTime(procedure, done) => session.synchronize_time(address, procedure, done),
-        R::WriteDeadBands(headers, done) => session.write_dead_bands(address, headers, done),
-        R::CheckLinkStatus(done) => session.check_link_status(address, done),
-        R::GetFileAuthKey(credentials, done) => {
-            session.get_file_auth_key(address, credentials, done)
-        }
-        R::OpenFile(request, done) => session.open_file(address, request, done),
-        R::WriteFileBlock(handle, block, data, done) => {
-            session.write_file_block(address, handle, block, data, done)
-        }
-        R::CloseFile(handle, done) => session.close_file(address, handle, done),
-        R::GetFileInfo(path, done) => session.get_file_info(address, path, done),
-        R::ReadFile(path, config, credentials, reader) => session.read_file(
-            address,
-            path,
-            config,
-            credentials,
-            DropGuard::dismiss(reader),
-        ),
-        R::ReadDirectory(path, config, credentials, done) => {
-            session.read_directory(address, path, config, credentials, done)
-        }
-    };
-    if let Err(refused) = result {
-        tracing::debug!("refused a request to {address}: {refused}");
-    }
-}
-
-/// Process a poll message: an added poll's timer starts at the time `clock` tells. A handle that
-/// demands or removes a poll is told only that its message was queued, so a poll that no longer
-/// exists is only logged
-fn process_poll_message<A: MasterApplication>(
-    msg: PollMsg,
-    mut manage: Management<'_, A, PromiseFamily>,
-    clock: TokioClock,
-) {
-    match msg {
-        PollMsg::Add(address, request, period, promise) => {
-            promise.complete(manage.add_poll(address, request, period, clock.now()));
-        }
-        PollMsg::Demand(id) => {
-            // the demand was only queued, so a stale handle would otherwise do nothing unseen
-            if let Err(err) = manage.demand_poll(id) {
+        Message::DemandPoll(id) => {
+            if let Err(err) = target.manage().demand_poll(id) {
                 tracing::warn!("{err}");
             }
         }
-        PollMsg::Remove(id) => {
-            if let Err(err) = manage.remove_poll(id) {
+        Message::RemovePoll(id) => {
+            if let Err(err) = target.manage().remove_poll(id) {
                 tracing::debug!("{err}");
             }
         }
+        Message::Request(address, request) => {
+            if let Err(refused) = target.request(address, request) {
+                tracing::debug!("refused a request to {address}: {refused}");
+            }
+        }
+        Message::InvalidRequest(err, done) => done.complete(Err(err)),
     }
 }
 
@@ -298,6 +226,17 @@ impl<'b, A: MasterApplication> Target<'_, 'b, A> {
         match self {
             Self::Offline(master) => master.manage(),
             Self::Online(session) => session.manage(),
+        }
+    }
+    /// Queue `request` on the session, or fail it if there is none, returning why it's refused
+    fn request(self, address: EndpointAddress, request: MasterRequest<A>) -> Result<(), TaskError> {
+        match self {
+            Self::Offline(master) => {
+                let err = master.refusal(address);
+                request.fail(err);
+                Err(err)
+            }
+            Self::Online(session) => session.request(address, request),
         }
     }
 }

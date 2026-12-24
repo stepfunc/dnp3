@@ -28,8 +28,7 @@ use crate::decode::{
     AppDecodeLevel, DecodeLevel, LinkDecodeLevel, PhysDecodeLevel, TransportDecodeLevel,
 };
 use crate::link::LinkErrorMode;
-use crate::master::messages::{MasterMsg, Message, RequestMsg};
-use crate::master::poll::PollMsg;
+use crate::master::messages::Message;
 use crate::master::promise::Promise;
 use crate::master::tests::harness::link::{endpoint, request_segment, MASTER, OUTSTATION};
 use crate::master::tests::harness::requests::{
@@ -48,6 +47,7 @@ use crate::util::test_support::{
     link_frame, null, poll_once, quiet, sees_close, segment_frame, transport_header, watchdog,
     NullHandler, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
 };
+use dnp3_core::master::UserRequest;
 
 // catches a driver that cancels a stalled link-layer reply for a handle message and writes it
 // again from its start when the request the message queues goes out, so the peer would get the
@@ -211,7 +211,7 @@ async fn a_disable_stops_a_stalled_write_while_the_handle_queue_is_full() {
     watchdog(async {
         let (channel, _peer, _read, driver) = stalled_ack_to_a_response().await;
         let sender = &channel.sender;
-        let fill = || Message::Master(MasterMsg::RemoveAssociation(endpoint(NOBODY)));
+        let fill = || Message::RemoveAssociation(endpoint(NOBODY));
         while sender.try_send_with(fill).is_ok() {}
         assert!(!driver.is_finished());
 
@@ -301,7 +301,7 @@ async fn a_session_closes_its_connection_before_its_requests_fail() {
                 let promise = Promise::callback(move |result: Result<(), TaskError>| {
                     seen.send((result.is_err(), sees_close(&peer))).unwrap();
                 });
-                let read = RequestMsg::Read(class_0(), promise);
+                let read = UserRequest::read(class_0(), promise);
                 association.send_request(read).await.unwrap();
             }
             // the master writes the first READ, and queues the second
@@ -417,14 +417,14 @@ async fn a_peer_that_keeps_the_connection_readable_does_not_hold_up_a_handle_mes
             .unwrap();
         // the association's startup disables unsolicited responses
         let (added, _) = Promise::one_shot();
-        let add = MasterMsg::AddAssociation(
+        let add = Message::AddAssociation(
             endpoint(OUTSTATION),
             PhysAddr::NONE,
             AssociationConfig::default(),
             Box::new(null()),
             added,
         );
-        sender.try_send_with(|| Message::Master(add)).unwrap();
+        sender.try_send_with(|| add).unwrap();
 
         let request = request_segment(OUTSTATION, true, true, 0, &disable_unsol_request(0));
         let mut buffer = vec![0; 4096];
@@ -490,14 +490,14 @@ async fn a_ready_queue_does_not_hold_up_a_request_that_is_due() {
         let sender = &channel.sender;
         // the association's startup disables unsolicited responses
         let (added, _) = Promise::one_shot();
-        let add = MasterMsg::AddAssociation(
+        let add = Message::AddAssociation(
             endpoint(OUTSTATION),
             PhysAddr::NONE,
             AssociationConfig::default(),
             Box::new(null()),
             added,
         );
-        sender.try_send_with(|| Message::Master(add)).unwrap();
+        sender.try_send_with(|| add).unwrap();
         let answers = Answers::queue(sender);
         let (io, mut peer) = connection(1024);
         let request = request_segment(OUTSTATION, true, true, 0, &disable_unsol_request(0));
@@ -730,8 +730,7 @@ impl Answers {
             sender
                 .try_send_with(|| {
                     let period = Period::from_secs(1);
-                    let add = PollMsg::Add(endpoint(NOBODY), ReadRequest::new(), period, promise);
-                    Message::Poll(add)
+                    Message::AddPoll(endpoint(NOBODY), ReadRequest::new(), period, promise)
                 })
                 .unwrap();
         }

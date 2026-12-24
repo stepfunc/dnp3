@@ -654,7 +654,6 @@ async fn read_link_identity(
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::mem::DropGuard;
     use std::pin::pin;
     use std::sync::Mutex;
     use std::time::Duration;
@@ -662,11 +661,10 @@ mod tests {
     use super::*;
     use crate::app::Shutdown;
     use crate::link::EndpointAddress;
-    use crate::master::messages::RequestMsg;
     use crate::master::promise::Promise;
     use crate::master::tests::harness::call_task;
     use crate::master::tests::harness::link::{fragment, request_segment, MASTER, OUTSTATION};
-    use crate::master::{AssociationError, PollErrorKind, TaskErrorKind};
+    use crate::master::{AssociationError, PollErrorKind, TaskError, TaskErrorKind};
     use crate::tcp::accept::test_util::{
         assert_closed, expect_attempt_gaps, Fault, FaultyListener, LOOPBACK, RESET, UNKNOWN,
     };
@@ -675,6 +673,7 @@ mod tests {
         link_frame, longest_delay_from, null, poll_once, quiet, sees_close, watchdog, NullHandler,
         MASTER_REPLY, NULL_UNSOLICITED_HEADER, OUTSTATION_REQUEST,
     };
+    use dnp3_core::master::UserRequest;
 
     /// a frame without data from outstation 1024 to master 1, or the other way, with `control`
     fn header_only(from_master: bool, control: u8) -> Vec<u8> {
@@ -1700,16 +1699,15 @@ mod tests {
 
             let peer = Mutex::new(peer);
             let (seen, closed) = tokio::sync::oneshot::channel();
-            // the queue drops the request, and the bindings' callbacks report that as they drop
-            let on_drop = DropGuard::new(seen, move |seen| {
-                seen.send(sees_close(&peer)).unwrap();
+            let promise = Promise::callback(move |result: Result<(), TaskError>| {
+                let result = result.map_err(|err| err.kind());
+                seen.send((result, sees_close(&peer))).unwrap();
             });
-            let promise = Promise::callback(move |_| drop(DropGuard::dismiss(on_drop)));
-            let request = RequestMsg::CheckLinkStatus(promise);
+            let request = UserRequest::check_link_status(promise);
             association.send_request(request).await.unwrap();
             // before the session runs again, so it leaves the request in the queue
             channel.shutdown();
-            assert_eq!(closed.await, Ok(true));
+            assert_eq!(closed.await, Ok((Err(TaskErrorKind::Shutdown), true)));
         })
         .await;
     }
