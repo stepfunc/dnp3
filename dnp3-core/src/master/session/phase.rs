@@ -26,7 +26,7 @@ use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
 use crate::master::extract::ProcessableResponse;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
-use crate::master::tasks::time::StartFailed;
+use crate::master::tasks::time::{PendingTimeSync, TimeSyncSink};
 use crate::master::tasks::{
     respond, AssociationTask, NonReadTask, ReadTask, RequestWriter, SolicitedTask, Task, TaskSink,
 };
@@ -299,17 +299,16 @@ fn take_input<'a, A: MasterApplication, S: Completions>(
     Some(input)
 }
 
-/// Run the scheduler, staging the first request of the task it starts in that task's span, which
-/// it returns with it, or return what the I/O loop does instead
+/// Run the scheduler and start the task it picks, in that task's span, staging its first request,
+/// which is returned with the span, or return what the I/O loop does instead
 fn start<A: MasterApplication, S: Completions>(
     stack: &mut Stack,
     associations: &mut AssociationMap<A, S>,
 ) -> Result<(StagedTx<A, S>, Span), PollOutcome> {
     let task = match associations.next_task() {
-        Ok(Scheduled::Now(task)) => task,
-        Ok(Scheduled::NotBefore(time)) => return Err(PollOutcome::Wait(Some(time))),
-        Ok(Scheduled::None) => return Err(PollOutcome::Wait(None)),
-        Err(StartFailed) => return Err(due(stack, associations)),
+        Scheduled::Now(task) => task,
+        Scheduled::NotBefore(time) => return Err(PollOutcome::Wait(Some(time))),
+        Scheduled::None => return Err(PollOutcome::Wait(None)),
     };
     let id = task.details.get_id();
     let span = info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
@@ -749,6 +748,7 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         let AssociationTask { dest, details } = task;
         match details {
             Task::Solicited(task) => Self::start_solicited(dest, task, associations),
+            Task::TimeSync(task) => Self::start_time_sync(dest, task, associations),
             Task::NoResponse(task) => Self::start_no_response(dest, task, associations),
             Task::LinkStatus(done) => {
                 Self::start_link_check(LinkCheck { done, dest }, associations)
@@ -764,6 +764,25 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         let (task_type, function) = task.identity();
         let meta = TaskMeta::start(dest, task_type, function, associations);
         request(Started { task, meta }, associations)
+    }
+
+    /// A time synchronization starts once it has the time its first request is based on. One that
+    /// can't have it has failed
+    fn start_time_sync(
+        dest: FragmentAddr,
+        task: PendingTimeSync<TimeSyncSink<S>>,
+        associations: &mut AssociationMap<A, S>,
+    ) -> Option<Self> {
+        let now = associations.now();
+        let association = match associations.get_mut(dest.link) {
+            Ok(association) => association,
+            Err(err) => {
+                task.on_task_error(err.into());
+                return None;
+            }
+        };
+        let task = NonReadTask::TimeSync(association.start_time_sync(now, task)?);
+        Self::start_solicited(dest, SolicitedTask::NonRead(task), associations)
     }
 
     /// A command that completes once it's written takes a sequence, and waits for no response

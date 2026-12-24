@@ -17,7 +17,7 @@ use crate::master::completion::{Complete, Completions};
 use crate::master::error::{TaskErrorDetail, TimeSyncError, TimeSyncErrorDetail};
 use crate::master::request::TimeSyncProcedure;
 use crate::master::tasks::empty_response::expect_empty;
-use crate::master::tasks::{NonReadTask, RequestError, Responded, SolicitedTask, Step, Task};
+use crate::master::tasks::{NonReadTask, RequestError, Responded, Step, Task};
 use crate::master::{MasterApplication, TaskType};
 
 use crate::util::clock::{MonotonicTime, Now};
@@ -42,10 +42,6 @@ impl<D: Complete<Result<(), TimeSyncError>>> Requester<D> {
         }
     }
 }
-
-/// A time synchronization failed to start because the system time wasn't available, which its
-/// requester was told, and for an automatic one, the application's callbacks too
-pub(crate) struct StartFailed;
 
 /// A time synchronization that hasn't started. Starting it captures the time the first
 /// request is based on.
@@ -72,7 +68,7 @@ impl<D> PendingTimeSync<D> {
     }
 
     /// The function of the first request
-    fn first_function(&self) -> FunctionCode {
+    pub(crate) fn function(&self) -> FunctionCode {
         match self.procedure {
             TimeSyncProcedure::NonLan => FunctionCode::DelayMeasure,
             TimeSyncProcedure::Lan => FunctionCode::RecordCurrentTime,
@@ -102,9 +98,9 @@ pub(crate) struct TimeSyncTask<D> {
     requester: Requester<D>,
 }
 
-impl<A: MasterApplication, S: Completions> From<TimeSyncTask<TimeSyncSink<S>>> for Task<A, S> {
-    fn from(value: TimeSyncTask<TimeSyncSink<S>>) -> Self {
-        Task::Solicited(SolicitedTask::NonRead(NonReadTask::TimeSync(value)))
+impl<A: MasterApplication, S: Completions> From<PendingTimeSync<TimeSyncSink<S>>> for Task<A, S> {
+    fn from(value: PendingTimeSync<TimeSyncSink<S>>) -> Self {
+        Task::TimeSync(value)
     }
 }
 
@@ -167,33 +163,29 @@ impl<D: Complete<Result<(), TimeSyncError>>> TimeSyncTask<D> {
 }
 
 impl<A: MasterApplication, S: Completions> Association<A, S> {
-    /// Start a time synchronization `now`. If the system time isn't available, it fails to start,
-    /// which its requester is told, and for an automatic one, the application's callbacks too
+    /// Start a time synchronization `now`. If the system time isn't available, it fails, which its
+    /// requester is told, and for an automatic one, the application's callbacks
     pub(crate) fn start_time_sync(
         &mut self,
         now: Now,
         task: PendingTimeSync<TimeSyncSink<S>>,
-    ) -> Result<TimeSyncTask<TimeSyncSink<S>>, StartFailed> {
-        let time = self.get_system_time(now.wall);
-        let state = match task.procedure {
-            TimeSyncProcedure::NonLan => time.map(|_| State::MeasureDelay(now.monotonic)),
-            TimeSyncProcedure::Lan => time.map(State::RecordCurrentTime),
-            TimeSyncProcedure::DirectWriteAbsTime => time.map(State::WriteAbsoluteTime),
-        };
-
-        match state {
-            Some(state) => Ok(TimeSyncTask::new(state, task.requester)),
-            None => {
-                let err = TaskErrorDetail::SystemTimeNotAvailable;
-                if matches!(task.requester, Requester::Auto) {
-                    let seq = self.seq();
-                    self.notify_task_start(TaskType::TimeSync, task.first_function(), seq);
-                    self.notify_task_fail(TaskType::TimeSync, err);
-                }
-                self.tell_time_sync_requester(task.requester, Err(err.into()));
-                Err(StartFailed)
+    ) -> Option<TimeSyncTask<TimeSyncSink<S>>> {
+        let Some(time) = self.get_system_time(now.wall) else {
+            let err = TaskErrorDetail::SystemTimeNotAvailable;
+            if let Requester::Auto = task.requester {
+                let seq = self.seq();
+                self.notify_task_start(TaskType::TimeSync, task.function(), seq);
+                self.notify_task_fail(TaskType::TimeSync, err);
             }
-        }
+            self.tell_time_sync_requester(task.requester, Err(err.into()));
+            return None;
+        };
+        let state = match task.procedure {
+            TimeSyncProcedure::NonLan => State::MeasureDelay(now.monotonic),
+            TimeSyncProcedure::Lan => State::RecordCurrentTime(time),
+            TimeSyncProcedure::DirectWriteAbsTime => State::WriteAbsoluteTime(time),
+        };
+        Some(TimeSyncTask::new(state, task.requester))
     }
 
     /// Handle the response to a time synchronization, completing it unless it has another request
@@ -486,7 +478,6 @@ mod tests {
                 },
                 task,
             )
-            .ok()
             .unwrap();
         let task = NonReadTask::TimeSync(task);
 
@@ -664,7 +655,7 @@ mod tests {
                 non_lan_time_sync_single_time_setup();
             association.get_system_time(None); // Empty the time
 
-            assert!(association.start_time_sync(START, task).is_err());
+            assert!(association.start_time_sync(START, task).is_none());
             assert_eq!(
                 result.take().unwrap(),
                 Err(TaskErrorDetail::SystemTimeNotAvailable.into())
@@ -691,7 +682,7 @@ mod tests {
             task: TestPending,
             association: &mut TestAssociation,
         ) -> TestTask {
-            let task = association.start_time_sync(START, task).ok().unwrap();
+            let task = association.start_time_sync(START, task).unwrap();
             let task = NonReadTask::TimeSync(task);
             let mut buffer = [0; 20];
             let request = request(&task, &mut buffer);
@@ -797,7 +788,7 @@ mod tests {
             let (task, _system_time, mut association, result) = lan_time_sync_setup();
             association.get_system_time(None); // Empty the time
 
-            assert!(association.start_time_sync(START, task).is_err());
+            assert!(association.start_time_sync(START, task).is_none());
             assert_eq!(
                 result.take().unwrap(),
                 Err(TaskErrorDetail::SystemTimeNotAvailable.into())
@@ -817,7 +808,7 @@ mod tests {
             task: TestPending,
             association: &mut TestAssociation,
         ) -> TestTask {
-            let task = association.start_time_sync(START, task).ok().unwrap();
+            let task = association.start_time_sync(START, task).unwrap();
             let task = NonReadTask::TimeSync(task);
             let mut buffer = [0; 20];
             let request = request(&task, &mut buffer);
@@ -858,7 +849,7 @@ mod tests {
         #[test]
         fn transitions_to_write_absolute_time() {
             let (task, system_time, mut association, _result) = direct_write_setup();
-            let task = association.start_time_sync(START, task).ok().unwrap();
+            let task = association.start_time_sync(START, task).unwrap();
             let task = NonReadTask::TimeSync(task);
 
             // Should have transitioned to WriteAbsoluteTime
@@ -882,7 +873,7 @@ mod tests {
             let (task, _system_time, mut association, result) = direct_write_setup();
             association.get_system_time(None); // Empty the time
 
-            assert!(association.start_time_sync(START, task).is_err());
+            assert!(association.start_time_sync(START, task).is_none());
             assert_eq!(
                 result.take().unwrap(),
                 Err(TaskErrorDetail::SystemTimeNotAvailable.into())
@@ -1180,8 +1171,8 @@ mod tests {
             let mut requests = Vec::new();
             let pending = PendingTimeSync::user(case.procedure, done);
             let mut task = match association.start_time_sync(start, pending) {
-                Ok(task) => NonReadTask::TimeSync(task),
-                Err(StartFailed) => return (requests, result.take()),
+                Some(task) => NonReadTask::TimeSync(task),
+                None => return (requests, result.take()),
             };
             for reply in [case.first, case.second] {
                 requests.push(request(&task));

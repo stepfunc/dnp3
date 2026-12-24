@@ -26,7 +26,7 @@ use crate::master::tasks::command::CommandTask;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::restart::RestartType;
-use crate::master::tasks::time::{PendingTimeSync, StartFailed, TimeSyncSink, TimeSyncTask};
+use crate::master::tasks::time::{PendingTimeSync, TimeSyncSink, TimeSyncTask};
 use crate::master::{MasterApplication, ReadAction, ReadType, TaskType};
 
 use crate::master::tasks::empty_response::EmptyResponseRequest;
@@ -38,7 +38,6 @@ use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::tasks::file::read::FileReadTask;
 use crate::master::tasks::file::write_block::WriteBlockRequest;
 use crate::transport::FragmentAddr;
-use crate::util::clock::Now;
 
 /// The sink of the family `S` for the result of a task that reports only how it ended
 pub(crate) type TaskSink<S> = <S as Completions>::Sink<Result<(), TaskError>>;
@@ -68,42 +67,12 @@ pub(crate) enum SolicitedTask<A: MasterApplication, S: Completions> {
 pub(crate) enum Task<A: MasterApplication, S: Completions> {
     /// An application layer task the outstation answers
     Solicited(SolicitedTask<A, S>),
+    /// A time synchronization, which takes the time its first request is based on when it starts
+    TimeSync(PendingTimeSync<TimeSyncSink<S>>),
     /// A command the outstation never responds to, complete once it is sent
     NoResponse(CommandNoAckTask<TaskSink<S>>),
     /// Send link status request, for a user waiting for its answer, or as a keep-alive
     LinkStatus(Option<TaskSink<S>>),
-}
-
-/// A task waiting for the scheduler to start it
-pub(crate) enum QueuedTask<A: MasterApplication, S: Completions> {
-    /// Ready to send as is
-    Ready(Task<A, S>),
-    /// Captures the time its first request is based on when it starts
-    TimeSync(PendingTimeSync<TimeSyncSink<S>>),
-}
-
-impl<A: MasterApplication, S: Completions> From<Task<A, S>> for QueuedTask<A, S> {
-    fn from(task: Task<A, S>) -> Self {
-        Self::Ready(task)
-    }
-}
-
-impl<A: MasterApplication, S: Completions> From<PendingTimeSync<TimeSyncSink<S>>>
-    for QueuedTask<A, S>
-{
-    fn from(task: PendingTimeSync<TimeSyncSink<S>>) -> Self {
-        Self::TimeSync(task)
-    }
-}
-
-impl<A: MasterApplication, S: Completions> QueuedTask<A, S> {
-    /// Fail a task that never ran, reporting to its requester
-    pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
-        match self {
-            Self::Ready(task) => task.on_task_error(err),
-            Self::TimeSync(task) => task.on_task_error(err),
-        }
-    }
 }
 
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -137,6 +106,7 @@ impl<A: MasterApplication, S: Completions> Task<A, S> {
     pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
         match self {
             Self::Solicited(task) => task.on_task_error(err),
+            Self::TimeSync(task) => task.on_task_error(err),
             Self::NoResponse(task) => task.on_task_error(err),
             Self::LinkStatus(Some(done)) => done.complete(Err(err.into())),
             Self::LinkStatus(None) => {}
@@ -147,6 +117,7 @@ impl<A: MasterApplication, S: Completions> Task<A, S> {
         match self {
             Task::LinkStatus(_) => TaskId::LinkStatus,
             Task::Solicited(task) => TaskId::Function(task.identity().1),
+            Task::TimeSync(task) => TaskId::Function(task.function()),
             Task::NoResponse(task) => TaskId::Function(task.function()),
         }
     }
@@ -532,18 +503,6 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
 }
 
 impl<A: MasterApplication, S: Completions> Association<A, S> {
-    /// Perform any operation needed before sending and check that the task should still be sent
-    pub(crate) fn start_task(
-        &mut self,
-        now: Now,
-        task: QueuedTask<A, S>,
-    ) -> Result<Task<A, S>, StartFailed> {
-        match task {
-            QueuedTask::Ready(task) => Ok(task),
-            QueuedTask::TimeSync(task) => self.start_time_sync(now, task).map(Task::from),
-        }
-    }
-
     /// Pass a read response's measurements to the read's own handler, if it has one, or to the
     /// association's, returning what was delivered and what that handler does with the read next
     pub(crate) async fn deliver_read_response(
