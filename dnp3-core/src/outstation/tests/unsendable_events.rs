@@ -17,6 +17,7 @@
 use core::time::Duration;
 
 use crate::app::measurement::OctetString;
+use crate::app::EventClasses;
 use crate::app::{BufferSize, FunctionCode};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;
@@ -412,4 +413,26 @@ fn an_iin_object_shows_the_overflow_that_the_response_header_reports() {
         &read_iin2(2),
         &with_objects(empty_response(2, 0), &object(0)),
     );
+}
+
+// catches an outstation that keeps an event selected after the confirm of the unsolicited response
+// it didn't fit in: no response is in progress, so a discard must find it
+#[test]
+fn an_event_that_did_not_fit_a_confirmed_unsolicited_response_can_be_discarded() {
+    let mut outstation = outstation(<BufferSize>::default().value(), <BufferSize>::MIN, 5);
+    let mut harness = outstation.begin_unsolicited();
+    harness.transaction(|db| {
+        add_octet_event(db, 0, 200);
+        add_octet_event(db, 1, 200);
+    });
+    harness.expect_unsolicited(1, iin1::RESTART | iin1::CLASS_1, &g111_event(0, 200));
+    // otherwise the next unsolicited response selects the event again
+    harness.test_request_response(
+        &disable_unsolicited(1, [true; 3]),
+        &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
+    );
+    harness.confirm_unsolicited(1, 0..1, class_1_left(1, 0));
+
+    let discarded = harness.transaction(|db| db.discard_unselected_events(EventClasses::all()));
+    assert_eq!(discarded.num_class_1, 1);
 }

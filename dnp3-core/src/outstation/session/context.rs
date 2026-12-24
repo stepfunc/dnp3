@@ -88,12 +88,19 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
     /// Clear written events on confirmation: `begin_confirm` and `end_confirm` run outside the
     /// database lock, while `event_cleared` runs inside it.
-    pub(super) async fn clear_written_events(&mut self) {
+    ///
+    /// After a response's `last` fragment is confirmed, any selected events that didn't fit are
+    /// released. Earlier fragments keep the selection for the next fragment.
+    pub(super) async fn clear_written_events(&mut self, last: bool) {
         self.application.begin_confirm();
         let application = &mut self.application;
-        let remaining = self
-            .db
-            .with_database(|db| db.clear_written_events(|id| application.event_cleared(id)));
+        let remaining = self.db.with_database(|db| {
+            let remaining = db.clear_written_events(|id| application.event_cleared(id));
+            if last {
+                db.reset();
+            }
+            remaining
+        });
         self.application.end_confirm(remaining).await;
     }
 }
