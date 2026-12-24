@@ -17,7 +17,7 @@ pub(crate) enum SingleReadTask<R, S: Completions> {
     /// measurements to the association's application
     Application(ReadRequest, TaskSink<S>),
     /// measurements to the read's own reader, which goes back with the result if the read succeeds
-    Reader(ReadRequest, Box<R>, S::ReadSink<R>),
+    Reader(ReadRequest, Box<R>, S::Sink<Result<Box<R>, TaskError>>),
 }
 
 impl<A: MasterApplication, S: Completions> From<SingleReadTask<A::RequestReader, S>>

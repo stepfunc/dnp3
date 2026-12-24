@@ -317,8 +317,7 @@ impl OutstationApplication for OutstationApp {
 enum Slots {}
 
 impl Completions for Slots {
-    type Sink<T: 'static> = Slot<T>;
-    type ReadSink<R> = Slot<Result<Box<R>, TaskError>>;
+    type Sink<T> = Slot<T>;
 }
 
 /// Holds the result a request is completed with until the fixture takes it

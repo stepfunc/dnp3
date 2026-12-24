@@ -237,8 +237,7 @@ impl MasterApplication for MasterApp {
 pub(crate) struct NoRequests;
 
 impl Completions for NoRequests {
-    type Sink<T: 'static> = Self;
-    type ReadSink<R> = Self;
+    type Sink<T> = Self;
 }
 
 impl<T> Complete<T> for NoRequests {
