@@ -112,8 +112,7 @@ impl<A: MasterApplication> Driver<A> {
     /// Poll `session` and do the one thing it returns: write what it offers, handle the input it
     /// hands over, or read until something ends the read
     ///
-    /// The decode level the handles set last applies to everything the step logs. One set while the
-    /// step reads ends the read, so the next step takes it.
+    /// Everything the step logs is logged at the decode level set last as it starts.
     ///
     /// A disable or a shutdown is seen where the step writes or reads, and a handle message is
     /// taken where it reads. Neither is looked for before the poll, so one requested while the
@@ -127,7 +126,7 @@ impl<A: MasterApplication> Driver<A> {
         io: &mut PhysLayer,
         session: &mut Session<'_, A>,
     ) -> Result<(), RunError> {
-        let level = *self.messages.level.borrow_and_update();
+        let level = *self.messages.level.borrow();
         session.manage().set_decode_level(level.core());
         let phys = PhysSettings {
             level: level.physical,
@@ -143,24 +142,15 @@ impl<A: MasterApplication> Driver<A> {
             Action::Input { input, .. } => input.handle(self.clock.read()).await,
             Action::Wait { read, deadline, .. } => {
                 let clock = self.clock;
-                let RequestReceiver { run, level, queue } = &mut self.messages;
-                // a message, or nothing for a new decode level
-                let wake = async {
-                    tokio::select! {
-                        biased;
-                        message = queue.recv() => Some(message.ok_or(Shutdown::default())),
-                        _ = level.changed() => None,
-                    }
-                };
-                let woken = wait(run, io, phys.level, read, clock, deadline, wake).await?;
-                let message = match woken.flatten() {
-                    Some(message) => Some(message?),
+                let RequestReceiver { run, queue, .. } = &mut self.messages;
+                let woken = wait(run, io, phys.level, read, clock, deadline, queue.recv()).await?;
+                let message = match woken {
+                    Some(message) => Some(message.ok_or(Shutdown::default())?),
                     // a queued message is taken with each read, so a peer that keeps the socket
                     // readable can't starve the handles
                     None => self.messages.take_ready().await,
                 };
-                // otherwise the next step takes a decode level, runs what was due, or processes
-                // what was read
+                // otherwise the next step runs what was due, or processes what was read
                 if let Some(message) = message {
                     process(message, Target::Online(session), clock);
                 }

@@ -36,7 +36,8 @@ pub(crate) struct OutstationRunner<A: OutstationApplication> {
 /// What an outstation channel's task is built from: its settings, its outstations, and
 /// what it observes of its handles
 pub(crate) struct ChannelSetup<A: OutstationApplication> {
-    /// read only when the task is built, so the builder can change it until then
+    /// read only when the task is built, so the builder can change it until then, except for the
+    /// decode level, which is the channel's once it exists
     pub(in crate::outstation) config: OutstationChannelConfig,
     outstations: OutstationSetup<A, SharedDatabase>,
     observer: ChannelObserver,
@@ -46,7 +47,7 @@ impl<A: OutstationApplication> ChannelSetup<A> {
     /// The setup of a channel with `config`'s settings and no outstations yet, and the handle that
     /// controls it
     pub(crate) fn new(config: OutstationChannelConfig) -> (Self, OutstationChannel) {
-        let (channel, observer) = OutstationChannel::create();
+        let (channel, observer) = OutstationChannel::create(config.decode_level);
         let setup = Self {
             config,
             outstations: OutstationSetup::new(),
@@ -76,14 +77,12 @@ impl<A: OutstationApplication> ChannelSetup<A> {
     /// The task that runs the channel, reaching its master over `transport`
     pub(crate) fn into_runner(self, transport: OutstationTransport) -> OutstationRunner<A> {
         let clock = TokioClock::new();
-        let mut core = Outstation::new(
+        let core = Outstation::new(
             &self.config.channel,
             self.outstations,
             transport,
             clock.now(),
         );
-        core.manage()
-            .set_decode_level(self.config.decode_level.core());
         let phys = PhysSettings {
             level: self.config.decode_level.physical,
             write_timeout: self.config.write_timeout,

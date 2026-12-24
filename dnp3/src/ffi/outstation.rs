@@ -56,7 +56,8 @@ pub fn add_outstation<A: OutstationApplication>(
 }
 
 /// Replace the settings of the channel `builder` builds with what `change` makes of them, so the
-/// bindings' builder can take channel settings after its outstations
+/// bindings' builder can take channel settings after its outstations. The decode level isn't one of
+/// them: the channel's handle sets it
 pub fn update_channel_config<A, F>(builder: &mut OutstationBuilder<A>, change: F)
 where
     A: OutstationApplication,

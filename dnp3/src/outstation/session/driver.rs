@@ -10,12 +10,9 @@ use std::future::Future;
 use std::pin::pin;
 
 use dnp3_core::driver::{Action, Input, Now};
-use dnp3_core::outstation::Management;
 use tokio::task::coop::consume_budget;
 
 use super::task::{Core, Session};
-use crate::decode::DecodeLevel;
-use crate::outstation::database::SharedDatabase;
 use crate::outstation::handle::ChannelObserver;
 use crate::outstation::OutstationApplication;
 use crate::phys::{PhysLayer, PhysSettings};
@@ -29,7 +26,7 @@ use crate::util::run_state::RunObserver;
 pub(super) struct Driver {
     clock: TokioClock,
     channel: ChannelObserver,
-    /// the core keeps the decode levels of the other layers
+    /// each step sets the level, as it does the core's for the other layers
     phys: PhysSettings,
 }
 
@@ -97,46 +94,34 @@ impl Driver {
         }
     }
 
-    /// Log at `level` from now on: its physical part here, the rest in the core `manage` reaches
-    fn set_decode_level<A: OutstationApplication>(
-        &mut self,
-        level: DecodeLevel,
-        mut manage: Management<'_, A, SharedDatabase>,
-    ) {
-        tracing::info!("decode level changed to: {:?}", level);
-        self.phys.level = level.physical;
-        manage.set_decode_level(level.core());
-    }
-
     /// Poll `session` and do the one thing it returns: write what it offers, wait until
     /// something ends the wait, or return the input it hands over for the caller to handle
     ///
-    /// A decode level set since the last step applies before the poll, so to everything the step
-    /// logs, except what an idle wait reads as the level is set. A disable or a shutdown is seen
-    /// where the step writes or waits. It isn't looked for before the poll, so a stop requested
-    /// while the outstation works, from a callback too, takes effect a step later: the poll that
-    /// follows can run a timer's callback, such as a confirm timeout, or hand over input already
-    /// read. Every piece of the outstation's work ends in a write or a wait
+    /// Everything the step logs is logged at the decode level set last as it starts.
+    ///
+    /// A disable or a shutdown is seen where the step writes or waits. It isn't looked for before
+    /// the poll, so a stop requested while the outstation works, from a callback too, takes effect
+    /// a step later: the poll that follows can run a timer's callback, such as a confirm timeout, or
+    /// hand over input already read. Every piece of the outstation's work ends in a write or a wait
     async fn step<'a, A: OutstationApplication>(
         &mut self,
         io: &mut PhysLayer,
         session: &'a mut Session<'_, A>,
     ) -> Result<Next<'a, A>, RunError> {
-        if let Some(level) = self.channel.take_level() {
-            self.set_decode_level(level, session.manage());
-        }
+        let level = *self.channel.level.borrow();
+        self.phys.level = level.physical;
+        session.manage().set_decode_level(level.core());
         match session.poll(now(self.clock)) {
             Action::Transmit { tx, .. } => {
                 transmit(&mut self.channel.run, io, self.phys, self.clock, tx).await?
             }
             Action::Input { input, .. } => return Ok(Next::Handle(input)),
             Action::Wait { read, deadline, .. } => {
-                // a hint: the next step looks for a decode level, and its poll checks whether there
-                // are events to send
+                // a hint: the poll of the next step checks whether there are events to send
                 let ChannelObserver { run, changes, .. } = &mut self.channel;
                 let wake = changes.notified();
-                // whatever ends the wait, the next step takes a decode level, runs what was due,
-                // processes what was read, or sends the events
+                // whatever ends the wait, the next step runs what was due, processes what was read,
+                // or sends the events
                 wait(run, io, self.phys.level, read, self.clock, deadline, wake).await?;
             }
             Action::Close { fault, .. } => return Err(fault.into()),

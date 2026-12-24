@@ -86,26 +86,17 @@ impl OutstationChannelConfig {
 pub struct OutstationChannel {
     control: RunControl,
     level: watch::Sender<DecodeLevel>,
-    /// wakes the task to take the level, or to look for events in a changed database
+    /// wakes the task to look for events in a changed database
     changes: Arc<Notify>,
 }
 
 /// What the task of a channel observes of its handles
 pub(crate) struct ChannelObserver {
     pub(crate) run: RunObserver,
-    level: watch::Receiver<DecodeLevel>,
-    /// notified when a decode level is set, and when a database of the channel changes through a
-    /// handle
+    /// the decode level the handles set last
+    pub(crate) level: watch::Receiver<DecodeLevel>,
+    /// notified when a database of the channel changes through a handle
     pub(crate) changes: Arc<Notify>,
-}
-
-impl ChannelObserver {
-    /// The decode level last set, if one was set since the last call that returned one
-    pub(crate) fn take_level(&mut self) -> Option<DecodeLevel> {
-        // an error means that every handle is gone, which shuts the channel down
-        let set = self.level.has_changed().unwrap_or(false);
-        set.then(|| *self.level.borrow_and_update())
-    }
 }
 
 impl std::fmt::Debug for OutstationChannel {
@@ -115,16 +106,14 @@ impl std::fmt::Debug for OutstationChannel {
 }
 
 impl OutstationChannel {
-    /// Create a channel and what its task observes of it
-    pub(crate) fn create() -> (Self, ChannelObserver) {
+    /// Create a channel that logs at `level`, and what its task observes of it
+    pub(crate) fn create(level: DecodeLevel) -> (Self, ChannelObserver) {
         let (control, run) = run_state();
-        // the first value is never read: the task starts with the level of its configuration, and
-        // takes only a level set later
-        let (level, level_set) = watch::channel(DecodeLevel::nothing());
+        let (level, observed) = watch::channel(level);
         let changes = Arc::new(Notify::new());
         let observer = ChannelObserver {
             run,
-            level: level_set,
+            level: observed,
             changes: changes.clone(),
         };
         let channel = Self {
@@ -142,7 +131,6 @@ impl OutstationChannel {
     /// once the channel has stopped.
     pub fn set_decode_level(&self, decode_level: DecodeLevel) {
         self.level.send_replace(decode_level);
-        self.changes.notify_one();
     }
 
     /// Enable communications
@@ -237,7 +225,7 @@ mod tests {
     // helper on the handle would sit unreported
     #[test]
     fn a_change_through_the_handles_database_access_wakes_the_task() {
-        let (channel, observer) = OutstationChannel::create();
+        let (channel, observer) = OutstationChannel::create(DecodeLevel::nothing());
         let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5)));
         let mut handle = OutstationHandle::new(SharedDatabase::new(database), channel);
 
