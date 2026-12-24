@@ -25,7 +25,7 @@ use tokio::io::{AsyncReadExt, DuplexStream};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::app::{Listener, MaybeAsync};
+use crate::app::Listener;
 use crate::link::EndpointAddress;
 use crate::master::{
     AssociationConfig, Classes, EventClasses, MasterApplication, NoReader, ReadHandler,
@@ -492,10 +492,9 @@ impl Drop for Finished {
 struct TimedListener<T>(mpsc::UnboundedSender<(Instant, T)>);
 
 impl<T: Send + Sync> Listener<T> for TimedListener<T> {
-    fn update(&mut self, value: T) -> MaybeAsync<()> {
+    async fn update(&mut self, value: T) {
         // the test may have finished and dropped the receiver
         drop(self.0.send((Instant::now(), value)));
-        MaybeAsync::ready(())
     }
 }
 
@@ -509,13 +508,13 @@ pub(crate) struct Timeline<T> {
 }
 
 impl<T: Debug + PartialEq + Send + Sync + 'static> Timeline<T> {
-    pub(crate) fn new() -> (Box<dyn Listener<T>>, Self) {
+    pub(crate) fn new() -> (impl Listener<T>, Self) {
         let (tx, rx) = mpsc::unbounded_channel();
         let timeline = Self {
             start: Instant::now(),
             states: rx,
         };
-        (Box::new(TimedListener(tx)), timeline)
+        (TimedListener(tx), timeline)
     }
 
     /// The next state, and when it was reported

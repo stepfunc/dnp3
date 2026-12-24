@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::Listener;
+use crate::app::BoxedListener;
 use dnp3_core::app::ExponentialBackOff;
 use std::fmt::Display;
 use std::future::Future;
@@ -30,7 +30,7 @@ struct SerialLink {
     /// a port opened before the task ran, used for the first session
     held: Option<SerialStream>,
     back_off: ExponentialBackOff,
-    listener: Box<dyn Listener<PortState>>,
+    listener: Box<dyn BoxedListener<PortState>>,
 }
 
 impl<S: RoleSession> SerialTask<S> {
@@ -56,7 +56,7 @@ impl<S: RoleSession> SerialTask<S> {
             // hears of the shutdown
             self.port.held = None;
             self.session.finish().await;
-            self.port.listener.update(PortState::Shutdown).get().await;
+            self.port.listener.update_boxed(PortState::Shutdown).await;
         }
     }
 }
@@ -65,7 +65,7 @@ impl SerialLink {
     async fn wait(&mut self, err: impl Display) -> Duration {
         let delay = self.back_off.on_failure();
         tracing::warn!("{} - waiting {} ms to re-open port", err, delay.as_millis());
-        self.listener.update(PortState::Wait(delay)).get().await;
+        self.listener.update_boxed(PortState::Wait(delay)).await;
         delay
     }
 
@@ -80,7 +80,7 @@ impl SerialLink {
                 self.back_off.on_success();
                 tracing::info!("serial port open");
                 // a stop its callback requests is seen once the session runs
-                self.listener.update(PortState::Open).get().await;
+                self.listener.update_boxed(PortState::Open).await;
                 Ok(PhysLayer::serial(serial))
             }
         }
@@ -96,7 +96,7 @@ impl<S: RoleSession> Connection for SerialTask<S> {
     }
 
     async fn disabled(&mut self) {
-        self.port.listener.update(PortState::Disabled).get().await;
+        self.port.listener.update_boxed(PortState::Disabled).await;
     }
 
     async fn open(&mut self) -> Result<(PhysLayer, (), SessionSettings), OpenError> {

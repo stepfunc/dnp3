@@ -295,7 +295,7 @@ async fn run_tcp_client(
 
     // ANCHOR: create_tcp_client
     let client = TcpClient::new(EndpointList::new(endpoint.to_string()))
-        .listener(LogListener::create("client"));
+        .listener(LogListener { name: "client" });
     // ANCHOR_END: create_tcp_client
     // ANCHOR: run_outstation_task
     tokio::spawn(builder.tcp_client(client).run());
@@ -344,7 +344,7 @@ async fn run_serial(
             Period::from_secs(1),
             Period::from_secs(60),
         ))
-        .listener(LogListener::create("port"));
+        .listener(LogListener { name: "port" });
     tokio::spawn(builder.serial(port).run());
     // ANCHOR_END: create_serial_server
     run_outstation(channel, vec![outstation]).await
@@ -377,7 +377,7 @@ async fn run_server(
     let task = server.add_channel(
         builder,
         AddressFilter::Any,
-        LogListener::create("connection"),
+        LogListener { name: "connection" },
     )?;
     tokio::spawn(task.run());
     // ANCHOR_END: tcp_server_add_outstation
@@ -957,16 +957,9 @@ struct LogListener {
     name: &'static str,
 }
 
-impl LogListener {
-    fn create<T: std::fmt::Debug>(name: &'static str) -> Box<dyn Listener<T>> {
-        Box::new(Self { name })
-    }
-}
-
-impl<T: std::fmt::Debug> Listener<T> for LogListener {
-    fn update(&mut self, value: T) -> MaybeAsync<()> {
+impl<T: std::fmt::Debug + Send> Listener<T> for LogListener {
+    async fn update(&mut self, value: T) {
         tracing::info!("{} state: {value:?}", self.name);
-        MaybeAsync::ready(())
     }
 }
 

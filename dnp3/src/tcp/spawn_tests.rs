@@ -433,7 +433,7 @@ mod tls {
 /// clock jumps only to the end of them.
 mod lifecycle {
     use super::*;
-    use crate::app::{Listener, MaybeAsync};
+    use crate::app::Listener;
     use crate::master::promise::Promise;
     use crate::master::{AssociationHandle, Classes, FileReadConfig, ReadRequest, TaskError};
     use crate::master::{FileErrorKind, TaskErrorKind};
@@ -820,7 +820,7 @@ mod lifecycle {
     }
 
     impl Listener<ClientState> for GatedListener {
-        fn update(&mut self, state: ClientState) -> MaybeAsync<()> {
+        async fn update(&mut self, state: ClientState) {
             if state == ClientState::Shutdown {
                 if let Some(mut request) = self.request.lock().unwrap().take() {
                     let result = request.try_recv().expect("the request wasn't completed");
@@ -829,17 +829,11 @@ mod lifecycle {
                 }
             }
             self.log.lock().unwrap().push(Seen::State(state));
-            if state != self.held {
-                return MaybeAsync::ready(());
+            if state == self.held {
+                self.entered.take().unwrap().send(()).unwrap();
+                self.gate.take().unwrap().await.unwrap();
+                self.log.lock().unwrap().push(Seen::Released(state));
             }
-            let entered = self.entered.take().unwrap();
-            let gate = self.gate.take().unwrap();
-            let log = self.log.clone();
-            MaybeAsync::asynchronous(async move {
-                entered.send(()).unwrap();
-                gate.await.unwrap();
-                log.lock().unwrap().push(Seen::Released(state));
-            })
         }
     }
 
@@ -872,7 +866,7 @@ mod lifecycle {
             log: log.clone(),
         };
         let channel = spawn_master_on(
-            TcpClient::new(endpoints.connect_strategy(strategy())).listener(Box::new(listener)),
+            TcpClient::new(endpoints.connect_strategy(strategy())).listener(listener),
         );
         Gated {
             channel,

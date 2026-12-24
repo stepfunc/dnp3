@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 
 use tokio::net::TcpListener;
 
-use crate::app::{Listener, NullListener};
+use crate::app::{BoxedListener, Listener, NullListener};
 use crate::link::LinkErrorMode;
 use crate::tcp::{ClientConnectionHandler, ClientState, EndpointList, PostConnectionHandler};
 
@@ -20,7 +20,7 @@ pub struct TcpClient {
     pub(crate) handler: Box<dyn ClientConnectionHandler>,
     pub(crate) link_error_mode: LinkErrorMode,
     pub(crate) no_delay: bool,
-    pub(crate) listener: Box<dyn Listener<ClientState>>,
+    pub(crate) listener: Box<dyn BoxedListener<ClientState>>,
     pub(crate) post_connection: PostConnectionHandler,
 }
 
@@ -46,7 +46,7 @@ impl TcpClient {
             handler,
             link_error_mode: LinkErrorMode::Close,
             no_delay: true,
-            listener: NullListener::create(),
+            listener: Box::new(NullListener),
             post_connection: PostConnectionHandler::Tcp,
         }
     }
@@ -75,9 +75,9 @@ impl TcpClient {
 
     /// Receives the client's connection state (default: none)
     #[must_use]
-    pub fn listener(self, value: Box<dyn Listener<ClientState>>) -> Self {
+    pub fn listener<L: Listener<ClientState> + 'static>(self, value: L) -> Self {
         Self {
-            listener: value,
+            listener: Box::new(value),
             ..self
         }
     }

@@ -111,7 +111,7 @@ pub(crate) unsafe fn tcp_client_set_listener(
     instance: *mut TcpClient,
     listener: ffi::ClientStateListener,
 ) -> Result<(), ParamError> {
-    Slot::update(instance, |x| x.listener(Box::new(listener)))
+    Slot::update(instance, |x| x.listener(listener))
 }
 
 #[cfg(feature = "tls")]
@@ -198,7 +198,7 @@ pub(crate) unsafe fn serial_port_set_listener(
     instance: *mut SerialPort,
     listener: ffi::PortStateListener,
 ) -> Result<(), ParamError> {
-    Slot::update(instance, |x| x.listener(Box::new(listener)))
+    Slot::update(instance, |x| x.listener(listener))
 }
 
 #[cfg(not(feature = "serial"))]

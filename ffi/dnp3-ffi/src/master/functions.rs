@@ -12,8 +12,8 @@ use std::str::Utf8Error;
 use std::time::Duration;
 
 use dnp3::app::{
-    BufferSize, ConnectStrategy, Listener, MaybeAsync, Period, PermissionSet, Permissions,
-    RetryStrategy, Timestamp,
+    BufferSize, ConnectStrategy, Listener, Period, PermissionSet, Permissions, RetryStrategy,
+    Timestamp,
 };
 use dnp3::ffi::{requests, update_master_config, MasterHandle};
 use dnp3::link::{EndpointAddress, SpecialAddressError};
@@ -993,9 +993,8 @@ impl From<ffi::UtcTimestamp> for Option<Timestamp> {
 }
 
 impl Listener<ClientState> for ffi::ClientStateListener {
-    fn update(&mut self, value: ClientState) -> MaybeAsync<()> {
+    async fn update(&mut self, value: ClientState) {
         self.on_change(value.into());
-        MaybeAsync::ready(())
     }
 }
 
@@ -1034,9 +1033,8 @@ impl From<ffi::PermissionSet> for PermissionSet {
 
 #[cfg(feature = "serial")]
 impl Listener<PortState> for ffi::PortStateListener {
-    fn update(&mut self, value: PortState) -> MaybeAsync<()> {
+    async fn update(&mut self, value: PortState) {
         self.on_change(value.into());
-        MaybeAsync::ready(())
     }
 }
 

@@ -12,9 +12,7 @@ pub use dnp3_core::app::{
     Shutdown, Timestamp, Variation,
 };
 pub use listener::*;
-pub use maybe_async::*;
 pub use retry::*;
 
 mod listener;
-mod maybe_async;
 mod retry;
