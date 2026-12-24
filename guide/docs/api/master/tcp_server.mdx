@@ -24,7 +24,8 @@ TLS.
 ## Creating the server
 
 Create the server with the local address to listen on, a `LinkIdConfig` and your `ConnectionHandler`. Creating it fails
-if the address can't be bound, for example because another process is listening on it.
+if the address can't be bound, for example because another process is listening on it. With port 0, the
+operating system assigns the port, which `MasterServer.getLocalPort` returns (Rust: `ServerHandle::local_addr`).
 
 <Tabs
 groupId="language"

@@ -37,6 +37,12 @@ pub(crate) unsafe fn master_server_destroy(instance: *mut MasterServer) {
     }
 }
 
+pub(crate) unsafe fn master_server_get_local_port(instance: *mut MasterServer) -> u16 {
+    instance
+        .as_ref()
+        .map_or(0, |server| server.handle.local_addr().port())
+}
+
 pub(crate) unsafe fn master_server_shutdown(instance: *mut MasterServer) {
     if let Some(server) = instance.as_ref() {
         server.handle.shutdown();

@@ -34,6 +34,15 @@ pub(crate) fn define_server_components(
         )?
         .build()?;
 
+    let get_local_port = lib
+        .define_method("get_local_port", master_server.clone())?
+        .returns(Primitive::U16, "The port")?
+        .doc(
+            doc("Get the port the server was bound to")
+                .details("Use it to find the port the OS assigned to a server created with port 0. It doesn't change when the server is shut down."),
+        )?
+        .build()?;
+
     let start = lib
         .define_function("master_server_start")?
         .doc(
@@ -52,6 +61,7 @@ pub(crate) fn define_server_components(
     let _master_server = lib
         .define_class(&master_server)?
         .destructor(destructor)?
+        .method(get_local_port)?
         .method(shutdown)?
         .doc("A TCP server that accepts connections from outstations, each the channel of one master")?
         .static_method(start)?

@@ -430,17 +430,20 @@ class LifecycleTest {
     }
   }
 
-  // catches a server shutdown that keeps its listener open, and errors other than CONSUMED
-  // after it
+  // catches a server shutdown that keeps its listener open, errors other than CONSUMED after it,
+  // and a wrong port reported for a server bound to port 0
   @Test
   @Timeout(60)
   void outstationServerShutdown() throws Exception {
     Runtime runtime = runtime(2);
     try {
       OutstationServer server =
-          OutstationServer.create(runtime, new TcpServer(endpoint(20117)), LinkErrorMode.CLOSE);
+          OutstationServer.create(runtime, new TcpServer(endpoint(0)), LinkErrorMode.CLOSE);
       addChannel(server, OUTSTATION_ADDRESS, AddressFilter.any());
+      assertEquals(0, server.getLocalPort().intValue());
       server.bind();
+      int port = server.getLocalPort().intValue();
+      new Socket(InetAddress.getByName("127.0.0.1"), port).close();
 
       server.shutdown();
       server.shutdown();
@@ -448,7 +451,8 @@ class LifecycleTest {
       assertParamError(
           ParamError.CONSUMED, () -> addChannel(server, ushort(1025), AddressFilter.any()));
       assertParamError(ParamError.CONSUMED, server::bind);
-      awaitPortReleased(20117);
+      assertEquals(0, server.getLocalPort().intValue());
+      awaitPortReleased(port);
     } finally {
       runtime.shutdown();
     }
@@ -492,6 +496,8 @@ class LifecycleTest {
       OutstationServer server =
           OutstationServer.create(runtime, new TcpServer(endpoint(20120)), LinkErrorMode.CLOSE);
       addChannel(server, OUTSTATION_ADDRESS, AddressFilter.any());
+      // the port it's bound to, not the one it was given
+      assertEquals(0, server.getLocalPort().intValue());
 
       CompletableFuture<ParamError> fromCallback = new CompletableFuture<>();
       AtomicBoolean tried = new AtomicBoolean();
@@ -568,9 +574,11 @@ class LifecycleTest {
                     String remoteAddr, UShort source, UShort destination, MasterChannel channel) {}
               });
 
+      assertEquals(20122, server.getLocalPort().intValue());
       server.shutdown();
       server.shutdown();
 
+      assertEquals(20122, server.getLocalPort().intValue());
       awaitPortReleased(20122);
     } finally {
       runtime.shutdown();

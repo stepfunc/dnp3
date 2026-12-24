@@ -34,7 +34,6 @@ mod struct_constructors;
 
 enum OutstationServerState {
     Configuring(dnp3::tcp::Server),
-    #[allow(dead_code)]
     Running(ServerHandle),
     /// Binding consumed the server and failed, so it can't be used again
     BindFailed,
@@ -136,6 +135,13 @@ pub(crate) unsafe fn outstation_server_create(
 pub(crate) unsafe fn outstation_server_destroy(server: *mut OutstationServer) {
     if !server.is_null() {
         drop(Box::from_raw(server));
+    }
+}
+
+pub(crate) unsafe fn outstation_server_get_local_port(server: *mut OutstationServer) -> u16 {
+    match server.as_ref().map(|server| server.state()).as_deref() {
+        Some(OutstationServerState::Running(handle)) => handle.local_addr().port(),
+        _ => 0,
     }
 }
 

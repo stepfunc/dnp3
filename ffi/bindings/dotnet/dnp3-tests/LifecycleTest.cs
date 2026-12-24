@@ -297,8 +297,8 @@ namespace dnp3_tests
             }
         }
 
-        // catches server shutdowns that keep the listener open, and errors other than Consumed
-        // after an OutstationServer's shutdown
+        // catches server shutdowns that keep the listener open, errors other than Consumed after an
+        // OutstationServer's shutdown, and a wrong port reported for a server bound to port 0
         [TestMethod]
         [Timeout(60000)]
         public async Task ServerShutdown()
@@ -306,10 +306,19 @@ namespace dnp3_tests
             var runtime = CreateRuntime();
             try
             {
-                var outstationServer = OutstationServer.Create(runtime, new TcpServer(Endpoint(20134)), LinkErrorMode.Close);
+                var outstationServer = OutstationServer.Create(runtime, new TcpServer(Endpoint(0)), LinkErrorMode.Close);
                 var station = AddChannel(outstationServer, OutstationAddress);
+                Assert.AreEqual(0, outstationServer.GetLocalPort());
                 outstationServer.Bind();
-                var masterServer = MasterServer.Start(runtime, new TcpServer(Endpoint(20135)), new LinkIdConfig(), new ConnectionHandler());
+                var masterServer = MasterServer.Start(runtime, new TcpServer(Endpoint(0)), new LinkIdConfig(), new ConnectionHandler());
+                var outstationPort = outstationServer.GetLocalPort();
+                var masterPort = masterServer.GetLocalPort();
+                Assert.AreNotEqual(outstationPort, masterPort);
+                foreach (var port in new[] { outstationPort, masterPort })
+                {
+                    using var client = new System.Net.Sockets.TcpClient();
+                    await client.ConnectAsync(IPAddress.Loopback, port);
+                }
 
                 station.Channel.Shutdown();
                 station.Channel.Shutdown();
@@ -320,8 +329,10 @@ namespace dnp3_tests
 
                 AssertParamError(ParamError.Consumed, () => AddChannel(outstationServer, 1025));
                 AssertParamError(ParamError.Consumed, () => outstationServer.Bind());
-                await AwaitPortReleased(20134);
-                await AwaitPortReleased(20135);
+                Assert.AreEqual(0, outstationServer.GetLocalPort());
+                Assert.AreEqual(masterPort, masterServer.GetLocalPort());
+                await AwaitPortReleased(outstationPort);
+                await AwaitPortReleased(masterPort);
             }
             finally
             {

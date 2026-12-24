@@ -38,6 +38,9 @@ Creating the server doesn't bind it: that waits for `bind`, once its channels ar
 * `0.0.0.0` for all adapters
 * The IP address for a particular adapter
 
+Port 0 binds a port the operating system assigns. After `bind`, read it with `OutstationServer.getLocalPort` (Rust:
+`ServerHandle::local_addr`).
+
 
 <Tabs
 groupId="language"
