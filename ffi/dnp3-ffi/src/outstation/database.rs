@@ -415,14 +415,6 @@ impl From<AttrDefError> for ffi::AttrDefError {
     }
 }
 
-pub fn update_options_default() -> ffi::UpdateOptions {
-    ffi::UpdateOptionsFields {
-        update_static: true,
-        event_mode: ffi::EventMode::Detect,
-    }
-    .into()
-}
-
 pub struct OctetStringValue {
     inner: Vec<u8>,
 }
@@ -437,17 +429,17 @@ impl OctetStringValue {
     }
 }
 
-pub unsafe fn octet_string_value_create() -> *mut OctetStringValue {
+pub(crate) unsafe fn octet_string_value_create() -> *mut OctetStringValue {
     Box::into_raw(Box::new(OctetStringValue::new()))
 }
 
-pub unsafe fn octet_string_value_destroy(octet_string: *mut OctetStringValue) {
+pub(crate) unsafe fn octet_string_value_destroy(octet_string: *mut OctetStringValue) {
     if !octet_string.is_null() {
         drop(Box::from_raw(octet_string));
     }
 }
 
-pub unsafe fn octet_string_value_add(octet_string: *mut OctetStringValue, value: u8) {
+pub(crate) unsafe fn octet_string_value_add(octet_string: *mut OctetStringValue, value: u8) {
     if let Some(octet_string) = octet_string.as_mut() {
         octet_string.inner.push(value);
     }

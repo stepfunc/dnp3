@@ -767,7 +767,7 @@ macro_rules! implement_iterator {
             }
         }
 
-        pub unsafe fn $ffi_func_name(it: *mut $it_name<'_>) -> Option<&$ffi_type> {
+        pub(crate) unsafe fn $ffi_func_name(it: *mut $it_name<'_>) -> Option<&$ffi_type> {
             let it = it.as_mut();
             it.map(|it| {
                 it.next();
@@ -1034,7 +1034,7 @@ impl<'a> OctetStringIterator<'a> {
     }
 }
 
-pub unsafe fn octet_string_iterator_next(
+pub(crate) unsafe fn octet_string_iterator_next(
     it: *mut OctetStringIterator<'_>,
 ) -> Option<&ffi::OctetString<'_>> {
     let it = it.as_mut();

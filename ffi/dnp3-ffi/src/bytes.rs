@@ -45,7 +45,7 @@ impl<'a> ByteIterator<'a> {
     }
 }
 
-pub unsafe fn byte_iterator_next(it: *mut ByteIterator) -> *const u8 {
+pub(crate) unsafe fn byte_iterator_next(it: *mut ByteIterator) -> *const u8 {
     let it = it.as_mut();
     match it {
         None => std::ptr::null(),

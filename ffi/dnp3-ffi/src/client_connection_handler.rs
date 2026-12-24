@@ -97,7 +97,7 @@ pub struct ClientConnectionHandlerAdapter {
 }
 
 impl ClientConnectionHandlerAdapter {
-    pub fn new(callback: crate::ffi::ClientConnectionHandler, span_name: String) -> Self {
+    pub(crate) fn new(callback: crate::ffi::ClientConnectionHandler, span_name: String) -> Self {
         Self {
             callback,
             span_name,

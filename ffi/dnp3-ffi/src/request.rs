@@ -42,13 +42,13 @@ impl Request {
     }
 }
 
-pub unsafe fn read_request_create() -> *mut ReadRequest {
+pub(crate) unsafe fn read_request_create() -> *mut ReadRequest {
     Box::into_raw(Box::new(ReadRequest {
         inner: dnp3::master::ReadRequest::new(),
     }))
 }
 
-pub unsafe fn read_request_destroy(request: *mut ReadRequest) {
+pub(crate) unsafe fn read_request_destroy(request: *mut ReadRequest) {
     if !request.is_null() {
         drop(Box::from_raw(request));
     }
@@ -128,13 +128,13 @@ pub(crate) unsafe fn read_request_add_two_byte_limited_count(
     }
 }
 
-pub unsafe fn request_create() -> *mut Request {
+pub(crate) unsafe fn request_create() -> *mut Request {
     Box::into_raw(Box::new(Request {
         inner: dnp3::master::Request::new(),
     }))
 }
 
-pub unsafe fn request_destroy(request: *mut Request) {
+pub(crate) unsafe fn request_destroy(request: *mut Request) {
     if !request.is_null() {
         drop(Box::from_raw(request));
     }

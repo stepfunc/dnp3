@@ -95,7 +95,7 @@ pub(crate) unsafe fn link_id_config_set_decode_level(
     Config::update(instance, |x| x.decode_level(value.into()))
 }
 
-pub unsafe fn accept_handler_accept(
+pub(crate) unsafe fn accept_handler_accept(
     instance: *mut AcceptHandler,
     error_mode: ffi::LinkErrorMode,
     config: *mut crate::MasterChannelConfig,
@@ -107,7 +107,7 @@ pub unsafe fn accept_handler_accept(
     Ok(())
 }
 
-pub unsafe fn identified_link_handler_accept(
+pub(crate) unsafe fn identified_link_handler_accept(
     instance: *mut IdentifiedLinkHandler,
     error_mode: ffi::LinkErrorMode,
     config: *mut crate::MasterChannelConfig,
@@ -118,7 +118,7 @@ pub unsafe fn identified_link_handler_accept(
     Ok(())
 }
 
-pub unsafe fn accept_handler_get_link_identity(
+pub(crate) unsafe fn accept_handler_get_link_identity(
     instance: *mut AcceptHandler,
 ) -> Result<(), ParamError> {
     let handler = instance.as_mut().ok_or(ParamError::NullParameter)?;
