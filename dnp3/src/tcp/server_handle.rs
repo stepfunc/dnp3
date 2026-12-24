@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 
 /// Handle to a running TCP or TLS server. Dropping the handle shuts down the server.
 pub struct ServerHandle {
-    pub(crate) addr: Option<SocketAddr>,
+    pub(crate) addr: SocketAddr,
     pub(crate) signal: crate::util::shutdown::ShutdownSignal,
 }
 
@@ -22,7 +22,7 @@ impl std::fmt::Debug for ServerHandle {
 
 impl ServerHandle {
     /// The local address the server is bound to, which gives the port of a server bound to port 0
-    pub fn local_addr(&self) -> Option<SocketAddr> {
+    pub fn local_addr(&self) -> SocketAddr {
         self.addr
     }
 
