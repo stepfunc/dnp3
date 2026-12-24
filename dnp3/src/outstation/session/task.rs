@@ -4,11 +4,12 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::future::Future;
+use std::future::{pending, ready, Future};
 
 use dnp3_core::outstation::{Outstation, OutstationSetup, OutstationTransport};
 
 use super::driver::Driver;
+use crate::app::Shutdown;
 use crate::link::EndpointAddress;
 use crate::outstation::database::SharedDatabase;
 use crate::outstation::handle::ChannelObserver;
@@ -17,6 +18,7 @@ use crate::outstation::{
     OutstationError,
 };
 use crate::phys::{PhysLayer, PhysSettings};
+use crate::session::RoleSession;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::RunError;
 use crate::util::run_state::RunObserver;
@@ -31,6 +33,8 @@ pub(super) type Session<'a, A> = dnp3_core::outstation::Session<'a, A, SharedDat
 pub(crate) struct OutstationRunner<A: OutstationApplication> {
     core: Core<A>,
     driver: Driver,
+    /// the master address a connection's handler supplied last, instead of the configured one
+    master: Option<EndpointAddress>,
 }
 
 /// What an outstation channel's task is built from: its settings, its outstations, and
@@ -88,48 +92,64 @@ impl<A: OutstationApplication> ChannelSetup<A> {
             write_timeout: self.config.write_timeout,
         };
         let driver = Driver::new(clock, self.observer, phys);
-        OutstationRunner { core, driver }
+        OutstationRunner {
+            core,
+            driver,
+            master: None,
+        }
     }
 }
 
 impl<A: OutstationApplication> OutstationRunner<A> {
-    /// The channel's run state
-    pub(crate) fn run_state(&mut self) -> &mut RunObserver {
-        self.driver.run_state()
-    }
-
-    /// Run the outstation task asynchronously until a `RunError` occurs, with `master` as in
-    /// [`Self::run_until`].
-    ///
-    /// Cancel-safe: dropping this future drops the session, which ends it exactly as returning
-    /// from it does.
-    pub(crate) async fn run(
-        &mut self,
-        io: &mut PhysLayer,
-        master: Option<EndpointAddress>,
-    ) -> RunError {
-        let Err(err) = self.run_until(io, master, std::future::pending::<!>).await;
-        err
-    }
-
-    /// Run a communication session with `master`, or the configured master if `None`, until
-    /// either a `RunError` occurs or the future `cancel` returns resolves while no input is being
-    /// handled.
+    /// Run a communication session until either a `RunError` occurs or the future `cancel` returns
+    /// resolves while no input is being handled.
     ///
     /// Writes and idle waits stay cancellable by `cancel`, a disable and a shutdown, while input
     /// that is being handled always finishes before the session switches connections or stops.
     /// `cancel` is called when the session starts.
+    ///
+    /// Cancel-safe: dropping this future drops the session, which ends it exactly as returning
+    /// from it does.
     pub(crate) async fn run_until<R, C: Future<Output = R>, F: FnOnce() -> C>(
         &mut self,
         io: &mut PhysLayer,
-        master: Option<EndpointAddress>,
         cancel: F,
     ) -> Result<R, RunError> {
-        let OutstationRunner { core, driver } = self;
+        let OutstationRunner {
+            core,
+            driver,
+            master,
+        } = self;
         // the session ends however the run does, when it drops: an error, the cancellation, or the
         // run dropped
-        let session = core.begin_session(master);
+        let session = core.begin_session(*master);
         driver.run(io, session, cancel).await
+    }
+}
+
+impl<A: OutstationApplication> RoleSession for OutstationRunner<A> {
+    fn run_state(&mut self) -> &mut RunObserver {
+        self.driver.run_state()
+    }
+
+    // an outstation's handles send its task nothing
+    fn offline(&mut self) -> (&mut RunObserver, impl Future<Output = Shutdown>) {
+        (self.run_state(), pending())
+    }
+
+    fn set_master_address(&mut self, address: EndpointAddress) {
+        self.master = Some(address);
+    }
+
+    fn run(&mut self, mut io: PhysLayer) -> impl Future<Output = RunError> {
+        async move {
+            let Err(err) = self.run_until(&mut io, pending::<!>).await;
+            err
+        }
+    }
+
+    fn finish(self) -> impl Future<Output = ()> {
+        ready(())
     }
 }
 

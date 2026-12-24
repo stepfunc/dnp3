@@ -12,6 +12,7 @@ use crate::master::session::task::MasterRunner;
 use crate::master::tests::harness::call_task;
 use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig, PollErrorKind};
 use crate::session::wait_for_retry;
+use crate::util::lifecycle::StopReason;
 use crate::util::test_support::{watchdog, NullHandler};
 
 /// An enabled master with no associations, and the channel that controls it
@@ -52,7 +53,6 @@ async fn a_call_made_during_a_retry_wait_is_answered_before_it_ends() {
     .await;
 }
 
-use crate::util::lifecycle::StopReason;
 #[tokio::test]
 async fn retry_wait_accepts_a_delay_too_long_to_represent() {
     watchdog(async {

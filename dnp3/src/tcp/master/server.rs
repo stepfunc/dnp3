@@ -19,7 +19,7 @@ use crate::link::LinkErrorMode;
 use crate::master::session::task::MasterRunner;
 use crate::master::{MasterApplication, MasterChannel, MasterChannelConfig};
 use crate::phys::{PhysLayer, Socket};
-use crate::session::wait_for_enabled;
+use crate::session::{wait_for_enabled, RoleSession};
 use crate::tcp::accept::{Acceptor, Listen, ServerEvent};
 use crate::tcp::task_pool::TaskPool;
 use crate::tcp::{ServerHandle, TcpServer};

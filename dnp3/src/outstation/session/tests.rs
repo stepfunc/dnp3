@@ -40,6 +40,7 @@ use crate::outstation::{
     OutstationHandle, PointIndices, PointType, RequestError, RestartDelay,
 };
 use crate::phys::{PhysAddr, PhysLayer};
+use crate::session::RoleSession;
 use crate::udp::OutstationUdpConfig;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{
@@ -691,7 +692,7 @@ async fn a_replacement_drops_a_half_written_ack_and_the_input_it_held_up() {
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
         let driver = tokio::spawn(async move {
             let mut phys = PhysLayer::duplex(stream);
-            let res = task.run_until(&mut phys, None, || cancel_rx).await;
+            let res = task.run_until(&mut phys, || cancel_rx).await;
             (task, res)
         });
 
@@ -716,7 +717,7 @@ async fn a_replacement_drops_a_half_written_ack_and_the_input_it_held_up() {
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
         let driver = tokio::spawn(async move {
             let mut phys = PhysLayer::duplex(stream);
-            task.run_until(&mut phys, None, || cancel_rx).await
+            task.run_until(&mut phys, || cancel_rx).await
         });
         let mut first = [0; 17];
         peer.read_exact(&mut first).await.unwrap();
@@ -759,8 +760,8 @@ async fn unsolicited_over_a_small_duplex(
     });
     let (stream, mut peer) = tokio::io::duplex(15);
     let driver = tokio::spawn(async move {
-        let mut phys = PhysLayer::duplex(stream);
-        task.run(&mut phys, None).await
+        let phys = PhysLayer::duplex(stream);
+        task.run(phys).await
     });
     enable_unsolicited(&mut peer).await;
     (handle, peer, driver)
@@ -812,8 +813,8 @@ async fn a_change_to_any_outstations_database_wakes_the_channel() {
         let mut task = setup.into_runner(OutstationTransport::stream(LinkErrorMode::Close));
         let (stream, mut peer) = tokio::io::duplex(1024);
         let _driver = tokio::spawn(async move {
-            let mut phys = PhysLayer::duplex(stream);
-            task.run(&mut phys, None).await
+            let phys = PhysLayer::duplex(stream);
+            task.run(phys).await
         });
 
         // B's null unsolicited response, confirmed, then unsolicited responses enabled for class 1
@@ -947,7 +948,7 @@ async fn an_outstation_logs_at_the_configured_level_and_then_the_one_set_last() 
         let (stream, mut peer) = tokio::io::duplex(16);
         let mut phys = PhysLayer::duplex(stream);
         let settle = || tokio::time::sleep(Duration::from_millis(10));
-        assert_eq!(task.run_until(&mut phys, None, settle).await, Ok(()));
+        assert_eq!(task.run_until(&mut phys, settle).await, Ok(()));
         assert_eq!(task.phys_level(), PhysDecodeLevel::Length);
 
         let traffic_after_a_new_level = async {
@@ -956,7 +957,7 @@ async fn an_outstation_logs_at_the_configured_level_and_then_the_one_set_last() 
             peer.write_all(&MASTER_REQUEST).await.unwrap();
             settle().await;
         };
-        let run = task.run_until(&mut phys, None, || traffic_after_a_new_level);
+        let run = task.run_until(&mut phys, || traffic_after_a_new_level);
         assert_eq!(run.await, Ok(()));
         assert_eq!(task.phys_level(), PhysDecodeLevel::Data);
     })
@@ -971,8 +972,8 @@ async fn a_malformed_frame_ends_the_session_with_its_link_fault() {
         let (mut task, _handle) = new_task(false, NullApplication);
         let (stream, mut peer) = tokio::io::duplex(64);
         let driver = tokio::spawn(async move {
-            let mut phys = PhysLayer::duplex(stream);
-            task.run(&mut phys, None).await
+            let phys = PhysLayer::duplex(stream);
+            task.run(phys).await
         });
 
         peer.write_all(&[0x05, 0x65]).await.unwrap();
@@ -999,8 +1000,8 @@ fn new_stalled_write_task() -> (
 async fn stalled_write_is_cancelled_immediately_by_shutdown_and_disable() {
     for expected in [StopReason::Shutdown, StopReason::Disable] {
         watchdog(async move {
-            let (mut task, handle, mut phys, _peer) = new_stalled_write_task();
-            let driver = tokio::spawn(async move { task.run(&mut phys, None).await });
+            let (mut task, handle, phys, _peer) = new_stalled_write_task();
+            let driver = tokio::spawn(async move { task.run(phys).await });
 
             tokio::time::sleep(Duration::from_millis(10)).await;
             assert!(!driver.is_finished());

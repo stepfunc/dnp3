@@ -21,6 +21,7 @@ use crate::master::{
 };
 use crate::phys::PhysLayer;
 use crate::session::wait_for_enabled;
+use crate::session::RoleSession;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{
     link_frame, quiet, segment_frame, transport_header, user_data, MASTER_USER_DATA,

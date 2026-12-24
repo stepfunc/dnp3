@@ -251,6 +251,7 @@ mod tests {
         UpdateOptions,
     };
     use crate::phys::PhysLayer;
+    use crate::session::RoleSession;
     use crate::util::lifecycle::{RunError, StopReason};
     use crate::util::test_support::{outstation_config, watchdog, NullApplication};
 
@@ -301,8 +302,8 @@ mod tests {
             let mut session = task.setup.into_runner(transport);
             let (stream, _peer) = tokio::io::duplex(1024);
             let driver = tokio::spawn(async move {
-                let mut phys = PhysLayer::duplex(stream);
-                session.run(&mut phys, None).await
+                let phys = PhysLayer::duplex(stream);
+                session.run(phys).await
             });
 
             drop(channel);
@@ -336,10 +337,10 @@ mod tests {
             let transport = OutstationTransport::stream(LinkErrorMode::Close);
             let mut session = task.setup.into_runner(transport);
             let (stream, _peer) = tokio::io::duplex(4);
-            let mut phys = PhysLayer::duplex(stream);
+            let phys = PhysLayer::duplex(stream);
 
             let started = tokio::time::Instant::now();
-            let err = session.run(&mut phys, None).await;
+            let err = session.run(phys).await;
             let timed_out = IoFault::from(std::io::ErrorKind::TimedOut);
             assert_eq!(err, RunError::Io(timed_out));
             assert_eq!(started.elapsed(), limit);

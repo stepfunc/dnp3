@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
-use crate::session::{RoleSession, SessionSettings};
+use crate::session::RoleSession;
 use crate::udp::factory::UdpFactory;
 use dnp3_core::driver::EndReason;
 
@@ -38,7 +38,7 @@ impl<S: RoleSession> UdpTask<S> {
         }
     }
 
-    // an `async fn` would hold `self` twice: 1,144 more bytes for a master, 792 for an outstation
+    // an `async fn` would hold `self` twice, about 1 KB more
     pub(crate) fn run(mut self) -> impl Future<Output = ()> {
         async move {
             run_connection(&mut self).await;
@@ -73,8 +73,8 @@ impl<S: RoleSession> Connection for UdpTask<S> {
 
     async fn disabled(&mut self) {}
 
-    async fn open(&mut self) -> Result<(PhysLayer, (), SessionSettings), OpenError> {
-        Ok((self.socket.open().await?, (), SessionSettings::default()))
+    async fn open(&mut self) -> Result<(PhysLayer, ()), OpenError> {
+        Ok((self.socket.open().await?, ()))
     }
 
     async fn failed(&mut self, _: (), err: EndReason) -> Duration {
