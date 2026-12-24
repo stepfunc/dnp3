@@ -611,7 +611,7 @@ impl Active {
 
         ctx.application.on_solicited_confirmed(wait.series.ecsn);
         ctx.state.broadcast.confirmed(ResponseFunction::Response);
-        ctx.clear_written_events().await;
+        ctx.clear_written_events(wait.series.fin).await;
 
         if wait.series.fin {
             return Self::idle();
@@ -684,7 +684,7 @@ impl Active {
         ctx.application.on_unsolicited_confirmed(seq);
         match wait.kind {
             // the state the response left: the leftovers of its batch keep the batch's deadline
-            UnsolicitedWaitKind::Events { .. } => ctx.clear_written_events().await,
+            UnsolicitedWaitKind::Events { .. } => ctx.clear_written_events(true).await,
             UnsolicitedWaitKind::Null => ctx.state.unsolicited = UnsolicitedState::Ready,
         }
         // IEEE 1815-2012 Table 6-1 row 2: a READ held during the wait is answered on entry
