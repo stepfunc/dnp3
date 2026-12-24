@@ -11,7 +11,7 @@
 use core::future::Future;
 
 use super::read::ReadOutcome;
-use super::started::{LinkCheck, NextRun, Started, TaskMeta};
+use super::started::{LinkCheck, Started, TaskMeta};
 use crate::app::format::write;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{parse_fragment, Response};
@@ -21,11 +21,12 @@ use crate::driver::token::PollOutcome;
 use crate::fmt::{Instrument, Span};
 use crate::link::error::{LinkFault, LogicError};
 use crate::link::EndpointAddress;
-use crate::master::association::{AssociationMap, Next as Scheduled, StartFailed};
+use crate::master::association::{AssociationMap, Next as Scheduled};
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
 use crate::master::extract::ProcessableResponse;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
+use crate::master::tasks::time::StartFailed;
 use crate::master::tasks::{
     respond, AssociationTask, NonReadDone, NonReadStep, NonReadTask, ReadTask, RequestWriter,
     SolicitedTask, Task, TaskSink,
@@ -410,8 +411,7 @@ impl<A: MasterApplication, S: Completions> Next<A, S> {
     ) -> Self {
         match confirm {
             Some(control) => Self::Staged(StagedTx::Confirm { to, control, then }),
-            // input ran the application's callbacks since the master was entered
-            None => then.proceed(associations, NextRun::FromNextEntry),
+            None => then.proceed(associations),
         }
     }
 }
@@ -885,8 +885,7 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
                 task.complete(associations, seq);
                 Next::Sent
             }
-            // the confirm was written after the callbacks of what it confirms
-            Self::Confirm { then, .. } => then.proceed(associations, NextRun::FromEntry),
+            Self::Confirm { then, .. } => then.proceed(associations),
             Self::LinkStatus { check, timeout } => Next::Waiting(Waiting::AwaitLinkStatus {
                 check,
                 deadline: Deadline::after_write(timeout, associations.now()),
@@ -927,7 +926,7 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
             Self::Confirm { to, control, then } => {
                 let then = then.remove(address, associations);
                 if to.link == address {
-                    return Settled::Dropped(then.proceed(associations, NextRun::FromEntry));
+                    return Settled::Dropped(then.proceed(associations));
                 }
                 Settled::Kept(Self::Confirm { to, control, then })
             }
@@ -985,16 +984,14 @@ enum Then<A: MasterApplication, S: Completions> {
 }
 
 impl<A: MasterApplication, S: Completions> Then<A, S> {
-    /// Go on, ending a read with a periodic poll's next run or an automatic scan's retry counted
-    /// from `next_run`
-    fn proceed(self, associations: &mut AssociationMap<A, S>, next_run: NextRun) -> Next<A, S> {
+    /// Do what follows, ending a task that finished
+    fn proceed(self, associations: &mut AssociationMap<A, S>) -> Next<A, S> {
         match self {
             Self::Idle => Next::Idle,
             Self::Wait(waiting) => Next::Waiting(waiting),
             Self::Assemble(read) => read.await_next(associations.now()),
             Self::FinishRead(read) => {
-                read.read
-                    .complete(associations, &read.outcome, read.seq, next_run);
+                read.read.complete(associations, &read.outcome, read.seq);
                 Next::Idle
             }
             Self::NonRead(step, seq) => step.proceed(associations, seq),
@@ -1043,10 +1040,9 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
                 },
                 _,
             ) => Started { task, meta }.fail(associations, err),
-            // what's finished leaves the master idle. The poll of a finished read runs next one
-            // period after the master's last entry
+            // what's finished leaves the master idle
             finished @ (Self::Idle | Self::FinishRead(_) | Self::NonRead(..)) => {
-                drop(finished.proceed(associations, NextRun::FromEntry));
+                drop(finished.proceed(associations));
             }
         }
     }

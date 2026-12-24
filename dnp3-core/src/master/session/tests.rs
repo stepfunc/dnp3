@@ -70,8 +70,8 @@ use crate::transport::writer::{Chunk, Transmission};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
 use crate::util::test_support::{
-    feed, fill, poll_once, proptest_config, Sent, WallClockBound, MASTER_REPLY, MASTER_REQUEST,
-    OUTSTATION_REQUEST,
+    feed, fill, named_case, poll_once, proptest_config, Sent, WallClockBound, MASTER_REPLY,
+    MASTER_REQUEST, OUTSTATION_REQUEST,
 };
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -542,6 +542,73 @@ impl MasterApplication for SlowFailures<'_> {
     }
 }
 
+// catches a read, or another automatic task, that fails and runs again a period or a retry delay
+// after the time read before the application's callbacks rather than after them
+#[test]
+fn a_task_that_fails_runs_again_from_after_the_callbacks() {
+    let period = Duration::from_secs(10);
+    let retry = Duration::from_secs(1);
+    let quiet = AssociationConfig::quiet().auto_tasks_retry_strategy(RetryStrategy::new(
+        Period::saturating(retry),
+        Period::saturating(retry),
+    ));
+    let disable_unsolicited = quiet.disable_unsol_classes(EventClasses::all());
+    // the outstation still reports a restart
+    let restarted: &[u8] = &[0xC0, 0x81, 0x80, 0x00];
+    let cases = [
+        ("a poll times out", quiet, period, None),
+        (
+            "DISABLE_UNSOLICITED times out",
+            disable_unsolicited,
+            retry,
+            None,
+        ),
+        ("the restart bit stays set", quiet, retry, Some(restarted)),
+    ];
+    for (name, config, delay, response) in cases {
+        named_case(name, || {
+            let _bound = WallClockBound::new();
+            let clock = TestClock::new();
+            let app = SlowFailures {
+                clock: &clock,
+                delay: Duration::from_secs(5),
+            };
+            let mut master: Master<_, TestCompletions> = core_with(app, config);
+            if delay == period {
+                let (request, period) = class0_poll(period);
+                master
+                    .manage()
+                    .add_poll(OUTSTATION, request, period, START.monotonic)
+                    .unwrap();
+                clock.advance(delay);
+            }
+            let mut session = master.begin_session(None);
+            if response.is_some() {
+                let mut unsolicited = unsol_null(Sequence::new(0), false);
+                unsolicited[2] = 0x80;
+                receive(&mut session, &unsolicited, clock.now());
+                // its confirm
+                send(&mut session, clock.now());
+            }
+            send(&mut session, clock.now());
+
+            match response {
+                Some(response) => receive(&mut session, response, clock.now()),
+                None => {
+                    clock.advance(RESPONSE_TIMEOUT);
+                    let timed_out = clock.now();
+                    assert_eq!(poll(&mut session, timed_out), due(timed_out));
+                }
+            }
+            let told = clock.now().monotonic;
+            assert_eq!(
+                poll(&mut session, clock.now()),
+                Polled::Wait(Some(told.saturating_add(delay)))
+            );
+        });
+    }
+}
+
 // catches a time sync that fails to start, and arms its retry from the time read before the
 // application's callbacks rather than after them, and a scheduler that goes on to the retry in the
 // same poll as the failure
@@ -599,31 +666,11 @@ fn a_user_time_sync_that_fails_to_start_leaves_the_next_to_another_poll() {
     let not_started = Err(TaskErrorDetail::SystemTimeNotAvailable.into());
 
     assert_eq!(poll(&mut session, START), due(START));
-    assert_eq!(poll(&mut session, START), due(START));
-    // each requester is told at the entry after its failure
     assert_eq!(first.try_recv(), Ok(not_started));
     assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
-    assert_eq!(poll(&mut session, START), Polled::Wait(None));
-    assert_eq!(second.try_recv(), Ok(not_started));
-}
-
-// catches a removal that drops the requester of a time sync whose failure to start is left for
-// the next entry, which no longer finds the association to tell it
-#[test]
-fn removing_an_association_tells_the_requester_of_a_time_sync_that_failed_to_start() {
-    let _bound = WallClockBound::new();
-    // without a wall time, it fails to start
-    let mut master = core(null());
-    let mut session = master.begin_session(None);
-    let rx = queue_time_sync(&mut session, TimeSyncProcedure::Lan);
-
     assert_eq!(poll(&mut session, START), due(START));
-    session.manage().remove_association(OUTSTATION);
+    assert_eq!(second.try_recv(), Ok(not_started));
     assert_eq!(poll(&mut session, START), Polled::Wait(None));
-    assert_eq!(
-        rx.try_recv(),
-        Ok(Err(TaskErrorDetail::SystemTimeNotAvailable.into()))
-    );
 }
 
 /// Queue a read of `request`, returning the receiver of its outcome
@@ -903,10 +950,10 @@ impl MasterApplication for SlowSuccess<'_> {
     }
 }
 
-// catches a periodic poll whose response it confirms, and whose next run counts from after the
-// callback that reports its success rather than from the confirm's write
+// catches a periodic poll whose response it confirms, and whose next run counts from the confirm's
+// write rather than from after the callback that reports its success
 #[test]
-fn a_confirmed_periodic_poll_runs_again_one_period_after_its_confirm() {
+fn a_confirmed_periodic_poll_runs_again_one_period_after_its_callbacks() {
     let _bound = WallClockBound::new();
     let clock = TestClock::new();
     let app = SlowSuccess {
@@ -921,11 +968,11 @@ fn a_confirmed_periodic_poll_runs_again_one_period_after_its_confirm() {
     send(&mut session, clock.now());
     // FIR, FIN and CON
     receive(&mut session, &[0xE0, 0x81, 0x00, 0x00], clock.now());
-    let confirmed = clock.now();
-    send(&mut session, confirmed);
+    send(&mut session, clock.now());
+    let reported = clock.now();
     assert_eq!(
-        poll(&mut session, clock.now()),
-        Polled::Wait(Some(confirmed.monotonic.saturating_add(period)))
+        poll(&mut session, reported),
+        Polled::Wait(Some(reported.monotonic.saturating_add(period)))
     );
 }
 
@@ -1418,10 +1465,10 @@ fn a_user_time_sync_completes_before_its_success_is_reported() {
     );
 }
 
-// catches a user's time sync that fails to start and tells its requester in the poll that
-// started it, or reports it to the application as a task
+// catches a user's time sync that fails to start and is reported to the application as a task, or
+// whose requester isn't told
 #[test]
-fn a_user_time_sync_that_fails_to_start_completes_at_the_next_entry_without_task_callbacks() {
+fn a_user_time_sync_that_fails_to_start_completes_without_task_callbacks() {
     let _bound = WallClockBound::new();
     let log = Log::default();
     let mut master = logged_core(&log, AssociationConfig::quiet());
@@ -1432,9 +1479,9 @@ fn a_user_time_sync_that_fails_to_start_completes_at_the_next_entry_without_task
 
     // without a wall time, it fails to start
     assert_eq!(poll(&mut session, START), due(START));
-    assert_eq!(log.take(), []);
-    assert_eq!(poll(&mut session, START), Polled::Wait(None));
     assert_eq!(log.take(), [Event::Completed("time", false)]);
+    assert_eq!(poll(&mut session, START), Polled::Wait(None));
+    assert_eq!(log.take(), []);
 }
 
 // catches a command without acknowledgement whose requester is told before it's written, or
@@ -1719,26 +1766,6 @@ fn a_new_session_keeps_the_keep_alive_deadline() {
         poll(&mut session, resumed),
         Polled::Wait(Some(after(Duration::from_secs(10)).monotonic))
     );
-}
-
-// catches a session end that leaves what the last task left for the next entry: the requester of a
-// time sync that failed to start just before the connection was lost would be told only when the
-// next session begins, which may be never
-#[test]
-fn ending_a_session_tells_the_requester_of_a_time_sync_that_failed_to_start() {
-    let _bound = WallClockBound::new();
-    let log = Log::default();
-    let mut master = logged_core(&log, AssociationConfig::quiet());
-    let mut session = master.begin_session(None);
-    // without a wall time, it fails to start, and its requester is told at the next entry
-    session
-        .synchronize_time(OUTSTATION, TimeSyncProcedure::Lan, log.sink("sync"))
-        .unwrap();
-    assert_eq!(poll(&mut session, START), due(START));
-    assert_eq!(log.take(), []);
-
-    session.end(EndReason::Disconnected);
-    assert_eq!(log.take(), [Event::Completed("sync", false)]);
 }
 
 /// A master with a quiet association whose application, requesters and file readers record to

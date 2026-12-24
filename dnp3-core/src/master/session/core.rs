@@ -569,9 +569,8 @@ impl<A: MasterApplication, S: Completions> CoreOps for Master<A, S> {
         self.phase.written(&mut self.associations, now)
     }
 
-    /// Take the time, and do what the last task left for this entry: tell the requester of a
-    /// time sync that failed to start, or count a periodic poll's next run or an automatic scan's
-    /// retry
+    /// Take the time, and count from it what the last task left to schedule: a periodic poll's
+    /// next run, or an automatic task's retry
     fn enter(&mut self, now: Now) {
         self.associations.enter(now);
     }

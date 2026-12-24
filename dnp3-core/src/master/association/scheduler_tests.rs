@@ -979,12 +979,7 @@ impl System {
         };
         let answer = match outcome {
             Outcome::Timeout => {
-                fail_running(
-                    association,
-                    now,
-                    task.details,
-                    TaskErrorDetail::ResponseTimeout,
-                );
+                fail_running(association, task.details, TaskErrorDetail::ResponseTimeout);
                 return Ok(());
             }
             Outcome::Answer(answer) => answer,
@@ -1007,23 +1002,18 @@ impl System {
                     },
                     ReadAction::Continue,
                 );
-                let schedule = match outcome.result(&read) {
+                match outcome.result(&read) {
                     Ok(()) => {
                         let events = outcome.events_without_request_errors();
-                        association
-                            .complete_read(read, events)
-                            .map(ReadSchedule::Poll)
+                        association.complete_read(read, events);
                     }
-                    Err(err) => read.on_task_error(err),
-                };
-                if let Some(schedule) = schedule {
-                    association.schedule_read(now, schedule);
+                    Err(err) => association.fail_read(read, err),
                 }
             }
             Task::Solicited(SolicitedTask::NonRead(task)) => {
                 association.process_iin(iin);
                 if iin.has_bad_request_error() {
-                    association.fail_non_read(now, task, TaskErrorDetail::RejectedByIin2(iin));
+                    association.fail_non_read(task, TaskErrorDetail::RejectedByIin2(iin));
                 } else {
                     let fragment = ResponseHeader::solicited(Sequence::default(), iin).to_bytes();
                     let response = parse_response(&fragment);
@@ -1042,7 +1032,7 @@ impl System {
                     let NonReadStep::Done(done) = step else {
                         return Err(TestCaseError::fail("a task took a second request"));
                     };
-                    let _: Result<(), TaskErrorDetail> = association.complete_non_read(now, done);
+                    let _: Result<(), TaskErrorDetail> = association.complete_non_read(done);
                 }
             }
             Task::NoResponse(task) => task.on_task_error(TaskErrorDetail::ResponseTimeout),
@@ -1062,17 +1052,12 @@ fn parse_response(fragment: &[u8]) -> Response<'_> {
 /// Fail a task that ran, the way the session does for its kind
 fn fail_running(
     association: &mut Association<Clock, TestCompletions>,
-    now: Now,
     task: Task<Clock, TestCompletions>,
     err: TaskErrorDetail,
 ) {
     match task {
-        Task::Solicited(SolicitedTask::Read(task)) => {
-            if let Some(schedule) = task.on_task_error(err) {
-                association.schedule_read(now, schedule);
-            }
-        }
-        Task::Solicited(SolicitedTask::NonRead(task)) => association.fail_non_read(now, task, err),
+        Task::Solicited(SolicitedTask::Read(task)) => association.fail_read(task, err),
+        Task::Solicited(SolicitedTask::NonRead(task)) => association.fail_non_read(task, err),
         task => task.on_task_error(err),
     }
 }
@@ -1224,6 +1209,8 @@ fn run(case: Case) -> Result<(), TestCaseError> {
                             association.complete(&running, outcome, now);
                         }
                         system.complete(task, outcome)?;
+                        // what the task left to schedule counts from the next entry
+                        system.map.enter(system.now());
                         if let Some(id) = running.user {
                             // the request the model expected is the one that ran
                             let reply = system.requests[usize::try_from(id)?].take();
