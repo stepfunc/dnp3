@@ -21,16 +21,15 @@ use crate::app::{ExponentialBackOff, FunctionCode, RetryStrategy};
 use crate::app::{Iin, ResponseHeader};
 use crate::app::{Period, Sequence};
 use crate::link::EndpointAddress;
-use crate::master::completion::{Complete, Completions};
+use crate::master::completion::Completions;
 use crate::master::error::{
-    AssociationErrorDetail, PollErrorDetail, TaskError, TaskErrorDetail, TimeSyncError,
-    TimeSyncErrorDetail,
+    AssociationErrorDetail, PollErrorDetail, TaskError, TaskErrorDetail, TimeSyncErrorDetail,
 };
 use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
 use crate::master::poll::{ActivePoll, PollId, PollMap, PollRun};
 use crate::master::request::{Classes, PollRequest, TimeSyncProcedure};
 use crate::master::tasks::auto::AutoTask;
-use crate::master::tasks::time::{FailedStart, PendingTimeSync, TimeSyncSink};
+use crate::master::tasks::time::{PendingTimeSync, StartFailed};
 use crate::master::tasks::{AssociationTask, QueuedTask, ReadTask, Task};
 use crate::master::{MasterApplication, ReadAction, ReadType, TaskType};
 use crate::transport::FragmentAddr;
@@ -311,6 +310,8 @@ pub(crate) struct Association<A: MasterApplication, S: Completions> {
     next_link_status_deadline: Option<MonotonicTime>,
     startup_integrity_done: bool,
     events_available: EventClasses,
+    /// what the task that ended since the master was last entered left to schedule
+    reschedule: Option<Reschedule>,
 }
 
 impl<A: MasterApplication, S: Completions> Association<A, S> {
@@ -332,6 +333,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             next_link_status_deadline: config.keep_alive.map(|period| period.deadline(now)),
             startup_integrity_done: false,
             events_available: EventClasses::none(),
+            reschedule: None,
             config,
         }
     }
@@ -364,16 +366,22 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         self.app.current_time(clock_time)
     }
 
-    /// Schedule what a read that ended left to schedule, from `now`
-    pub(crate) fn schedule_read(&mut self, now: Now, schedule: ReadSchedule) {
-        let retry = self.config.auto_tasks_retry_strategy;
-        match schedule {
-            ReadSchedule::Poll(run) => self.polls.complete(run, now.monotonic),
-            ReadSchedule::RetryIntegrity => {
-                self.auto_tasks.integrity_scan.failure(retry, now.monotonic)
-            }
-            ReadSchedule::RetryEvents => self.auto_tasks.event_scan.failure(retry, now.monotonic),
-        }
+    /// Enter the master at `now`, from which what the last task left to schedule counts
+    pub(crate) fn enter(&mut self, now: Now) {
+        let state = match self.reschedule.take() {
+            None => return,
+            Some(Reschedule::Poll(run)) => return self.polls.complete(run, now.monotonic),
+            Some(Reschedule::Integrity) => &mut self.auto_tasks.integrity_scan,
+            Some(Reschedule::Events) => &mut self.auto_tasks.event_scan,
+            Some(Reschedule::TimeSync) => &mut self.auto_tasks.time_sync,
+            Some(Reschedule::Auto(task)) => self.auto_tasks.state_mut(&task),
+        };
+        state.failure(self.config.auto_tasks_retry_strategy, now.monotonic);
+    }
+
+    /// Leave `what` to schedule at the master's next entry
+    pub(crate) fn reschedule(&mut self, what: Reschedule) {
+        self.reschedule = Some(what);
     }
 
     /// Disable the periodic poll of `run`, whose request can't be formatted, so it can't be run
@@ -471,21 +479,13 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         self.auto_tasks.on_success(task);
     }
 
-    pub(crate) fn on_auto_task_failure(&mut self, now: Now, task: &AutoTask) {
-        self.auto_tasks
-            .state_mut(task)
-            .failure(self.config.auto_tasks_retry_strategy, now.monotonic);
-    }
-
     pub(crate) fn on_time_sync_success(&mut self) {
         self.auto_tasks.time_sync.done();
     }
 
-    pub(crate) fn on_time_sync_failure(&mut self, now: Now, err: TimeSyncErrorDetail) {
+    pub(crate) fn on_time_sync_failure(&mut self, err: TimeSyncErrorDetail) {
         warn!("auto time sync failed: {err}");
-        self.auto_tasks
-            .time_sync
-            .failure(self.config.auto_tasks_retry_strategy, now.monotonic);
+        self.reschedule(Reschedule::TimeSync);
     }
 
     pub(crate) fn on_link_activity(&mut self, now: Now) {
@@ -670,8 +670,6 @@ pub(crate) struct AssociationMap<A: MasterApplication, S: Completions> {
     priority: VecDeque<EndpointAddress>,
     /// the time the master was last entered at, which the associations are passed
     now: Now,
-    /// what the last task left to do at the next entry's time
-    deferred: Option<Deferred<TimeSyncSink<S>>>,
     /// the serial of the next poll added to any association
     next_poll_serial: u64,
 }
@@ -764,54 +762,20 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for AssociationSetup
     }
 }
 
-/// What a read that ended leaves to schedule from a time: the next run of a periodic poll, or the
-/// retry of an automatic scan that failed
-#[derive(Copy, Clone)]
-pub(crate) enum ReadSchedule {
+/// What a task that ended leaves to schedule. It counts from the master's next entry, because the
+/// application's callbacks may have run since the time the master has
+pub(crate) enum Reschedule {
     /// the next run of a periodic poll, one period later
     Poll(PollRun),
     /// the retry of the startup integrity scan, after its backoff
-    RetryIntegrity,
+    Integrity,
     /// the retry of the automatic event scan, after its backoff
-    RetryEvents,
+    Events,
+    /// the retry of the automatic time sync, after its backoff
+    TimeSync,
+    /// the retry of another automatic task, after its backoff
+    Auto(AutoTask),
 }
-
-/// What a task leaves for the master's next entry to do at that entry's time, because the
-/// application's callbacks ran since the time the master has: the next run of a periodic poll
-/// and the retry of an automatic scan count from after their read's callbacks, and the retry of
-/// an automatic time sync from after the callbacks that reported its failure
-enum Deferred<D> {
-    /// what a read left to schedule
-    Read(EndpointAddress, ReadSchedule),
-    /// a time sync that failed to start: its requester is told at the next entry
-    TimeSyncStart(EndpointAddress, FailedStart<D>),
-    /// an automatic time sync that failed on a response
-    TimeSyncFailure(EndpointAddress, TimeSyncErrorDetail),
-}
-
-impl<D: Complete<Result<(), TimeSyncError>>> Deferred<D> {
-    /// The association it's for
-    fn address(&self) -> EndpointAddress {
-        match self {
-            Self::Read(address, _)
-            | Self::TimeSyncStart(address, _)
-            | Self::TimeSyncFailure(address, _) => *address,
-        }
-    }
-
-    /// Settle it as its association is removed: only a time sync that failed to start has
-    /// someone to tell
-    fn remove(self) {
-        match self {
-            Self::TimeSyncStart(_, failed) => failed.fail_removed(),
-            Self::Read(..) | Self::TimeSyncFailure(..) => {}
-        }
-    }
-}
-
-/// A time sync failed to start, and the application's callbacks were told: scan the schedule
-/// again
-pub(crate) struct StartFailed;
 
 #[derive(Copy, Clone)]
 pub(crate) struct NoAssociation {
@@ -824,7 +788,6 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
             map: BTreeMap::new(),
             priority: VecDeque::new(),
             now: Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None),
-            deferred: None,
             next_poll_serial: 0,
         }
     }
@@ -832,7 +795,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// End the session: fail the queued requests with `err`, and start each association over for
     /// the next session. The timers keep running from one session to the next
     pub(crate) fn end_session(&mut self, err: TaskErrorDetail) {
-        // what the last task left for the next entry is done at the time the master has
+        // what the last task left to schedule counts from the time the master has
         self.enter(self.now);
         for association in &mut self.map.values_mut() {
             association.reset(err);
@@ -844,41 +807,17 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         self.map.contains_key(&address)
     }
 
-    /// Enter the master at `now`, doing first what the last task left for this time
+    /// Enter the master at `now`
     pub(crate) fn enter(&mut self, now: Now) {
         self.now = now;
-        match self.deferred.take() {
-            Some(Deferred::Read(id, schedule)) => {
-                if let Ok(association) = self.get_mut(id) {
-                    association.schedule_read(now, schedule);
-                }
-            }
-            Some(Deferred::TimeSyncStart(id, failed)) => match self.get_mut(id) {
-                Ok(association) => association.fail_time_sync_start(now, failed),
-                Err(_) => failed.fail_removed(),
-            },
-            Some(Deferred::TimeSyncFailure(id, err)) => {
-                if let Ok(association) = self.get_mut(id) {
-                    association.on_time_sync_failure(now, err);
-                }
-            }
-            None => {}
+        for association in self.map.values_mut() {
+            association.enter(now);
         }
     }
 
     /// The time the master was last entered at
     pub(crate) fn now(&self) -> Now {
         self.now
-    }
-
-    /// Schedule what a read that ended left to schedule, from the next entry
-    pub(crate) fn schedule_read_later(&mut self, id: EndpointAddress, schedule: ReadSchedule) {
-        self.deferred = Some(Deferred::Read(id, schedule));
-    }
-
-    /// Retry an automatic time sync that failed on a response, after a delay from the next entry
-    pub(crate) fn fail_time_sync_later(&mut self, id: EndpointAddress, err: TimeSyncErrorDetail) {
-        self.deferred = Some(Deferred::TimeSyncFailure(id, err));
     }
 
     /// Add an association reached at `destination` whose timers start `now`, unless one has its
@@ -954,13 +893,6 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// Remove the association with `address`, failing its queued requests, and return its
     /// application
     pub(crate) fn remove(&mut self, address: EndpointAddress) -> Option<A> {
-        // what the last task left for the next entry would find no association, or another. It
-        // goes first: a time sync that failed to start left the queue ahead of the requests still
-        // in it, and the next entry would have told its requester before running any of them
-        match self.deferred.take() {
-            Some(deferred) if deferred.address() == address => deferred.remove(),
-            other => self.deferred = other,
-        }
         self.priority.retain(|x| *x != address);
         let mut association = self.map.remove(&address)?;
         association.fail_queued_requests(TaskErrorDetail::NoSuchAssociation(address));
@@ -1018,7 +950,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
             };
             if let Some(task) = association.next_request() {
                 move_to_back(&mut self.priority, index);
-                return start_task(association, self.now, task, &mut self.deferred).map(Some);
+                return start_task(association, self.now, task).map(Some);
             }
         }
         Ok(None)
@@ -1038,8 +970,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
                     // scan then starts after it, so associations whose time syncs keep failing
                     // can't hold up the others
                     move_to_back(&mut self.priority, index);
-                    return start_task(association, self.now, task, &mut self.deferred)
-                        .map(Next::Now);
+                    return start_task(association, self.now, task).map(Next::Now);
                 }
                 Next::NotBefore(time) => next = next.or_not_before(time),
                 Next::None => {}
@@ -1056,21 +987,14 @@ fn move_to_back(priority: &mut VecDeque<EndpointAddress>, index: usize) {
     }
 }
 
-/// Start a task, or report that it failed to start. Its requester is told at the next entry, so
-/// an automatic time sync's retry counts from after the application's callbacks the failure ran
+/// Start a task, or report that it failed to start, which its requester was told
 fn start_task<A: MasterApplication, S: Completions>(
     association: &mut Association<A, S>,
     now: Now,
     task: QueuedTask<A, S>,
-    deferred: &mut Option<Deferred<TimeSyncSink<S>>>,
 ) -> Result<AssociationTask<A, S>, StartFailed> {
-    match association.start_task(now, task) {
-        Ok(task) => Ok(AssociationTask::new(association.dest(), task)),
-        Err(failed) => {
-            *deferred = Some(Deferred::TimeSyncStart(association.address.link, failed));
-            Err(StartFailed)
-        }
-    }
+    let task = association.start_task(now, task)?;
+    Ok(AssociationTask::new(association.dest(), task))
 }
 
 #[cfg(test)]

@@ -49,17 +49,9 @@ impl<D: Complete<Result<(), TimeSyncError>>> Requester<D> {
     }
 }
 
-/// A time synchronization that failed to start because the system time wasn't available. The
-/// application's callbacks were told; [`Association::fail_time_sync_start`] tells its requester
-pub(crate) struct FailedStart<D>(Requester<D>);
-
-impl<D: Complete<Result<(), TimeSyncError>>> FailedStart<D> {
-    /// Tell the requester, when its association was removed before it could be told: the user,
-    /// as [`Association::fail_time_sync_start`] does. An automatic one has no one to tell
-    pub(crate) fn fail_removed(self) {
-        self.0.fail(TaskErrorDetail::SystemTimeNotAvailable)
-    }
-}
+/// A time synchronization failed to start because the system time wasn't available, which its
+/// requester was told, and for an automatic one, the application's callbacks too
+pub(crate) struct StartFailed;
 
 /// A time synchronization that hasn't started. Starting it captures the time the first
 /// request is based on.
@@ -171,11 +163,6 @@ impl<D> TimeSyncTask<D> {
         }
         Ok(())
     }
-
-    /// True if it was started automatically, with no requester but the schedule
-    pub(crate) fn is_auto(&self) -> bool {
-        matches!(self.requester, Requester::Auto)
-    }
 }
 
 impl<D: Complete<Result<(), TimeSyncError>>> TimeSyncTask<D> {
@@ -192,13 +179,13 @@ impl<D: Complete<Result<(), TimeSyncError>>> TimeSyncTask<D> {
 }
 
 impl<A: MasterApplication, S: Completions> Association<A, S> {
-    /// Start a time synchronization `now`. If the system time isn't available, the application's
-    /// callbacks are told and it fails to start
+    /// Start a time synchronization `now`. If the system time isn't available, it fails to start,
+    /// which its requester is told, and for an automatic one, the application's callbacks too
     pub(crate) fn start_time_sync(
         &mut self,
         now: Now,
         task: PendingTimeSync<TimeSyncSink<S>>,
-    ) -> Result<TimeSyncTask<TimeSyncSink<S>>, FailedStart<TimeSyncSink<S>>> {
+    ) -> Result<TimeSyncTask<TimeSyncSink<S>>, StartFailed> {
         let time = self.get_system_time(now.wall);
         let state = match task.procedure {
             TimeSyncProcedure::NonLan => time.map(|_| State::MeasureDelay(now.monotonic)),
@@ -209,24 +196,16 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         match state {
             Some(state) => Ok(TimeSyncTask::new(state, task.requester)),
             None => {
+                let err = TaskErrorDetail::SystemTimeNotAvailable;
                 if matches!(task.requester, Requester::Auto) {
                     let seq = self.seq();
                     self.notify_task_start(TaskType::TimeSync, task.first_function(), seq);
-                    self.notify_task_fail(
-                        TaskType::TimeSync,
-                        TaskErrorDetail::SystemTimeNotAvailable,
-                    );
+                    self.notify_task_fail(TaskType::TimeSync, err);
                 }
-                Err(FailedStart(task.requester))
+                self.tell_time_sync_requester(task.requester, Err(err.into()));
+                Err(StartFailed)
             }
         }
-    }
-
-    /// Tell the requester of a time synchronization that failed to start, `now`: the user, or
-    /// for an automatic one, the schedule, which retries it
-    pub(crate) fn fail_time_sync_start(&mut self, now: Now, failed: FailedStart<TimeSyncSink<S>>) {
-        let err = TaskErrorDetail::SystemTimeNotAvailable;
-        self.complete_time_sync_requester(now, failed.0, Err(err.into()));
     }
 
     /// Handle the response to a time synchronization, returning it if it has another request to
@@ -248,11 +227,10 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
     /// Report the outcome of a time synchronization that ran
     pub(crate) fn complete_time_sync(
         &mut self,
-        now: Now,
         task: TimeSyncTask<TimeSyncSink<S>>,
         result: Result<(), TimeSyncErrorDetail>,
     ) {
-        self.complete_time_sync_requester(now, task.requester, result)
+        self.tell_time_sync_requester(task.requester, result)
     }
 
     /// The time to write to the outstation, from the response to the delay measurement
@@ -340,9 +318,8 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
     }
 
     /// Report the outcome to the user, or for an automatic time synchronization, to the schedule
-    fn complete_time_sync_requester(
+    fn tell_time_sync_requester(
         &mut self,
-        now: Now,
         requester: Requester<TimeSyncSink<S>>,
         result: Result<(), TimeSyncErrorDetail>,
     ) {
@@ -350,7 +327,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             Requester::User(done) => done.complete(result.map_err(Into::into)),
             Requester::Auto => match result {
                 Ok(()) => self.on_time_sync_success(),
-                Err(err) => self.on_time_sync_failure(now, err),
+                Err(err) => self.on_time_sync_failure(err),
             },
         }
     }
@@ -377,6 +354,13 @@ mod tests {
     use scursor::WriteCursor;
 
     use super::*;
+
+    impl<D> TimeSyncTask<D> {
+        /// True if it was started automatically, with no requester but the schedule
+        pub(crate) fn is_auto(&self) -> bool {
+            matches!(self.requester, Requester::Auto)
+        }
+    }
 
     /// g60v2, g60v3, g60v4 and g60v1 headers, which no time sync response has
     const CLASS_1230: &[u8] = &[60, 2, 0x06, 60, 3, 0x06, 60, 4, 0x06, 60, 1, 0x06];
@@ -430,7 +414,7 @@ mod tests {
     ) -> Result<Option<NonReadTask<A, TestCompletions>>, TaskErrorDetail> {
         match answer(task, association, now, iin, objects) {
             NonReadStep::Next(task) => Ok(Some(task)),
-            NonReadStep::Done(done) => association.complete_non_read(now, done).map(|()| None),
+            NonReadStep::Done(done) => association.complete_non_read(done).map(|()| None),
         }
     }
 
@@ -685,7 +669,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let task = check_write_request(task, system_time);
-            association.fail_non_read(START, task, TaskErrorDetail::ResponseTimeout);
+            association.fail_non_read(task, TaskErrorDetail::ResponseTimeout);
             assert_eq!(
                 result.take().unwrap(),
                 Err(TaskErrorDetail::ResponseTimeout.into())
@@ -698,10 +682,7 @@ mod tests {
                 non_lan_time_sync_single_time_setup();
             association.get_system_time(None); // Empty the time
 
-            let Err(failed) = association.start_time_sync(START, task) else {
-                panic!("started without the system time");
-            };
-            association.fail_time_sync_start(START, failed);
+            assert!(association.start_time_sync(START, task).is_err());
             assert_eq!(
                 result.take().unwrap(),
                 Err(TaskErrorDetail::SystemTimeNotAvailable.into())
@@ -822,7 +803,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let task = check_write_request(task, system_time);
-            association.fail_non_read(START, task, TaskErrorDetail::ResponseTimeout);
+            association.fail_non_read(task, TaskErrorDetail::ResponseTimeout);
             assert_eq!(
                 result.take().unwrap(),
                 Err(TaskErrorDetail::ResponseTimeout.into())
@@ -834,10 +815,7 @@ mod tests {
             let (task, _system_time, mut association, result) = lan_time_sync_setup();
             association.get_system_time(None); // Empty the time
 
-            let Err(failed) = association.start_time_sync(START, task) else {
-                panic!("started without the system time");
-            };
-            association.fail_time_sync_start(START, failed);
+            assert!(association.start_time_sync(START, task).is_err());
             assert_eq!(
                 result.take().unwrap(),
                 Err(TaskErrorDetail::SystemTimeNotAvailable.into())
@@ -922,10 +900,7 @@ mod tests {
             let (task, _system_time, mut association, result) = direct_write_setup();
             association.get_system_time(None); // Empty the time
 
-            let Err(failed) = association.start_time_sync(START, task) else {
-                panic!("started without the system time");
-            };
-            association.fail_time_sync_start(START, failed);
+            assert!(association.start_time_sync(START, task).is_err());
             assert_eq!(
                 result.take().unwrap(),
                 Err(TaskErrorDetail::SystemTimeNotAvailable.into())
@@ -1224,17 +1199,13 @@ mod tests {
             let pending = PendingTimeSync::user(case.procedure, done);
             let mut task = match association.start_time_sync(start, pending) {
                 Ok(task) => NonReadTask::TimeSync(task),
-                Err(failed) => {
-                    assert_eq!(result.take(), None);
-                    association.fail_time_sync_start(start, failed);
-                    return (requests, result.take());
-                }
+                Err(StartFailed) => return (requests, result.take()),
             };
             for reply in [case.first, case.second] {
                 requests.push(request(&task));
                 let (iin1, objects) = match reply {
                     Answer::Fail(err) => {
-                        association.fail_non_read(responded, task, err);
+                        association.fail_non_read(task, err);
                         return (requests, result.take());
                     }
                     Answer::Respond(iin1, objects) => (iin1, objects),
@@ -1247,8 +1218,7 @@ mod tests {
                     NonReadStep::Next(next) => task = next,
                     NonReadStep::Done(done) => {
                         // the session's view of the outcome is the session tests' concern
-                        let _: Result<(), TaskErrorDetail> =
-                            association.complete_non_read(responded, done);
+                        let _: Result<(), TaskErrorDetail> = association.complete_non_read(done);
                         return (requests, result.take());
                     }
                 }

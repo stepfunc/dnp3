@@ -11,7 +11,7 @@ use crate::app::parse::parser::Response;
 use crate::app::EventClasses;
 use crate::app::FunctionCode;
 use crate::app::ResponseHeader;
-use crate::master::association::{Association, ReadSchedule};
+use crate::master::association::{Association, Reschedule};
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{
     CommandError, CommandErrorDetail, CommandResponseError, TaskError, TaskErrorDetail,
@@ -19,14 +19,14 @@ use crate::master::error::{
 };
 use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
 use crate::master::file::{FileError, FileErrorDetail};
-use crate::master::poll::{ActivePoll, PollRun};
+use crate::master::poll::ActivePoll;
 use crate::master::request::Classes;
 use crate::master::tasks::auto::AutoTask;
 use crate::master::tasks::command::CommandTask;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::restart::RestartType;
-use crate::master::tasks::time::{FailedStart, PendingTimeSync, TimeSyncSink, TimeSyncTask};
+use crate::master::tasks::time::{PendingTimeSync, StartFailed, TimeSyncSink, TimeSyncTask};
 use crate::master::{MasterApplication, ReadAction, ReadType, TaskType};
 
 use crate::master::tasks::empty_response::EmptyResponseRequest;
@@ -563,31 +563,24 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
         }
     }
 
-    /// Report how the read ended to its requester, without its association, which was removed. An
-    /// automatic read has none, so a failure is only logged
-    pub(crate) fn report(self, result: Result<(), TaskErrorDetail>) {
-        match (self, result) {
-            (ReadTask::SingleRead(task), Ok(())) => task.end(Ok(())),
-            (task, Err(err)) => {
-                task.on_task_error(err);
-            }
-            (
-                ReadTask::StartupIntegrity(_) | ReadTask::PeriodicPoll(_) | ReadTask::EventScan(_),
-                Ok(()),
-            ) => {}
+    /// Report to the read's requester that it succeeded, without its association, which was
+    /// removed. An automatic read has none
+    pub(crate) fn succeed(self) {
+        match self {
+            ReadTask::SingleRead(task) => task.end(Ok(())),
+            ReadTask::StartupIntegrity(_) | ReadTask::PeriodicPoll(_) | ReadTask::EventScan(_) => {}
         }
     }
 
     /// Fail the read, reporting to its requester. An automatic read has none, so it's only logged.
     /// Returns what the read leaves to schedule, the retry of an automatic scan or a periodic
-    /// poll's next run, for a caller with its association to apply with
-    /// [`Association::schedule_read`], or to disable the poll
-    pub(crate) fn on_task_error(self, err: TaskErrorDetail) -> Option<ReadSchedule> {
+    /// poll's next run, for a caller with its association
+    pub(crate) fn on_task_error(self, err: TaskErrorDetail) -> Option<Reschedule> {
         self.log_failure(err);
         match self {
-            ReadTask::StartupIntegrity(_) => Some(ReadSchedule::RetryIntegrity),
-            ReadTask::PeriodicPoll(poll) => Some(ReadSchedule::Poll(poll.run())),
-            ReadTask::EventScan(_) => Some(ReadSchedule::RetryEvents),
+            ReadTask::StartupIntegrity(_) => Some(Reschedule::Integrity),
+            ReadTask::PeriodicPoll(poll) => Some(Reschedule::Poll(poll.run())),
+            ReadTask::EventScan(_) => Some(Reschedule::Events),
             ReadTask::SingleRead(task) => {
                 task.end(Err(err));
                 None
@@ -611,7 +604,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         &mut self,
         now: Now,
         task: QueuedTask<A, S>,
-    ) -> Result<Task<A, S>, FailedStart<TimeSyncSink<S>>> {
+    ) -> Result<Task<A, S>, StartFailed> {
         match task {
             QueuedTask::Ready(task) => Ok(task),
             QueuedTask::TimeSync(task) => self.start_time_sync(now, task).map(Task::from),
@@ -635,34 +628,33 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         }
     }
 
-    /// Complete a read, given whether it returned events without an IIN2 request error. Returns
-    /// the run of a periodic poll, for the caller to schedule its next run with
-    /// [`Self::schedule_read`]
+    /// Complete a read, given whether it returned events without an IIN2 request error
     pub(crate) fn complete_read(
         &mut self,
         task: ReadTask<A, S>,
         events_without_request_errors: bool,
-    ) -> Option<PollRun> {
+    ) {
         match task {
             ReadTask::StartupIntegrity(_) => self.on_integrity_scan_complete(),
-            ReadTask::PeriodicPoll(poll) => return Some(poll.run()),
+            ReadTask::PeriodicPoll(poll) => self.reschedule(Reschedule::Poll(poll.run())),
             ReadTask::EventScan(_) => self.on_event_scan_complete(events_without_request_errors),
             ReadTask::SingleRead(task) => task.end(Ok(())),
         }
-        None
+    }
+
+    /// Fail a read
+    pub(crate) fn fail_read(&mut self, task: ReadTask<A, S>, err: TaskErrorDetail) {
+        if let Some(what) = task.on_task_error(err) {
+            self.reschedule(what);
+        }
     }
 
     /// Fail a non-read task that ran: an automatic task or time synchronization updates the
     /// schedule, any other task reports to its requester
-    pub(crate) fn fail_non_read(
-        &mut self,
-        now: Now,
-        task: NonReadTask<A, S>,
-        err: TaskErrorDetail,
-    ) {
+    pub(crate) fn fail_non_read(&mut self, task: NonReadTask<A, S>, err: TaskErrorDetail) {
         match task {
-            NonReadTask::Auto(task) => self.complete_auto_task(now, &task, Err(err)),
-            NonReadTask::TimeSync(task) => self.complete_time_sync(now, task, Err(err.into())),
+            NonReadTask::Auto(task) => self.complete_auto_task(task, Err(err)),
+            NonReadTask::TimeSync(task) => self.complete_time_sync(task, Err(err.into())),
             task => task.on_task_error(err),
         }
     }
@@ -671,20 +663,19 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
     /// schedule, any other task reports to its requester. Returns the outcome as the session sees it
     pub(crate) fn complete_non_read(
         &mut self,
-        now: Now,
         done: NonReadDone<A, S>,
     ) -> Result<(), TaskErrorDetail> {
         match done {
             NonReadDone::Auto(task, result) => {
-                self.complete_auto_task(now, &task, result);
+                self.complete_auto_task(task, result);
                 result
             }
             NonReadDone::TimeSync(task, result) => {
-                self.complete_time_sync(now, task, result);
+                self.complete_time_sync(task, result);
                 result.map_err(RequestError::task_error)
             }
             NonReadDone::Failed(task, err) => {
-                self.fail_non_read(now, task, err);
+                self.fail_non_read(task, err);
                 Err(err)
             }
             // only the requester is told
