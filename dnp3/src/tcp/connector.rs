@@ -139,7 +139,8 @@ pub trait ClientConnectionHandler: Send {
     )]
     fn connecting(&mut self, addr: SocketAddr, hostname: Option<&str>) {}
 
-    /// Notification that a connection attempt failed
+    /// Notification that a connection attempt failed, including one whose local address couldn't be
+    /// used
     #[expect(
         unused_variables,
         reason = "the default implementation ignores the notification"
@@ -153,7 +154,7 @@ pub trait ClientConnectionHandler: Send {
     )]
     fn connected(&mut self, addr: SocketAddr, hostname: Option<&str>) {}
 
-    /// Notification that DNS resolution failed
+    /// Notification that DNS resolution failed, or found no addresses
     #[expect(
         unused_variables,
         reason = "the default implementation ignores the notification"

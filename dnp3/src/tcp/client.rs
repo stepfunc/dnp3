@@ -131,7 +131,7 @@ impl ClientLink {
             }
             EndpointInner::Hostname(hostname) => hostname,
         };
-        let addrs = match lookup_host(hostname.as_str()).await {
+        let addrs = match resolve(hostname.as_str()).await {
             Ok(addrs) => addrs,
             Err(err) => {
                 tracing::warn!("Unable to resolve: '{hostname}', err: {err}");
@@ -162,34 +162,13 @@ impl ClientLink {
         local_endpoint: Option<SocketAddr>,
         hostname: Option<&str>,
     ) -> Option<PhysLayer> {
-        let result = if addr.is_ipv4() {
-            TcpSocket::new_v4()
-        } else {
-            TcpSocket::new_v6()
-        };
-
-        let socket = match result {
-            Ok(x) => x,
-            Err(err) => {
-                tracing::warn!("unable to create socket: {}", err);
-                return None;
-            }
-        };
-
-        if let Some(local) = local_endpoint {
-            if let Err(err) = socket.bind(local) {
-                tracing::warn!("unable to bind socket to {}: {}", local, err);
-                return None;
-            }
-        }
-
         match hostname {
             None => tracing::info!("connecting to {addr}"),
             Some(host) => tracing::info!("connecting to {addr} ({host})"),
         }
         self.connect_handler.connecting(addr, hostname);
 
-        let phys = self.connect_socket(socket, addr, timeout).await;
+        let phys = self.connect_socket(addr, timeout, local_endpoint).await;
         if phys.is_none() {
             self.connect_handler.connect_failed(addr, hostname);
         }
@@ -198,10 +177,11 @@ impl ClientLink {
 
     async fn connect_socket(
         &mut self,
-        socket: TcpSocket,
         addr: SocketAddr,
         timeout: Option<Period>,
+        local_endpoint: Option<SocketAddr>,
     ) -> Option<PhysLayer> {
+        let socket = open_socket(addr, local_endpoint)?;
         let fut = connect(socket, addr);
         let result = match timeout {
             None => fut.await,
@@ -230,6 +210,38 @@ impl ClientLink {
 
         Some(phys)
     }
+}
+
+/// A socket to connect to `addr` with, bound to `local` if it's set. A failure is logged
+fn open_socket(addr: SocketAddr, local: Option<SocketAddr>) -> Option<TcpSocket> {
+    let result = if addr.is_ipv4() {
+        TcpSocket::new_v4()
+    } else {
+        TcpSocket::new_v6()
+    };
+    let socket = match result {
+        Ok(x) => x,
+        Err(err) => {
+            tracing::warn!("unable to create socket: {}", err);
+            return None;
+        }
+    };
+    if let Some(local) = local {
+        if let Err(err) = socket.bind(local) {
+            tracing::warn!("unable to bind socket to {}: {}", local, err);
+            return None;
+        }
+    }
+    Some(socket)
+}
+
+/// The addresses of `hostname`, at least one
+async fn resolve(hostname: &str) -> std::io::Result<impl Iterator<Item = SocketAddr> + '_> {
+    let mut addrs = lookup_host(hostname).await?.peekable();
+    if addrs.peek().is_none() {
+        return Err(std::io::Error::other("the name has no addresses"));
+    }
+    Ok(addrs)
 }
 
 impl<S: RoleSession> Connection for ClientTask<S> {
@@ -517,8 +529,7 @@ mod tests {
             ] {
                 let (session, _channel) = master_session();
                 let mut task = ClientTask::new(session, client);
-                let socket = TcpSocket::new_v4().unwrap();
-                let phys = task.link.connect_socket(socket, addr, None).await.unwrap();
+                let phys = task.link.connect_socket(addr, None, None).await.unwrap();
                 let PhysLayer::Tcp(stream) = &phys else {
                     panic!("not a TCP stream");
                 };
@@ -708,13 +719,12 @@ mod tests {
     async fn a_connect_timeout_ending_just_before_the_latest_instant_does_not_panic() {
         watchdog(async {
             let (mut task, _rx, _channel) = client_task(BLACK_HOLE, PostConnectionHandler::Tcp);
-            let socket = TcpSocket::new_v4().unwrap();
             let limit = longest_delay_from(tokio::time::Instant::now())
                 .saturating_sub(Duration::from_micros(500));
 
             let connect =
                 task.link
-                    .connect_socket(socket, BLACK_HOLE, Some(Period::saturating(limit)));
+                    .connect_socket(BLACK_HOLE, Some(Period::saturating(limit)), None);
             assert!(poll_once(pin!(connect)).is_pending());
         })
         .await;
@@ -827,11 +837,8 @@ mod tests {
         .await;
     }
 
-    // A failed local bind and a hostname that resolves to no addresses aren't connection attempts:
-    // the handler hears nothing of them, and the task moves on to the next endpoint
-
     #[tokio::test]
-    async fn hostname_resolving_to_no_addresses_notifies_nothing() {
+    async fn hostname_with_no_addresses_fails_to_resolve_and_tries_the_next_endpoint() {
         watchdog(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
@@ -848,21 +855,28 @@ mod tests {
             );
             assert_eq!(
                 events(&mut rx),
-                [Event::Connecting(addr, None), Event::Connected(addr, None)]
+                [
+                    Event::ResolutionFailed(CANNED.to_string()),
+                    Event::Connecting(addr, None),
+                    Event::Connected(addr, None)
+                ]
             );
         })
         .await;
     }
 
+    // catches a name reported as unresolved because none of its addresses accepted
     #[tokio::test]
-    async fn failed_local_bind_notifies_nothing() {
+    async fn hostname_whose_address_refuses_reports_only_the_failed_attempt() {
         watchdog(async {
+            let (_reserved, refused) = refusing_port();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            // the listener holds the local endpoint, so binding to it fails
-            let mut bind_fails = ConnectionInfo::new(Endpoint::address(addr));
-            bind_fails = bind_fails.local_endpoint(addr);
-            let attempts = vec![bind_fails, ConnectionInfo::new(Endpoint::address(addr))];
+            let host = format!("{CANNED}{refused}");
+            let attempts = vec![
+                hostname(&host),
+                ConnectionInfo::new(Endpoint::address(addr)),
+            ];
             let (mut task, mut rx, _channel) =
                 client_task_with(attempts, PostConnectionHandler::Tcp);
 
@@ -872,7 +886,44 @@ mod tests {
             );
             assert_eq!(
                 events(&mut rx),
-                [Event::Connecting(addr, None), Event::Connected(addr, None)]
+                [
+                    Event::Connecting(refused, Some(host.clone())),
+                    Event::ConnectFailed(refused, Some(host)),
+                    Event::Connecting(addr, None),
+                    Event::Connected(addr, None)
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn failed_local_bind_is_a_failed_attempt_and_tries_the_next_endpoint() {
+        watchdog(async {
+            // the reserved socket holds the local endpoint, so binding to it fails
+            let (_reserved, local) = refusing_port();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let host = format!("{CANNED}{addr}");
+            let attempts = vec![
+                hostname(&host).local_endpoint(local),
+                ConnectionInfo::new(Endpoint::address(addr)),
+            ];
+            let (mut task, mut rx, _channel) =
+                client_task_with(attempts, PostConnectionHandler::Tcp);
+
+            assert_eq!(
+                connected_to(connect_task(&mut task).await),
+                Ok((addr, None))
+            );
+            assert_eq!(
+                events(&mut rx),
+                [
+                    Event::Connecting(addr, Some(host.clone())),
+                    Event::ConnectFailed(addr, Some(host)),
+                    Event::Connecting(addr, None),
+                    Event::Connected(addr, None)
+                ]
             );
         })
         .await;
@@ -881,14 +932,12 @@ mod tests {
     #[tokio::test]
     async fn failed_local_bind_waits_for_the_next_attempt() {
         watchdog(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            // the listener holds the local endpoint, so binding to it fails
-            let mut bind_fails = ConnectionInfo::new(Endpoint::address(addr));
-            bind_fails = bind_fails.local_endpoint(addr);
+            // the reserved socket holds the local endpoint, so binding to it fails
+            let (_reserved, local) = refusing_port();
+            let attempt = ConnectionInfo::new(Endpoint::address(BLACK_HOLE)).local_endpoint(local);
             let (states, mut timeline) = Timeline::new();
             let (mut task, mut rx, _channel) =
-                client_task_listening(vec![bind_fails], PostConnectionHandler::Tcp, states);
+                client_task_listening(vec![attempt], PostConnectionHandler::Tcp, states);
 
             assert_eq!(
                 task.open().await.err(),
@@ -899,7 +948,13 @@ mod tests {
                 .expect_state(ClientState::WaitAfterFailedConnect(Duration::from_secs(60)))
                 .await;
             timeline.assert_quiet();
-            assert_eq!(events(&mut rx), []);
+            assert_eq!(
+                events(&mut rx),
+                [
+                    Event::Connecting(BLACK_HOLE, None),
+                    Event::ConnectFailed(BLACK_HOLE, None)
+                ]
+            );
         })
         .await;
     }
