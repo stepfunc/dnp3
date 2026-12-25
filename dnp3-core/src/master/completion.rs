@@ -7,10 +7,6 @@
 //! How the master core reports the result of a request to whoever made it, without knowing how
 //! they wait for it
 
-use alloc::boxed::Box;
-
-use crate::master::error::TaskError;
-
 /// Where the result of one request goes
 ///
 /// Completing consumes the sink, so a result is reported at most once. A sink can also be dropped
@@ -38,8 +34,7 @@ pub trait Complete<T> {
 /// struct Cells;
 ///
 /// impl Completions for Cells {
-///     type Sink<T: 'static> = Slot<T>;
-///     type ReadSink<R> = Slot<Result<Box<R>, TaskError>>;
+///     type Sink<T> = Slot<T>;
 /// }
 ///
 /// struct Slot<T>(Rc<Cell<Option<T>>>);
@@ -60,9 +55,5 @@ pub trait Complete<T> {
 /// ```
 pub trait Completions {
     /// The sink of a result of type `T`
-    type Sink<T: 'static>: Complete<T>;
-
-    /// The sink of a read made with a reader of its own, which gets the reader back when the read
-    /// succeeds. The reader is dropped when it fails
-    type ReadSink<R>: Complete<Result<Box<R>, TaskError>>;
+    type Sink<T>: Complete<T>;
 }

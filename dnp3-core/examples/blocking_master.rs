@@ -300,8 +300,7 @@ fn print_point<V: Display>(
 /// A program that makes requests gives each a sink it can wait on or look at afterwards, such as
 /// a channel or a shared cell
 impl Completions for NoRequests {
-    type Sink<T: 'static> = Discard;
-    type ReadSink<R> = Discard;
+    type Sink<T> = Discard;
 }
 
 /// A sink that drops the result it's completed with

@@ -490,8 +490,7 @@ impl Drop for FuzzFileReader {
 pub(crate) enum Sinks {}
 
 impl Completions for Sinks {
-    type Sink<T: 'static> = Sink<T>;
-    type ReadSink<R> = Sink<Result<Box<R>, TaskError>>;
+    type Sink<T> = Sink<T>;
 }
 
 /// The sink of one request, which tells the record whether the request succeeded once it's

@@ -59,11 +59,16 @@ impl<A: MasterApplication, S: Completions> UserRequest<A, S> {
     }
 
     /// Read `request`, delivering its measurements to `reader` instead of the application, and
-    /// completing `done` with the reader if the read succeeds
+    /// completing `done` with the reader if the read succeeds. If the read fails, the reader is
+    /// dropped
+    ///
+    /// The reader is kept in a box while the read runs. Pass a `Box` to have that same box back
+    /// in the result, and so reuse it for the next read without allocating. A reader passed by
+    /// value is boxed here
     pub fn read_with<B: Into<Box<A::RequestReader>>>(
         request: ReadRequest,
         reader: B,
-        done: S::ReadSink<A::RequestReader>,
+        done: S::Sink<Result<Box<A::RequestReader>, TaskError>>,
     ) -> Self {
         Self::new(SingleReadTask::Reader(request, reader.into(), done))
     }
