@@ -39,7 +39,7 @@ libc = { version = "0.2.191", default-features = false }
 
 [dev-dependencies]
 sfio-tokio-mock-io = "0.2.0"
-tokio = { version = "1", features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 [features]
