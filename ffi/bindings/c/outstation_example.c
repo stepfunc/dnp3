@@ -278,7 +278,7 @@ int run_server(dnp3_runtime_t *runtime, const char *endpoint, const dnp3_tls_ser
 
     int ret = EXIT_FAILURE;
     if (err) {
-        printf("unable to start the server: %s\n", dnp3_param_error_to_string(err));
+        printf("unable to add the channel or start the server: %s\n", dnp3_param_error_to_string(err));
     }
     else {
         ret = run_outstation(channel, outstation);

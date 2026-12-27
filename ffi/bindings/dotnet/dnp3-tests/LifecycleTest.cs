@@ -47,7 +47,7 @@ namespace dnp3_tests
                 new DatabaseConfig(EventBufferConfig.NoEvents()),
                 new SmokeTest.OutstationApplication());
 
-        // a channel of one outstation on `server`, enabled: one starts disabled
+        // a channel of one outstation, added to `serverBuilder` and enabled: one starts disabled
         static (OutstationChannel Channel, Outstation Outstation) AddChannel(OutstationServerBuilder serverBuilder, ushort address)
         {
             var (builder, outstation) = CreateBuilder(address);
@@ -55,6 +55,10 @@ namespace dnp3_tests
             channel.Enable();
             return (channel, outstation);
         }
+
+        // a builder of a server on a port the OS assigns
+        static OutstationServerBuilder ServerBuilder() =>
+            new OutstationServerBuilder(new TcpServerConfig(Endpoint(0)), LinkErrorMode.Close);
 
         static void AddBinaryInput(Outstation outstation) =>
             outstation.Transaction(db =>
@@ -170,7 +174,7 @@ namespace dnp3_tests
             var association = AddAssociation(channel, OutstationAddress, new SmokeTest.ReadHandler());
             var poll = channel.AddPoll(association, Class0(), TimeSpan.FromSeconds(60));
             var udpChannel = MasterChannel.CreateUdp(runtime, new MasterUdpConfig("127.0.0.1:0"), new MasterChannelConfig(MasterAddress));
-            var serverBuilder = new OutstationServerBuilder(new TcpServerConfig(Endpoint(20131)), LinkErrorMode.Close);
+            var serverBuilder = ServerBuilder();
             var station = AddChannel(serverBuilder, OutstationAddress);
             var server = OutstationServer.StartTcp(runtime, serverBuilder);
 
@@ -234,7 +238,7 @@ namespace dnp3_tests
             var runtime = CreateRuntime();
             try
             {
-                var serverBuilder = new OutstationServerBuilder(new TcpServerConfig(Endpoint(20133)), LinkErrorMode.Close);
+                var serverBuilder = ServerBuilder();
                 AddBinaryInput(AddChannel(serverBuilder, OutstationAddress).Outstation);
                 var server = OutstationServer.StartTcp(runtime, serverBuilder);
 
@@ -252,7 +256,7 @@ namespace dnp3_tests
                     }
                 };
                 var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var channel = CreateChannel(runtime, Endpoint(20133), state =>
+                var channel = CreateChannel(runtime, Endpoint(server.GetLocalPort()), state =>
                 {
                     if (state == ClientState.Connected) connected.TrySetResult(true);
                 });
@@ -309,7 +313,7 @@ namespace dnp3_tests
             var runtime = CreateRuntime();
             try
             {
-                var serverBuilder = new OutstationServerBuilder(new TcpServerConfig(Endpoint(0)), LinkErrorMode.Close);
+                var serverBuilder = ServerBuilder();
                 var station = AddChannel(serverBuilder, OutstationAddress);
                 var outstationServer = OutstationServer.StartTcp(runtime, serverBuilder);
                 var masterServer = MasterServer.StartTcp(runtime, new TcpServerConfig(Endpoint(0)), new LinkIdConfig(), new ConnectionHandler());

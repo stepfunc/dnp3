@@ -40,6 +40,8 @@ typedef struct state_t {
     // outcomes of the full-queue test's reads: two queued, then one refused
     int read_completed[3];
     int read_failed[3];
+    // how many times an application's callbacks were released
+    int releases;
     dnp3_param_error_t call_result;
     dnp3_master_channel_t *channel;
     dnp3_association_id_t association;
@@ -279,7 +281,18 @@ static void on_slot_read_failure(dnp3_read_error_t error, void *ctx)
 
 static void on_released(void *ctx)
 {
-    *(bool *)ctx = true;
+    state_t *state = (state_t *)ctx;
+    lock(state);
+    state->releases++;
+    unlock(state);
+}
+
+static int count_releases(state_t *state)
+{
+    lock(state);
+    int releases = state->releases;
+    unlock(state);
+    return releases;
 }
 
 static void *add_poll(void *ctx)
@@ -670,7 +683,8 @@ static bool destroying_the_wrappers_of_a_server_owned_channel_leaves_it_running(
 // was dropped, or never spawned, has released the application's callbacks
 static bool a_busy_port_fails_the_start_and_leaves_nothing_running(void)
 {
-    const char *endpoint = "127.0.0.1:20149";
+    state_t state;
+    init_state(&state);
     dnp3_runtime_t *runtime = create_runtime();
     dnp3_outstation_server_t *first = NULL;
     dnp3_outstation_channel_t *first_channel = NULL;
@@ -679,20 +693,23 @@ static bool a_busy_port_fails_the_start_and_leaves_nothing_running(void)
     dnp3_outstation_server_t *server = NULL;
     dnp3_outstation_channel_t *channel = NULL;
     dnp3_outstation_t *outstation = NULL;
-    bool released = false;
-    dnp3_outstation_application_t application = {.on_destroy = &on_released, .ctx = &released};
+    dnp3_outstation_application_t application = {.on_destroy = &on_released, .ctx = &state};
 
     bool ok = check(runtime != NULL, "create the runtime") &&
-              check_param(start_outstation_server(runtime, endpoint, &first, &first_channel, &first_outstation), DNP3_PARAM_ERROR_OK,
-                          "start the first server") &&
-              check_param(create_server_builder(endpoint, application, &builder, &channel, &outstation), DNP3_PARAM_ERROR_OK,
-                          "create the second server's builder") &&
-              check(!released, "the builder holds the application") &&
-              check_param(dnp3_outstation_server_start_tcp(runtime, builder, &server), DNP3_PARAM_ERROR_SERVER_BIND_ERROR,
-                          "start a server on a busy port") &&
-              check(released, "the failed start releases the application") &&
-              check_param(dnp3_outstation_server_start_tcp(runtime, builder, &server), DNP3_PARAM_ERROR_CONSUMED,
-                          "start a server from a used-up builder");
+              check_param(start_outstation_server(runtime, "127.0.0.1:0", &first, &first_channel, &first_outstation), DNP3_PARAM_ERROR_OK,
+                          "start the first server");
+    if (ok) {
+        char endpoint[32];
+        snprintf(endpoint, sizeof(endpoint), "127.0.0.1:%u", (unsigned)dnp3_outstation_server_get_local_port(first));
+        ok = check_param(create_server_builder(endpoint, application, &builder, &channel, &outstation), DNP3_PARAM_ERROR_OK,
+                         "create the second server's builder");
+    }
+    ok = ok && check(count_releases(&state) == 0, "the builder holds the application") &&
+         check_param(dnp3_outstation_server_start_tcp(runtime, builder, &server), DNP3_PARAM_ERROR_SERVER_BIND_ERROR,
+                     "start a server on a busy port") &&
+         check(count_releases(&state) == 1, "the failed start releases the application once") &&
+         check_param(dnp3_outstation_server_start_tcp(runtime, builder, &server), DNP3_PARAM_ERROR_CONSUMED,
+                     "start a server from a used-up builder");
 
     dnp3_outstation_server_builder_destroy(builder);
     dnp3_outstation_server_destroy(server);
@@ -702,7 +719,7 @@ static bool a_busy_port_fails_the_start_and_leaves_nothing_running(void)
     dnp3_outstation_channel_destroy(first_channel);
     dnp3_outstation_destroy(first_outstation);
     dnp3_runtime_destroy(runtime);
-    return ok;
+    return ok && check(count_releases(&state) == 1, "nothing releases the application again");
 }
 
 // catches a shutdown that waits for calls already in progress, which here would wait for a read

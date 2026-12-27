@@ -7,8 +7,8 @@
 use crate::database::DatabaseTypes;
 use crate::shared::{SharedDefinitions, TIMEOUT_VALUE};
 use crate::transport::{
-    define_create_channel, TransportDefinitions, CLIENT_LISTENER, COPIED_SETTINGS, NO_TLS_SUPPORT,
-    PORT_LISTENER, START_ERRORS,
+    define_create_channel, define_get_local_port, TransportDefinitions, CLIENT_LISTENER,
+    COPIED_SETTINGS, NO_TLS_SUPPORT, PORT_LISTENER, START_ERRORS,
 };
 use oo_bindgen::model::*;
 
@@ -163,12 +163,7 @@ fn define_outstation_server(
             .details(NO_TLS_SUPPORT))?
         .build_static("start_tls")?;
 
-    let get_local_port = lib
-        .define_method("get_local_port", server.clone())?
-        .returns(Primitive::U16, "The port")?
-        .doc(doc("Get the port the server was bound to")
-            .details("Use it to find the port the OS assigned to a server created with port 0. It doesn't change when the server is shut down."))?
-        .build()?;
+    let get_local_port = define_get_local_port(lib, &server)?;
 
     let shutdown = lib
         .define_method("shutdown", server.clone())?

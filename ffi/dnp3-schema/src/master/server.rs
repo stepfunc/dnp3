@@ -5,7 +5,9 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::shared::{SharedDefinitions, TIMEOUT_VALUE};
-use crate::transport::{TransportDefinitions, COPIED_SETTINGS, START_ERRORS};
+use crate::transport::{
+    define_get_local_port, TransportDefinitions, COPIED_SETTINGS, START_ERRORS,
+};
 use oo_bindgen::model::*;
 
 pub(crate) fn define_server_components(
@@ -34,14 +36,7 @@ pub(crate) fn define_server_components(
         )?
         .build()?;
 
-    let get_local_port = lib
-        .define_method("get_local_port", master_server.clone())?
-        .returns(Primitive::U16, "The port")?
-        .doc(
-            doc("Get the port the server was bound to")
-                .details("Use it to find the port the OS assigned to a server created with port 0. It doesn't change when the server is shut down."),
-        )?
-        .build()?;
+    let get_local_port = define_get_local_port(lib, &master_server)?;
 
     let start_tcp = lib
         .define_function("master_server_start_tcp")?

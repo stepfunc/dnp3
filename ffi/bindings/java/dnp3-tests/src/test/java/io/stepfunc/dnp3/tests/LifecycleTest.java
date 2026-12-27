@@ -69,7 +69,7 @@ class LifecycleTest {
         config, new DatabaseConfig(EventBufferConfig.noEvents()), application);
   }
 
-  // a channel of one outstation on `server`, enabled: one starts disabled
+  // a channel of one outstation, added to `serverBuilder` and enabled: one starts disabled
   static Station addChannel(
       OutstationServerBuilder serverBuilder, UShort address, AddressFilter filter) {
     return addChannel(
@@ -91,8 +91,30 @@ class LifecycleTest {
     return new Station(channel, outstation);
   }
 
-  static OutstationServerBuilder serverBuilder(int port) {
-    return new OutstationServerBuilder(new TcpServerConfig(endpoint(port)), LinkErrorMode.CLOSE);
+  // a builder of a server on a port the OS assigns
+  static OutstationServerBuilder serverBuilder() {
+    return new OutstationServerBuilder(new TcpServerConfig(endpoint(0)), LinkErrorMode.CLOSE);
+  }
+
+  static String endpoint(OutstationServer server) {
+    return endpoint(server.getLocalPort().intValue());
+  }
+
+  // a running server, and its one channel
+  static class StationServer {
+    final OutstationServer server;
+    final Station station;
+
+    StationServer(OutstationServer server, Station station) {
+      this.server = server;
+      this.station = station;
+    }
+  }
+
+  static StationServer startServer(Runtime runtime) {
+    OutstationServerBuilder serverBuilder = serverBuilder();
+    Station station = addChannel(serverBuilder, OUTSTATION_ADDRESS, AddressFilter.any());
+    return new StationServer(OutstationServer.startTcp(runtime, serverBuilder), station);
   }
 
   static void addBinaryInput(Outstation outstation) {
@@ -229,9 +251,9 @@ class LifecycleTest {
     MasterChannel udpChannel =
         MasterChannel.createUdp(
             runtime, new MasterUdpConfig("127.0.0.1:0"), new MasterChannelConfig(MASTER_ADDRESS));
-    OutstationServerBuilder serverBuilder = serverBuilder(20112);
-    Station station = addChannel(serverBuilder, OUTSTATION_ADDRESS, AddressFilter.any());
-    OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
+    StationServer running = startServer(runtime);
+    OutstationServer server = running.server;
+    Station station = running.station;
 
     runtime.shutdown();
 
@@ -296,7 +318,7 @@ class LifecycleTest {
                 new SmokeTest.TestOutstationApplication()));
 
     // the same for a start of a server
-    OutstationServerBuilder unstarted = serverBuilder(20111);
+    OutstationServerBuilder unstarted = serverBuilder();
     assertParamError(
         ParamError.RUNTIME_DESTROYED, () -> OutstationServer.startTcp(runtime, unstarted));
     assertParamError(
@@ -316,9 +338,9 @@ class LifecycleTest {
   void shutdownOverlapsACallInProgress() throws Exception {
     Runtime runtime = runtime(2);
     try {
-      OutstationServerBuilder serverBuilder = serverBuilder(20114);
-      addBinaryInput(addChannel(serverBuilder, OUTSTATION_ADDRESS, AddressFilter.any()).outstation);
-      OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
+      StationServer running = startServer(runtime);
+      OutstationServer server = running.server;
+      addBinaryInput(running.station.outstation);
 
       CountDownLatch entered = new CountDownLatch(1);
       CountDownLatch release = new CountDownLatch(1);
@@ -339,7 +361,7 @@ class LifecycleTest {
             }
           };
       Connected listener = new Connected();
-      MasterChannel channel = channel(runtime, endpoint(20114), listener);
+      MasterChannel channel = channel(runtime, endpoint(server), listener);
       AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, blocking);
       channel.enable();
       listener.await();
@@ -386,9 +408,9 @@ class LifecycleTest {
   void transactionWorksAfterShutdown() throws Exception {
     Runtime runtime = runtime(2);
     try {
-      OutstationServerBuilder serverBuilder = serverBuilder(20115);
-      Station station = addChannel(serverBuilder, OUTSTATION_ADDRESS, AddressFilter.any());
-      OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
+      StationServer running = startServer(runtime);
+      OutstationServer server = running.server;
+      Station station = running.station;
       station.channel.shutdown();
 
       addBinaryInput(station.outstation);
@@ -408,9 +430,9 @@ class LifecycleTest {
   void shuttingDownAChannelLeavesTheServerRunning() throws Exception {
     Runtime runtime = runtime(2);
     try {
-      OutstationServerBuilder serverBuilder = serverBuilder(0);
-      Station station = addChannel(serverBuilder, OUTSTATION_ADDRESS, AddressFilter.any());
-      OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
+      StationServer running = startServer(runtime);
+      OutstationServer server = running.server;
+      Station station = running.station;
 
       station.channel.shutdown();
       InetAddress local = InetAddress.getByName("127.0.0.1");
@@ -432,9 +454,7 @@ class LifecycleTest {
   void outstationServerShutdown() throws Exception {
     Runtime runtime = runtime(2);
     try {
-      OutstationServerBuilder serverBuilder = serverBuilder(0);
-      addChannel(serverBuilder, OUTSTATION_ADDRESS, AddressFilter.any());
-      OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
+      OutstationServer server = startServer(runtime).server;
       int port = server.getLocalPort().intValue();
       new Socket(InetAddress.getByName("127.0.0.1"), port).close();
 
@@ -455,7 +475,7 @@ class LifecycleTest {
   void failedAddChannelUsesUpOnlyTheChannelsBuilder() throws Exception {
     Runtime runtime = runtime(2);
     try {
-      OutstationServerBuilder serverBuilder = serverBuilder(20118);
+      OutstationServerBuilder serverBuilder = serverBuilder();
       addBinaryInput(addChannel(serverBuilder, OUTSTATION_ADDRESS, AddressFilter.any()).outstation);
       OutstationChannelBuilder refused = new OutstationChannelBuilder();
       assertParamError(
@@ -467,7 +487,7 @@ class LifecycleTest {
       OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
 
       Connected listener = new Connected();
-      MasterChannel channel = channel(runtime, endpoint(20118), listener);
+      MasterChannel channel = channel(runtime, endpoint(server), listener);
       AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, new ReadHandler() {});
       channel.enable();
       listener.await();
@@ -475,6 +495,37 @@ class LifecycleTest {
 
       channel.shutdown();
       server.shutdown();
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  // catches a blocking call that lost its check for the runtime's own threads: Tokio panics there,
+  // which aborts the process
+  @Test
+  @Timeout(60)
+  void startFromACallbackIsRefused() throws Exception {
+    Runtime runtime = runtime(2);
+    try {
+      OutstationServerBuilder serverBuilder = serverBuilder();
+      CompletableFuture<ParamError> result = new CompletableFuture<>();
+      // the listener's first call, reporting the initial DISABLED state, needs no enable()
+      MasterChannel channel =
+          channel(
+              runtime,
+              UNUSED_ENDPOINT,
+              state -> {
+                try {
+                  OutstationServer.startTcp(runtime, serverBuilder);
+                  result.complete(null);
+                } catch (ParamException e) {
+                  result.complete(e.error);
+                }
+              });
+
+      assertEquals(
+          ParamError.RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC, result.get(WAIT_SECONDS, TimeUnit.SECONDS));
+      channel.shutdown();
     } finally {
       runtime.shutdown();
     }
@@ -562,7 +613,7 @@ class LifecycleTest {
   void disableDuringATransactionOnAOneWorkerRuntime() throws Exception {
     Runtime runtime = runtime(1);
     try {
-      OutstationServerBuilder serverBuilder = serverBuilder(20123);
+      OutstationServerBuilder serverBuilder = serverBuilder();
       // the outstation's task takes the database lock right after this callback, with nothing
       // awaited in between, so once it runs the only worker is waiting for the lock
       CountDownLatch requestStarted = new CountDownLatch(1);
@@ -585,7 +636,7 @@ class LifecycleTest {
       OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
 
       Connected listener = new Connected();
-      MasterChannel channel = channel(runtime, endpoint(20123), listener);
+      MasterChannel channel = channel(runtime, endpoint(server), listener);
       AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, new ReadHandler() {});
       channel.enable();
       listener.await();
@@ -625,9 +676,9 @@ class LifecycleTest {
   void aFullRequestQueueRefusesTheRequest() throws Exception {
     Runtime runtime = runtime(2);
     try {
-      OutstationServerBuilder serverBuilder = serverBuilder(20124);
-      addBinaryInput(addChannel(serverBuilder, OUTSTATION_ADDRESS, AddressFilter.any()).outstation);
-      OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
+      StationServer running = startServer(runtime);
+      OutstationServer server = running.server;
+      addBinaryInput(running.station.outstation);
 
       CountDownLatch entered = new CountDownLatch(1);
       CountDownLatch release = new CountDownLatch(1);
@@ -646,7 +697,7 @@ class LifecycleTest {
       Connected listener = new Connected();
       MasterChannelConfig config = new MasterChannelConfig(MASTER_ADDRESS);
       config.setRequestQueueSize(ushort(2));
-      MasterChannel channel = channel(runtime, endpoint(20124), listener, config);
+      MasterChannel channel = channel(runtime, endpoint(server), listener, config);
       AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, blocking);
       channel.enable();
       listener.await();
@@ -675,9 +726,9 @@ class LifecycleTest {
   void aCallbackCanDemandAPoll() throws Exception {
     Runtime runtime = runtime(2);
     try {
-      OutstationServerBuilder serverBuilder = serverBuilder(20125);
-      addBinaryInput(addChannel(serverBuilder, OUTSTATION_ADDRESS, AddressFilter.any()).outstation);
-      OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
+      StationServer running = startServer(runtime);
+      OutstationServer server = running.server;
+      addBinaryInput(running.station.outstation);
 
       AtomicReference<Executable> demand = new AtomicReference<>();
       AtomicInteger reads = new AtomicInteger();
@@ -703,7 +754,7 @@ class LifecycleTest {
       MasterChannelConfig config = new MasterChannelConfig(MASTER_ADDRESS);
       config.setRequestQueueSize(ushort(1));
       Connected listener = new Connected();
-      MasterChannel channel = channel(runtime, endpoint(20125), listener, config);
+      MasterChannel channel = channel(runtime, endpoint(server), listener, config);
       AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, demanding);
       PollId poll = channel.addPoll(association, class0(), Duration.ofHours(1));
       demand.set(() -> channel.demandPoll(poll));
@@ -803,7 +854,7 @@ class LifecycleTest {
 
     Runtime runtime = runtime(2);
     try {
-      OutstationServerBuilder serverBuilder = serverBuilder(0);
+      OutstationServerBuilder serverBuilder = serverBuilder();
       addChannel(serverBuilder, OUTSTATION_ADDRESS, AddressFilter.any());
       OutstationServer server = OutstationServer.startTls(runtime, serverBuilder, serverTls);
 
@@ -811,7 +862,7 @@ class LifecycleTest {
       MasterChannel channel =
           MasterChannel.createTlsClient(
               runtime,
-              new TcpClientConfig(new EndpointList(endpoint(server.getLocalPort().intValue()))),
+              new TcpClientConfig(new EndpointList(endpoint(server))),
               clientTls(),
               new MasterChannelConfig(MASTER_ADDRESS),
               listener);

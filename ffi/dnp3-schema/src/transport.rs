@@ -33,8 +33,8 @@ pub(crate) const CLIENT_LISTENER: &str =
 pub(crate) const PORT_LISTENER: &str =
     "Listener that is told each state of the serial port, starting with {enum:port_state.disabled}. It can be called before this call returns. A call that fails uses it up too.";
 
-/// How each start of a server fails when its port is taken
-pub(crate) const START_ERRORS: &str = "The server is listening when this returns. Fails with {enum:param_error.server_bind_error} if the port can't be bound, for example because another program uses it. Binding isn't retried.";
+/// How each start of a server binds its port
+pub(crate) const START_ERRORS: &str = "The server is listening when this returns. Fails with {enum:param_error.server_bind_error} if the port can't be bound, for example because another program uses it. Binding isn't retried. This method waits for the port to be bound, so it cannot be called from a callback running on the runtime's threads.";
 
 pub(crate) const NO_TLS_SUPPORT: &str =
     "Fails with {enum:param_error.no_support} if the library was built without TLS.";
@@ -100,6 +100,23 @@ pub(crate) fn define_create_channel(
         .fails_with(shared.error_type.clone())?
         .doc(docs)?
         .build_static(method)?;
+
+    Ok(method)
+}
+
+/// Define the method of a running server that returns its port
+pub(crate) fn define_get_local_port(
+    lib: &mut LibraryBuilder,
+    server: &ClassDeclarationHandle,
+) -> BackTraced<Method<Unvalidated>> {
+    let method = lib
+        .define_method("get_local_port", server.clone())?
+        .returns(Primitive::U16, "The port")?
+        .doc(
+            doc("Get the port the server was bound to")
+                .details("Use it to find the port the OS assigned to a server created with port 0. It doesn't change when the server is shut down."),
+        )?
+        .build()?;
 
     Ok(method)
 }

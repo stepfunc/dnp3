@@ -19,9 +19,8 @@ use crate::ffi::ParamError;
 use crate::handler::Application;
 use crate::slot::Config;
 
-pub struct MasterServer {
-    handle: ServerHandle,
-}
+/// A running server, which stops when this is dropped
+pub type MasterServer = ServerHandle;
 
 pub struct AcceptHandler {
     action: Option<AcceptAction>,
@@ -40,12 +39,12 @@ pub(crate) unsafe fn master_server_destroy(instance: *mut MasterServer) {
 pub(crate) unsafe fn master_server_get_local_port(instance: *mut MasterServer) -> u16 {
     instance
         .as_ref()
-        .map_or(0, |server| server.handle.local_addr().port())
+        .map_or(0, |server| server.local_addr().port())
 }
 
 pub(crate) unsafe fn master_server_shutdown(instance: *mut MasterServer) {
     if let Some(server) = instance.as_ref() {
-        server.handle.shutdown();
+        server.shutdown();
     }
 }
 
@@ -60,7 +59,7 @@ pub(crate) unsafe fn master_server_start_tcp(
     let server = dnp3::tcp::MasterServer::new(tcp, Config::copy(link_id_config)?);
     let (handle, task) = runtime.block_on(server.bind())??;
     runtime.spawn(task.run(connection_handler))?;
-    Ok(Box::into_raw(Box::new(MasterServer { handle })))
+    Ok(Box::into_raw(Box::new(handle)))
 }
 
 pub(crate) fn link_id_config_create() -> *mut crate::LinkIdConfig {
