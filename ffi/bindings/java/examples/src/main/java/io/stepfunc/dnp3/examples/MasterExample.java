@@ -13,6 +13,7 @@ import io.stepfunc.dnp3.Runtime;
 import org.joou.UByte;
 import org.joou.UInteger;
 import org.joou.ULong;
+import org.joou.UShort;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -36,7 +37,8 @@ public class MasterExample {
   private static final int OUTSTATION_ADDRESS = 1024;
   private static final String TCP_ENDPOINT = "127.0.0.1:20000";
   private static final String TLS_ENDPOINT = "127.0.0.1:20001";
-  private static final String UDP_LOCAL_ENDPOINT = "127.0.0.1:20001";
+  private static final String UDP_LOCAL_ADDRESS = "127.0.0.1";
+  private static final int UDP_LOCAL_PORT = 20001;
   private static final String UDP_REMOTE_ENDPOINT = "127.0.0.1:20000";
   private static final String SERIAL_PORT = "/dev/ttyS0";
   private static final String CA_CERT = "./certs/ca_chain/ca_cert.pem";
@@ -118,8 +120,10 @@ public class MasterExample {
   }
 
   private static MasterChannel createTcpChannel(Runtime runtime, String endpoint) {
+    final String host = getHost(endpoint);
+    final UShort port = getPort(endpoint);
     // ANCHOR: create_tcp_channel
-    TcpClientConfig client = new TcpClientConfig(new EndpointList(endpoint));
+    TcpClientConfig client = new TcpClientConfig(new EndpointList(host, port));
     MasterChannel channel = MasterChannel.createTcpClient(
             runtime, client, getMasterChannelConfig(), state -> System.out.println("client state: " + state));
     // ANCHOR_END: create_tcp_channel
@@ -128,7 +132,7 @@ public class MasterExample {
 
   private static MasterChannel createUdpChannel(Runtime runtime) {
     // ANCHOR: create_udp_channel
-    MasterUdpConfig udp = new MasterUdpConfig(UDP_LOCAL_ENDPOINT);
+    MasterUdpConfig udp = new MasterUdpConfig(UDP_LOCAL_ADDRESS, ushort(UDP_LOCAL_PORT));
     MasterChannel channel = MasterChannel.createUdp(runtime, udp, getMasterChannelConfig());
     // ANCHOR_END: create_udp_channel
     return channel;
@@ -145,8 +149,10 @@ public class MasterExample {
   }
 
   private static MasterChannel createTlsChannel(Runtime runtime, String endpoint, TlsClientConfig config) {
+    final String host = getHost(endpoint);
+    final UShort port = getPort(endpoint);
     // ANCHOR: create_tls_channel
-    TcpClientConfig client = new TcpClientConfig(new EndpointList(endpoint));
+    TcpClientConfig client = new TcpClientConfig(new EndpointList(host, port));
     MasterChannel channel = MasterChannel.createTlsClient(
             runtime, client, config, getMasterChannelConfig(), state -> System.out.println("client state: " + state));
     // ANCHOR_END: create_tls_channel
@@ -199,11 +205,14 @@ public class MasterExample {
   }
 
   private static AssociationId addUdpAssociation(MasterChannel channel, String remoteEndpoint) {
+    final String host = getHost(remoteEndpoint);
+    final UShort port = getPort(remoteEndpoint);
     // ANCHOR: association_create_udp
     AssociationId association =
         channel.addUdpAssociation(
             ushort(OUTSTATION_ADDRESS),
-            remoteEndpoint,
+            host,
+            port,
             getAssociationConfig(),
             new ExampleReadHandler(),
             new ExampleMasterApplication());
@@ -502,6 +511,28 @@ public class MasterExample {
   // the optional argument after the connection type, or the default
   private static String argumentOr(String[] args, String defaultValue) {
     return args.length > 1 ? args[1] : defaultValue;
+  }
+
+  // the bindings take an IPv6 address without its brackets
+  private static String getHost(String endpoint) {
+    final String host = endpoint.substring(0, getPortSeparator(endpoint));
+    if (host.startsWith("[") && host.endsWith("]")) {
+      return host.substring(1, host.length() - 1);
+    }
+    return host;
+  }
+
+  private static UShort getPort(String endpoint) {
+    return ushort(Integer.parseInt(endpoint.substring(getPortSeparator(endpoint) + 1)));
+  }
+
+  // the bindings take the host and the port separately: split "host:port" at the last ':'
+  private static int getPortSeparator(String endpoint) {
+    final int separator = endpoint.lastIndexOf(':');
+    if (separator < 0) {
+      throw new IllegalArgumentException("endpoint is not host:port: " + endpoint);
+    }
+    return separator;
   }
 }
 

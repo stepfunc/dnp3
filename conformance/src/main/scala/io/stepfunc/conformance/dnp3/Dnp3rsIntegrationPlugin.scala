@@ -834,7 +834,7 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
     this.runtime = new Runtime(runtimeConfig)
 
     // Create the server's builder
-    val tcp = new TcpServerConfig(s"${config.tcpConfig.address}:${config.tcpConfig.port}")
+    val tcp = new TcpServerConfig(config.tcpConfig.address, ushort(config.tcpConfig.port))
     val serverBuilder = new OutstationServerBuilder(tcp, LinkErrorMode.DISCARD)
 
     // Create config

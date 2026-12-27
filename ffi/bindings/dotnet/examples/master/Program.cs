@@ -22,7 +22,8 @@ class ExampleMaster
     const ushort OutstationAddress = 1024;
     const string TcpEndpoint = "127.0.0.1:20000";
     const string TlsEndpoint = "127.0.0.1:20001";
-    const string UdpLocalEndpoint = "127.0.0.1:20001";
+    const string UdpLocalAddress = "127.0.0.1";
+    const ushort UdpLocalPort = 20001;
     const string UdpRemoteEndpoint = "127.0.0.1:20000";
     const string SerialPortPath = "/dev/ttyS0";
     const string TlsDomain = "test.com";
@@ -125,8 +126,9 @@ class ExampleMaster
 
     private static MasterChannel CreateTcpChannel(Runtime runtime, string endpoint)
     {
+        var (host, port) = SplitEndpoint(endpoint);
         // ANCHOR: create_tcp_channel
-        var client = new TcpClientConfig(new EndpointList(endpoint));
+        var client = new TcpClientConfig(new EndpointList(host, port));
         var channel = MasterChannel.CreateTcpClient(runtime, client, GetMasterChannelConfig(), new LogListener("client"));
         // ANCHOR_END: create_tcp_channel
         return channel;
@@ -135,7 +137,7 @@ class ExampleMaster
     private static MasterChannel CreateUdpChannel(Runtime runtime)
     {
         // ANCHOR: create_udp_channel
-        var udp = new MasterUdpConfig(UdpLocalEndpoint);
+        var udp = new MasterUdpConfig(UdpLocalAddress, UdpLocalPort);
         var channel = MasterChannel.CreateUdp(runtime, udp, GetMasterChannelConfig());
         // ANCHOR_END: create_udp_channel
         return channel;
@@ -152,8 +154,9 @@ class ExampleMaster
 
     private static MasterChannel CreateTlsChannel(Runtime runtime, string endpoint, TlsClientConfig config)
     {
+        var (host, port) = SplitEndpoint(endpoint);
         // ANCHOR: create_tls_channel
-        var client = new TcpClientConfig(new EndpointList(endpoint));
+        var client = new TcpClientConfig(new EndpointList(host, port));
         var channel = MasterChannel.CreateTlsClient(runtime, client, config, GetMasterChannelConfig(), new LogListener("client"));
         // ANCHOR_END: create_tls_channel
         return channel;
@@ -174,16 +177,35 @@ class ExampleMaster
 
     private static (MasterChannel, AssociationId) AddUdpAssociation(MasterChannel channel, string remoteEndpoint)
     {
+        var (host, port) = SplitEndpoint(remoteEndpoint);
         // ANCHOR: association_create_udp
         var association = channel.AddUdpAssociation(
             OutstationAddress,
-            remoteEndpoint,
+            host,
+            port,
             GetAssociationConfig(),
             new ExampleReadHandler(),
             new ExampleMasterApplication()
         );
         // ANCHOR_END: association_create_udp
         return (channel, association);
+    }
+
+    // split "host:port" at the last ':', since the bindings take the host and port separately, and an
+    // IPv6 address without its brackets
+    private static (string, ushort) SplitEndpoint(string endpoint)
+    {
+        var colon = endpoint.LastIndexOf(':');
+        if (colon < 0 || !ushort.TryParse(endpoint.Substring(colon + 1), out var port))
+        {
+            throw new FormatException($"invalid endpoint '{endpoint}', expected host:port");
+        }
+        var host = endpoint.Substring(0, colon);
+        if (host.StartsWith('[') && host.EndsWith(']'))
+        {
+            host = host.Substring(1, host.Length - 2);
+        }
+        return (host, port);
     }
 
     // Run a command and describe its outcome

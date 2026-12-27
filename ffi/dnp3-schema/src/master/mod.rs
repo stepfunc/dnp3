@@ -10,7 +10,7 @@ pub(crate) mod request;
 pub(crate) mod server;
 pub(crate) mod write_dead_band_request;
 
-use crate::shared::{SharedDefinitions, KEEP_ALIVE_VALUE, TIMEOUT_VALUE};
+use crate::shared::{SharedDefinitions, INVALID_IP_ADDRESS, KEEP_ALIVE_VALUE, TIMEOUT_VALUE};
 use crate::transport::{
     define_create_channel, TransportDefinitions, CLIENT_LISTENER, COPIED_SETTINGS, PORT_LISTENER,
     TLS_CONFIG,
@@ -117,9 +117,14 @@ pub(crate) fn define(
             "DNP3 data-link address of the remote outstation",
         )?
         .param(
-            "destination",
+            "destination_address",
             StringType,
-            "IP address and port of the outstation",
+            "IP address (v4/v6) of the outstation, without the port",
+        )?
+        .param(
+            "destination_port",
+            Primitive::U16,
+            "Port of the outstation",
         )?
         .param(
             "config",
@@ -138,7 +143,7 @@ pub(crate) fn define(
         )?
         .returns(association_id.clone(), "Id of the association")?
         .fails_with(shared.error_type.clone())?
-        .doc("Add a UDP association to the channel")?
+        .doc(doc("Add a UDP association to the channel").details(INVALID_IP_ADDRESS))?
         .build()?;
 
     let remove_association_method = lib

@@ -80,6 +80,25 @@ pub(crate) fn connect_timeout_doc() -> Doc<Unvalidated> {
         .details("A host name that resolves to several addresses gives each of them this long. The time to look up the name isn't included, nor is the TLS handshake, which has a limit of its own. The operating system can give up sooner, by its own limit.")
 }
 
+/// The value doc of each parameter that takes the host of an endpoint to connect to
+pub(crate) const HOST_VALUE: &str =
+    "IP address (v4/v6) or host name, without the port. An IPv6 address has no brackets.";
+
+/// The value doc of the address that a client's socket binds
+pub(crate) const LOCAL_ADDRESS_VALUE: &str = "Local IP address (v4/v6) to bind, without the port";
+
+/// The value doc of the port that a client's socket binds
+pub(crate) const LOCAL_PORT_VALUE: &str =
+    "Local port to bind. With zero the system chooses one, which suits nearly every client.";
+
+/// How a function that takes the host of an endpoint refuses it
+pub(crate) const INVALID_HOST: &str =
+    "Fails with {enum:param_error.invalid_host} if the host is empty, or is neither an IP address nor a host name.";
+
+/// How a function that takes an address and a port refuses an address
+pub(crate) const INVALID_IP_ADDRESS: &str =
+    "Fails with {enum:param_error.invalid_ip_address} if an address isn't an IP address.";
+
 pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> {
     let error_type = lib
         .define_error_type(
@@ -101,7 +120,11 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             "association_duplicate_address",
             "Duplicate association address",
         )?
-        .add_error("invalid_socket_address", "Invalid socket address")?
+        .add_error("invalid_ip_address", "Invalid IP address")?
+        .add_error(
+            "invalid_host",
+            "The host is empty, or is neither an IP address nor a host name. The port is a separate argument.",
+        )?
         .add_error("invalid_dnp3_address", "Invalid link-layer DNP3 address")?
         .add_error(
             "address_filter_conflict",
@@ -463,10 +486,12 @@ fn define_endpoint_list(
 ) -> BackTraced<ClassHandle> {
     let endpoint_list = lib.declare_class("endpoint_list")?;
 
-    let constructor = lib.define_constructor(endpoint_list.clone())?
-        .param("main_endpoint", StringType, "Main endpoint")?
+    let constructor = lib
+        .define_constructor(endpoint_list.clone())?
+        .param("host", StringType, HOST_VALUE)?
+        .param("port", Primitive::U16, "Port of the main endpoint")?
         .fails_with(error_type.clone())?
-        .doc(doc("Create a new list of IP endpoints.").details("You can write IP addresses or DNS names and the port to connect to. e.g. \"127.0.0.1:20000\" or \"dnp3.myorg.com:20000\"."))?
+        .doc(doc("Create a list with a main endpoint").details(INVALID_HOST))?
         .build()?;
 
     let destructor = lib.define_destructor(
@@ -474,10 +499,15 @@ fn define_endpoint_list(
         "Destroy a previously allocated endpoint list",
     )?;
 
-    let add_method = lib.define_method("add", endpoint_list.clone())?
-        .param("endpoint", StringType, "Endpoint to add to the list")?
+    let add_method = lib
+        .define_method("add", endpoint_list.clone())?
+        .param("host", StringType, HOST_VALUE)?
+        .param("port", Primitive::U16, "Port of the endpoint")?
         .fails_with(error_type.clone())?
-        .doc(doc("Add an IP endpoint to the list.").details("You can write IP addresses or DNS names and the port to connect to. e.g. \"127.0.0.1:20000\" or \"dnp3.myorg.com:20000\"."))?
+        .doc(
+            doc("Add a fail-over endpoint, tried after those already in the list")
+                .details(INVALID_HOST),
+        )?
         .build()?;
 
     let set_connect_strategy = lib
@@ -492,9 +522,10 @@ fn define_endpoint_list(
 
     let set_local_endpoint = lib
         .define_method("set_local_endpoint", endpoint_list.clone())?
-        .param("endpoint", StringType, "String in 'address:port' format, where address can be IPv4 or IPv6. Using 0 for the port results in an OS assigned port")?
+        .param("address", StringType, LOCAL_ADDRESS_VALUE)?
+        .param("port", Primitive::U16, LOCAL_PORT_VALUE)?
         .fails_with(error_type)?
-        .doc(doc("Set the local address to which the socket is bound").details("If not specified, then any available adapter may be used with an OS assigned port."))?
+        .doc(doc("Set the local address to which the socket is bound").details("If not specified, then any available adapter may be used with an OS assigned port.").details(INVALID_IP_ADDRESS))?
         .build()?;
 
     let set_connect_timeout = lib
@@ -510,7 +541,7 @@ fn define_endpoint_list(
         .method(set_connect_strategy)?
         .method(set_local_endpoint)?
         .method(set_connect_timeout)?
-        .doc(doc("List of IP endpoints.").details("You can write IP addresses or DNS names and the port to connect to. e.g. \"127.0.0.1:20000\" or \"dnp3.myorg.com:20000\".").details("Not safe to use from more than one thread at a time."))?
+        .doc(doc("List of endpoints, each a host and a port, and how a client connects to them").details("After a connection is lost, the client tries the main endpoint first, then the others in the order they were added.").details("Not safe to use from more than one thread at a time."))?
         .build()?;
 
     Ok(endpoint_list)

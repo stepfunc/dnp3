@@ -21,8 +21,9 @@ namespace dnp3_tests
     [TestClass]
     public class SmokeTest
     {
-        const string Endpoint = "127.0.0.1:20103";
-        const string MultiDropEndpoint = "127.0.0.1:20106";
+        const string Host = "127.0.0.1";
+        const ushort Port = 20103;
+        const ushort MultiDropPort = 20106;
         const ushort OutstationAddress = 1024;
         const ushort MasterAddress = 1;
         static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(10);
@@ -157,7 +158,7 @@ namespace dnp3_tests
             var runtime = new Runtime(new RuntimeConfig { NumCoreThreads = 2 });
             try
             {
-                var serverBuilder = new OutstationServerBuilder(new TcpServerConfig(Endpoint), LinkErrorMode.Close);
+                var serverBuilder = new OutstationServerBuilder(new TcpServerConfig(Host, Port), LinkErrorMode.Close);
                 var application = new OutstationApplication();
                 var builder = new OutstationChannelBuilder();
                 builder.SetWriteTimeout(TimeSpan.FromSeconds(10));
@@ -179,7 +180,7 @@ namespace dnp3_tests
                 channelConfig.SetWriteTimeout(TimeSpan.FromSeconds(10));
                 var channel = MasterChannel.CreateTcpClient(
                     runtime,
-                    new TcpClientConfig(new EndpointList(Endpoint)),
+                    new TcpClientConfig(new EndpointList(Host, Port)),
                     channelConfig,
                     dnp3.functional.ClientStateListener.create(state =>
                     {
@@ -258,7 +259,7 @@ namespace dnp3_tests
                 var builder = new OutstationChannelBuilder();
                 AddOutstation(builder, OutstationAddress, firstControls, true, 42.0);
                 AddOutstation(builder, secondAddress, secondControls, false, 7.0);
-                var serverBuilder = new OutstationServerBuilder(new TcpServerConfig(MultiDropEndpoint), LinkErrorMode.Close);
+                var serverBuilder = new OutstationServerBuilder(new TcpServerConfig(Host, MultiDropPort), LinkErrorMode.Close);
                 var outstationChannel = serverBuilder.AddChannel(
                     builder,
                     AddressFilter.Any(),
@@ -270,7 +271,7 @@ namespace dnp3_tests
                 var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var channel = MasterChannel.CreateTcpClient(
                     runtime,
-                    new TcpClientConfig(new EndpointList(MultiDropEndpoint)),
+                    new TcpClientConfig(new EndpointList(Host, MultiDropPort)),
                     new MasterChannelConfig(MasterAddress),
                     dnp3.functional.ClientStateListener.create(state =>
                     {

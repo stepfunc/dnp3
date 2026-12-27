@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -21,7 +22,8 @@ constexpr uint16_t OUTSTATION_ADDRESS = 1024;
 // default endpoints and serial port, the optional command line argument replaces them
 constexpr const char *TCP_ENDPOINT = "127.0.0.1:20000";
 constexpr const char *TLS_ENDPOINT = "127.0.0.1:20001";
-constexpr const char *UDP_LOCAL_ENDPOINT = "127.0.0.1:20001";
+constexpr const char *UDP_LOCAL_ADDRESS = "127.0.0.1";
+constexpr uint16_t UDP_LOCAL_PORT = 20001;
 constexpr const char *UDP_REMOTE_ENDPOINT = "127.0.0.1:20000";
 constexpr const char *SERIAL_PORT = "/dev/ttyS0";
 
@@ -34,8 +36,14 @@ constexpr const char *SELF_SIGNED_PEER_CERT = "./certs/self_signed/entity2_cert.
 constexpr const char *SELF_SIGNED_ENTITY_CERT = "./certs/self_signed/entity1_cert.pem";
 constexpr const char *SELF_SIGNED_ENTITY_KEY = "./certs/self_signed/entity1_key.pem";
 
+// host and port of an endpoint, which the bindings take separately
+struct HostAndPort {
+    std::string host;
+    uint16_t port;
+};
+
 dnp3::MasterChannel create_tcp_channel(dnp3::Runtime &runtime, const std::string &endpoint);
-dnp3::MasterChannel create_udp_channel(dnp3::Runtime &runtime, const std::string &local_endpoint);
+dnp3::MasterChannel create_udp_channel(dnp3::Runtime &runtime);
 dnp3::MasterChannel create_serial_channel(dnp3::Runtime &runtime, const std::string &path);
 dnp3::MasterChannel create_tls_channel(dnp3::Runtime &runtime, const std::string &endpoint, dnp3::TlsClientConfig tls_config);
 dnp3::AssociationId add_association(dnp3::MasterChannel &channel);
@@ -64,6 +72,7 @@ std::unique_ptr<dnp3::FileReader> create_file_reader();
 void start_write_file(dnp3::MasterChannel &channel, dnp3::AssociationId assoc);
 std::unique_ptr<dnp3::LinkStatusCallback> create_link_status_callback(const char *cmd);
 void print_file_info(const dnp3::FileInfo &info);
+HostAndPort split_endpoint(const std::string &endpoint);
 void print_usage();
 
 /*
@@ -100,7 +109,7 @@ int main(int argc, char *argv[])
             run_channel(*channel, add_association(*channel));
         }
         else if (transport == "udp") {
-            channel = std::make_unique<dnp3::MasterChannel>(create_udp_channel(runtime, UDP_LOCAL_ENDPOINT));
+            channel = std::make_unique<dnp3::MasterChannel>(create_udp_channel(runtime));
             run_channel(*channel, add_udp_association(*channel, argument ? argument : UDP_REMOTE_ENDPOINT));
         }
         else if (transport == "serial") {
@@ -130,9 +139,10 @@ int main(int argc, char *argv[])
 
 dnp3::MasterChannel create_tcp_channel(dnp3::Runtime &runtime, const std::string &endpoint)
 {
+    const auto server = split_endpoint(endpoint);
     // ANCHOR: create_tcp_channel
     auto config = get_master_channel_config();
-    dnp3::EndpointList endpoints(endpoint);
+    dnp3::EndpointList endpoints(server.host, server.port);
     dnp3::TcpClientConfig client(endpoints);
 
     auto channel = dnp3::MasterChannel::create_tcp_client(runtime, client, config, create_client_state_listener());
@@ -140,11 +150,11 @@ dnp3::MasterChannel create_tcp_channel(dnp3::Runtime &runtime, const std::string
     return channel;
 }
 
-dnp3::MasterChannel create_udp_channel(dnp3::Runtime &runtime, const std::string &local_endpoint)
+dnp3::MasterChannel create_udp_channel(dnp3::Runtime &runtime)
 {
     // ANCHOR: create_udp_channel
     auto config = get_master_channel_config();
-    dnp3::MasterUdpConfig udp(local_endpoint);
+    dnp3::MasterUdpConfig udp(UDP_LOCAL_ADDRESS, UDP_LOCAL_PORT);
 
     auto channel = dnp3::MasterChannel::create_udp(runtime, udp, config);
     // ANCHOR_END: create_udp_channel
@@ -164,9 +174,10 @@ dnp3::MasterChannel create_serial_channel(dnp3::Runtime &runtime, const std::str
 
 dnp3::MasterChannel create_tls_channel(dnp3::Runtime &runtime, const std::string &endpoint, dnp3::TlsClientConfig tls_config)
 {
+    const auto server = split_endpoint(endpoint);
     // ANCHOR: create_tls_channel
     auto config = get_master_channel_config();
-    dnp3::EndpointList endpoints(endpoint);
+    dnp3::EndpointList endpoints(server.host, server.port);
     dnp3::TcpClientConfig client(endpoints);
 
     auto channel = dnp3::MasterChannel::create_tls_client(runtime, client, tls_config, config, create_client_state_listener());
@@ -190,11 +201,13 @@ dnp3::AssociationId add_association(dnp3::MasterChannel &channel)
 
 dnp3::AssociationId add_udp_association(dnp3::MasterChannel &channel, const std::string &remote_endpoint)
 {
+    const auto remote = split_endpoint(remote_endpoint);
     // ANCHOR: association_create_udp
     auto config = get_association_config();
     auto assoc = channel.add_udp_association(
         OUTSTATION_ADDRESS,
-        remote_endpoint,
+        remote.host,
+        remote.port,
         config,
         create_read_handler(),
         create_master_application()
@@ -1058,6 +1071,30 @@ void print_file_info(const dnp3::FileInfo &info)
     std::cout << "         world: " << permissions(info.permissions.world) << std::endl;
     std::cout << "         group: " << permissions(info.permissions.group) << std::endl;
     std::cout << "         owner: " << permissions(info.permissions.owner) << std::endl;
+}
+
+// split "host:port" at the last ':', and take the brackets off an IPv6 address
+HostAndPort split_endpoint(const std::string &endpoint)
+{
+    const auto colon = endpoint.rfind(':');
+    if (colon == std::string::npos) {
+        throw std::invalid_argument("invalid endpoint '" + endpoint + "', expected host:port");
+    }
+
+    const auto digits = endpoint.substr(colon + 1);
+    if (digits.empty() || digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos) {
+        throw std::invalid_argument("invalid port in endpoint '" + endpoint + "'");
+    }
+    const auto port = std::stoul(digits);
+    if (port > UINT16_MAX) {
+        throw std::invalid_argument("invalid port in endpoint '" + endpoint + "'");
+    }
+
+    auto host = endpoint.substr(0, colon);
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+        host = host.substr(1, host.size() - 2);
+    }
+    return HostAndPort{host, static_cast<uint16_t>(port)};
 }
 
 void print_usage()

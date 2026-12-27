@@ -505,7 +505,7 @@ mod tests {
     /// A peer that accepts the master's connection and never answers
     async fn silent_peer() -> (TcpListener, TcpClient) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoints = EndpointList::new(listener.local_addr().unwrap().to_string());
+        let endpoints = EndpointList::new(listener.local_addr().unwrap());
         (listener, TcpClient::new(endpoints))
     }
 

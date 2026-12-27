@@ -32,7 +32,8 @@ public class OutstationExample {
   private static final int MASTER_ADDRESS = 1;
   private static final String TCP_ENDPOINT = "127.0.0.1:20000";
   private static final String TLS_ENDPOINT = "127.0.0.1:20001";
-  private static final String UDP_LOCAL_ENDPOINT = "127.0.0.1:20000";
+  private static final String UDP_LOCAL_ADDRESS = "127.0.0.1";
+  private static final int UDP_LOCAL_PORT = 20000;
   private static final String UDP_REMOTE_ENDPOINT = "127.0.0.1:20001";
   private static final String SERIAL_PORT = "/dev/ttyS0";
   private static final String CA_CERT = "./certs/ca_chain/ca_cert.pem";
@@ -88,8 +89,10 @@ public class OutstationExample {
 
   private static void runTcpClient(Runtime runtime, String endpoint) throws IOException {
     System.out.println("Starting TCP client to " + endpoint);
+    final String host = getHost(endpoint);
+    final UShort port = getPort(endpoint);
     // ANCHOR: create_tcp_client
-    TcpClientConfig client = new TcpClientConfig(new EndpointList(endpoint));
+    TcpClientConfig client = new TcpClientConfig(new EndpointList(host, port));
     OutstationChannelBuilder builder = new OutstationChannelBuilder();
     Outstation outstation = addOutstation(builder);
     OutstationChannel channel = OutstationChannel.createTcpClient(
@@ -100,9 +103,11 @@ public class OutstationExample {
   }
 
   private static void runUdp(Runtime runtime, String remoteEndpoint) throws IOException {
-    System.out.println("Starting UDP transport from " + UDP_LOCAL_ENDPOINT + " to " + remoteEndpoint);
+    System.out.println("Starting UDP transport from " + UDP_LOCAL_ADDRESS + ":" + UDP_LOCAL_PORT + " to " + remoteEndpoint);
+    final String host = getHost(remoteEndpoint);
+    final UShort port = getPort(remoteEndpoint);
     // ANCHOR: create_udp
-    OutstationUdpConfig udpConfig = new OutstationUdpConfig(UDP_LOCAL_ENDPOINT, remoteEndpoint);
+    OutstationUdpConfig udpConfig = new OutstationUdpConfig(UDP_LOCAL_ADDRESS, ushort(UDP_LOCAL_PORT), host, port);
 
     OutstationChannelBuilder builder = new OutstationChannelBuilder();
     Outstation outstation = addOutstation(builder);
@@ -153,8 +158,10 @@ public class OutstationExample {
 
   // run a TLS server, or a TCP server if `tls` is null
   private static void runServer(Runtime runtime, String endpoint, TlsServerConfig tls) throws IOException {
+    final String host = getHost(endpoint);
+    final UShort port = getPort(endpoint);
     // ANCHOR: create_tcp_server
-    TcpServerConfig tcp = new TcpServerConfig(endpoint);
+    TcpServerConfig tcp = new TcpServerConfig(host, port);
     OutstationServerBuilder serverBuilder = new OutstationServerBuilder(tcp, LinkErrorMode.CLOSE);
     // ANCHOR_END: create_tcp_server
 
@@ -368,6 +375,28 @@ public class OutstationExample {
   // the optional argument after the connection type, or the default
   private static String argumentOr(String[] args, String defaultValue) {
     return args.length > 1 ? args[1] : defaultValue;
+  }
+
+  // the bindings take an IPv6 address without its brackets
+  private static String getHost(String endpoint) {
+    final String host = endpoint.substring(0, getPortSeparator(endpoint));
+    if (host.startsWith("[") && host.endsWith("]")) {
+      return host.substring(1, host.length() - 1);
+    }
+    return host;
+  }
+
+  private static UShort getPort(String endpoint) {
+    return ushort(Integer.parseInt(endpoint.substring(getPortSeparator(endpoint) + 1)));
+  }
+
+  // the bindings take the host and the port separately: split "host:port" at the last ':'
+  private static int getPortSeparator(String endpoint) {
+    final int separator = endpoint.lastIndexOf(':');
+    if (separator < 0) {
+      throw new IllegalArgumentException("endpoint is not host:port: " + endpoint);
+    }
+    return separator;
   }
 }
 

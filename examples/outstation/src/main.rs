@@ -294,8 +294,8 @@ async fn run_tcp_client(
     // ANCHOR_END: outstation_builder
 
     // ANCHOR: create_tcp_client
-    let client = TcpClient::new(EndpointList::new(endpoint.to_string()))
-        .listener(LogListener { name: "client" });
+    let client =
+        TcpClient::new(EndpointList::new(endpoint)).listener(LogListener { name: "client" });
     // ANCHOR_END: create_tcp_client
     // ANCHOR: run_outstation_task
     tokio::spawn(builder.tcp_client(client).run());

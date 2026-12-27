@@ -21,9 +21,13 @@
 // default endpoints and serial port, the optional command line argument replaces them
 #define TCP_ENDPOINT "127.0.0.1:20000"
 #define TLS_ENDPOINT "127.0.0.1:20001"
-#define UDP_LOCAL_ENDPOINT "127.0.0.1:20001"
+#define UDP_LOCAL_ADDRESS "127.0.0.1"
+#define UDP_LOCAL_PORT 20001
 #define UDP_REMOTE_ENDPOINT "127.0.0.1:20000"
 #define SERIAL_PORT "/dev/ttyS0"
+
+// size of a buffer for the host of an endpoint
+#define HOST_SIZE 256
 
 // TLS files, relative to the repository root
 #define TLS_DOMAIN "test.com"
@@ -36,7 +40,7 @@
 
 int run_transport(dnp3_runtime_t *runtime, const char *transport, const char *argument, dnp3_master_channel_t **channel);
 dnp3_master_channel_t *create_tcp_channel(dnp3_runtime_t *runtime, const char *endpoint);
-dnp3_master_channel_t *create_udp_channel(dnp3_runtime_t *runtime, const char *local_endpoint);
+dnp3_master_channel_t *create_udp_channel(dnp3_runtime_t *runtime);
 dnp3_master_channel_t *create_serial_channel(dnp3_runtime_t *runtime, const char *port_path);
 dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_client_config_t *tls_config);
 dnp3_param_error_t add_association(dnp3_master_channel_t *channel, dnp3_association_id_t *association_id);
@@ -76,6 +80,7 @@ void print_outcome(const char *cmd, dnp3_param_error_t err, const char *outcome)
 void print_file_info(dnp3_file_info_t info);
 uint64_t now_ms(void);
 bool read_line(char *line, size_t size);
+bool split_endpoint(const char *endpoint, char *host, size_t host_size, uint16_t *port);
 void print_usage(void);
 
 /*
@@ -135,7 +140,7 @@ int run_transport(dnp3_runtime_t *runtime, const char *transport, const char *ar
         err = add_association(*channel, &association_id);
     }
     else if (strcmp(transport, "udp") == 0) {
-        *channel = create_udp_channel(runtime, UDP_LOCAL_ENDPOINT);
+        *channel = create_udp_channel(runtime);
         err = add_udp_association(*channel, argument ? argument : UDP_REMOTE_ENDPOINT, &association_id);
     }
     else if (strcmp(transport, "serial") == 0) {
@@ -170,12 +175,18 @@ int run_transport(dnp3_runtime_t *runtime, const char *transport, const char *ar
 
 dnp3_master_channel_t *create_tcp_channel(dnp3_runtime_t *runtime, const char *endpoint)
 {
+    char host[HOST_SIZE];
+    uint16_t port = 0;
+    if (!split_endpoint(endpoint, host, sizeof(host), &port)) {
+        return NULL;
+    }
+
     // ANCHOR: create_tcp_channel
     dnp3_master_channel_t *channel = NULL;
     dnp3_master_channel_config_t *config = get_master_channel_config();
     dnp3_endpoint_list_t *endpoints = NULL;
     dnp3_tcp_client_config_t *client = NULL;
-    dnp3_param_error_t err = dnp3_endpoint_list_create(endpoint, &endpoints);
+    dnp3_param_error_t err = dnp3_endpoint_list_create(host, port, &endpoints);
     if (!err) {
         err = dnp3_tcp_client_config_create(endpoints, &client);
     }
@@ -194,13 +205,13 @@ dnp3_master_channel_t *create_tcp_channel(dnp3_runtime_t *runtime, const char *e
     return channel;
 }
 
-dnp3_master_channel_t *create_udp_channel(dnp3_runtime_t *runtime, const char *local_endpoint)
+dnp3_master_channel_t *create_udp_channel(dnp3_runtime_t *runtime)
 {
     // ANCHOR: create_udp_channel
     dnp3_master_channel_t *channel = NULL;
     dnp3_master_channel_config_t *config = get_master_channel_config();
     dnp3_master_udp_config_t *udp = NULL;
-    dnp3_param_error_t err = dnp3_master_udp_config_create(local_endpoint, &udp);
+    dnp3_param_error_t err = dnp3_master_udp_config_create(UDP_LOCAL_ADDRESS, UDP_LOCAL_PORT, &udp);
     if (!err) {
         err = dnp3_master_channel_create_udp(runtime, udp, config, &channel);
     }
@@ -242,13 +253,19 @@ dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *e
         // the function that creates it printed the error
         return NULL;
     }
+    char host[HOST_SIZE];
+    uint16_t port = 0;
+    if (!split_endpoint(endpoint, host, sizeof(host), &port)) {
+        dnp3_tls_client_config_destroy(tls_config);
+        return NULL;
+    }
 
     // ANCHOR: create_tls_channel
     dnp3_master_channel_t *channel = NULL;
     dnp3_master_channel_config_t *config = get_master_channel_config();
     dnp3_endpoint_list_t *endpoints = NULL;
     dnp3_tcp_client_config_t *client = NULL;
-    dnp3_param_error_t err = dnp3_endpoint_list_create(endpoint, &endpoints);
+    dnp3_param_error_t err = dnp3_endpoint_list_create(host, port, &endpoints);
     if (!err) {
         err = dnp3_tcp_client_config_create(endpoints, &client);
     }
@@ -287,12 +304,19 @@ dnp3_param_error_t add_association(dnp3_master_channel_t *channel, dnp3_associat
 
 dnp3_param_error_t add_udp_association(dnp3_master_channel_t *channel, const char *remote_endpoint, dnp3_association_id_t *association_id)
 {
+    char host[HOST_SIZE];
+    uint16_t port = 0;
+    if (!split_endpoint(remote_endpoint, host, sizeof(host), &port)) {
+        return DNP3_PARAM_ERROR_INVALID_IP_ADDRESS;
+    }
+
     // ANCHOR: association_create_udp
     dnp3_association_config_t *config = get_association_config();
     dnp3_param_error_t err = dnp3_master_channel_add_udp_association(
         channel,
         OUTSTATION_ADDRESS,
-        remote_endpoint,
+        host,
+        port,
         config,
         get_read_handler(),
         get_master_application(),
@@ -1376,6 +1400,40 @@ bool read_line(char *line, size_t size)
         }
     }
     line[length] = '\0';
+    return true;
+}
+
+// split "host:port" at the last ':', since the bindings take the host and port separately, and an IPv6
+// address without its brackets; a failure is printed
+bool split_endpoint(const char *endpoint, char *host, size_t host_size, uint16_t *port)
+{
+    const char *colon = strrchr(endpoint, ':');
+    if (!colon) {
+        printf("invalid endpoint '%s', expected host:port\n", endpoint);
+        return false;
+    }
+
+    char *end = NULL;
+    unsigned long value = strtoul(colon + 1, &end, 10);
+    if (end == colon + 1 || *end != '\0' || value > UINT16_MAX) {
+        printf("invalid port in endpoint '%s'\n", endpoint);
+        return false;
+    }
+
+    const char *start = endpoint;
+    size_t length = (size_t)(colon - endpoint);
+    if (length >= 2 && start[0] == '[' && start[length - 1] == ']') {
+        start += 1;
+        length -= 2;
+    }
+    if (length >= host_size) {
+        printf("the host of endpoint '%s' is too long\n", endpoint);
+        return false;
+    }
+
+    memcpy(host, start, length);
+    host[length] = '\0';
+    *port = (uint16_t)value;
     return true;
 }
 

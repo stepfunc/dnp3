@@ -1540,7 +1540,8 @@ fn define_address_filter(
         .doc(
             doc("Create an address filter that matches a specific address or wildcards")
                 .details("Examples: 192.168.1.26, 192.168.0.*, *.*.*.*")
-                .details("Wildcards are only supported for IPv4 addresses"),
+                .details("Wildcards are only supported for IPv4 addresses")
+                .details("Fails with {enum:param_error.invalid_ip_address} if the text is neither an IP address nor a wildcard."),
         )?
         .build()?;
 
@@ -1550,7 +1551,7 @@ fn define_address_filter(
         .fails_with(shared_def.error_type.clone())?
         .doc(
             doc("Add an accepted IP address to the filter")
-                .details("The address can't be a wildcard. Fails with {enum:param_error.address_filter_conflict} if the filter was created with a wildcard or accepts any address."),
+                .details("The address can't be a wildcard. Fails with {enum:param_error.address_filter_conflict} if the filter was created with a wildcard or accepts any address, and with {enum:param_error.invalid_ip_address} if the address isn't an IP address."),
         )?
         .build()?;
 

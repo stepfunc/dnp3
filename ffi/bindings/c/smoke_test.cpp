@@ -20,7 +20,8 @@
 
 namespace {
 
-const char *const endpoint = "127.0.0.1:20102";
+const char *const host = "127.0.0.1";
+const uint16_t port = 20102;
 const uint16_t outstation_address = 1024;
 const uint16_t master_address = 1;
 const auto wait_timeout = std::chrono::seconds(10);
@@ -185,7 +186,7 @@ void run(State &state)
     runtime_config.num_core_threads = 2;
     dnp3::Runtime runtime(runtime_config);
 
-    dnp3::TcpServerConfig tcp{std::string(endpoint)};
+    dnp3::TcpServerConfig tcp{host, port};
     dnp3::OutstationServerBuilder server_builder(tcp, dnp3::LinkErrorMode::close);
     dnp3::OutstationConfig outstation_config(outstation_address, master_address);
     dnp3::DatabaseConfig database_config(dnp3::EventBufferConfig::no_events());
@@ -214,7 +215,7 @@ void run(State &state)
     // a channel starts disabled
     outstation_channel.enable();
 
-    dnp3::EndpointList endpoints{std::string(endpoint)};
+    dnp3::EndpointList endpoints{host, port};
     dnp3::TcpClientConfig client(endpoints);
     dnp3::MasterChannelConfig channel_config(master_address);
     channel_config.set_write_timeout(std::chrono::seconds(10));

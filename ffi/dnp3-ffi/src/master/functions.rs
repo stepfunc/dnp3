@@ -6,7 +6,6 @@
 
 use std::ffi::{CStr, CString};
 use std::future::{ready, Future};
-use std::net::SocketAddr;
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::str::Utf8Error;
 use std::time::Duration;
@@ -261,7 +260,8 @@ pub(crate) unsafe fn master_channel_add_association(
 pub(crate) unsafe fn master_channel_add_udp_association(
     channel: *mut MasterChannel,
     address: u16,
-    destination: &CStr,
+    destination_address: &CStr,
+    destination_port: u16,
     config: *mut crate::AssociationConfig,
     read_handler: ffi::ReadHandler,
     master_application: ffi::MasterApplication,
@@ -269,7 +269,7 @@ pub(crate) unsafe fn master_channel_add_udp_association(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(address)?;
     let config = Config::copy(config)?;
-    let destination: SocketAddr = destination.to_str()?.parse()?;
+    let destination = crate::transport::socket_addr(destination_address, destination_port)?;
 
     let MasterHandle::Udp(udp) = &channel.handle else {
         return Err(ffi::ParamError::WrongChannelType);
