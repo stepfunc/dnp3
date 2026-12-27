@@ -183,7 +183,7 @@ fn spawn_tls_master(
     let (listener, timeline) = Timeline::new();
     let client = TcpClient::new(endpoints.connect_strategy(strategy))
         .listener(listener)
-        .tls(test_support::tls::client_config(MinTlsVersion::V12));
+        .tls(test_support::tls::client_config(MinTlsVersion::V1_2));
     (spawn_master_on(client), timeline)
 }
 
@@ -362,7 +362,7 @@ mod tls {
     use std::assert_matches;
 
     async fn accept_tls(peer: &Peer) -> PhysLayer {
-        server_config(MinTlsVersion::V12)
+        server_config(MinTlsVersion::V1_2)
             .handle_connection(peer.accept().await)
             .await
             .unwrap()
@@ -374,7 +374,7 @@ mod tls {
         let handle = spawn_outstation_on(
             TcpClient::new(endpoints.connect_strategy(strategy()))
                 .listener(listener)
-                .tls(client_config(MinTlsVersion::V12)),
+                .tls(client_config(MinTlsVersion::V1_2)),
         );
         (handle, timeline)
     }

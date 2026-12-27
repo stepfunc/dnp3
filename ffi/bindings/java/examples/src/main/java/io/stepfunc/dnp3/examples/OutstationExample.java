@@ -129,12 +129,11 @@ public class OutstationExample {
   private static TlsServerConfig getCaTlsConfig() {
     // ANCHOR: tls_ca_chain_config
     TlsServerConfig config =
-            new TlsServerConfig(
+            TlsServerConfig.trustCa(
                     "test.com",
                     CA_CERT,
-                    CA_ENTITY_CERT,
-                    CA_ENTITY_KEY,
-                    "" // no password
+                    new TlsIdentityFiles(CA_ENTITY_CERT, CA_ENTITY_KEY),
+                    MinTlsVersion.V12
             );
     // ANCHOR_END: tls_ca_chain_config
     return config;
@@ -143,13 +142,11 @@ public class OutstationExample {
   private static TlsServerConfig getSelfSignedTlsConfig() {
     // ANCHOR: tls_self_signed_config
     TlsServerConfig config =
-            new TlsServerConfig(
-                    "test.com",
+            TlsServerConfig.pinCertificate(
                     SELF_SIGNED_PEER_CERT,
-                    SELF_SIGNED_ENTITY_CERT,
-                    SELF_SIGNED_ENTITY_KEY,
-                    "" // no password
-            ).withCertificateMode(CertificateMode.SELF_SIGNED);
+                    new TlsIdentityFiles(SELF_SIGNED_ENTITY_CERT, SELF_SIGNED_ENTITY_KEY),
+                    MinTlsVersion.V12
+            );
     // ANCHOR_END: tls_self_signed_config
     return config;
   }

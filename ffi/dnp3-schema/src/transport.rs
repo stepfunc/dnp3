@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! What masters and outstations connect with: the settings classes of TCP clients and servers, serial
-//! ports and UDP sockets, which each channel or server created from them copies.
+//! ports and UDP sockets, and the TLS configurations, which each channel or server created from them copies.
 
 use oo_bindgen::model::*;
 
@@ -16,6 +16,8 @@ pub(crate) struct TransportDefinitions {
     pub(crate) tcp_handler_config: ClassHandle,
     pub(crate) client_connection_handler: AsynchronousInterface,
     pub(crate) tcp_server_config: ClassHandle,
+    pub(crate) tls_client_config: ClassHandle,
+    pub(crate) tls_server_config: ClassHandle,
     pub(crate) serial_port_config: ClassHandle,
     pub(crate) master_udp_config: ClassHandle,
     pub(crate) outstation_udp_config: ClassHandle,
@@ -36,13 +38,15 @@ pub(crate) const PORT_LISTENER: &str =
 /// How each start of a server binds its port
 pub(crate) const START_ERRORS: &str = "The server is listening when this returns. Fails with {enum:param_error.server_bind_error} if the port can't be bound, for example because another program uses it. Binding isn't retried. This method waits for the port to be bound, so it cannot be called from a callback running on the runtime's threads.";
 
-pub(crate) const NO_TLS_SUPPORT: &str =
-    "Fails with {enum:param_error.no_support} if the library was built without TLS.";
+/// The value doc of each parameter that takes a TLS configuration
+pub(crate) const TLS_CONFIG: &str = "TLS configuration, which is copied";
 
 pub(crate) fn define(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
 ) -> BackTraced<TransportDefinitions> {
+    let (tls_client_config, tls_server_config) = crate::tls::define(lib, shared)?;
+
     Ok(TransportDefinitions {
         tcp_client_config: define_tcp_config(
             lib,
@@ -68,6 +72,8 @@ pub(crate) fn define(
         )?,
         client_connection_handler: crate::client_connection_handler::define(lib, shared)?,
         tcp_server_config: define_tcp_server_config(lib, shared)?,
+        tls_client_config,
+        tls_server_config,
         serial_port_config: define_serial_port_config(lib, shared)?,
         master_udp_config: define_master_udp_config(lib, shared)?,
         outstation_udp_config: define_outstation_udp_config(lib, shared)?,

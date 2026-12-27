@@ -38,7 +38,7 @@ int run_transport(dnp3_runtime_t *runtime, const char *transport, const char *ar
 dnp3_master_channel_t *create_tcp_channel(dnp3_runtime_t *runtime, const char *endpoint);
 dnp3_master_channel_t *create_udp_channel(dnp3_runtime_t *runtime, const char *local_endpoint);
 dnp3_master_channel_t *create_serial_channel(dnp3_runtime_t *runtime, const char *port_path);
-dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_client_config_t config);
+dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_client_config_t *tls_config);
 dnp3_param_error_t add_association(dnp3_master_channel_t *channel, dnp3_association_id_t *association_id);
 dnp3_param_error_t add_udp_association(dnp3_master_channel_t *channel, const char *remote_endpoint, dnp3_association_id_t *association_id);
 int run_channel(dnp3_master_channel_t *channel, dnp3_association_id_t association_id);
@@ -46,8 +46,8 @@ void run_command(dnp3_master_channel_t *channel, dnp3_association_id_t associati
 void print_help(void);
 dnp3_master_channel_config_t *get_master_channel_config(void);
 dnp3_association_config_t *get_association_config(void);
-dnp3_tls_client_config_t get_tls_ca_config(void);
-dnp3_tls_client_config_t get_tls_self_signed_config(void);
+dnp3_tls_client_config_t *get_tls_ca_config(void);
+dnp3_tls_client_config_t *get_tls_self_signed_config(void);
 dnp3_logger_t get_logger(void);
 dnp3_read_handler_t get_read_handler(void);
 dnp3_master_application_t get_master_application(void);
@@ -235,8 +235,14 @@ dnp3_master_channel_t *create_serial_channel(dnp3_runtime_t *runtime, const char
     return channel;
 }
 
-dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_client_config_t tls_config)
+// create a TLS channel, then destroy its configuration
+dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_client_config_t *tls_config)
 {
+    if (!tls_config) {
+        // the function that creates it printed the error
+        return NULL;
+    }
+
     // ANCHOR: create_tls_channel
     dnp3_master_channel_t *channel = NULL;
     dnp3_master_channel_config_t *config = get_master_channel_config();
@@ -249,6 +255,8 @@ dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *e
     if (!err) {
         err = dnp3_master_channel_create_tls_client(runtime, client, tls_config, config, get_client_state_listener(), &channel);
     }
+    // the channel has its own copy of each configuration
+    dnp3_tls_client_config_destroy(tls_config);
     dnp3_tcp_client_config_destroy(client);
     dnp3_endpoint_list_destroy(endpoints);
     dnp3_master_channel_config_destroy(config);
@@ -697,32 +705,42 @@ dnp3_association_config_t *get_association_config(void)
 }
 // ANCHOR_END: association_config
 
-dnp3_tls_client_config_t get_tls_ca_config(void)
+dnp3_tls_client_config_t *get_tls_ca_config(void)
 {
     // ANCHOR: tls_ca_chain_config
-    dnp3_tls_client_config_t tls_config = dnp3_tls_client_config_init(
+    dnp3_tls_identity_files_t identity = dnp3_tls_identity_files_init(CA_CHAIN_ENTITY_CERT, CA_CHAIN_ENTITY_KEY);
+    dnp3_tls_client_config_t *tls_config = NULL;
+    dnp3_param_error_t err = dnp3_tls_client_config_trust_ca(
         TLS_DOMAIN,
         CA_CHAIN_CA_CERT,
-        CA_CHAIN_ENTITY_CERT,
-        CA_CHAIN_ENTITY_KEY,
-        "" // no password
+        identity,
+        DNP3_MIN_TLS_VERSION_V12,
+        &tls_config
     );
     // ANCHOR_END: tls_ca_chain_config
+
+    if (err) {
+        printf("unable to create TLS configuration: %s\n", dnp3_param_error_to_string(err));
+    }
     return tls_config;
 }
 
-dnp3_tls_client_config_t get_tls_self_signed_config(void)
+dnp3_tls_client_config_t *get_tls_self_signed_config(void)
 {
     // ANCHOR: tls_self_signed_config
-    dnp3_tls_client_config_t tls_config = dnp3_tls_client_config_init(
-        TLS_DOMAIN,
+    dnp3_tls_identity_files_t identity = dnp3_tls_identity_files_init(SELF_SIGNED_ENTITY_CERT, SELF_SIGNED_ENTITY_KEY);
+    dnp3_tls_client_config_t *tls_config = NULL;
+    dnp3_param_error_t err = dnp3_tls_client_config_pin_certificate(
         SELF_SIGNED_PEER_CERT,
-        SELF_SIGNED_ENTITY_CERT,
-        SELF_SIGNED_ENTITY_KEY,
-        "" // no password
+        identity,
+        DNP3_MIN_TLS_VERSION_V12,
+        &tls_config
     );
-    tls_config.certificate_mode = DNP3_CERTIFICATE_MODE_SELF_SIGNED;
     // ANCHOR_END: tls_self_signed_config
+
+    if (err) {
+        printf("unable to create TLS configuration: %s\n", dnp3_param_error_to_string(err));
+    }
     return tls_config;
 }
 

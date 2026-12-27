@@ -843,20 +843,11 @@ class LifecycleTest {
   @Test
   @Timeout(60)
   void aTlsServerAcceptsWithTls() throws Exception {
-    TlsServerConfig serverTls =
-        new TlsServerConfig(
-                "test.com",
-                CERTS + "entity1_cert.pem",
-                CERTS + "entity2_cert.pem",
-                CERTS + "entity2_key.pem",
-                "")
-            .withCertificateMode(CertificateMode.SELF_SIGNED);
-
     Runtime runtime = runtime(2);
     try {
       OutstationServerBuilder serverBuilder = serverBuilder();
       addChannel(serverBuilder, OUTSTATION_ADDRESS, AddressFilter.any());
-      OutstationServer server = OutstationServer.startTls(runtime, serverBuilder, serverTls);
+      OutstationServer server = OutstationServer.startTls(runtime, serverBuilder, serverTls());
 
       Connected listener = new Connected();
       MasterChannel channel =
@@ -876,14 +867,47 @@ class LifecycleTest {
     }
   }
 
+  // catches a maximum that stays in the configuration and never reaches the server, which would
+  // then take the second handshake too
+  @Test
+  @Timeout(60)
+  void aTlsServerRunsAtMostItsConfiguredHandshakes() throws Exception {
+    TlsServerConfig tls = serverTls();
+    tls.setMaxHandshakes(ushort(1));
+
+    Runtime runtime = runtime(2);
+    try {
+      OutstationServerBuilder serverBuilder = serverBuilder();
+      addChannel(serverBuilder, OUTSTATION_ADDRESS, AddressFilter.any());
+      OutstationServer server = OutstationServer.startTls(runtime, serverBuilder, tls);
+
+      int port = server.getLocalPort().intValue();
+      InetAddress localhost = InetAddress.getByName("127.0.0.1");
+      try (Socket stalled = new Socket(localhost, port);
+          Socket refused = new Socket(localhost, port)) {
+        // well within the 5 seconds after which the server closes a stalled handshake
+        refused.setSoTimeout(2000);
+        assertEquals(-1, refused.getInputStream().read());
+      }
+
+      server.shutdown();
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
   static TlsClientConfig clientTls() {
-    return new TlsClientConfig(
-            "test.com",
-            CERTS + "entity2_cert.pem",
-            CERTS + "entity1_cert.pem",
-            CERTS + "entity1_key.pem",
-            "")
-        .withCertificateMode(CertificateMode.SELF_SIGNED);
+    return TlsClientConfig.pinCertificate(
+        CERTS + "entity2_cert.pem", identity("entity1"), MinTlsVersion.V12);
+  }
+
+  static TlsServerConfig serverTls() {
+    return TlsServerConfig.pinCertificate(
+        CERTS + "entity1_cert.pem", identity("entity2"), MinTlsVersion.V12);
+  }
+
+  static TlsIdentityFiles identity(String name) {
+    return new TlsIdentityFiles(CERTS + name + "_cert.pem", CERTS + name + "_key.pem");
   }
 
   // a server whose accept() times out unless a client connects

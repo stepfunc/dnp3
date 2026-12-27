@@ -8,7 +8,7 @@ use crate::database::DatabaseTypes;
 use crate::shared::{SharedDefinitions, TIMEOUT_VALUE};
 use crate::transport::{
     define_create_channel, define_get_local_port, TransportDefinitions, CLIENT_LISTENER,
-    COPIED_SETTINGS, NO_TLS_SUPPORT, PORT_LISTENER, START_ERRORS,
+    COPIED_SETTINGS, PORT_LISTENER, START_ERRORS, TLS_CONFIG,
 };
 use oo_bindgen::model::*;
 
@@ -52,7 +52,7 @@ pub(crate) fn define(
     let channel = define_outstation_channel(lib, shared_def, transport, &builder)?;
     let server_builder =
         define_outstation_server_builder(lib, shared_def, transport, &types, &builder, &channel)?;
-    define_outstation_server(lib, shared_def, &server_builder)?;
+    define_outstation_server(lib, shared_def, transport, &server_builder)?;
 
     Ok(())
 }
@@ -89,13 +89,6 @@ fn define_outstation_server_builder(
         doc("Destroy the builder").details("Destroying a builder that no call used up releases the callbacks of its channels. Their {class:outstation_channel} and {class:outstation} objects stay valid, but nothing serves them."),
     )?;
 
-    let set_max_handshakes = lib
-        .define_method("set_max_handshakes", builder.clone())?
-        .param("value", Primitive::U16, "Number of handshakes (0 is treated as 1)")?
-        .doc(doc("Set how many TLS handshakes the server runs at once (default: 16)")
-            .details("When the limit is reached, the server keeps accepting connections, and closes each new one that needs a handshake until a handshake finishes; the master retries. The limit applies to this server alone, across its channels, so peers that stall their handshakes can still refuse legitimate masters while they hold every place: on an untrusted network, give each channel a restrictive {class:address_filter}."))?
-        .build()?;
-
     let add_channel = lib
         .define_method("add_channel", builder.clone())?
         .param("builder", channel_builder.declaration(), CHANNEL_BUILDER)?
@@ -117,7 +110,6 @@ fn define_outstation_server_builder(
         .define_class(&builder)?
         .constructor(constructor)?
         .destructor(destructor)?
-        .method(set_max_handshakes)?
         .method(add_channel)?
         .doc(doc("An {class:outstation_server} being built: its settings and its channels")
             .details("Nothing runs until {class:outstation_server.start_tcp()} or {class:outstation_server.start_tls()} starts the server. Its channels are fixed from then on.")
@@ -132,13 +124,13 @@ fn define_outstation_server_builder(
 fn define_outstation_server(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
+    transport: &TransportDefinitions,
     server_builder: &ClassHandle,
 ) -> BackTraced<()> {
     const RUNTIME: &str = "Runtime on which to run the server and its channels";
     const BUILDER: &str =
         "The server's settings and channels. The call uses it up, whatever it returns.";
 
-    let tls_server_config = define_tls_server_config(lib, shared)?;
     let server = lib.declare_class("outstation_server")?;
 
     let start_tcp = lib
@@ -154,13 +146,12 @@ fn define_outstation_server(
         .define_function("outstation_server_start_tls")?
         .param("runtime", shared.runtime_class.clone(), RUNTIME)?
         .param("builder", server_builder.declaration(), BUILDER)?
-        .param("tls", tls_server_config, "TLS configuration")?
+        .param("tls", transport.tls_server_config.declaration(), TLS_CONFIG)?
         .returns(server.clone(), "The running server")?
         .fails_with(shared.error_type.clone())?
         .doc(doc("Start a TLS server")
-            .details("The server runs the handshake of each connection a channel's filter matches in a task of its own, so a peer that stalls its handshake doesn't hold up the others. It closes a handshake that takes longer than 5 seconds, and runs at most {class:outstation_server_builder.set_max_handshakes()} at once.")
-            .details(START_ERRORS)
-            .details(NO_TLS_SUPPORT))?
+            .details("The server runs the handshake of each connection a channel's filter matches in a task of its own, so a peer that stalls its handshake doesn't hold up the others. It closes a handshake that takes longer than 5 seconds, and runs at most {class:tls_server_config.set_max_handshakes()} at once.")
+            .details(START_ERRORS))?
         .build_static("start_tls")?;
 
     let get_local_port = define_get_local_port(lib, &server)?;
@@ -325,8 +316,8 @@ fn define_create_methods(
     let tls = || {
         (
             "tls",
-            shared.tls_client_config.clone().into(),
-            "TLS configuration",
+            transport.tls_client_config.declaration().into(),
+            TLS_CONFIG,
         )
     };
     let handler = || {
@@ -367,7 +358,7 @@ fn define_create_methods(
         create(
             "create_tls_client",
             vec![client(), tls(), builder(), listener()],
-            docs("Create an outstation channel that connects to a master over TLS").details(NO_TLS_SUPPORT),
+            docs("Create an outstation channel that connects to a master over TLS"),
         )?,
         create(
             "create_tcp_client_with_handler",
@@ -377,7 +368,7 @@ fn define_create_methods(
         create(
             "create_tls_client_with_handler",
             vec![handler_client(), tls(), builder(), handler(), listener()],
-            docs("Create an outstation channel that connects over TLS to the masters a handler chooses").details(NO_TLS_SUPPORT),
+            docs("Create an outstation channel that connects over TLS to the masters a handler chooses"),
         )?,
         create(
             "create_serial",
@@ -1587,56 +1578,4 @@ fn define_address_filter(
         .build()?;
 
     Ok(address_filter)
-}
-
-fn define_tls_server_config(
-    lib: &mut LibraryBuilder,
-    shared: &SharedDefinitions,
-) -> BackTraced<FunctionArgStructHandle> {
-    let min_tls_version = Name::create("min_tls_version")?;
-    let certificate_mode = Name::create("certificate_mode")?;
-    let allow_client_name_wildcard = Name::create("allow_client_name_wildcard")?;
-
-    let tls_server_config = lib.declare_function_argument_struct("tls_server_config")?;
-    let tls_server_config = lib.define_function_argument_struct(tls_server_config)?
-        .add("dns_name", StringType,
-             doc("Subject name which is verified against the SAN extension of the presented client certificate. If the certificate has no SAN extension, a DNS name must match its Common Name exactly, and an IP address is rejected.")
-            .warning("This argument is only used when used with {enum:certificate_mode.authority_based} "))?
-        .add(
-            "peer_cert_path",
-            StringType,
-            "Path to the PEM-encoded certificate of the peer",
-        )?
-        .add(
-            "local_cert_path",
-            StringType,
-            "Path to the PEM-encoded local certificate",
-        )?
-        .add(
-            "private_key_path",
-            StringType,
-            "Path to the PEM-encoded private key",
-        )?
-        .add(
-            "password",
-            StringType,
-            doc("Optional password if the private key file is encrypted").details("Only PKCS#8 encrypted files are supported.").details("Pass empty string if the file is not encrypted.")
-        )?
-        .add(
-            min_tls_version.clone(),
-            shared.min_tls_version.clone(),
-            "Minimum TLS version allowed",
-        )?
-        .add(certificate_mode.clone(), shared.certificate_mode.clone(), "Certificate validation mode")?
-        .add(allow_client_name_wildcard.clone(), Primitive::Bool, "If set to true, a '*' may be used for {struct:tls_server_config.dns_name} to allow any authenticated client to connect")?
-        .doc("TLS server configuration")?
-        .end_fields()?
-        .begin_initializer("init", InitializerType::Normal, "construct the configuration with defaults")?
-        .default_variant(&min_tls_version, "v12")?
-        .default_variant(&certificate_mode, "authority_based")?
-        .default(&allow_client_name_wildcard, false)?
-        .end_initializer()?
-        .build()?;
-
-    Ok(tls_server_config)
 }

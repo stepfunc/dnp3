@@ -202,12 +202,11 @@ class ExampleOutstation
     private static TlsServerConfig GetCaTlsConfig()
     {
         // ANCHOR: tls_ca_chain_config
-        var config = new TlsServerConfig(
+        var config = TlsServerConfig.TrustCa(
             TlsDomain,
             CaCert,
-            CaEntityCert,
-            CaEntityKey,
-            "" // no password
+            new TlsIdentityFiles(CaEntityCert, CaEntityKey),
+            MinTlsVersion.V12
         );
         // ANCHOR_END: tls_ca_chain_config
         return config;
@@ -216,13 +215,11 @@ class ExampleOutstation
     private static TlsServerConfig GetSelfSignedTlsConfig()
     {
         // ANCHOR: tls_self_signed_config
-        var config = new TlsServerConfig(
-            TlsDomain,
+        var config = TlsServerConfig.PinCertificate(
             SelfSignedPeerCert,
-            SelfSignedEntityCert,
-            SelfSignedEntityKey,
-            "" // no password
-        ).WithCertificateMode(CertificateMode.SelfSigned);
+            new TlsIdentityFiles(SelfSignedEntityCert, SelfSignedEntityKey),
+            MinTlsVersion.V12
+        );
         // ANCHOR_END: tls_self_signed_config
         return config;
     }

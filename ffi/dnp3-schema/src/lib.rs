@@ -17,6 +17,7 @@ mod file;
 mod master;
 mod outstation;
 mod shared;
+mod tls;
 mod transport;
 #[rustfmt::skip]
 mod variation;

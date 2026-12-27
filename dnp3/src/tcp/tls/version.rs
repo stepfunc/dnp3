@@ -10,18 +10,18 @@ use sfio_rustls_config::ProtocolVersions;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MinTlsVersion {
     /// Allow TLS 1.2 and TLS 1.3
-    V12,
+    V1_2,
     /// Allow only TLS 1.3
     ///
-    /// A peer that does not support TLS 1.3 will fail to complete the handshake.
-    V13,
+    /// A peer that doesn't support TLS 1.3 fails the handshake.
+    V1_3,
 }
 
 impl MinTlsVersion {
     pub(crate) fn versions(self) -> ProtocolVersions {
         match self {
-            Self::V12 => ProtocolVersions::new().enable_v12().enable_v13(),
-            Self::V13 => ProtocolVersions::v13_only(),
+            Self::V1_2 => ProtocolVersions::new().enable_v12().enable_v13(),
+            Self::V1_3 => ProtocolVersions::v13_only(),
         }
     }
 }

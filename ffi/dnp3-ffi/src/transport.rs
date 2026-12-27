@@ -104,23 +104,6 @@ fn set<B, T, F: FnOnce(B, T) -> B>(builder: B, value: Option<T>, setter: F) -> B
     }
 }
 
-/// `client`, with its connections secured by TLS
-#[cfg(feature = "tls")]
-pub(crate) fn with_tls(
-    client: TcpClient,
-    config: ffi::TlsClientConfig,
-) -> Result<TcpClient, ParamError> {
-    Ok(client.tls(config.try_into()?))
-}
-
-#[cfg(not(feature = "tls"))]
-pub(crate) fn with_tls(
-    _client: TcpClient,
-    _config: ffi::TlsClientConfig,
-) -> Result<TcpClient, ParamError> {
-    Err(ParamError::NoSupport)
-}
-
 // the list refuses no valid string: one that isn't a socket address is a host name, which the client
 // resolves when it connects
 pub(crate) unsafe fn endpoint_list_create(
