@@ -80,12 +80,10 @@ Set the number of runtime threads to `0` to default to the number of system core
 
 ## Callbacks
 
-The runtime's thread pool invokes callbacks from the library to user code. If you block during a callback, an entire thread is made unavailable for task execution. If all threads are blocked, no communication sessions will execute until
-a thread becomes unblocked.
+A callback runs on one of the runtime's threads. While a slow one runs, other channels on the runtime can stop too, however many
+threads it has. In Rust, the same is true of a handler, such as a `ControlHandler`, which runs in the task of its channel.
 
-For example, when you receive a log message via a callback, a synchronous call to write the message to a file will block a thread. If this frequently occurs on all your pool threads, it can cause poor throughput or even task starvation. 
-
-Avoid blocking in callbacks whenever possible. Defer blocking calls to dedicated worker threads, such as a separate thread that writes log messages to file.
+So return quickly. Hand slow work, such as writing to a file or a database, to a thread of your own.
 
 A master request's completion callback, and in Java the stages that depend on the returned future, run on the master
 channel's task, as its other callbacks do, so blocking there stalls every association on the channel. Don't wait in
@@ -97,8 +95,6 @@ thread pool.
 Binding methods that wait for the runtime to complete an operation, such as adding an association or a poll, can't be
 called from a callback running on the runtime's threads. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter error.
 :::
-
-If you have a case where some blocking is unavoidable, set the number of worker threads to a multiple of the number of system cores, such as 2x or 3x.
 
 ## Shutdown
 

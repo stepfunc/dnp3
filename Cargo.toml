@@ -24,7 +24,7 @@ oo-bindgen = "0.9"
 log = { version = "0.4", default-features = false }
 tracing = { version = "0.1", default-features = false }
 tracing-subscriber = "0.3"
-tokio = "1"
+tokio = "1.44"
 
 # The shipped FFI and JNI libraries are release builds: one codegen unit and fat LTO make them
 # about 28% smaller and a poll exchange about a third faster than cargo's defaults, at the cost of
