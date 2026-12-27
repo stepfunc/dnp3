@@ -71,8 +71,9 @@ impl ConnectionInfo {
 
 /// Provides fine-grained control over how TCP and TLS clients connect to endpoints
 ///
-/// The `hostname` that a method gets is the host name of the endpoint, without the port, or `None` if
-/// the endpoint is an IP address.
+/// The `hostname` that a method gets is the host name of the endpoint, without the port. It's `None`
+/// for an IP address, except an IPv6 address with a scope that was given as text, such as
+/// `fe80::1%eth0`, which is looked up like a name.
 pub trait ClientConnectionHandler: Send {
     /// The name of the endpoint in the client's `tracing` span, `{ endpoint = <name> }`
     ///
@@ -115,13 +116,12 @@ pub trait ClientConnectionHandler: Send {
     )]
     fn connected(&mut self, addr: SocketAddr, hostname: Option<&str>) {}
 
-    /// Notification that DNS resolution failed, or found no addresses, for a host name, which is
-    /// given without the port
+    /// Notification that DNS resolution failed, or found no addresses
     #[expect(
         unused_variables,
         reason = "the default implementation ignores the notification"
     )]
-    fn resolution_failed(&mut self, host_name: &str) {}
+    fn resolution_failed(&mut self, hostname: &str) {}
 }
 
 pub(crate) struct SimpleConnectHandler {

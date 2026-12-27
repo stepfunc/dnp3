@@ -377,8 +377,13 @@ public class OutstationExample {
     return args.length > 1 ? args[1] : defaultValue;
   }
 
+  // the bindings take an IPv6 address without its brackets
   private static String getHost(String endpoint) {
-    return endpoint.substring(0, getPortSeparator(endpoint));
+    final String host = endpoint.substring(0, getPortSeparator(endpoint));
+    if (host.startsWith("[") && host.endsWith("]")) {
+      return host.substring(1, host.length() - 1);
+    }
+    return host;
   }
 
   private static UShort getPort(String endpoint) {

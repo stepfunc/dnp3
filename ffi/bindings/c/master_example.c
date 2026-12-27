@@ -1403,20 +1403,35 @@ bool read_line(char *line, size_t size)
     return true;
 }
 
-// split "host:port" at the last ':', since the bindings take the host and port separately; a failure
-// is printed
+// split "host:port" at the last ':', since the bindings take the host and port separately, and an IPv6
+// address without its brackets; a failure is printed
 bool split_endpoint(const char *endpoint, char *host, size_t host_size, uint16_t *port)
 {
     const char *colon = strrchr(endpoint, ':');
-    size_t length = colon ? (size_t)(colon - endpoint) : host_size;
-    char *end = NULL;
-    unsigned long value = colon ? strtoul(colon + 1, &end, 10) : 0;
-    if (length >= host_size || end == colon + 1 || *end != '\0' || value > UINT16_MAX) {
+    if (!colon) {
         printf("invalid endpoint '%s', expected host:port\n", endpoint);
         return false;
     }
 
-    memcpy(host, endpoint, length);
+    char *end = NULL;
+    unsigned long value = strtoul(colon + 1, &end, 10);
+    if (end == colon + 1 || *end != '\0' || value > UINT16_MAX) {
+        printf("invalid port in endpoint '%s'\n", endpoint);
+        return false;
+    }
+
+    const char *start = endpoint;
+    size_t length = (size_t)(colon - endpoint);
+    if (length >= 2 && start[0] == '[' && start[length - 1] == ']') {
+        start += 1;
+        length -= 2;
+    }
+    if (length >= host_size) {
+        printf("the host of endpoint '%s' is too long\n", endpoint);
+        return false;
+    }
+
+    memcpy(host, start, length);
     host[length] = '\0';
     *port = (uint16_t)value;
     return true;

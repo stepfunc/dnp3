@@ -10,13 +10,13 @@ use oo_bindgen::model::{
 };
 
 use crate::shared::{
-    connect_timeout_doc, CONNECT_TIMEOUT_VALUE, HOST_VALUE, INVALID_IP_ADDRESS,
+    connect_timeout_doc, CONNECT_TIMEOUT_VALUE, HOST_VALUE, INVALID_HOST, INVALID_IP_ADDRESS,
     LOCAL_ADDRESS_VALUE, LOCAL_PORT_VALUE,
 };
 
 /// The value doc of the host name in each callback about a connection to an address
 const HOSTNAME_VALUE: &str =
-    "Host name of the endpoint, without the port (empty string if the endpoint is an IP address)";
+    "Host name of the endpoint, without the port. Empty for an IP address, except an IPv6 address with a scope, such as fe80::1%eth0, which is looked up like a name.";
 
 pub(crate) fn define(
     lib: &mut LibraryBuilder,
@@ -96,7 +96,7 @@ fn define_connection_info(
         )?
         .param("port", Primitive::U16, "Port of the endpoint")?
         .fails_with(shared.error_type.clone())?
-        .doc("Create the description of a connection to an endpoint, with defaults for everything else")?
+        .doc(doc("Create the description of a connection to an endpoint, with defaults for everything else").details(INVALID_HOST))?
         .build()?;
 
     let set_timeout = lib

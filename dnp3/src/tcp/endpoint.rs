@@ -116,9 +116,9 @@ mod tests {
 
     use super::*;
 
-    fn name(host: &str) -> Result<Endpoint, InvalidEndpoint> {
+    fn name(host: &str, port: u16) -> Result<Endpoint, InvalidEndpoint> {
         Ok(Endpoint {
-            host: Host::Dns(host.to_owned(), 20000),
+            host: Host::Dns(host.to_owned(), port),
         })
     }
 
@@ -128,35 +128,38 @@ mod tests {
         })
     }
 
-    // catches a scope that is dropped, refused or displayed without brackets when it's in the text of a
-    // host. Only a numeric scope resolves on every machine.
-    #[tokio::test]
-    async fn a_host_keeps_its_scope() {
-        let link_local = "fe80::1".parse().unwrap();
-        let addr = SocketAddr::V6(SocketAddrV6::new(link_local, 20000, 0, 3));
-        let endpoint = Endpoint::new("fe80::1%3", 20000).unwrap();
-        assert_eq!(endpoint.resolve().await.unwrap(), [addr]);
-        assert_eq!(endpoint.to_string(), "[fe80::1%3]:20000");
-    }
-
-    // catches a conversion that drops the scope, which names the interface of a link-local address
+    // catches a scope, which names the interface of a link-local address, that is dropped, refused or
+    // displayed without brackets, and a scoped host that isn't looked up as the docs say. Only a
+    // numeric scope resolves on every machine.
     #[tokio::test]
     async fn an_ipv6_address_keeps_its_scope() {
         let link_local = "fe80::1".parse().unwrap();
         let addr = SocketAddr::V6(SocketAddrV6::new(link_local, 20000, 0, 3));
-        let endpoint = Endpoint::from(addr);
-        assert_eq!(endpoint.resolve().await.unwrap(), [addr]);
-        assert_eq!(endpoint.to_string(), "[fe80::1%3]:20000");
+        for (endpoint, host_name) in [
+            (
+                Endpoint::new("fe80::1%3", 20000).unwrap(),
+                Some("fe80::1%3"),
+            ),
+            (Endpoint::from(addr), None),
+        ] {
+            assert_eq!(endpoint.resolve().await.unwrap(), [addr]);
+            assert_eq!(endpoint.to_string(), "[fe80::1%3]:20000");
+            assert_eq!(endpoint.host_name(), host_name);
+        }
     }
 
-    // catches an address that is looked up as a name, and a check for a port that refuses IPv6
+    // catches an address that is looked up as a name, and a check for a port that refuses IPv6, and a
+    // port that is ignored
     #[test]
     fn a_host_is_an_address_or_else_a_name() {
         let addr = |x: &str| Ok(Endpoint::from(x.parse::<SocketAddr>().unwrap()));
-        assert_eq!(Endpoint::new("10.0.0.1", 20000), addr("10.0.0.1:20000"));
-        assert_eq!(Endpoint::new("::1", 20000), addr("[::1]:20000"));
-        assert_eq!(Endpoint::new("rtu.local", 20000), name("rtu.local"));
-        assert_eq!(Endpoint::new("fe80::1%eth0", 20000), name("fe80::1%eth0"));
+        assert_eq!(Endpoint::new("10.0.0.1", 20001), addr("10.0.0.1:20001"));
+        assert_eq!(Endpoint::new("::1", 20002), addr("[::1]:20002"));
+        assert_eq!(Endpoint::new("rtu.local", 20003), name("rtu.local", 20003));
+        assert_eq!(
+            Endpoint::new("fe80::1%eth0", 20004),
+            name("fe80::1%eth0", 20004)
+        );
     }
 
     // catches a missing check, and one for a scope that lets a port or an empty scope through

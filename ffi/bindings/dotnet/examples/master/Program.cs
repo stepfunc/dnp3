@@ -191,7 +191,8 @@ class ExampleMaster
         return (channel, association);
     }
 
-    // split "host:port" at the last ':', since the bindings take the host and port separately
+    // split "host:port" at the last ':', since the bindings take the host and port separately, and an
+    // IPv6 address without its brackets
     private static (string, ushort) SplitEndpoint(string endpoint)
     {
         var colon = endpoint.LastIndexOf(':');
@@ -199,7 +200,12 @@ class ExampleMaster
         {
             throw new FormatException($"invalid endpoint '{endpoint}', expected host:port");
         }
-        return (endpoint.Substring(0, colon), port);
+        var host = endpoint.Substring(0, colon);
+        if (host.StartsWith('[') && host.EndsWith(']'))
+        {
+            host = host.Substring(1, host.Length - 2);
+        }
+        return (host, port);
     }
 
     // Run a command and describe its outcome

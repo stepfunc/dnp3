@@ -1073,17 +1073,28 @@ void print_file_info(const dnp3::FileInfo &info)
     std::cout << "         owner: " << permissions(info.permissions.owner) << std::endl;
 }
 
-// split "host:port" at the last ':'
+// split "host:port" at the last ':', and take the brackets off an IPv6 address
 HostAndPort split_endpoint(const std::string &endpoint)
 {
     const auto colon = endpoint.rfind(':');
-    const auto digits = colon == std::string::npos ? std::string() : endpoint.substr(colon + 1);
-    const bool numeric = !digits.empty() && digits.size() <= 5 && digits.find_first_not_of("0123456789") == std::string::npos;
-    const auto port = numeric ? std::stoul(digits) : 65536;
-    if (port > 65535) {
+    if (colon == std::string::npos) {
         throw std::invalid_argument("invalid endpoint '" + endpoint + "', expected host:port");
     }
-    return HostAndPort{endpoint.substr(0, colon), static_cast<uint16_t>(port)};
+
+    const auto digits = endpoint.substr(colon + 1);
+    if (digits.empty() || digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos) {
+        throw std::invalid_argument("invalid port in endpoint '" + endpoint + "'");
+    }
+    const auto port = std::stoul(digits);
+    if (port > UINT16_MAX) {
+        throw std::invalid_argument("invalid port in endpoint '" + endpoint + "'");
+    }
+
+    auto host = endpoint.substr(0, colon);
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+        host = host.substr(1, host.size() - 2);
+    }
+    return HostAndPort{host, static_cast<uint16_t>(port)};
 }
 
 void print_usage()

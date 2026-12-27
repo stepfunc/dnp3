@@ -676,11 +676,6 @@ mod lifecycle {
         .await;
     }
 
-    /// An endpoint whose hostname resolves to no addresses
-    fn without_addresses() -> Endpoint {
-        Endpoint::new(&canned(&[]), 20000).unwrap()
-    }
-
     /// Uses a hostname with no addresses so resolution fails without waiting
     struct FailsWithoutWaiting(usize);
 
@@ -699,7 +694,9 @@ mod lifecycle {
             if self.0 > 600 {
                 return Err(secs(60));
             }
-            Ok(ConnectionInfo::new(without_addresses()))
+            Endpoint::new(&canned(&[]), 20000)
+                .map(ConnectionInfo::new)
+                .map_err(|_| secs(60))
         }
     }
 

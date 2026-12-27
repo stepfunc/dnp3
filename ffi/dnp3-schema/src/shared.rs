@@ -91,6 +91,10 @@ pub(crate) const LOCAL_ADDRESS_VALUE: &str = "Local IP address (v4/v6) to bind, 
 pub(crate) const LOCAL_PORT_VALUE: &str =
     "Local port to bind. With zero the system chooses one, which suits nearly every client.";
 
+/// How a function that takes the host of an endpoint refuses it
+pub(crate) const INVALID_HOST: &str =
+    "Fails with {enum:param_error.invalid_host} if the host is empty, or is neither an IP address nor a host name.";
+
 /// How a function that takes an address and a port refuses an address
 pub(crate) const INVALID_IP_ADDRESS: &str =
     "Fails with {enum:param_error.invalid_ip_address} if an address isn't an IP address.";
@@ -487,7 +491,7 @@ fn define_endpoint_list(
         .param("host", StringType, HOST_VALUE)?
         .param("port", Primitive::U16, "Port of the main endpoint")?
         .fails_with(error_type.clone())?
-        .doc("Create a list with a main endpoint")?
+        .doc(doc("Create a list with a main endpoint").details(INVALID_HOST))?
         .build()?;
 
     let destructor = lib.define_destructor(
@@ -500,7 +504,10 @@ fn define_endpoint_list(
         .param("host", StringType, HOST_VALUE)?
         .param("port", Primitive::U16, "Port of the endpoint")?
         .fails_with(error_type.clone())?
-        .doc("Add a fail-over endpoint, tried after those already in the list")?
+        .doc(
+            doc("Add a fail-over endpoint, tried after those already in the list")
+                .details(INVALID_HOST),
+        )?
         .build()?;
 
     let set_connect_strategy = lib

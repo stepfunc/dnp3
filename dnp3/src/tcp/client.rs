@@ -352,6 +352,7 @@ mod tests {
         Connecting(SocketAddr, Option<String>),
         ConnectFailed(SocketAddr, Option<String>),
         Connected(SocketAddr, Option<String>),
+        Disconnected(SocketAddr, Option<String>),
         ResolutionFailed(String),
     }
 
@@ -371,7 +372,8 @@ mod tests {
             "test".to_string()
         }
 
-        fn disconnected(&mut self, _: SocketAddr, _: Option<&str>) -> Duration {
+        fn disconnected(&mut self, addr: SocketAddr, hostname: Option<&str>) -> Duration {
+            self.record(Event::Disconnected(addr, hostname.map(String::from)));
             Duration::from_secs(60)
         }
 
@@ -655,21 +657,23 @@ mod tests {
                 PostConnectionHandler::Tcp,
             );
 
-            assert_eq!(
-                connected_to(connect_task(&mut task).await),
-                Ok((addr, Some(host.clone())))
-            );
+            let connected = connect_task(&mut task).await.unwrap();
+            assert_eq!(connected.addr, addr);
+            let peer = (connected.addr, connected.endpoint);
+            task.link.failed(peer, EndReason::Disconnected).await;
+
             let host = Some(host);
             let events = events(&mut rx);
             // localhost may also resolve to ::1, which refuses the connection, and try it first
             let (events, last) = events
-                .split_at_checked(events.len().saturating_sub(2))
+                .split_at_checked(events.len().saturating_sub(3))
                 .unwrap();
             assert_eq!(
                 last,
                 [
                     Event::Connecting(addr, host.clone()),
-                    Event::Connected(addr, host.clone())
+                    Event::Connected(addr, host.clone()),
+                    Event::Disconnected(addr, host.clone())
                 ]
             );
             let (pairs, rest) = events.as_chunks::<2>();
