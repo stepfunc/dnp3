@@ -60,7 +60,8 @@ pub(crate) fn define_server_components(
         .method(shutdown)?
         .doc(
             doc("A TCP server that accepts connections from outstations, each the channel of one master")
-                .details("In .NET and Java, keep a reference to it for as long as the server should run: the garbage collector stops a server that nothing refers to."),
+                .details("In .NET and Java, keep a reference to it for as long as the server should run: the garbage collector stops a server that nothing refers to.")
+                .details("Safe to use from any thread."),
         )?
         .static_method(start_tcp)?
         .build()?;

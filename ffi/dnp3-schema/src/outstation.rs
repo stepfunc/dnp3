@@ -209,7 +209,7 @@ fn define_outstation(lib: &mut LibraryBuilder, types: &OutstationTypes) -> BackT
         .define_class(&outstation)?
         .destructor(destructor)?
         .method(execute_transaction)?
-        .doc(doc("One outstation of a channel: its database").details("{class:outstation_channel_builder.add_outstation()} returns it. It keeps its channel running, as {class:outstation_channel} does."))?
+        .doc(doc("One outstation of a channel: its database").details("{class:outstation_channel_builder.add_outstation()} returns it. It keeps its channel running, as {class:outstation_channel} does.").details("Safe to use from any thread."))?
         .build()?;
 
     Ok(outstation)

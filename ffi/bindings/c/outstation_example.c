@@ -58,10 +58,10 @@ typedef struct outstation_application_t {
 int run_tcp_client(dnp3_runtime_t *runtime, const char *endpoint);
 int run_udp(dnp3_runtime_t *runtime, const char *remote_endpoint);
 int run_serial(dnp3_runtime_t *runtime, const char *port_path);
-int run_tls_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t *config);
-int run_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t *tls);
+int run_tls_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t *tls_config);
+int run_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t *tls_config);
 dnp3_param_error_t start_server(dnp3_runtime_t *runtime, dnp3_outstation_server_builder_t *server_builder,
-                                dnp3_tls_server_config_t *tls, dnp3_outstation_server_t **server);
+                                dnp3_tls_server_config_t *tls_config, dnp3_outstation_server_t **server);
 dnp3_outstation_channel_builder_t *create_outstation_builder(dnp3_outstation_t **outstation);
 void outstation_transaction_startup(dnp3_database_t *db, void *context);
 int run_outstation(dnp3_outstation_channel_t *channel, dnp3_outstation_t *outstation);
@@ -247,19 +247,19 @@ int run_serial(dnp3_runtime_t *runtime, const char *port_path)
 }
 
 // run a TLS server, then destroy its configuration
-int run_tls_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t *config)
+int run_tls_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t *tls_config)
 {
-    if (!config) {
+    if (!tls_config) {
         // the function that creates it printed the error
         return EXIT_FAILURE;
     }
-    int ret = run_server(runtime, endpoint, config);
-    dnp3_tls_server_config_destroy(config);
+    int ret = run_server(runtime, endpoint, tls_config);
+    dnp3_tls_server_config_destroy(tls_config);
     return ret;
 }
 
-// run a TLS server, or a TCP server if `tls` is NULL
-int run_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t *tls)
+// run a TLS server, or a TCP server if `tls_config` is NULL
+int run_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t *tls_config)
 {
     char host[HOST_SIZE];
     uint16_t port = 0;
@@ -267,7 +267,7 @@ int run_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_co
         return EXIT_FAILURE;
     }
 
-    printf("Starting %s server on %s\n", tls ? "TLS" : "TCP", endpoint);
+    printf("Starting %s server on %s\n", tls_config ? "TLS" : "TCP", endpoint);
     // ANCHOR: create_tcp_server
     dnp3_outstation_server_builder_t *server_builder = NULL;
     dnp3_tcp_server_config_t *tcp = NULL;
@@ -302,7 +302,7 @@ int run_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_co
 
     dnp3_outstation_server_t *server = NULL;
     if (!err) {
-        err = start_server(runtime, server_builder, tls, &server);
+        err = start_server(runtime, server_builder, tls_config, &server);
     }
     dnp3_outstation_server_builder_destroy(server_builder);
 
@@ -321,11 +321,11 @@ int run_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_co
 }
 
 dnp3_param_error_t start_server(dnp3_runtime_t *runtime, dnp3_outstation_server_builder_t *server_builder,
-                                dnp3_tls_server_config_t *tls, dnp3_outstation_server_t **server)
+                                dnp3_tls_server_config_t *tls_config, dnp3_outstation_server_t **server)
 {
-    if (tls) {
+    if (tls_config) {
         // ANCHOR: create_tls_server
-        dnp3_param_error_t err = dnp3_outstation_server_start_tls(runtime, server_builder, tls, server);
+        dnp3_param_error_t err = dnp3_outstation_server_start_tls(runtime, server_builder, tls_config, server);
         // ANCHOR_END: create_tls_server
         return err;
     }
@@ -516,39 +516,39 @@ dnp3_tls_server_config_t *get_tls_ca_config(void)
 {
     // ANCHOR: tls_ca_chain_config
     dnp3_tls_identity_files_t identity = dnp3_tls_identity_files_init(CA_CHAIN_ENTITY_CERT, CA_CHAIN_ENTITY_KEY);
-    dnp3_tls_server_config_t *config = NULL;
+    dnp3_tls_server_config_t *tls_config = NULL;
     dnp3_param_error_t err = dnp3_tls_server_config_trust_ca(
         TLS_DOMAIN,
         CA_CHAIN_CA_CERT,
         identity,
         DNP3_MIN_TLS_VERSION_V12,
-        &config
+        &tls_config
     );
     // ANCHOR_END: tls_ca_chain_config
 
     if (err) {
         printf("unable to create TLS configuration: %s\n", dnp3_param_error_to_string(err));
     }
-    return config;
+    return tls_config;
 }
 
 dnp3_tls_server_config_t *get_tls_self_signed_config(void)
 {
     // ANCHOR: tls_self_signed_config
     dnp3_tls_identity_files_t identity = dnp3_tls_identity_files_init(SELF_SIGNED_ENTITY_CERT, SELF_SIGNED_ENTITY_KEY);
-    dnp3_tls_server_config_t *config = NULL;
+    dnp3_tls_server_config_t *tls_config = NULL;
     dnp3_param_error_t err = dnp3_tls_server_config_pin_certificate(
         SELF_SIGNED_PEER_CERT,
         identity,
         DNP3_MIN_TLS_VERSION_V12,
-        &config
+        &tls_config
     );
     // ANCHOR_END: tls_self_signed_config
 
     if (err) {
         printf("unable to create TLS configuration: %s\n", dnp3_param_error_to_string(err));
     }
-    return config;
+    return tls_config;
 }
 
 // Logger interface
