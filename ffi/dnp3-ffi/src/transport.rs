@@ -8,11 +8,11 @@
 //! created from them, which gets its Rust transport, with its callbacks, only then.
 
 use std::ffi::CStr;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use dnp3::link::LinkErrorMode;
-use dnp3::tcp::{TcpClient, TcpServer};
+use dnp3::tcp::{Endpoint, InvalidEndpoint, TcpClient, TcpServer};
 use dnp3::udp::UdpEndpoint;
 
 use crate::client_connection_handler::ClientConnectionHandlerAdapter;
@@ -103,14 +103,28 @@ fn set<B, T, F: FnOnce(B, T) -> B>(builder: B, value: Option<T>, setter: F) -> B
     }
 }
 
-// the list refuses no valid string: one that isn't a socket address is a host name, which the client
-// resolves when it connects
+/// The socket address of an IP address and a port
+pub(crate) fn socket_addr(address: &CStr, port: u16) -> Result<SocketAddr, ParamError> {
+    let address = address.to_str()?;
+    match address.parse::<IpAddr>() {
+        Ok(ip) => Ok(SocketAddr::new(ip, port)),
+        // the scope of an IPv6 address, as in fe80::1%3, parses only as part of a socket address
+        Err(_) => Ok(format!("[{address}]:{port}").parse()?),
+    }
+}
+
+impl From<InvalidEndpoint> for ParamError {
+    fn from(_: InvalidEndpoint) -> Self {
+        ParamError::InvalidHost
+    }
+}
+
 pub(crate) unsafe fn endpoint_list_create(
-    main_endpoint: &CStr,
+    host: &CStr,
+    port: u16,
 ) -> Result<*mut EndpointList, ParamError> {
-    Ok(Config::create(dnp3::tcp::EndpointList::new(
-        main_endpoint.to_str()?,
-    )))
+    let endpoint = Endpoint::new(host.to_str()?, port)?;
+    Ok(Config::create(dnp3::tcp::EndpointList::new(endpoint)))
 }
 
 pub(crate) unsafe fn endpoint_list_destroy(list: *mut EndpointList) {
@@ -119,9 +133,10 @@ pub(crate) unsafe fn endpoint_list_destroy(list: *mut EndpointList) {
 
 pub(crate) unsafe fn endpoint_list_add(
     list: *mut EndpointList,
-    endpoint: &CStr,
+    host: &CStr,
+    port: u16,
 ) -> Result<(), ParamError> {
-    let endpoint = endpoint.to_str()?;
+    let endpoint = Endpoint::new(host.to_str()?, port)?;
     Config::update(list, |x| x.add_endpoint(endpoint))
 }
 
@@ -134,9 +149,10 @@ pub(crate) unsafe fn endpoint_list_set_connect_strategy(
 
 pub(crate) unsafe fn endpoint_list_set_local_endpoint(
     list: *mut EndpointList,
-    endpoint: &CStr,
+    address: &CStr,
+    port: u16,
 ) -> Result<(), ParamError> {
-    let addr: SocketAddr = endpoint.to_str()?.parse()?;
+    let addr = socket_addr(address, port)?;
     Config::update(list, |x| x.local_endpoint(addr))
 }
 
@@ -207,9 +223,10 @@ pub(crate) unsafe fn tcp_handler_config_set_no_delay(instance: *mut TcpHandlerCo
 
 pub(crate) unsafe fn tcp_server_config_create(
     address: &CStr,
+    port: u16,
 ) -> Result<*mut TcpServerConfig, ParamError> {
     Ok(Config::create(TcpServerSettings {
-        address: address.to_str()?.parse()?,
+        address: socket_addr(address, port)?,
         no_delay: None,
     }))
 }
@@ -254,9 +271,10 @@ pub(crate) unsafe fn serial_port_config_set_retry_strategy(
 }
 
 pub(crate) unsafe fn master_udp_config_create(
-    local: &CStr,
+    local_address: &CStr,
+    local_port: u16,
 ) -> Result<*mut MasterUdpConfig, ParamError> {
-    let local: SocketAddr = local.to_str()?.parse()?;
+    let local = socket_addr(local_address, local_port)?;
     Ok(Config::create(UdpEndpoint::new(local)))
 }
 

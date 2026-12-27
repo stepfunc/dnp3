@@ -21,7 +21,8 @@
 
 namespace {
 
-const char *const endpoint = "127.0.0.1:20144";
+const char *const host = "127.0.0.1";
+const uint16_t port = 20144;
 const uint16_t outstation_address = 1024;
 const uint16_t master_address = 1;
 const auto wait_timeout = std::chrono::seconds(10);
@@ -141,11 +142,11 @@ void run(State &state)
     runtime_config.num_core_threads = 2;
     dnp3::Runtime runtime(runtime_config);
 
-    dnp3::TcpServerConfig tcp{std::string(endpoint)};
+    dnp3::TcpServerConfig tcp{host, port};
     dnp3::LinkIdConfig link_id_config;
     auto server = dnp3::MasterServer::start_tcp(runtime, tcp, link_id_config, std::make_unique<ConnectionHandler>(state));
 
-    dnp3::EndpointList endpoints{std::string(endpoint)};
+    dnp3::EndpointList endpoints{host, port};
     dnp3::TcpClientConfig client(endpoints);
     dnp3::OutstationConfig outstation_config(outstation_address, master_address);
     dnp3::DatabaseConfig database_config(dnp3::EventBufferConfig::no_events());

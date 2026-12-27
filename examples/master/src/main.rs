@@ -354,7 +354,7 @@ fn add_event_poll(
 
 fn create_tcp_client(endpoint: SocketAddr) -> TcpClient {
     // ANCHOR: create_tcp_client
-    TcpClient::new(EndpointList::new(endpoint.to_string())).listener(LogListener { name: "client" })
+    TcpClient::new(EndpointList::new(endpoint)).listener(LogListener { name: "client" })
     // ANCHOR_END: create_tcp_client
 }
 
@@ -380,7 +380,7 @@ fn create_serial_port(
 
 fn create_tls_client(endpoint: SocketAddr, config: TlsClientConfig) -> TcpClient {
     // ANCHOR: create_tls_client
-    TcpClient::new(EndpointList::new(endpoint.to_string()))
+    TcpClient::new(EndpointList::new(endpoint))
         .listener(LogListener { name: "client" })
         .tls(config)
     // ANCHOR_END: create_tls_client

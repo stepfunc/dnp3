@@ -7,6 +7,7 @@
 pub use client_state::*;
 pub(crate) use connect::*;
 pub use connector::*;
+pub use endpoint::*;
 pub use endpoint_list::*;
 pub use master::*;
 pub use outstation::*;
@@ -22,6 +23,7 @@ mod accept;
 mod client_state;
 mod connect;
 mod connector;
+mod endpoint;
 mod endpoint_list;
 mod master;
 mod no_delay;

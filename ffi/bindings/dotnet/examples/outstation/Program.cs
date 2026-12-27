@@ -13,7 +13,8 @@ class ExampleOutstation
     const ushort MasterAddress = 1;
     const string TcpEndpoint = "127.0.0.1:20000";
     const string TlsEndpoint = "127.0.0.1:20001";
-    const string UdpLocalEndpoint = "127.0.0.1:20000";
+    const string UdpLocalAddress = "127.0.0.1";
+    const ushort UdpLocalPort = 20000;
     const string UdpRemoteEndpoint = "127.0.0.1:20001";
     const string SerialPortPath = "/dev/ttyS0";
     const string TlsDomain = "test.com";
@@ -69,8 +70,9 @@ class ExampleOutstation
 
     private static void RunTcpClient(Runtime runtime, string endpoint)
     {
+        var (host, port) = SplitEndpoint(endpoint);
         // ANCHOR: create_tcp_client
-        var client = new TcpClientConfig(new EndpointList(endpoint));
+        var client = new TcpClientConfig(new EndpointList(host, port));
         var builder = new OutstationChannelBuilder();
         var outstation = AddOutstation(builder);
         var channel = OutstationChannel.CreateTcpClient(runtime, client, builder, new LogListener("client"));
@@ -81,8 +83,9 @@ class ExampleOutstation
 
     private static void RunUdp(Runtime runtime, string remoteEndpoint)
     {
+        var (host, port) = SplitEndpoint(remoteEndpoint);
         // ANCHOR: create_udp
-        var config = new OutstationUdpConfig(UdpLocalEndpoint, remoteEndpoint);
+        var config = new OutstationUdpConfig(UdpLocalAddress, UdpLocalPort, host, port);
 
         var builder = new OutstationChannelBuilder();
         var outstation = AddOutstation(builder);
@@ -107,8 +110,9 @@ class ExampleOutstation
     // run a TLS server, or a TCP server if `tls` is null
     private static void RunServer(Runtime runtime, string endpoint, TlsServerConfig tls)
     {
+        var (host, port) = SplitEndpoint(endpoint);
         // ANCHOR: create_tcp_server
-        var tcp = new TcpServerConfig(endpoint);
+        var tcp = new TcpServerConfig(host, port);
         var serverBuilder = new OutstationServerBuilder(tcp, LinkErrorMode.Close);
         // ANCHOR_END: create_tcp_server
 
@@ -627,6 +631,17 @@ class ExampleOutstation
         {
             Console.WriteLine($"{name} state: {state}");
         }
+    }
+
+    // split "host:port" at the last ':', since the bindings take the host and port separately
+    private static (string, ushort) SplitEndpoint(string endpoint)
+    {
+        var colon = endpoint.LastIndexOf(':');
+        if (colon < 0 || !ushort.TryParse(endpoint.Substring(colon + 1), out var port))
+        {
+            throw new FormatException($"invalid endpoint '{endpoint}', expected host:port");
+        }
+        return (endpoint.Substring(0, colon), port);
     }
 
     private static Timestamp Now()

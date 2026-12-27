@@ -10,21 +10,18 @@ use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::RoleSession;
 use crate::tcp::no_delay::configure_no_delay;
-use crate::tcp::{ClientState, ConnectionInfo, EndpointInner, TcpClient};
+use crate::tcp::{ClientState, ConnectionInfo, Endpoint, TcpClient};
 use crate::util::deadline;
 use dnp3_core::driver::EndReason;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpSocket, TcpStream};
 
 #[cfg(test)]
-pub(crate) use tests::BLACK_HOLE;
+use tests::connect;
 #[cfg(test)]
-use tests::{connect, lookup_host};
-#[cfg(not(test))]
-use tokio::net::lookup_host;
+pub(crate) use tests::{canned, lookup_host, BLACK_HOLE};
 
 #[cfg(not(test))]
 fn connect(
@@ -43,7 +40,7 @@ pub(crate) struct ClientTask<S> {
 struct Connected {
     phys: PhysLayer,
     addr: SocketAddr,
-    hostname: Option<Arc<String>>,
+    endpoint: Endpoint,
     /// The master address the handler supplied with the endpoint, if it did
     master_address: Option<EndpointAddress>,
 }
@@ -74,15 +71,13 @@ impl TcpClient {
     async fn connect_loop(&mut self) -> Result<Connected, OpenError> {
         loop {
             let conn_info = self.handler.next().map_err(OpenError::Retry)?;
-            let master_address = conn_info.master_address;
-            if let Some((phys, addr, hostname)) = self.connect_to_endpoint(conn_info).await {
-                self.handler
-                    .connected(addr, hostname.as_ref().map(|x| x.as_str()));
+            if let Some((phys, addr)) = self.connect_to_endpoint(&conn_info).await {
+                self.handler.connected(addr, conn_info.endpoint.host_name());
                 return Ok(Connected {
                     phys,
                     addr,
-                    hostname,
-                    master_address,
+                    endpoint: conn_info.endpoint,
+                    master_address: conn_info.master_address,
                 });
             }
             // an attempt can fail without waiting, and this future is polled ahead of the
@@ -94,36 +89,21 @@ impl TcpClient {
 
     async fn connect_to_endpoint(
         &mut self,
-        info: ConnectionInfo,
-    ) -> Option<(PhysLayer, SocketAddr, Option<Arc<String>>)> {
-        let hostname = match info.endpoint.inner {
-            EndpointInner::Address(addr) => {
-                return self
-                    .connect_to_addr(addr, info.timeout, info.local_endpoint, None)
-                    .await
-                    .map(|x| (x, addr, None))
-            }
-            EndpointInner::Hostname(hostname) => hostname,
-        };
-        let addrs = match resolve(hostname.as_str()).await {
+        info: &ConnectionInfo,
+    ) -> Option<(PhysLayer, SocketAddr)> {
+        let addrs = match info.endpoint.resolve().await {
             Ok(addrs) => addrs,
             Err(err) => {
-                tracing::warn!("Unable to resolve: '{hostname}', err: {err}");
-                self.handler.resolution_failed(hostname.as_str());
+                tracing::warn!("Unable to resolve: '{}', err: {err}", info.endpoint);
+                if let Some(name) = info.endpoint.host_name() {
+                    self.handler.resolution_failed(name);
+                }
                 return None;
             }
         };
         for addr in addrs {
-            let connected = self
-                .connect_to_addr(
-                    addr,
-                    info.timeout,
-                    info.local_endpoint,
-                    Some(hostname.as_str()),
-                )
-                .await;
-            if let Some(x) = connected {
-                return Some((x, addr, Some(hostname.clone())));
+            if let Some(phys) = self.connect_to_addr(addr, info).await {
+                return Some((phys, addr));
             }
         }
         None
@@ -132,17 +112,18 @@ impl TcpClient {
     async fn connect_to_addr(
         &mut self,
         addr: SocketAddr,
-        timeout: Option<Period>,
-        local_endpoint: Option<SocketAddr>,
-        hostname: Option<&str>,
+        info: &ConnectionInfo,
     ) -> Option<PhysLayer> {
+        let hostname = info.endpoint.host_name();
         match hostname {
             None => tracing::info!("connecting to {addr}"),
-            Some(host) => tracing::info!("connecting to {addr} ({host})"),
+            Some(_) => tracing::info!("connecting to {addr} ({})", info.endpoint),
         }
         self.handler.connecting(addr, hostname);
 
-        let phys = self.connect_socket(addr, timeout, local_endpoint).await;
+        let phys = self
+            .connect_socket(addr, info.timeout, info.local_endpoint)
+            .await;
         if phys.is_none() {
             self.handler.connect_failed(addr, hostname);
         }
@@ -209,18 +190,9 @@ fn open_socket(addr: SocketAddr, local: Option<SocketAddr>) -> Option<TcpSocket>
     Some(socket)
 }
 
-/// The addresses of `hostname`, at least one
-async fn resolve(hostname: &str) -> std::io::Result<impl Iterator<Item = SocketAddr> + '_> {
-    let mut addrs = lookup_host(hostname).await?.peekable();
-    if addrs.peek().is_none() {
-        return Err(std::io::Error::other("the name has no addresses"));
-    }
-    Ok(addrs)
-}
-
 impl<S: RoleSession> Connection for ClientTask<S> {
     type Role = S;
-    type Peer = (SocketAddr, Option<Arc<String>>);
+    type Peer = (SocketAddr, Endpoint);
 
     fn session(&mut self) -> &mut S {
         &mut self.session
@@ -239,7 +211,7 @@ impl<S: RoleSession> Connection for ClientTask<S> {
         if let Some(address) = connected.master_address {
             self.session.set_master_address(address);
         }
-        Ok((connected.phys, (connected.addr, connected.hostname)))
+        Ok((connected.phys, (connected.addr, connected.endpoint)))
     }
 
     async fn failed(&mut self, peer: Self::Peer, err: EndReason) -> Duration {
@@ -297,12 +269,11 @@ impl TcpClient {
 
     async fn failed(
         &mut self,
-        (addr, hostname): (SocketAddr, Option<Arc<String>>),
+        (addr, endpoint): (SocketAddr, Endpoint),
         err: EndReason,
     ) -> Duration {
         tracing::warn!("connection to {addr} failed: {err}");
-        let hostname = hostname.as_ref().map(|x| x.as_str());
-        let reconnect_delay = self.handler.disconnected(addr, hostname);
+        let reconnect_delay = self.handler.disconnected(addr, endpoint.host_name());
 
         self.listener
             .update_boxed(ClientState::WaitAfterDisconnect(reconnect_delay))
@@ -323,7 +294,7 @@ mod tests {
     use crate::link::LinkErrorMode;
     use crate::master::session::task::MasterRunner;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
-    use crate::tcp::{ClientConnectionHandler, Endpoint, PostConnectionHandler};
+    use crate::tcp::{ClientConnectionHandler, PostConnectionHandler};
     use crate::util::lifecycle::StopReason;
     use crate::util::test_support::watchdog;
     use crate::util::test_support::NullHandler;
@@ -332,24 +303,31 @@ mod tests {
     /// Connect as `task` does when it opens, without the session around it
     async fn connect_task<S: RoleSession>(
         task: &mut ClientTask<S>,
-    ) -> Result<(PhysLayer, SocketAddr, Option<Arc<String>>), OpenError> {
-        let connected = connect_taking_messages(&mut task.session, &mut task.link).await?;
-        Ok((connected.phys, connected.addr, connected.hostname))
+    ) -> Result<Connected, OpenError> {
+        connect_taking_messages(&mut task.session, &mut task.link).await
     }
 
-    /// a hostname the test resolver answers with the addresses after the prefix, separated by
-    /// commas, so a test controls the resolution without DNS
-    const CANNED: &str = "canned:";
+    const CANNED: &str = "canned=";
 
-    /// [`tokio::net::lookup_host`], except for a hostname starting with [`CANNED`]
-    pub(super) async fn lookup_host(host: &str) -> std::io::Result<std::vec::IntoIter<SocketAddr>> {
+    /// a hostname the test resolver answers with `addrs`, so a test controls the resolution without
+    /// DNS. A `/` stands for each `:`, which a hostname can't have
+    pub(crate) fn canned(addrs: &[SocketAddr]) -> String {
+        let addrs: Vec<String> = addrs.iter().map(SocketAddr::to_string).collect();
+        format!("{CANNED}{}", addrs.join(",").replace(':', "/"))
+    }
+
+    /// [`tokio::net::lookup_host`], except for a hostname from [`canned`]
+    pub(crate) async fn lookup_host(
+        (host, port): (&str, u16),
+    ) -> std::io::Result<std::vec::IntoIter<SocketAddr>> {
         let addrs: Vec<SocketAddr> = match host.strip_prefix(CANNED) {
             Some(list) => list
+                .replace('/', ":")
                 .split(',')
                 .filter(|x| !x.is_empty())
                 .map(|x| x.parse().unwrap())
                 .collect(),
-            None => tokio::net::lookup_host(host).await?.collect(),
+            None => tokio::net::lookup_host((host, port)).await?.collect(),
         };
         Ok(addrs.into_iter())
     }
@@ -427,10 +405,7 @@ mod tests {
         UnboundedReceiver<Event>,
         MasterChannel<NullHandler>,
     ) {
-        client_task_with(
-            vec![ConnectionInfo::new(Endpoint::address(addr))],
-            post_connection,
-        )
+        client_task_with(vec![ConnectionInfo::new(addr)], post_connection)
     }
 
     /// a task that makes the attempts once each
@@ -486,7 +461,7 @@ mod tests {
         watchdog(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let endpoints = || crate::tcp::EndpointList::new(addr.to_string());
+            let endpoints = || crate::tcp::EndpointList::new(addr);
             for (client, expected) in [
                 (TcpClient::new(endpoints()), true),
                 (TcpClient::new(endpoints()).no_delay(false), false),
@@ -522,9 +497,9 @@ mod tests {
 
     /// the address and hostname of a successful connection
     fn connected_to(
-        result: Result<(PhysLayer, SocketAddr, Option<Arc<String>>), OpenError>,
+        result: Result<Connected, OpenError>,
     ) -> Result<(SocketAddr, Option<String>), OpenError> {
-        result.map(|(_, addr, hostname)| (addr, hostname.map(|x| x.to_string())))
+        result.map(|x| (x.addr, x.endpoint.host_name().map(String::from)))
     }
 
     // catches a connect that only a shutdown cancels, so a disable would wait for an attempt
@@ -580,8 +555,8 @@ mod tests {
         );
     }
 
-    fn hostname(host: &str) -> ConnectionInfo {
-        ConnectionInfo::new(Endpoint::hostname(host.to_string()))
+    fn hostname(host: &str, port: u16) -> ConnectionInfo {
+        ConnectionInfo::new(Endpoint::new(host, port).unwrap())
     }
 
     #[tokio::test(start_paused = true)]
@@ -593,9 +568,9 @@ mod tests {
             watchdog(async {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let addr = listener.local_addr().unwrap();
-                let mut black_hole = ConnectionInfo::new(Endpoint::address(BLACK_HOLE));
+                let mut black_hole = ConnectionInfo::new(BLACK_HOLE);
                 black_hole = black_hole.timeout(Period::saturating(limit));
-                let attempts = vec![black_hole, ConnectionInfo::new(Endpoint::address(addr))];
+                let attempts = vec![black_hole, ConnectionInfo::new(addr)];
                 let (mut task, mut rx, _channel) =
                     client_task_with(attempts, PostConnectionHandler::Tcp);
 
@@ -625,9 +600,9 @@ mod tests {
             let (_reserved, refused) = refusing_port();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let host = format!("{CANNED}{refused},{addr}");
+            let host = canned(&[refused, addr]);
             let (mut task, mut rx, _channel) =
-                client_task_with(vec![hostname(&host)], PostConnectionHandler::Tcp);
+                client_task_with(vec![hostname(&host, 20000)], PostConnectionHandler::Tcp);
 
             assert_eq!(
                 connected_to(connect_task(&mut task).await),
@@ -668,14 +643,17 @@ mod tests {
         panic!("no port was free on both loopback addresses");
     }
 
+    // catches a name looked up without its port, and one that the handler gets with its port
     #[tokio::test]
     async fn localhost_reaches_a_loopback_listener() {
         watchdog(async {
             let (listener, _reserved) = localhost_listener().await;
             let addr = listener.local_addr().unwrap();
-            let host = format!("localhost:{}", addr.port());
-            let (mut task, mut rx, _channel) =
-                client_task_with(vec![hostname(&host)], PostConnectionHandler::Tcp);
+            let host = "localhost".to_string();
+            let (mut task, mut rx, _channel) = client_task_with(
+                vec![hostname(&host, addr.port())],
+                PostConnectionHandler::Tcp,
+            );
 
             assert_eq!(
                 connected_to(connect_task(&mut task).await),
@@ -710,9 +688,9 @@ mod tests {
     #[tokio::test]
     async fn failed_resolution_notifies_resolution_failed() {
         watchdog(async {
-            // without a port, the lookup fails before any DNS query
+            // with a NUL in the name, the lookup fails before any DNS query
             let (mut task, mut rx, _channel) =
-                client_task_with(vec![hostname("no-port")], PostConnectionHandler::Tcp);
+                client_task_with(vec![hostname("nul\0", 20000)], PostConnectionHandler::Tcp);
 
             assert_eq!(
                 connected_to(connect_task(&mut task).await),
@@ -720,7 +698,7 @@ mod tests {
             );
             assert_eq!(
                 events(&mut rx),
-                [Event::ResolutionFailed("no-port".to_string())]
+                [Event::ResolutionFailed("nul\0".to_string())]
             );
         })
         .await;
@@ -731,10 +709,7 @@ mod tests {
         watchdog(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let attempts = vec![
-                hostname(CANNED),
-                ConnectionInfo::new(Endpoint::address(addr)),
-            ];
+            let attempts = vec![hostname(&canned(&[]), 20000), ConnectionInfo::new(addr)];
             let (mut task, mut rx, _channel) =
                 client_task_with(attempts, PostConnectionHandler::Tcp);
 
@@ -745,7 +720,7 @@ mod tests {
             assert_eq!(
                 events(&mut rx),
                 [
-                    Event::ResolutionFailed(CANNED.to_string()),
+                    Event::ResolutionFailed(canned(&[])),
                     Event::Connecting(addr, None),
                     Event::Connected(addr, None)
                 ]
@@ -761,11 +736,8 @@ mod tests {
             let (_reserved, refused) = refusing_port();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let host = format!("{CANNED}{refused}");
-            let attempts = vec![
-                hostname(&host),
-                ConnectionInfo::new(Endpoint::address(addr)),
-            ];
+            let host = canned(&[refused]);
+            let attempts = vec![hostname(&host, 20000), ConnectionInfo::new(addr)];
             let (mut task, mut rx, _channel) =
                 client_task_with(attempts, PostConnectionHandler::Tcp);
 
@@ -793,10 +765,10 @@ mod tests {
             let (_reserved, local) = refusing_port();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let host = format!("{CANNED}{addr}");
+            let host = canned(&[addr]);
             let attempts = vec![
-                hostname(&host).local_endpoint(local),
-                ConnectionInfo::new(Endpoint::address(addr)),
+                hostname(&host, 20000).local_endpoint(local),
+                ConnectionInfo::new(addr),
             ];
             let (mut task, mut rx, _channel) =
                 client_task_with(attempts, PostConnectionHandler::Tcp);
@@ -826,7 +798,7 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let local = std::net::Ipv4Addr::new(127, 0, 0, 2);
-            let mut info = ConnectionInfo::new(Endpoint::address(addr));
+            let mut info = ConnectionInfo::new(addr);
             info = info.local_endpoint((local, 0).into());
             let (mut task, mut rx, _channel) =
                 client_task_with(vec![info], PostConnectionHandler::Tcp);

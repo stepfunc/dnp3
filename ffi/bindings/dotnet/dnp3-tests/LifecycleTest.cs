@@ -24,11 +24,11 @@ namespace dnp3_tests
         const ushort MasterAddress = 1;
         static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(10);
         // nothing listens here, so a channel to it stays disconnected
-        const string UnusedEndpoint = "127.0.0.1:20139";
+        const ushort UnusedPort = 20139;
 
         static Runtime CreateRuntime() => new Runtime(new RuntimeConfig { NumCoreThreads = 2 });
 
-        static string Endpoint(int port) => "127.0.0.1:" + port;
+        const string Host = "127.0.0.1";
 
         static AssociationConfig AssociationConfig() =>
             // no startup integrity poll or unsolicited setup, so only the test's own requests are made
@@ -58,7 +58,7 @@ namespace dnp3_tests
 
         // a builder of a server on a port the OS assigns
         static OutstationServerBuilder ServerBuilder() =>
-            new OutstationServerBuilder(new TcpServerConfig(Endpoint(0)), LinkErrorMode.Close);
+            new OutstationServerBuilder(new TcpServerConfig(Host, 0), LinkErrorMode.Close);
 
         static void AddBinaryInput(Outstation outstation) =>
             outstation.Transaction(db =>
@@ -67,11 +67,11 @@ namespace dnp3_tests
                 db.UpdateBinaryInput(new BinaryInput(0, true, new Flags(Flag.Online), Timestamp.InvalidTimestamp()), UpdateOptions.DetectEvent());
             });
 
-        static MasterChannel CreateChannel(Runtime runtime, string endpoint, Action<ClientState> listener)
+        static MasterChannel CreateChannel(Runtime runtime, ushort port, Action<ClientState> listener)
         {
             return MasterChannel.CreateTcpClient(
                 runtime,
-                new TcpClientConfig(new EndpointList(endpoint)),
+                new TcpClientConfig(new EndpointList(Host, port)),
                 new MasterChannelConfig(MasterAddress),
                 dnp3.functional.ClientStateListener.create(listener));
         }
@@ -144,7 +144,7 @@ namespace dnp3_tests
             var runtime = CreateRuntime();
             try
             {
-                var channel = CreateChannel(runtime, UnusedEndpoint, state => { });
+                var channel = CreateChannel(runtime, UnusedPort, state => { });
                 var association = AddAssociation(channel, OutstationAddress, new SmokeTest.ReadHandler());
 
                 channel.Shutdown();
@@ -170,10 +170,10 @@ namespace dnp3_tests
         public void ObjectsBehaveAsShutDownAfterRuntimeShutdown()
         {
             var runtime = CreateRuntime();
-            var channel = CreateChannel(runtime, UnusedEndpoint, state => { });
+            var channel = CreateChannel(runtime, UnusedPort, state => { });
             var association = AddAssociation(channel, OutstationAddress, new SmokeTest.ReadHandler());
             var poll = channel.AddPoll(association, Class0(), TimeSpan.FromSeconds(60));
-            var udpChannel = MasterChannel.CreateUdp(runtime, new MasterUdpConfig("127.0.0.1:0"), new MasterChannelConfig(MasterAddress));
+            var udpChannel = MasterChannel.CreateUdp(runtime, new MasterUdpConfig(Host, 0), new MasterChannelConfig(MasterAddress));
             var serverBuilder = ServerBuilder();
             var station = AddChannel(serverBuilder, OutstationAddress);
             var server = OutstationServer.StartTcp(runtime, serverBuilder);
@@ -188,7 +188,8 @@ namespace dnp3_tests
             AssertParamError(ParamError.Shutdown, () => AddAssociation(channel, 1025, new SmokeTest.ReadHandler()));
             AssertParamError(ParamError.Shutdown, () => udpChannel.AddUdpAssociation(
                 OutstationAddress,
-                Endpoint(20132),
+                Host,
+                20132,
                 AssociationConfig(),
                 new SmokeTest.ReadHandler(),
                 new SmokeTest.MasterApplication()));
@@ -212,11 +213,11 @@ namespace dnp3_tests
             AddBinaryInput(station.Outstation);
 
             // nothing new can be created
-            AssertParamError(ParamError.RuntimeDestroyed, () => CreateChannel(runtime, UnusedEndpoint, state => { }));
+            AssertParamError(ParamError.RuntimeDestroyed, () => CreateChannel(runtime, UnusedPort, state => { }));
 
             // catches a create that leaves its builder usable when it finds the runtime gone
             var (builder, _) = CreateBuilder(OutstationAddress);
-            var client = new TcpClientConfig(new EndpointList(UnusedEndpoint));
+            var client = new TcpClientConfig(new EndpointList(Host, UnusedPort));
             var listener = dnp3.functional.ClientStateListener.create(state => { });
             AssertParamError(ParamError.RuntimeDestroyed, () => OutstationChannel.CreateTcpClient(runtime, client, builder, listener));
             AssertParamError(ParamError.Consumed, () => AddOutstation(builder, 1025));
@@ -255,7 +256,7 @@ namespace dnp3_tests
                     }
                 };
                 var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var channel = CreateChannel(runtime, Endpoint(server.GetLocalPort()), state =>
+                var channel = CreateChannel(runtime, server.GetLocalPort(), state =>
                 {
                     if (state == ClientState.Connected) connected.TrySetResult(true);
                 });
@@ -315,7 +316,7 @@ namespace dnp3_tests
                 var serverBuilder = ServerBuilder();
                 var station = AddChannel(serverBuilder, OutstationAddress);
                 var outstationServer = OutstationServer.StartTcp(runtime, serverBuilder);
-                var masterServer = MasterServer.StartTcp(runtime, new TcpServerConfig(Endpoint(0)), new LinkIdConfig(), new ConnectionHandler());
+                var masterServer = MasterServer.StartTcp(runtime, new TcpServerConfig(Host, 0), new LinkIdConfig(), new ConnectionHandler());
                 var outstationPort = outstationServer.GetLocalPort();
                 var masterPort = masterServer.GetLocalPort();
                 Assert.AreNotEqual(outstationPort, masterPort);

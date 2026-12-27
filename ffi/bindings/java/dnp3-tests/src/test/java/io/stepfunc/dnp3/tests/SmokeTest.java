@@ -26,8 +26,9 @@ import org.junit.jupiter.api.Timeout;
 // cross the boundary: a class 0 read returns the outstation's values, and a direct operate
 // reaches the outstation's application, on a channel of one outstation and of two.
 class SmokeTest {
-  static final String ENDPOINT = "127.0.0.1:20104";
-  static final String MULTI_DROP_ENDPOINT = "127.0.0.1:20105";
+  static final String HOST = "127.0.0.1";
+  static final UShort PORT = ushort(20104);
+  static final UShort MULTI_DROP_PORT = ushort(20105);
   static final UShort OUTSTATION_ADDRESS = ushort(1024);
   static final UShort MASTER_ADDRESS = ushort(1);
   static final long WAIT_TIMEOUT_SECONDS = 10;
@@ -103,7 +104,7 @@ class SmokeTest {
     Runtime runtime = new Runtime(new RuntimeConfig().withNumCoreThreads(ushort(2)));
     try {
       OutstationServerBuilder serverBuilder =
-          new OutstationServerBuilder(new TcpServerConfig(ENDPOINT), LinkErrorMode.CLOSE);
+          new OutstationServerBuilder(new TcpServerConfig(HOST, PORT), LinkErrorMode.CLOSE);
       // the CROB select throws
       TestOutstationApplication application =
           new TestOutstationApplication() {
@@ -134,7 +135,7 @@ class SmokeTest {
       MasterChannel channel =
           MasterChannel.createTcpClient(
               runtime,
-              new TcpClientConfig(new EndpointList(ENDPOINT)),
+              new TcpClientConfig(new EndpointList(HOST, PORT)),
               channelConfig,
               state -> {
                 if (state == ClientState.CONNECTED) {
@@ -217,7 +218,7 @@ class SmokeTest {
       addOutstation(builder, secondAddress, secondControls, false, 7.0);
       OutstationServerBuilder serverBuilder =
           new OutstationServerBuilder(
-              new TcpServerConfig(MULTI_DROP_ENDPOINT), LinkErrorMode.CLOSE);
+              new TcpServerConfig(HOST, MULTI_DROP_PORT), LinkErrorMode.CLOSE);
       OutstationChannel outstationChannel =
           serverBuilder.addChannel(builder, AddressFilter.any(), state -> {});
       OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
@@ -227,7 +228,7 @@ class SmokeTest {
       MasterChannel channel =
           MasterChannel.createTcpClient(
               runtime,
-              new TcpClientConfig(new EndpointList(MULTI_DROP_ENDPOINT)),
+              new TcpClientConfig(new EndpointList(HOST, MULTI_DROP_PORT)),
               new MasterChannelConfig(MASTER_ADDRESS),
               state -> {
                 if (state == ClientState.CONNECTED) {

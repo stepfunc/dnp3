@@ -15,14 +15,10 @@ use std::time::Duration;
 pub type ConnectionInfo = Config<dnp3::tcp::ConnectionInfo>;
 
 pub(crate) unsafe fn connection_info_create(
-    endpoint: &CStr,
+    host: &CStr,
+    port: u16,
 ) -> Result<*mut ConnectionInfo, ParamError> {
-    let endpoint = endpoint.to_str()?;
-    // refused here, where the caller can see why, and not once the client resolves it as a name
-    if endpoint.is_empty() {
-        return Err(ParamError::InvalidSocketAddress);
-    }
-    let endpoint = Endpoint::from(endpoint.to_string());
+    let endpoint = Endpoint::new(host.to_str()?, port)?;
     Ok(Config::create(dnp3::tcp::ConnectionInfo::new(endpoint)))
 }
 
@@ -37,9 +33,10 @@ pub(crate) unsafe fn connection_info_set_timeout(instance: *mut ConnectionInfo, 
 
 pub(crate) unsafe fn connection_info_set_local_endpoint(
     instance: *mut ConnectionInfo,
-    local_endpoint: &CStr,
+    address: &CStr,
+    port: u16,
 ) -> Result<(), ParamError> {
-    let local = local_endpoint.to_str()?.parse()?;
+    let local = crate::transport::socket_addr(address, port)?;
     Config::update(instance, |x| x.local_endpoint(local))
 }
 

@@ -21,9 +21,13 @@
 // default endpoints and serial port, the optional command line argument replaces them
 #define TCP_ENDPOINT "127.0.0.1:20000"
 #define TLS_ENDPOINT "127.0.0.1:20001"
-#define UDP_LOCAL_ENDPOINT "127.0.0.1:20000"
+#define UDP_LOCAL_ADDRESS "127.0.0.1"
+#define UDP_LOCAL_PORT 20000
 #define UDP_REMOTE_ENDPOINT "127.0.0.1:20001"
 #define SERIAL_PORT "/dev/ttyS0"
+
+// size of a buffer for the host of an endpoint
+#define HOST_SIZE 256
 
 // TLS files, relative to the repository root
 #define TLS_DOMAIN "test.com"
@@ -84,6 +88,7 @@ void run_transaction(dnp3_outstation_t *outstation, void (*execute)(dnp3_databas
 dnp3_timestamp_t now(void);
 uint64_t now_ms(void);
 bool read_line(char *line, size_t size);
+bool split_endpoint(const char *endpoint, char *host, size_t host_size, uint16_t *port);
 void print_usage(void);
 
 int main(int argc, char *argv[])
@@ -138,6 +143,12 @@ int main(int argc, char *argv[])
 
 int run_tcp_client(dnp3_runtime_t *runtime, const char *endpoint)
 {
+    char host[HOST_SIZE];
+    uint16_t port = 0;
+    if (!split_endpoint(endpoint, host, sizeof(host), &port)) {
+        return EXIT_FAILURE;
+    }
+
     printf("Starting TCP client to %s\n", endpoint);
     // ANCHOR: create_tcp_client
     dnp3_outstation_t *outstation = NULL;
@@ -145,7 +156,7 @@ int run_tcp_client(dnp3_runtime_t *runtime, const char *endpoint)
     dnp3_outstation_channel_t *channel = NULL;
     dnp3_endpoint_list_t *endpoints = NULL;
     dnp3_tcp_client_config_t *client = NULL;
-    dnp3_param_error_t err = dnp3_endpoint_list_create(endpoint, &endpoints);
+    dnp3_param_error_t err = dnp3_endpoint_list_create(host, port, &endpoints);
     if (!err) {
         err = dnp3_tcp_client_config_create(endpoints, &client);
     }
@@ -173,13 +184,19 @@ int run_tcp_client(dnp3_runtime_t *runtime, const char *endpoint)
 
 int run_udp(dnp3_runtime_t *runtime, const char *remote_endpoint)
 {
-    printf("Starting UDP transport from %s to %s\n", UDP_LOCAL_ENDPOINT, remote_endpoint);
+    char host[HOST_SIZE];
+    uint16_t port = 0;
+    if (!split_endpoint(remote_endpoint, host, sizeof(host), &port)) {
+        return EXIT_FAILURE;
+    }
+
+    printf("Starting UDP transport from %s:%d to %s\n", UDP_LOCAL_ADDRESS, UDP_LOCAL_PORT, remote_endpoint);
     // ANCHOR: create_udp
     dnp3_outstation_t *outstation = NULL;
     dnp3_outstation_channel_builder_t *builder = create_outstation_builder(&outstation);
     dnp3_outstation_channel_t *channel = NULL;
     dnp3_outstation_udp_config_t *udp = NULL;
-    dnp3_param_error_t err = dnp3_outstation_udp_config_create(UDP_LOCAL_ENDPOINT, remote_endpoint, &udp);
+    dnp3_param_error_t err = dnp3_outstation_udp_config_create(UDP_LOCAL_ADDRESS, UDP_LOCAL_PORT, host, port, &udp);
     if (!err) {
         err = dnp3_outstation_channel_create_udp(runtime, udp, builder, &channel);
     }
@@ -244,11 +261,17 @@ int run_tls_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_serve
 // run a TLS server, or a TCP server if `tls` is NULL
 int run_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t *tls)
 {
+    char host[HOST_SIZE];
+    uint16_t port = 0;
+    if (!split_endpoint(endpoint, host, sizeof(host), &port)) {
+        return EXIT_FAILURE;
+    }
+
     printf("Starting %s server on %s\n", tls ? "TLS" : "TCP", endpoint);
     // ANCHOR: create_tcp_server
     dnp3_outstation_server_builder_t *server_builder = NULL;
     dnp3_tcp_server_config_t *tcp = NULL;
-    dnp3_param_error_t err = dnp3_tcp_server_config_create(endpoint, &tcp);
+    dnp3_param_error_t err = dnp3_tcp_server_config_create(host, port, &tcp);
     if (!err) {
         err = dnp3_outstation_server_builder_create(tcp, DNP3_LINK_ERROR_MODE_CLOSE, &server_builder);
     }
@@ -956,6 +979,25 @@ bool read_line(char *line, size_t size)
         }
     }
     line[length] = '\0';
+    return true;
+}
+
+// split "host:port" at the last ':', since the bindings take the host and port separately; a failure
+// is printed
+bool split_endpoint(const char *endpoint, char *host, size_t host_size, uint16_t *port)
+{
+    const char *colon = strrchr(endpoint, ':');
+    size_t length = colon ? (size_t)(colon - endpoint) : host_size;
+    char *end = NULL;
+    unsigned long value = colon ? strtoul(colon + 1, &end, 10) : 0;
+    if (length >= host_size || end == colon + 1 || *end != '\0' || value > UINT16_MAX) {
+        printf("invalid endpoint '%s', expected host:port\n", endpoint);
+        return false;
+    }
+
+    memcpy(host, endpoint, length);
+    host[length] = '\0';
+    *port = (uint16_t)value;
     return true;
 }
 

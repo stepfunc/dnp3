@@ -364,7 +364,10 @@ impl Pair {
             .unwrap()
             .into_handle();
 
-        let client = TcpClient::new(EndpointList::new(format!("127.0.0.1:{port}")));
+        let client = TcpClient::new(EndpointList::new(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port,
+        )));
         tokio::spawn(builder.tcp_client(client).run());
         master.enable();
 

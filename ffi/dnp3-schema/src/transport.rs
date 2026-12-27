@@ -9,7 +9,7 @@
 
 use oo_bindgen::model::*;
 
-use crate::shared::SharedDefinitions;
+use crate::shared::{SharedDefinitions, INVALID_IP_ADDRESS, LOCAL_ADDRESS_VALUE};
 
 pub(crate) struct TransportDefinitions {
     pub(crate) tcp_client_config: ClassHandle,
@@ -193,10 +193,15 @@ fn define_tcp_server_config(
         .param(
             "address",
             StringType,
-            "Address to bind, in 'address:port' format; port 0 binds a port the OS assigns",
+            "Local IP address (v4/v6) to listen on: '0.0.0.0' for all adapters, '127.0.0.1' for localhost, or the address of a particular network adapter",
+        )?
+        .param(
+            "port",
+            Primitive::U16,
+            "Port to listen on. With zero the system chooses one.",
         )?
         .fails_with(shared.error_type.clone())?
-        .doc("Create a configuration with the default of every option")?
+        .doc(doc("Create a configuration with the default of every option").details(INVALID_IP_ADDRESS))?
         .build()?;
 
     let destructor = lib.define_destructor(config.clone(), "Destroy the configuration")?;
@@ -281,13 +286,13 @@ fn define_master_udp_config(
 
     let constructor = lib
         .define_constructor(config.clone())?
-        .param(
-            "local",
-            StringType,
-            "Address the socket binds, in 'address:port' format",
-        )?
+        .param("local_address", StringType, LOCAL_ADDRESS_VALUE)?
+        .param("local_port", Primitive::U16, "Local port to bind")?
         .fails_with(shared.error_type.clone())?
-        .doc("Create a configuration with the default of every option")?
+        .doc(
+            doc("Create a configuration with the default of every option")
+                .details(INVALID_IP_ADDRESS),
+        )?
         .build()?;
 
     let destructor = lib.define_destructor(config.clone(), "Destroy the configuration")?;
@@ -324,17 +329,19 @@ fn define_outstation_udp_config(
     let constructor = lib
         .define_constructor(config.clone())?
         .param(
-            "local",
+            "local_address",
             StringType,
-            "Address the socket binds, in 'address:port' format",
+            LOCAL_ADDRESS_VALUE,
         )?
+        .param("local_port", Primitive::U16, "Local port to bind")?
         .param(
-            "remote",
+            "remote_address",
             StringType,
-            "Address of the master, in 'address:port' format",
+            "IP address (v4/v6) of the master, without the port",
         )?
+        .param("remote_port", Primitive::U16, "Port of the master")?
         .fails_with(shared.error_type.clone())?
-        .doc(doc("Create a configuration with the default of every option").details("With {enum:udp_socket_mode.one_to_one}, the default, the outstation reads from and answers only the remote address and port. With {enum:udp_socket_mode.one_to_many}, it answers each request at its source address and port, and sends unsolicited responses and link status requests to the remote address."))?
+        .doc(doc("Create a configuration with the default of every option").details("With {enum:udp_socket_mode.one_to_one}, the default, the outstation reads from and answers only the remote address and port. With {enum:udp_socket_mode.one_to_many}, it answers each request at its source address and port, and sends unsolicited responses and link status requests to the remote address and port.").details(INVALID_IP_ADDRESS))?
         .build()?;
 
     let destructor = lib.define_destructor(config.clone(), "Destroy the configuration")?;

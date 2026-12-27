@@ -22,7 +22,8 @@
 #include <time.h>
 #endif
 
-#define ENDPOINT "127.0.0.1:20101"
+#define HOST "127.0.0.1"
+#define PORT 20101
 #define OUTSTATION_ADDRESS 1024
 #define SECOND_OUTSTATION_ADDRESS 1025
 #define MASTER_ADDRESS 1
@@ -348,7 +349,7 @@ static bool start_outstations(dnp3_runtime_t *runtime, state_t *state, dnp3_outs
                               dnp3_outstation_channel_t **channel, dnp3_outstation_t **first, dnp3_outstation_t **second)
 {
     dnp3_tcp_server_config_t *tcp = NULL;
-    if (!check_param(dnp3_tcp_server_config_create(ENDPOINT, &tcp), "create the TCP server's settings")) {
+    if (!check_param(dnp3_tcp_server_config_create(HOST, PORT, &tcp), "create the TCP server's settings")) {
         return false;
     }
     dnp3_outstation_server_builder_t *builder = NULL;
@@ -370,7 +371,7 @@ static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_ch
     dnp3_client_state_listener_t listener = {.on_change = &on_client_state, .ctx = state};
     dnp3_endpoint_list_t *endpoints = NULL;
     dnp3_tcp_client_config_t *client = NULL;
-    dnp3_param_error_t err = dnp3_endpoint_list_create(ENDPOINT, &endpoints);
+    dnp3_param_error_t err = dnp3_endpoint_list_create(HOST, PORT, &endpoints);
     if (!err) {
         err = dnp3_tcp_client_config_create(endpoints, &client);
     }
@@ -522,15 +523,15 @@ static bool invalid_utf8_is_refused(dnp3_outstation_t *outstation)
     dnp3_request_destroy(request);
 
     dnp3_endpoint_list_t *endpoints = NULL;
-    dnp3_param_error_t created = dnp3_endpoint_list_create("z\xFCrich:20000", &endpoints);
+    dnp3_param_error_t created = dnp3_endpoint_list_create("z\xFCrich", PORT, &endpoints);
     dnp3_endpoint_list_destroy(endpoints);
     endpoints = NULL;
-    dnp3_endpoint_list_create(ENDPOINT, &endpoints);
-    dnp3_param_error_t appended = dnp3_endpoint_list_add(endpoints, "z\xFCrich:20000");
+    dnp3_endpoint_list_create(HOST, PORT, &endpoints);
+    dnp3_param_error_t appended = dnp3_endpoint_list_add(endpoints, "z\xFCrich", PORT);
     dnp3_endpoint_list_destroy(endpoints);
 
-    return check(created == DNP3_PARAM_ERROR_INVALID_UTF8, "an endpoint list isn't created from an endpoint that isn't UTF-8") &&
-           check(appended == DNP3_PARAM_ERROR_INVALID_UTF8, "an endpoint that isn't UTF-8 isn't added to a list") &&
+    return check(created == DNP3_PARAM_ERROR_INVALID_UTF8, "an endpoint list isn't created from a host that isn't UTF-8") &&
+           check(appended == DNP3_PARAM_ERROR_INVALID_UTF8, "a host that isn't UTF-8 isn't added to a list") &&
            check(defined == DNP3_ATTR_DEF_ERROR_BAD_VALUE, "an attribute that isn't UTF-8 isn't defined") &&
            check(added == DNP3_PARAM_ERROR_INVALID_UTF8, "an attribute that isn't UTF-8 isn't added to a request");
 }
@@ -539,8 +540,8 @@ static bool invalid_utf8_is_refused(dnp3_outstation_t *outstation)
 static bool null_is_refused(void)
 {
     dnp3_endpoint_list_t *endpoints = NULL;
-    dnp3_param_error_t err = dnp3_endpoint_list_create(NULL, &endpoints);
-    bool ok = check(err == DNP3_PARAM_ERROR_NULL_PARAMETER, "a null endpoint is refused");
+    dnp3_param_error_t err = dnp3_endpoint_list_create(NULL, PORT, &endpoints);
+    bool ok = check(err == DNP3_PARAM_ERROR_NULL_PARAMETER, "a null host is refused");
     dnp3_endpoint_list_destroy(endpoints);
     return ok;
 }

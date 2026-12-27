@@ -12,9 +12,8 @@ use crate::tcp::{ClientConnectionHandler, Endpoint};
 
 /// List of IP endpoints, and how a TCP client connects to them
 ///
-/// Each endpoint is an IP address or DNS name with a port, e.g. `"127.0.0.1:20000"` or
-/// `"dnp3.myorg.com:20000"`. After a connection is lost, the client tries the main endpoint first,
-/// then the others in the order they were added.
+/// Each one is an [`Endpoint`], or a [`SocketAddr`], which converts into one. After a connection is
+/// lost, the client tries the main endpoint first, then the others in the order they were added.
 #[derive(Clone, Debug)]
 pub struct EndpointList {
     pub(crate) endpoints: Vec<Endpoint>,
@@ -25,9 +24,9 @@ pub struct EndpointList {
 
 impl EndpointList {
     /// Create a list with a main endpoint
-    pub fn new(addr: impl Into<String>) -> Self {
+    pub fn new<E: Into<Endpoint>>(endpoint: E) -> Self {
         Self {
-            endpoints: vec![Endpoint::from(addr.into())],
+            endpoints: vec![endpoint.into()],
             connect_strategy: ConnectStrategy::default(),
             local_endpoint: None,
             connect_timeout: None,
@@ -36,8 +35,8 @@ impl EndpointList {
 
     /// Add a fail-over endpoint, tried after those already in the list
     #[must_use]
-    pub fn add_endpoint(mut self, addr: impl Into<String>) -> Self {
-        self.endpoints.push(Endpoint::from(addr.into()));
+    pub fn add_endpoint<E: Into<Endpoint>>(mut self, endpoint: E) -> Self {
+        self.endpoints.push(endpoint.into());
         self
     }
 

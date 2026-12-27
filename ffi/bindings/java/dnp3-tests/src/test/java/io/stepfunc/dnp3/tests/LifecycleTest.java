@@ -39,14 +39,11 @@ class LifecycleTest {
   static final long WAIT_SECONDS = 10;
   static final String CERTS = "../../../../certs/self_signed/";
   // nothing listens here, so a channel to it stays disconnected
-  static final String UNUSED_ENDPOINT = "127.0.0.1:20119";
+  static final UShort UNUSED_PORT = ushort(20119);
+  static final String HOST = "127.0.0.1";
 
   static Runtime runtime(int threads) {
     return new Runtime(new RuntimeConfig().withNumCoreThreads(ushort(threads)));
-  }
-
-  static String endpoint(int port) {
-    return "127.0.0.1:" + port;
   }
 
   // a channel of one outstation, and the outstation
@@ -93,11 +90,7 @@ class LifecycleTest {
 
   // a builder of a server on a port the OS assigns
   static OutstationServerBuilder serverBuilder() {
-    return new OutstationServerBuilder(new TcpServerConfig(endpoint(0)), LinkErrorMode.CLOSE);
-  }
-
-  static String endpoint(OutstationServer server) {
-    return endpoint(server.getLocalPort().intValue());
+    return new OutstationServerBuilder(new TcpServerConfig(HOST, ushort(0)), LinkErrorMode.CLOSE);
   }
 
   // a running server, and its one channel
@@ -155,13 +148,13 @@ class LifecycleTest {
     }
   }
 
-  static MasterChannel channel(Runtime runtime, String endpoint, ClientStateListener listener) {
-    return channel(runtime, endpoint, listener, new MasterChannelConfig(MASTER_ADDRESS));
+  static MasterChannel channel(Runtime runtime, UShort port, ClientStateListener listener) {
+    return channel(runtime, port, listener, new MasterChannelConfig(MASTER_ADDRESS));
   }
 
   static MasterChannel channel(
-      Runtime runtime, String endpoint, ClientStateListener listener, MasterChannelConfig config) {
-    TcpClientConfig client = new TcpClientConfig(new EndpointList(endpoint));
+      Runtime runtime, UShort port, ClientStateListener listener, MasterChannelConfig config) {
+    TcpClientConfig client = new TcpClientConfig(new EndpointList(HOST, port));
     return MasterChannel.createTcpClient(runtime, client, config, listener);
   }
 
@@ -224,7 +217,7 @@ class LifecycleTest {
   void shutDownChannelFailsLaterCalls() throws Exception {
     Runtime runtime = runtime(2);
     try {
-      MasterChannel channel = channel(runtime, UNUSED_ENDPOINT, state -> {});
+      MasterChannel channel = channel(runtime, UNUSED_PORT, state -> {});
       AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, new ReadHandler() {});
       PollId poll = channel.addPoll(association, class0(), Duration.ofSeconds(60));
       channel.enable();
@@ -252,12 +245,12 @@ class LifecycleTest {
   @Timeout(60)
   void objectsBehaveAsShutDownAfterRuntimeShutdown() throws Exception {
     Runtime runtime = runtime(2);
-    MasterChannel channel = channel(runtime, UNUSED_ENDPOINT, state -> {});
+    MasterChannel channel = channel(runtime, UNUSED_PORT, state -> {});
     AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, new ReadHandler() {});
     PollId poll = channel.addPoll(association, class0(), Duration.ofSeconds(60));
     MasterChannel udpChannel =
         MasterChannel.createUdp(
-            runtime, new MasterUdpConfig("127.0.0.1:0"), new MasterChannelConfig(MASTER_ADDRESS));
+            runtime, new MasterUdpConfig(HOST, ushort(0)), new MasterChannelConfig(MASTER_ADDRESS));
     StationServer running = startServer(runtime);
     OutstationServer server = running.server;
     Station station = running.station;
@@ -276,7 +269,8 @@ class LifecycleTest {
         () ->
             udpChannel.addUdpAssociation(
                 OUTSTATION_ADDRESS,
-                endpoint(20113),
+                HOST,
+                ushort(20113),
                 associationConfig(),
                 new ReadHandler() {},
                 UtcTimestamp::invalid));
@@ -305,11 +299,11 @@ class LifecycleTest {
 
     // nothing new can be created
     assertParamError(
-        ParamError.RUNTIME_DESTROYED, () -> channel(runtime, UNUSED_ENDPOINT, state -> {}));
+        ParamError.RUNTIME_DESTROYED, () -> channel(runtime, UNUSED_PORT, state -> {}));
 
     // catches a create that leaves its builder usable when it finds the runtime gone
     OutstationChannelBuilder builder = builder();
-    TcpClientConfig client = new TcpClientConfig(new EndpointList(UNUSED_ENDPOINT));
+    TcpClientConfig client = new TcpClientConfig(new EndpointList(HOST, UNUSED_PORT));
     assertParamError(
         ParamError.RUNTIME_DESTROYED,
         () -> OutstationChannel.createTcpClient(runtime, client, builder, state -> {}));
@@ -365,7 +359,7 @@ class LifecycleTest {
             }
           };
       Connected listener = new Connected();
-      MasterChannel channel = channel(runtime, endpoint(server), listener);
+      MasterChannel channel = channel(runtime, server.getLocalPort(), listener);
       AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, blocking);
       channel.enable();
       listener.await();
@@ -491,7 +485,7 @@ class LifecycleTest {
       OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
 
       Connected listener = new Connected();
-      MasterChannel channel = channel(runtime, endpoint(server), listener);
+      MasterChannel channel = channel(runtime, server.getLocalPort(), listener);
       AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, new ReadHandler() {});
       channel.enable();
       listener.await();
@@ -517,7 +511,7 @@ class LifecycleTest {
       MasterChannel channel =
           channel(
               runtime,
-              UNUSED_ENDPOINT,
+              UNUSED_PORT,
               state -> {
                 try {
                   OutstationServer.startTcp(runtime, serverBuilder);
@@ -544,7 +538,7 @@ class LifecycleTest {
       MasterServer server =
           MasterServer.startTcp(
               runtime,
-              new TcpServerConfig(endpoint(20122)),
+              new TcpServerConfig(HOST, ushort(20122)),
               new LinkIdConfig(),
               new ConnectionHandler() {
                 @Override
@@ -588,7 +582,7 @@ class LifecycleTest {
       MasterChannel channel =
           channel(
               runtime,
-              UNUSED_ENDPOINT,
+              UNUSED_PORT,
               state -> {
                 try {
                   created.get(WAIT_SECONDS, TimeUnit.SECONDS).shutdown();
@@ -640,7 +634,7 @@ class LifecycleTest {
       OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
 
       Connected listener = new Connected();
-      MasterChannel channel = channel(runtime, endpoint(server), listener);
+      MasterChannel channel = channel(runtime, server.getLocalPort(), listener);
       AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, new ReadHandler() {});
       channel.enable();
       listener.await();
@@ -701,7 +695,7 @@ class LifecycleTest {
       Connected listener = new Connected();
       MasterChannelConfig config = new MasterChannelConfig(MASTER_ADDRESS);
       config.setMaxQueuedRequests(ushort(2));
-      MasterChannel channel = channel(runtime, endpoint(server), listener, config);
+      MasterChannel channel = channel(runtime, server.getLocalPort(), listener, config);
       AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, blocking);
       channel.enable();
       listener.await();
@@ -758,7 +752,7 @@ class LifecycleTest {
       MasterChannelConfig config = new MasterChannelConfig(MASTER_ADDRESS);
       config.setMaxQueuedRequests(ushort(1));
       Connected listener = new Connected();
-      MasterChannel channel = channel(runtime, endpoint(server), listener, config);
+      MasterChannel channel = channel(runtime, server.getLocalPort(), listener, config);
       AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, demanding);
       PollId poll = channel.addPoll(association, class0(), Duration.ofHours(1));
       demand.set(() -> channel.demandPoll(poll));
@@ -775,13 +769,24 @@ class LifecycleTest {
     }
   }
 
+  // catches an address that is looked up as a name, one whose port is taken from its text, and the
+  // refusal of an IPv6 address with a scope, without which a link-local one can't be bound
+  @Test
+  void anAddressIsAnIpAddressWithoutAPort() {
+    UShort port = ushort(20000);
+    assertParamError(ParamError.INVALID_IP_ADDRESS, () -> new TcpServerConfig("localhost", port));
+    assertParamError(
+        ParamError.INVALID_IP_ADDRESS, () -> new TcpServerConfig("127.0.0.1:20000", port));
+    new TcpServerConfig("fe80::1%3", port);
+  }
+
   // catches a client that doesn't connect where its handler says, and a ConnectionInfo that takes
   // an
-  // empty endpoint, whose failure the handler would hear of only as a name that doesn't resolve
+  // empty host, whose failure the handler would hear of only as a name that doesn't resolve
   @Test
   @Timeout(60)
   void aConnectionHandlerPicksTheEndpoint() throws Exception {
-    assertParamError(ParamError.INVALID_SOCKET_ADDRESS, () -> new ConnectionInfo(""));
+    assertParamError(ParamError.INVALID_HOST, () -> new ConnectionInfo("", ushort(20000)));
 
     Runtime runtime = runtime(2);
     try (ServerSocket server = localServer()) {
@@ -790,7 +795,7 @@ class LifecycleTest {
               runtime,
               new TcpHandlerConfig("handler"),
               builder(),
-              connectTo(endpoint(server.getLocalPort())),
+              connectTo(ushort(server.getLocalPort())),
               state -> {});
       channel.enable();
       // times out unless the client connects here
@@ -809,8 +814,8 @@ class LifecycleTest {
 
     Runtime runtime = runtime(2);
     try (ServerSocket server = localServer()) {
-      String endpoint = endpoint(server.getLocalPort());
-      TcpClientConfig client = new TcpClientConfig(new EndpointList(endpoint));
+      UShort port = ushort(server.getLocalPort());
+      TcpClientConfig client = new TcpClientConfig(new EndpointList(HOST, port));
 
       MasterChannel master =
           MasterChannel.createTlsClient(
@@ -831,7 +836,7 @@ class LifecycleTest {
               new TcpHandlerConfig("handler"),
               tls,
               builder(),
-              connectTo(endpoint),
+              connectTo(port),
               state -> {});
       withHandler.enable();
       assertTlsHandshake(server);
@@ -855,7 +860,7 @@ class LifecycleTest {
       MasterChannel channel =
           MasterChannel.createTlsClient(
               runtime,
-              new TcpClientConfig(new EndpointList(endpoint(server))),
+              new TcpClientConfig(new EndpointList(HOST, server.getLocalPort())),
               clientTls(),
               new MasterChannelConfig(MASTER_ADDRESS),
               listener);
@@ -962,7 +967,7 @@ class LifecycleTest {
     return builder;
   }
 
-  static ClientConnectionHandler connectTo(String endpoint) {
+  static ClientConnectionHandler connectTo(UShort port) {
     return new ClientConnectionHandler() {
       @Override
       public Duration disconnected(String addr, String hostname) {
@@ -983,7 +988,7 @@ class LifecycleTest {
 
       @Override
       public void next(NextEndpointAction action) {
-        action.connectTo(new ConnectionInfo(endpoint));
+        action.connectTo(new ConnectionInfo(HOST, port));
       }
     };
   }

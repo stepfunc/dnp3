@@ -365,11 +365,13 @@ pub(crate) unsafe fn outstation_channel_builder_add_outstation(
 }
 
 pub(crate) unsafe fn outstation_udp_config_create(
-    local: &CStr,
-    remote: &CStr,
+    local_address: &CStr,
+    local_port: u16,
+    remote_address: &CStr,
+    remote_port: u16,
 ) -> Result<*mut crate::OutstationUdpConfig, ffi::ParamError> {
-    let local = local.to_str()?.parse()?;
-    let remote = remote.to_str()?.parse()?;
+    let local = crate::transport::socket_addr(local_address, local_port)?;
+    let remote = crate::transport::socket_addr(remote_address, remote_port)?;
     Ok(Config::create(OutstationUdpConfig::new(local, remote)))
 }
 
@@ -623,7 +625,7 @@ impl From<ffi::LinkReadMode> for LinkReadMode {
 
 impl From<AddrParseError> for ffi::ParamError {
     fn from(_: AddrParseError) -> Self {
-        ffi::ParamError::InvalidSocketAddress
+        ffi::ParamError::InvalidIpAddress
     }
 }
 

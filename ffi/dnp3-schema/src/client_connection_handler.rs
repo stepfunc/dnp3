@@ -9,7 +9,14 @@ use oo_bindgen::model::{
     StringType,
 };
 
-use crate::shared::{connect_timeout_doc, CONNECT_TIMEOUT_VALUE};
+use crate::shared::{
+    connect_timeout_doc, CONNECT_TIMEOUT_VALUE, HOST_VALUE, INVALID_IP_ADDRESS,
+    LOCAL_ADDRESS_VALUE, LOCAL_PORT_VALUE,
+};
+
+/// The value doc of the host name in each callback about a connection to an address
+const HOSTNAME_VALUE: &str =
+    "Host name of the endpoint, without the port (empty string if the endpoint is an IP address)";
 
 pub(crate) fn define(
     lib: &mut LibraryBuilder,
@@ -30,7 +37,7 @@ pub(crate) fn define(
             "Notification that a previously successful connection failed and is closed. The task will sleep for the specified duration before attempting another connection"
         )?
         .param("addr", StringType, "Socket address that was disconnected")?
-        .param("hostname", StringType, "Optional hostname (empty string if none)")?
+        .param("hostname", StringType, HOSTNAME_VALUE)?
         .returns(DurationType::Milliseconds, "Amount of time to sleep before attempting to reconnect")?
         .fallback_on_failure(DurationValue::Milliseconds(5000))?
         .end_callback()?
@@ -40,27 +47,27 @@ pub(crate) fn define(
                 .details("Neither {interface:client_connection_handler.connected()} nor {interface:client_connection_handler.connect_failed()} follows for an attempt that is cut short because the channel was disabled or shut down.")
         )?
         .param("addr", StringType, "Socket address being connected to")?
-        .param("hostname", StringType, "Optional hostname (empty string if none)")?
+        .param("hostname", StringType, HOSTNAME_VALUE)?
         .end_callback()?
         .begin_callback(
             "connect_failed",
             "Notification that a connection attempt failed, including one whose local address couldn't be used"
         )?
         .param("addr", StringType, "Socket address that failed to connect")?
-        .param("hostname", StringType, "Optional hostname (empty string if none)")?
+        .param("hostname", StringType, HOSTNAME_VALUE)?
         .end_callback()?
         .begin_callback(
             "connected",
             "Notification that a connection attempt succeeded"
         )?
         .param("addr", StringType, "Socket address that connected successfully")?
-        .param("hostname", StringType, "Optional hostname (empty string if none)")?
+        .param("hostname", StringType, HOSTNAME_VALUE)?
         .end_callback()?
         .begin_callback(
             "resolution_failed",
             "Notification that DNS resolution failed, or found no addresses"
         )?
-        .param("hostname", StringType, "Hostname that failed to resolve")?
+        .param("hostname", StringType, "Host name that failed to resolve, without the port")?
         .end_callback()?
         .begin_callback(
             "next",
@@ -83,10 +90,11 @@ fn define_connection_info(
     let constructor = lib
         .define_constructor(connection_info.clone())?
         .param(
-            "endpoint",
+            "host",
             StringType,
-            "Endpoint to connect to (hostname or IP:port)",
+            HOST_VALUE,
         )?
+        .param("port", Primitive::U16, "Port of the endpoint")?
         .fails_with(shared.error_type.clone())?
         .doc("Create the description of a connection to an endpoint, with defaults for everything else")?
         .build()?;
@@ -104,16 +112,18 @@ fn define_connection_info(
     let set_local_endpoint = lib
         .define_method("set_local_endpoint", connection_info.clone())?
         .param(
-            "local_endpoint",
+            "address",
             StringType,
-            "Local address to bind to",
+            LOCAL_ADDRESS_VALUE,
         )?
+        .param("port", Primitive::U16, LOCAL_PORT_VALUE)?
         .fails_with(shared.error_type.clone())?
         .doc(
             doc("Set the local endpoint to bind to")
                 .details("Optional: If not called, the OS will select the network adapter based on the routing table for the destination address, and assign an ephemeral port.")
                 .details("This is primarily useful for enforcing network segmentation in multi-homed systems, such as OT gateways that bridge device and enterprise networks. By explicitly binding to a specific adapter, you ensure traffic goes out the correct interface regardless of routing table configuration.")
                 .details("Typically you should specify port 0 to let the OS assign an ephemeral port while forcing a specific network adapter. Using a specific non-zero port is rarely needed for client connections and may cause bind failures if the port is already in use.")
+                .details(INVALID_IP_ADDRESS)
         )?
         .build()?;
 

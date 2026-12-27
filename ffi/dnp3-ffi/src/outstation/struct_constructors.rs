@@ -39,7 +39,7 @@ fn parse_address_filter(s: &str) -> Result<AddressFilter, ffi::ParamError> {
 
 impl From<BadIpv4Wildcard> for ffi::ParamError {
     fn from(_: BadIpv4Wildcard) -> Self {
-        ffi::ParamError::InvalidSocketAddress
+        ffi::ParamError::InvalidIpAddress
     }
 }
 

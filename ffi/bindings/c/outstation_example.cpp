@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,8 @@ constexpr uint16_t MASTER_ADDRESS = 1;
 // default endpoints and serial port, the optional command line argument replaces them
 constexpr const char *TCP_ENDPOINT = "127.0.0.1:20000";
 constexpr const char *TLS_ENDPOINT = "127.0.0.1:20001";
-constexpr const char *UDP_LOCAL_ENDPOINT = "127.0.0.1:20000";
+constexpr const char *UDP_LOCAL_ADDRESS = "127.0.0.1";
+constexpr uint16_t UDP_LOCAL_PORT = 20000;
 constexpr const char *UDP_REMOTE_ENDPOINT = "127.0.0.1:20001";
 constexpr const char *SERIAL_PORT = "/dev/ttyS0";
 
@@ -40,6 +42,12 @@ constexpr const char *SELF_SIGNED_ENTITY_KEY = "./certs/self_signed/entity2_key.
 
 // number of points of each type in the example's database
 constexpr uint16_t POINT_COUNT = 10;
+
+// host and port of an endpoint, which the bindings take separately
+struct HostAndPort {
+    std::string host;
+    uint16_t port;
+};
 
 void run_tcp_client(Runtime &runtime, const std::string &endpoint);
 void run_tcp_client_with_connection_handler(Runtime &runtime);
@@ -60,6 +68,7 @@ std::unique_ptr<ClientConnectionHandler> create_connection_handler();
 Timestamp now();
 uint64_t now_ms();
 Flags online();
+HostAndPort split_endpoint(const std::string &endpoint);
 void print_usage();
 
 int main(int argc, char *argv[])
@@ -115,8 +124,9 @@ int main(int argc, char *argv[])
 void run_tcp_client(Runtime &runtime, const std::string &endpoint)
 {
     std::cout << "Starting TCP client to " << endpoint << std::endl;
+    const auto master = split_endpoint(endpoint);
     // ANCHOR: create_tcp_client
-    EndpointList endpoints(endpoint);
+    EndpointList endpoints(master.host, master.port);
     TcpClientConfig client(endpoints);
 
     OutstationChannelBuilder builder;
@@ -153,9 +163,10 @@ void run_tcp_client_with_connection_handler(Runtime &runtime)
 
 void run_udp(Runtime &runtime, const std::string &remote_endpoint)
 {
-    std::cout << "Starting UDP transport from " << UDP_LOCAL_ENDPOINT << " to " << remote_endpoint << std::endl;
+    std::cout << "Starting UDP transport from " << UDP_LOCAL_ADDRESS << ":" << UDP_LOCAL_PORT << " to " << remote_endpoint << std::endl;
+    const auto master = split_endpoint(remote_endpoint);
     // ANCHOR: create_udp
-    OutstationUdpConfig udp_config(UDP_LOCAL_ENDPOINT, remote_endpoint);
+    OutstationUdpConfig udp_config(UDP_LOCAL_ADDRESS, UDP_LOCAL_PORT, master.host, master.port);
 
     OutstationChannelBuilder builder;
     auto outstation = add_outstation(builder);
@@ -193,8 +204,9 @@ void run_tls_server(Runtime &runtime, const std::string &endpoint, TlsServerConf
 void run_server(Runtime &runtime, const std::string &endpoint, TlsServerConfig *tls)
 {
     std::cout << "Starting " << (tls ? "TLS" : "TCP") << " server on " << endpoint << std::endl;
+    const auto local = split_endpoint(endpoint);
     // ANCHOR: create_tcp_server
-    TcpServerConfig tcp(endpoint);
+    TcpServerConfig tcp(local.host, local.port);
     OutstationServerBuilder server_builder(tcp, LinkErrorMode::close);
     // ANCHOR_END: create_tcp_server
 
@@ -660,17 +672,17 @@ public:
         }
 
         const auto target = endpoints[current_endpoint];
-        std::cout << "connection handler: connecting to " << target.endpoint << " (endpoint " << (current_endpoint + 1) << " of "
+        std::cout << "connection handler: connecting to " << target.host << ":" << target.port << " (endpoint " << (current_endpoint + 1) << " of "
                   << endpoints.size() << ")" << std::endl;
         try {
-            ConnectionInfo info(target.endpoint);
+            ConnectionInfo info(target.host, target.port);
             info.set_timeout(std::chrono::seconds(10));
             // give each endpoint its own master address to demonstrate per-connection overrides
             info.set_master_address(target.master_address);
             action.connect_to(info);
         }
         catch (const ParamException &ex) {
-            std::cout << "connection handler: can't connect to " << target.endpoint << ": " << ex.what() << std::endl;
+            std::cout << "connection handler: can't connect to " << target.host << ":" << target.port << ": " << ex.what() << std::endl;
             action.sleep_for(std::chrono::seconds(5));
             return;
         }
@@ -707,11 +719,12 @@ public:
 
 private:
     struct Target {
-        std::string endpoint;
+        std::string host;
+        uint16_t port;
         uint16_t master_address;
     };
 
-    const std::vector<Target> endpoints = {{"127.0.0.1:20000", 1}, {"127.0.0.1:20001", 2}, {"127.0.0.1:20002", 3}};
+    const std::vector<Target> endpoints = {{"127.0.0.1", 20000, 1}, {"127.0.0.1", 20001, 2}, {"127.0.0.1", 20002, 3}};
     size_t current_endpoint = 0;
     bool cycle_completed = false;
 };
@@ -734,6 +747,19 @@ uint64_t now_ms()
 Flags online()
 {
     return Flags(flag::online);
+}
+
+// split "host:port" at the last ':'
+HostAndPort split_endpoint(const std::string &endpoint)
+{
+    const auto colon = endpoint.rfind(':');
+    const auto digits = colon == std::string::npos ? std::string() : endpoint.substr(colon + 1);
+    const bool numeric = !digits.empty() && digits.size() <= 5 && digits.find_first_not_of("0123456789") == std::string::npos;
+    const auto port = numeric ? std::stoul(digits) : 65536;
+    if (port > 65535) {
+        throw std::invalid_argument("invalid endpoint '" + endpoint + "', expected host:port");
+    }
+    return HostAndPort{endpoint.substr(0, colon), static_cast<uint16_t>(port)};
 }
 
 void print_usage()

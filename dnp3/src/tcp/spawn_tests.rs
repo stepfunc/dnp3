@@ -21,7 +21,7 @@ use crate::master::{
 };
 use crate::outstation::{OutstationChannel, OutstationConfig};
 use crate::phys::{PhysAddr, PhysLayer, PhysSettings, DEFAULT_WRITE_TIMEOUT};
-use crate::tcp::client::BLACK_HOLE;
+use crate::tcp::client::{canned, BLACK_HOLE};
 #[cfg(feature = "tls")]
 use crate::tcp::tls::MinTlsVersion;
 use crate::tcp::{
@@ -56,7 +56,7 @@ impl Peer {
     }
 
     fn endpoints(&self) -> EndpointList {
-        EndpointList::new(self.listener.local_addr().unwrap().to_string())
+        EndpointList::new(self.listener.local_addr().unwrap())
     }
 
     async fn accept(&self) -> tokio::net::TcpStream {
@@ -296,7 +296,7 @@ async fn outstation_tcp_client_uses_the_master_address_its_connection_handler_se
     watchdog(async {
         let peer = Peer::new().await;
         let (listener, mut states) = Timeline::new();
-        let info = ConnectionInfo::new(Endpoint::address(peer.listener.local_addr().unwrap()))
+        let info = ConnectionInfo::new(peer.listener.local_addr().unwrap())
             .master_address(EndpointAddress::try_new(NEW_MASTER).unwrap());
         let handle = spawn_outstation_on(
             TcpClient::with_handler(Box::new(ScriptedHandler([info].into()))).listener(listener),
@@ -322,14 +322,14 @@ const LATER_MASTER: u16 = 4;
 async fn outstation_tcp_client_keeps_the_master_address_until_a_successful_open_supplies_another() {
     watchdog(async {
         let peer = Peer::new().await;
-        let peer_endpoint = Endpoint::address(peer.listener.local_addr().unwrap());
+        let peer_endpoint = peer.listener.local_addr().unwrap();
         let attempts = [
-            ConnectionInfo::new(peer_endpoint.clone())
+            ConnectionInfo::new(peer_endpoint)
                 .master_address(EndpointAddress::try_new(NEW_MASTER).unwrap()),
-            ConnectionInfo::new(Endpoint::address(BLACK_HOLE))
+            ConnectionInfo::new(BLACK_HOLE)
                 .timeout(Period::from_millis(10))
                 .master_address(EndpointAddress::try_new(FAILED_OPEN_MASTER).unwrap()),
-            ConnectionInfo::new(peer_endpoint.clone()),
+            ConnectionInfo::new(peer_endpoint),
             ConnectionInfo::new(peer_endpoint)
                 .master_address(EndpointAddress::try_new(LATER_MASTER).unwrap()),
         ];
@@ -452,7 +452,7 @@ mod lifecycle {
     fn refusing_port() -> (TcpSocket, EndpointList) {
         let socket = TcpSocket::new_v4().unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let endpoints = EndpointList::new(socket.local_addr().unwrap().to_string());
+        let endpoints = EndpointList::new(socket.local_addr().unwrap());
         (socket, endpoints)
     }
 
@@ -528,11 +528,8 @@ mod lifecycle {
     async fn a_handler_returning_a_zero_reconnect_delay_reconnects_at_once() {
         watchdog(async {
             let peer = Peer::new().await;
-            let endpoint = Endpoint::address(peer.listener.local_addr().unwrap());
-            let attempts = [
-                ConnectionInfo::new(endpoint.clone()),
-                ConnectionInfo::new(endpoint),
-            ];
+            let endpoint = peer.listener.local_addr().unwrap();
+            let attempts = [ConnectionInfo::new(endpoint), ConnectionInfo::new(endpoint)];
             let (listener, mut timeline) = Timeline::new();
             let channel = spawn_master_on(
                 TcpClient::with_handler(Box::new(ScriptedHandler(attempts.into())))
@@ -679,7 +676,12 @@ mod lifecycle {
         .await;
     }
 
-    /// Uses a canned hostname with no addresses so resolution fails without waiting
+    /// An endpoint whose hostname resolves to no addresses
+    fn without_addresses() -> Endpoint {
+        Endpoint::new(&canned(&[]), 20000).unwrap()
+    }
+
+    /// Uses a hostname with no addresses so resolution fails without waiting
     struct FailsWithoutWaiting(usize);
 
     impl ClientConnectionHandler for FailsWithoutWaiting {
@@ -697,9 +699,7 @@ mod lifecycle {
             if self.0 > 600 {
                 return Err(secs(60));
             }
-            Ok(ConnectionInfo::new(Endpoint::hostname(
-                "canned:".to_string(),
-            )))
+            Ok(ConnectionInfo::new(without_addresses()))
         }
     }
 
@@ -756,8 +756,8 @@ mod lifecycle {
     async fn calls_made_during_a_connect_return_and_a_request_fails_without_being_sent_later() {
         watchdog(async {
             let peer = Peer::new().await;
-            let endpoints = EndpointList::new(BLACK_HOLE.to_string())
-                .add_endpoint(peer.listener.local_addr().unwrap().to_string())
+            let endpoints = EndpointList::new(BLACK_HOLE)
+                .add_endpoint(peer.listener.local_addr().unwrap())
                 .connect_timeout(Period::from_secs(5));
             let (channel, mut timeline) = spawn_master(endpoints, strategy());
             timeline.expect(secs(0), ClientState::Disabled).await;
@@ -916,7 +916,7 @@ mod lifecycle {
         .await;
     }
     fn black_hole() -> EndpointList {
-        EndpointList::new(BLACK_HOLE.to_string())
+        EndpointList::new(BLACK_HOLE)
     }
 
     // catches a shutdown raced around listener callbacks, which would drop the pending one
