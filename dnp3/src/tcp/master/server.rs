@@ -160,15 +160,8 @@ impl MasterServerTask {
         let task = self.into_accept_task(handler);
         async move {
             // created when the future is first polled, so its parent is the span the caller runs it in
-            let span = tracing::info_span!("dnp3-master-tcp-server", addr = ?addr);
-            async move {
-                tracing::info!("accepting connections");
-                let Err(shutdown) = task.run().await;
-                tracing::info!("shutdown");
-                shutdown
-            }
-            .instrument(span)
-            .await
+            let span = tracing::info_span!("dnp3-master-tcp-server", "listen" = ?addr);
+            task.run().instrument(span).await
         }
     }
 
@@ -410,14 +403,22 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         }
     }
 
-    // an `async fn` would hold `self` twice: 224 more bytes with the tests' `Handler`, 168 with
-    // `AcceptAll`
-    fn run(mut self) -> impl Future<Output = Result<!, Shutdown>> {
+    // an `async fn` would hold `self` twice
+    fn run(mut self) -> impl Future<Output = Shutdown> {
         async move {
-            loop {
-                let event = self.next_event().await?;
-                self.process_event(event).await;
-            }
+            tracing::info!("accepting connections");
+            let Err(shutdown) = self.accept_connections().await;
+            // the listener is closed before the log says so
+            drop(self);
+            tracing::info!("shutdown");
+            shutdown
+        }
+    }
+
+    async fn accept_connections(&mut self) -> Result<!, Shutdown> {
+        loop {
+            let event = self.next_event().await?;
+            self.process_event(event).await;
         }
     }
 
@@ -1154,7 +1155,7 @@ mod tests {
 
     struct FaultyServer {
         handle: ShutdownSignal,
-        task: tokio::task::JoinHandle<Result<!, Shutdown>>,
+        task: tokio::task::JoinHandle<Shutdown>,
         events: mpsc::UnboundedReceiver<Event>,
         channels: mpsc::UnboundedReceiver<MasterChannel<NullHandler>>,
     }
@@ -1230,7 +1231,7 @@ mod tests {
             let (listener, _peers) = FaultyListener::new(&[]);
             let server = FaultyServer::spawn(listener, false);
             server.handle.shutdown();
-            let Err(Shutdown { .. }) = server.task.await.unwrap();
+            let Shutdown { .. } = server.task.await.unwrap();
         })
         .await;
     }
@@ -1406,7 +1407,7 @@ mod tests {
             assert_eq!(server.events.recv().await, Some(Event::Accept));
 
             drop(server.handle);
-            let Err(Shutdown { .. }) = server.task.await.unwrap();
+            let Shutdown { .. } = server.task.await.unwrap();
             assert_closed(&mut first).await;
             assert_closed(&mut second).await;
             // closed by the shutdown, not by the identification timeout
@@ -1531,7 +1532,7 @@ mod tests {
 
             peers.attempts.recv().await.unwrap();
             drop(server.handle);
-            let Err(Shutdown { .. }) = server.task.await.unwrap();
+            let Shutdown { .. } = server.task.await.unwrap();
             let mut count = 1;
             while peers.attempts.recv().await.is_some() {
                 count += 1;
