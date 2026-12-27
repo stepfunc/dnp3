@@ -104,23 +104,6 @@ fn set<B, T, F: FnOnce(B, T) -> B>(builder: B, value: Option<T>, setter: F) -> B
     }
 }
 
-/// `client`, with its connections secured by TLS
-#[cfg(feature = "tls")]
-pub(crate) fn with_tls(
-    client: TcpClient,
-    config: ffi::TlsClientConfig,
-) -> Result<TcpClient, ParamError> {
-    Ok(client.tls(config.try_into()?))
-}
-
-#[cfg(not(feature = "tls"))]
-pub(crate) fn with_tls(
-    _client: TcpClient,
-    _config: ffi::TlsClientConfig,
-) -> Result<TcpClient, ParamError> {
-    Err(ParamError::NoSupport)
-}
-
 // the list refuses no valid string: one that isn't a socket address is a host name, which the client
 // resolves when it connects
 pub(crate) unsafe fn endpoint_list_create(
@@ -241,6 +224,15 @@ pub(crate) unsafe fn tcp_server_config_set_no_delay(instance: *mut TcpServerConf
         no_delay: Some(value),
         ..x
     });
+}
+
+// the factories are in `tls.rs`, or `no_tls.rs` in a library built without TLS
+pub(crate) unsafe fn tls_client_config_destroy(instance: *mut crate::TlsClientConfig) {
+    Config::destroy(instance)
+}
+
+pub(crate) unsafe fn tls_server_config_destroy(instance: *mut crate::TlsServerConfig) {
+    Config::destroy(instance)
 }
 
 pub(crate) unsafe fn serial_port_config_create(

@@ -658,14 +658,8 @@ fn get_ca_chain_config(
     entity_key: &Path,
 ) -> Result<TlsServerConfig, Box<dyn std::error::Error>> {
     // ANCHOR: tls_ca_chain_config
-    let config = TlsServerConfig::full_pki(
-        Some(domain.to_string()),
-        ca_cert,
-        entity_cert,
-        entity_key,
-        None, // no password
-        MinTlsVersion::V12,
-    )?;
+    let identity = TlsIdentityFiles::new(entity_cert, entity_key);
+    let config = TlsServerConfig::trust_ca(domain, ca_cert, &identity, MinTlsVersion::V1_2)?;
     // ANCHOR_END: tls_ca_chain_config
 
     Ok(config)
@@ -677,13 +671,8 @@ fn get_self_signed_config(
     entity_key: &Path,
 ) -> Result<TlsServerConfig, Box<dyn std::error::Error>> {
     // ANCHOR: tls_self_signed_config
-    let config = TlsServerConfig::self_signed(
-        peer_cert,
-        entity_cert,
-        entity_key,
-        None, // no password
-        MinTlsVersion::V12,
-    )?;
+    let identity = TlsIdentityFiles::new(entity_cert, entity_key);
+    let config = TlsServerConfig::pin_certificate(peer_cert, &identity, MinTlsVersion::V1_2)?;
     // ANCHOR_END: tls_self_signed_config
 
     Ok(config)

@@ -164,12 +164,11 @@ public class MasterExample {
   private static TlsClientConfig getTlsCaConfig() {
     // ANCHOR: tls_ca_chain_config
     TlsClientConfig config =
-            new TlsClientConfig(
+            TlsClientConfig.trustCa(
                     "test.com",
                     CA_CERT,
-                    CA_ENTITY_CERT,
-                    CA_ENTITY_KEY,
-                    "" // no password
+                    new TlsIdentityFiles(CA_ENTITY_CERT, CA_ENTITY_KEY),
+                    MinTlsVersion.V12
             );
     // ANCHOR_END: tls_ca_chain_config
     return config;
@@ -178,13 +177,11 @@ public class MasterExample {
   private static TlsClientConfig getTlsSelfSignedConfig() {
     // ANCHOR: tls_self_signed_config
     TlsClientConfig config =
-            new TlsClientConfig(
-                    "test.com",
+            TlsClientConfig.pinCertificate(
                     SELF_SIGNED_PEER_CERT,
-                    SELF_SIGNED_ENTITY_CERT,
-                    SELF_SIGNED_ENTITY_KEY,
-                    "" // no password
-            ).withCertificateMode(CertificateMode.SELF_SIGNED);
+                    new TlsIdentityFiles(SELF_SIGNED_ENTITY_CERT, SELF_SIGNED_ENTITY_KEY),
+                    MinTlsVersion.V12
+            );
     // ANCHOR_END: tls_self_signed_config
     return config;
   }

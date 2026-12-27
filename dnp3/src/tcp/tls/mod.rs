@@ -6,6 +6,7 @@
 
 pub use error::*;
 pub(crate) use handshake::*;
+pub use identity::*;
 pub use master::*;
 pub use outstation::*;
 pub use version::*;
@@ -14,6 +15,7 @@ mod error;
 mod handshake;
 #[cfg(test)]
 mod handshake_tests;
+mod identity;
 mod master;
 mod outstation;
 mod version;

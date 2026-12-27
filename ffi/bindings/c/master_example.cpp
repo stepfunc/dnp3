@@ -37,7 +37,7 @@ constexpr const char *SELF_SIGNED_ENTITY_KEY = "./certs/self_signed/entity1_key.
 dnp3::MasterChannel create_tcp_channel(dnp3::Runtime &runtime, const std::string &endpoint);
 dnp3::MasterChannel create_udp_channel(dnp3::Runtime &runtime, const std::string &local_endpoint);
 dnp3::MasterChannel create_serial_channel(dnp3::Runtime &runtime, const std::string &path);
-dnp3::MasterChannel create_tls_channel(dnp3::Runtime &runtime, const std::string &endpoint, const dnp3::TlsClientConfig &config);
+dnp3::MasterChannel create_tls_channel(dnp3::Runtime &runtime, const std::string &endpoint, dnp3::TlsClientConfig tls_config);
 dnp3::AssociationId add_association(dnp3::MasterChannel &channel);
 dnp3::AssociationId add_udp_association(dnp3::MasterChannel &channel, const std::string &remote_endpoint);
 void run_channel(dnp3::MasterChannel &channel, dnp3::AssociationId assoc);
@@ -162,7 +162,7 @@ dnp3::MasterChannel create_serial_channel(dnp3::Runtime &runtime, const std::str
     return channel;
 }
 
-dnp3::MasterChannel create_tls_channel(dnp3::Runtime &runtime, const std::string &endpoint, const dnp3::TlsClientConfig &tls_config)
+dnp3::MasterChannel create_tls_channel(dnp3::Runtime &runtime, const std::string &endpoint, dnp3::TlsClientConfig tls_config)
 {
     // ANCHOR: create_tls_channel
     auto config = get_master_channel_config();
@@ -444,13 +444,11 @@ dnp3::AssociationConfig get_association_config()
 dnp3::TlsClientConfig get_tls_ca_config()
 {
     // ANCHOR: tls_ca_chain_config
-    // defaults to CA mode
-    dnp3::TlsClientConfig tls_config(
+    auto tls_config = dnp3::TlsClientConfig::trust_ca(
         TLS_DOMAIN,
         CA_CHAIN_CA_CERT,
-        CA_CHAIN_ENTITY_CERT,
-        CA_CHAIN_ENTITY_KEY,
-        "" // no password
+        dnp3::TlsIdentityFiles(CA_CHAIN_ENTITY_CERT, CA_CHAIN_ENTITY_KEY),
+        dnp3::MinTlsVersion::v12
     );
     // ANCHOR_END: tls_ca_chain_config
     return tls_config;
@@ -459,14 +457,11 @@ dnp3::TlsClientConfig get_tls_ca_config()
 dnp3::TlsClientConfig get_tls_self_signed_config()
 {
     // ANCHOR: tls_self_signed_config
-    dnp3::TlsClientConfig tls_config(
-        TLS_DOMAIN,
+    auto tls_config = dnp3::TlsClientConfig::pin_certificate(
         SELF_SIGNED_PEER_CERT,
-        SELF_SIGNED_ENTITY_CERT,
-        SELF_SIGNED_ENTITY_KEY,
-        "" // no password
+        dnp3::TlsIdentityFiles(SELF_SIGNED_ENTITY_CERT, SELF_SIGNED_ENTITY_KEY),
+        dnp3::MinTlsVersion::v12
     );
-    tls_config.certificate_mode = dnp3::CertificateMode::self_signed;
     // ANCHOR_END: tls_self_signed_config
     return tls_config;
 }

@@ -12,8 +12,8 @@ pub(crate) mod write_dead_band_request;
 
 use crate::shared::{SharedDefinitions, TIMEOUT_VALUE};
 use crate::transport::{
-    define_create_channel, TransportDefinitions, CLIENT_LISTENER, COPIED_SETTINGS, NO_TLS_SUPPORT,
-    PORT_LISTENER,
+    define_create_channel, TransportDefinitions, CLIENT_LISTENER, COPIED_SETTINGS, PORT_LISTENER,
+    TLS_CONFIG,
 };
 use oo_bindgen::model::*;
 
@@ -876,8 +876,8 @@ fn define_create_methods(
                 client(),
                 (
                     "tls",
-                    shared.tls_client_config.clone().into(),
-                    "TLS configuration",
+                    transport.tls_client_config.declaration().into(),
+                    TLS_CONFIG,
                 ),
                 config(),
                 listener(),
@@ -885,8 +885,7 @@ fn define_create_methods(
             docs(
                 "Create a master that connects to its outstations over TLS",
                 "add_association",
-            )
-            .details(NO_TLS_SUPPORT),
+            ),
         )?,
         create(
             "create_serial",

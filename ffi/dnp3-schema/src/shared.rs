@@ -22,7 +22,6 @@ pub(crate) struct SharedDefinitions {
     pub event_classes: FunctionArgStructHandle,
     pub event_class: EnumHandle,
     pub class_count: UniversalStructHandle,
-    pub tls_client_config: FunctionArgStructHandle,
     pub levels: DecodeLevels,
     pub decode_level: UniversalStructHandle,
     pub serial_port_settings: FunctionArgStructHandle,
@@ -56,8 +55,6 @@ pub(crate) struct SharedDefinitions {
     pub octet_string_it: AbstractIteratorHandle,
     pub byte_it: AbstractIteratorHandle,
     pub byte_collection: CollectionHandle,
-    pub min_tls_version: EnumHandle,
-    pub certificate_mode: EnumHandle,
     pub attr: DeviceAttrTypes,
     pub file: FileDefinitions,
     pub nothing: EnumHandle,
@@ -315,7 +312,6 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
 
     let connect_strategy = define_connect_strategy(lib)?;
     let endpoint_list = define_endpoint_list(lib, error_type.clone(), connect_strategy.clone())?;
-    let tls = define_tls_types(lib)?;
 
     let attr = crate::attributes::define(lib)?;
 
@@ -341,14 +337,11 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             .doc("Event class")?
             .build()?,
         class_count: define_class_count(lib)?,
-        tls_client_config: tls.tls_client_config,
         levels,
         decode_level,
         retry_strategy: define_retry_strategy(lib)?,
         serial_port_settings: define_serial_port_settings(lib)?,
         link_error_mode: define_link_error_mode(lib)?,
-        min_tls_version: tls.min_tls_version,
-        certificate_mode: tls.certificate_mode,
         control_field_struct,
         g12v1_struct,
         function_code: define_function_code(lib)?,
@@ -444,68 +437,6 @@ fn define_nothing_enum(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
         .build()?;
 
     Ok(nothing)
-}
-
-struct TlsTypes {
-    min_tls_version: EnumHandle,
-    certificate_mode: EnumHandle,
-    tls_client_config: FunctionArgStructHandle,
-}
-
-fn define_tls_types(lib: &mut LibraryBuilder) -> BackTraced<TlsTypes> {
-    let min_tls_version = define_min_tls_version(lib)?;
-    let certificate_mode = define_certificate_mode(lib)?;
-
-    let min_tls_version_name = Name::create("min_tls_version")?;
-    let certificate_mode_name = Name::create("certificate_mode")?;
-    let allow_server_name_wildcard = Name::create("allow_server_name_wildcard")?;
-
-    let tls_client_config = lib.declare_function_argument_struct("tls_client_config")?;
-    let tls_client_config = lib.define_function_argument_struct(tls_client_config)?
-        .add("dns_name", StringType,
-             doc("Subject name which is verified against the SAN extension of the presented server certificate. If the certificate has no SAN extension, a DNS name must match its Common Name exactly, and an IP address is rejected.")
-                 .warning("This argument is only used when used with {enum:certificate_mode.authority_based}"))?
-        .add(
-            "peer_cert_path",
-            StringType,
-            "Path to the PEM-encoded certificate of the peer",
-        )?
-        .add(
-            "local_cert_path",
-            StringType,
-            "Path to the PEM-encoded local certificate",
-        )?
-        .add(
-            "private_key_path",
-            StringType,
-            "Path to the the PEM-encoded private key",
-        )?
-        .add(
-            "password",
-            StringType,
-            doc("Optional password if the private key file is encrypted").details("Only PKCS#8 encrypted files are supported.").details("Pass empty string if the file is not encrypted.")
-        )?
-        .add(
-            min_tls_version_name.clone(),
-            min_tls_version.clone(),
-            "Minimum TLS version allowed",
-        )?
-        .add(certificate_mode_name.clone(), certificate_mode.clone(), "Certificate validation mode")?
-        .add(allow_server_name_wildcard.clone(), Primitive::Bool, "If set to true, a '*' may be used for {struct:tls_client_config.dns_name} to bypass server name validation")?
-        .doc("TLS client configuration")?
-        .end_fields()?
-        .begin_initializer("init", InitializerType::Normal, "construct the configuration with defaults")?
-        .default_variant(&min_tls_version_name, "v12")?
-        .default_variant(&certificate_mode_name, "authority_based")?
-        .default(&allow_server_name_wildcard, false)?
-        .end_initializer()?
-        .build()?;
-
-    Ok(TlsTypes {
-        min_tls_version,
-        certificate_mode,
-        tls_client_config,
-    })
 }
 
 fn define_endpoint_list(
@@ -741,40 +672,6 @@ fn define_serial_port_settings(lib: &mut LibraryBuilder) -> BackTraced<FunctionA
         .build()?;
 
     Ok(serial_settings)
-}
-
-fn define_min_tls_version(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
-    let handle = lib
-        .define_enum("min_tls_version")?
-        .push("v12", "Allow TLS 1.2 and 1.3")?
-        .push(
-            "v13",
-            "Only allow TLS 1.3. A peer that does not support TLS 1.3 will fail to complete the handshake.",
-        )?
-        .doc("Minimum TLS version to allow")?
-        .build()?;
-
-    Ok(handle)
-}
-
-fn define_certificate_mode(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
-    let handle = lib.define_enum("certificate_mode")?
-        .push("authority_based",
-              doc("Validates the peer certificate against one or more configured trust anchors")
-                  .details("This mode uses the default certificate verifier in `rustls` to ensure that the chain of certificates presented by the peer is valid against one of the configured trust anchors.")
-                  .details("The name verification is relaxed to allow for certificates that do not contain the SAN extension. In these cases a DNS name is verified using the Common Name instead.")
-        )?
-        .push(
-            "self_signed",
-            doc("Validates that the peer presents a single certificate which is a byte-for-byte match against the configured peer certificate")
-                .details("The certificate is parsed only to ensure that the `NotBefore` and `NotAfter` are valid for the current system time.")
-        )?
-        .doc(
-            doc("Determines how the certificate(s) presented by the peer are validated")
-                .details("This validation always occurs **after** the handshake signature has been verified."))?
-        .build()?;
-
-    Ok(handle)
 }
 
 fn declare_flags_struct(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructHandle> {

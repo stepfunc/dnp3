@@ -478,7 +478,7 @@ mod tests {
                 TcpServer::new("127.0.0.1:0".parse().unwrap()),
                 LinkErrorMode::Close,
             );
-            server.tls(server_config(MinTlsVersion::V12));
+            server.tls(server_config(MinTlsVersion::V1_2));
             server
         }
 
@@ -541,16 +541,18 @@ mod tests {
         async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
             socket: S,
         ) -> tokio_rustls::client::TlsStream<S> {
-            tokio_rustls::TlsConnector::from(Arc::new(rustls_client(MinTlsVersion::V12.versions())))
-                .connect(server_name(), socket)
-                .await
-                .unwrap()
+            tokio_rustls::TlsConnector::from(Arc::new(rustls_client(
+                MinTlsVersion::V1_2.versions(),
+            )))
+            .connect(server_name(), socket)
+            .await
+            .unwrap()
         }
 
         /// the first flight of a master's TLS handshake
         fn client_hello() -> Vec<u8> {
             let mut connection = tokio_rustls::rustls::ClientConnection::new(
-                Arc::new(rustls_client(MinTlsVersion::V12.versions())),
+                Arc::new(rustls_client(MinTlsVersion::V1_2.versions())),
                 server_name(),
             )
             .unwrap();

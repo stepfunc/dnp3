@@ -457,13 +457,11 @@ class ExampleMaster
     private static TlsClientConfig GetCaTlsConfig()
     {
         // ANCHOR: tls_ca_chain_config
-        // defaults to CA mode
-        var config = new TlsClientConfig(
+        var config = TlsClientConfig.TrustCa(
             TlsDomain,
             CaCert,
-            CaEntityCert,
-            CaEntityKey,
-            "" // no password
+            new TlsIdentityFiles(CaEntityCert, CaEntityKey),
+            MinTlsVersion.V12
         );
         // ANCHOR_END: tls_ca_chain_config
         return config;
@@ -472,13 +470,11 @@ class ExampleMaster
     private static TlsClientConfig GetSelfSignedTlsConfig()
     {
         // ANCHOR: tls_self_signed_config
-        var config = new TlsClientConfig(
-            TlsDomain,
+        var config = TlsClientConfig.PinCertificate(
             SelfSignedPeerCert,
-            SelfSignedEntityCert,
-            SelfSignedEntityKey,
-            "" // no password
-        ).WithCertificateMode(CertificateMode.SelfSigned);
+            new TlsIdentityFiles(SelfSignedEntityCert, SelfSignedEntityKey),
+            MinTlsVersion.V12
+        );
         // ANCHOR_END: tls_self_signed_config
         return config;
     }

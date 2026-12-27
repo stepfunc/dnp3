@@ -45,9 +45,9 @@ void run_tcp_client(Runtime &runtime, const std::string &endpoint);
 void run_tcp_client_with_connection_handler(Runtime &runtime);
 void run_udp(Runtime &runtime, const std::string &remote_endpoint);
 void run_serial(Runtime &runtime, const std::string &path);
-void run_tls_server(Runtime &runtime, const std::string &endpoint, const TlsServerConfig &config);
-void run_server(Runtime &runtime, const std::string &endpoint, const TlsServerConfig *tls);
-OutstationServer start_server(Runtime &runtime, OutstationServerBuilder &server_builder, const TlsServerConfig *tls);
+void run_tls_server(Runtime &runtime, const std::string &endpoint, TlsServerConfig config);
+void run_server(Runtime &runtime, const std::string &endpoint, TlsServerConfig *tls);
+OutstationServer start_server(Runtime &runtime, OutstationServerBuilder &server_builder, TlsServerConfig *tls);
 Outstation add_outstation(OutstationChannelBuilder &builder);
 void run_outstation(OutstationChannel &channel, Outstation &outstation);
 void print_help();
@@ -184,13 +184,13 @@ void run_serial(Runtime &runtime, const std::string &path)
     run_outstation(channel, outstation);
 }
 
-void run_tls_server(Runtime &runtime, const std::string &endpoint, const TlsServerConfig &config)
+void run_tls_server(Runtime &runtime, const std::string &endpoint, TlsServerConfig config)
 {
     run_server(runtime, endpoint, &config);
 }
 
 // run a TLS server, or a TCP server if `tls` is null
-void run_server(Runtime &runtime, const std::string &endpoint, const TlsServerConfig *tls)
+void run_server(Runtime &runtime, const std::string &endpoint, TlsServerConfig *tls)
 {
     std::cout << "Starting " << (tls ? "TLS" : "TCP") << " server on " << endpoint << std::endl;
     // ANCHOR: create_tcp_server
@@ -214,12 +214,11 @@ void run_server(Runtime &runtime, const std::string &endpoint, const TlsServerCo
     run_outstation(channel, outstation);
 }
 
-OutstationServer start_server(Runtime &runtime, OutstationServerBuilder &server_builder, const TlsServerConfig *tls)
+OutstationServer start_server(Runtime &runtime, OutstationServerBuilder &server_builder, TlsServerConfig *tls)
 {
     if (tls) {
-        const TlsServerConfig &config = *tls;
         // ANCHOR: create_tls_server
-        auto server = OutstationServer::start_tls(runtime, server_builder, config);
+        auto server = OutstationServer::start_tls(runtime, server_builder, *tls);
         // ANCHOR_END: create_tls_server
         return server;
     }
@@ -439,13 +438,11 @@ EventBufferConfig get_event_buffer_config()
 TlsServerConfig get_tls_ca_config()
 {
     // ANCHOR: tls_ca_chain_config
-    // defaults to CA mode
-    TlsServerConfig config(
+    auto config = TlsServerConfig::trust_ca(
         TLS_DOMAIN,
         CA_CHAIN_CA_CERT,
-        CA_CHAIN_ENTITY_CERT,
-        CA_CHAIN_ENTITY_KEY,
-        "" // no password
+        TlsIdentityFiles(CA_CHAIN_ENTITY_CERT, CA_CHAIN_ENTITY_KEY),
+        MinTlsVersion::v12
     );
     // ANCHOR_END: tls_ca_chain_config
     return config;
@@ -454,14 +451,11 @@ TlsServerConfig get_tls_ca_config()
 TlsServerConfig get_tls_self_signed_config()
 {
     // ANCHOR: tls_self_signed_config
-    TlsServerConfig config(
-        TLS_DOMAIN,
+    auto config = TlsServerConfig::pin_certificate(
         SELF_SIGNED_PEER_CERT,
-        SELF_SIGNED_ENTITY_CERT,
-        SELF_SIGNED_ENTITY_KEY,
-        "" // no password
+        TlsIdentityFiles(SELF_SIGNED_ENTITY_CERT, SELF_SIGNED_ENTITY_KEY),
+        MinTlsVersion::v12
     );
-    config.certificate_mode = CertificateMode::self_signed;
     // ANCHOR_END: tls_self_signed_config
     return config;
 }

@@ -227,7 +227,7 @@ pub(crate) mod tls {
     use tokio_rustls::rustls::pki_types::{IpAddr, ServerName};
     use tokio_rustls::{client, server, TlsAcceptor, TlsConnector};
 
-    use crate::tcp::tls::{MinTlsVersion, TlsClientConfig, TlsServerConfig};
+    use crate::tcp::tls::{MinTlsVersion, TlsClientConfig, TlsIdentityFiles, TlsServerConfig};
 
     /// The path of a file in the self-signed certificate directory
     pub(crate) fn cert(name: &str) -> PathBuf {
@@ -243,26 +243,22 @@ pub(crate) mod tls {
             .join(name)
     }
 
-    pub(crate) fn client_config(min: MinTlsVersion) -> TlsClientConfig {
-        TlsClientConfig::self_signed(
-            &cert("entity2_cert.pem"),
-            &cert("entity1_cert.pem"),
-            &cert("entity1_key.pem"),
-            None,
-            min,
+    /// The certificate and key of `name` in one of the directories of test certificates
+    pub(crate) fn identity(file: fn(&str) -> PathBuf, name: &str) -> TlsIdentityFiles {
+        TlsIdentityFiles::new(
+            &file(&format!("{name}_cert.pem")),
+            &file(&format!("{name}_key.pem")),
         )
-        .unwrap()
+    }
+
+    pub(crate) fn client_config(min: MinTlsVersion) -> TlsClientConfig {
+        TlsClientConfig::pin_certificate(&cert("entity2_cert.pem"), &identity(cert, "entity1"), min)
+            .unwrap()
     }
 
     pub(crate) fn server_config(min: MinTlsVersion) -> TlsServerConfig {
-        TlsServerConfig::self_signed(
-            &cert("entity1_cert.pem"),
-            &cert("entity2_cert.pem"),
-            &cert("entity2_key.pem"),
-            None,
-            min,
-        )
-        .unwrap()
+        TlsServerConfig::pin_certificate(&cert("entity1_cert.pem"), &identity(cert, "entity2"), min)
+            .unwrap()
     }
 
     /// The client of [`client_config`], built with rustls directly instead of this crate's
@@ -297,8 +293,8 @@ pub(crate) mod tls {
         client::TlsStream<DuplexStream>,
         server::TlsStream<DuplexStream>,
     ) {
-        let client_config = rustls_client(MinTlsVersion::V12.versions());
-        let mut server_config = rustls_server(MinTlsVersion::V12.versions());
+        let client_config = rustls_client(MinTlsVersion::V1_2.versions());
+        let mut server_config = rustls_server(MinTlsVersion::V1_2.versions());
         // session tickets are written after the client handshake completes and would fill the
         // duplex, stalling the server handshake
         server_config.send_tls13_tickets = 0;

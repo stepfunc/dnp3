@@ -20,9 +20,6 @@ use dnp3::link::{EndpointAddress, SpecialAddressError};
 use dnp3::master::*;
 use dnp3::tcp::ClientState;
 
-#[cfg(feature = "tls")]
-use dnp3::tcp::tls::*;
-
 use crate::ffi::ParamError;
 use crate::handler::Application;
 use crate::slot::Config;
@@ -177,12 +174,12 @@ pub(crate) unsafe fn master_channel_create_tcp_client(
 pub(crate) unsafe fn master_channel_create_tls_client(
     runtime: *mut crate::runtime::Runtime,
     client: *mut crate::TcpClientConfig,
-    tls: ffi::TlsClientConfig,
+    tls: *mut crate::TlsClientConfig,
     config: *mut crate::MasterChannelConfig,
     listener: ffi::ClientStateListener,
 ) -> Result<*mut MasterChannel, ParamError> {
     let runtime = crate::runtime_handle(runtime)?;
-    let client = with_tls(Config::copy(client)?.client(listener), tls)?;
+    let client = with_tls(Config::copy(client)?.client(listener), Config::copy(tls)?);
     let config = Config::copy(config)?;
     spawn_stream_master(runtime, config, |builder| builder.tcp_client(client))
 }
@@ -210,59 +207,6 @@ pub(crate) unsafe fn master_channel_create_udp(
     let (builder, channel) = UdpMasterBuilder::new(config);
     runtime.spawn(builder.udp(udp).run())?;
     Ok(MasterChannel::create(runtime, MasterHandle::Udp(channel)))
-}
-
-#[cfg(feature = "tls")]
-impl TryFrom<ffi::TlsClientConfig> for TlsClientConfig {
-    type Error = ffi::ParamError;
-
-    fn try_from(value: ffi::TlsClientConfig) -> Result<Self, Self::Error> {
-        use std::path::Path;
-
-        let optional_password = match value.password().to_str()? {
-            "" => None,
-            password => Some(password),
-        };
-
-        let peer_cert_path = Path::new(value.peer_cert_path().to_str()?);
-        let local_cert_path = Path::new(value.local_cert_path().to_str()?);
-        let private_key_path = Path::new(value.private_key_path().to_str()?);
-
-        let config = match value.certificate_mode() {
-            ffi::CertificateMode::AuthorityBased => {
-                let expected_subject_name = value.dns_name().to_str()?;
-
-                let expected_subject_name =
-                    if value.allow_server_name_wildcard && expected_subject_name == "*" {
-                        None
-                    } else {
-                        Some(expected_subject_name.to_string())
-                    };
-
-                TlsClientConfig::full_pki(
-                    expected_subject_name,
-                    peer_cert_path,
-                    local_cert_path,
-                    private_key_path,
-                    optional_password,
-                    value.min_tls_version().into(),
-                )
-            }
-            ffi::CertificateMode::SelfSigned => TlsClientConfig::self_signed(
-                peer_cert_path,
-                local_cert_path,
-                private_key_path,
-                optional_password,
-                value.min_tls_version().into(),
-            ),
-        }
-        .map_err(|err| {
-            tracing::error!("TLS error: {}", err);
-            err
-        })?;
-
-        Ok(config)
-    }
 }
 
 pub(crate) unsafe fn master_channel_destroy(channel: *mut MasterChannel) {
@@ -1122,26 +1066,6 @@ impl FileReader for ffi::FileReader {
 
     fn completed(&mut self) {
         ffi::FileReader::completed(self);
-    }
-}
-
-#[cfg(feature = "tls")]
-impl From<TlsError> for ffi::ParamError {
-    fn from(error: TlsError) -> Self {
-        match dnp3::ffi::TlsErrorClass::from(error) {
-            dnp3::ffi::TlsErrorClass::InvalidDnsName => Self::InvalidDnsName,
-            dnp3::ffi::TlsErrorClass::Other => Self::OtherTlsError,
-        }
-    }
-}
-
-#[cfg(feature = "tls")]
-impl From<ffi::MinTlsVersion> for MinTlsVersion {
-    fn from(from: ffi::MinTlsVersion) -> Self {
-        match from {
-            ffi::MinTlsVersion::V12 => Self::V12,
-            ffi::MinTlsVersion::V13 => Self::V13,
-        }
     }
 }
 

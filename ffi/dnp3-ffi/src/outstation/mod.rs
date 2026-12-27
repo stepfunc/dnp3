@@ -17,8 +17,6 @@ use dnp3::outstation::{
     OutstationChannelConfig, OutstationConfig, OutstationError, OutstationHandle, OutstationTask,
     UnsolicitedHold,
 };
-#[cfg(feature = "tls")]
-use dnp3::tcp::tls::TlsServerConfig;
 use dnp3::tcp::{FilterError, Server, ServerHandle};
 use dnp3::udp::{OutstationUdpConfig, UdpSocketMode};
 
@@ -26,7 +24,7 @@ pub use database::*;
 pub use struct_constructors::*;
 
 use crate::slot::{Config, Slot};
-use crate::{ffi, with_tls, Runtime};
+use crate::{ffi, set_server_tls, with_tls, Runtime};
 
 mod adapters;
 mod database;
@@ -87,23 +85,6 @@ pub(crate) unsafe fn outstation_server_builder_destroy(
     Slot::destroy(instance)
 }
 
-#[cfg(not(feature = "tls"))]
-pub(crate) unsafe fn outstation_server_builder_set_max_handshakes(
-    _instance: *mut crate::OutstationServerBuilder,
-    _value: u16,
-) {
-}
-
-#[cfg(feature = "tls")]
-pub(crate) unsafe fn outstation_server_builder_set_max_handshakes(
-    instance: *mut crate::OutstationServerBuilder,
-    value: u16,
-) {
-    let value = std::num::NonZeroUsize::new(value.into()).unwrap_or(std::num::NonZeroUsize::MIN);
-    // returns nothing, so a null or used-up builder is ignored
-    let _ = Slot::with(instance, |x| x.server.max_handshakes(value));
-}
-
 pub(crate) unsafe fn outstation_server_builder_add_channel(
     instance: *mut crate::OutstationServerBuilder,
     builder: *mut crate::OutstationChannelBuilder,
@@ -134,10 +115,10 @@ pub(crate) unsafe fn outstation_server_start_tcp(
 pub(crate) unsafe fn outstation_server_start_tls(
     runtime: *mut Runtime,
     builder: *mut crate::OutstationServerBuilder,
-    tls: ffi::TlsServerConfig,
+    tls: *mut crate::TlsServerConfig,
 ) -> Result<*mut OutstationServer, ffi::ParamError> {
     let mut builder = Slot::take_from(builder)?;
-    set_tls(&mut builder.server, tls)?;
+    set_server_tls(&mut builder.server, Config::copy(tls)?);
     start_server(runtime, builder)
 }
 
@@ -174,64 +155,6 @@ pub(crate) unsafe fn outstation_server_shutdown(server: *mut OutstationServer) {
     }
 }
 
-/// Secure the connections `server` accepts with TLS
-#[cfg(feature = "tls")]
-fn set_tls(server: &mut Server, config: ffi::TlsServerConfig) -> Result<(), ffi::ParamError> {
-    server.tls(tls_server_config(config)?);
-    Ok(())
-}
-
-#[cfg(not(feature = "tls"))]
-fn set_tls(_server: &mut Server, _config: ffi::TlsServerConfig) -> Result<(), ffi::ParamError> {
-    Err(ffi::ParamError::NoSupport)
-}
-
-#[cfg(feature = "tls")]
-fn tls_server_config(config: ffi::TlsServerConfig) -> Result<TlsServerConfig, ffi::ParamError> {
-    use std::path::Path;
-
-    let password = match config.password().to_str()? {
-        "" => None,
-        password => Some(password),
-    };
-
-    let peer_cert_path = Path::new(config.peer_cert_path().to_str()?);
-    let local_cert_path = Path::new(config.local_cert_path().to_str()?);
-    let private_key_path = Path::new(config.private_key_path().to_str()?);
-    let min_tls_version: dnp3::tcp::tls::MinTlsVersion = config.min_tls_version().into();
-
-    let config = match config.certificate_mode() {
-        ffi::CertificateMode::SelfSigned => TlsServerConfig::self_signed(
-            peer_cert_path,
-            local_cert_path,
-            private_key_path,
-            password,
-            min_tls_version,
-        ),
-        ffi::CertificateMode::AuthorityBased => {
-            let expected_subject_name = config.dns_name().to_str()?;
-
-            let expected_subject_name =
-                if config.allow_client_name_wildcard && expected_subject_name == "*" {
-                    None
-                } else {
-                    Some(expected_subject_name.to_string())
-                };
-
-            TlsServerConfig::full_pki(
-                expected_subject_name,
-                peer_cert_path,
-                local_cert_path,
-                private_key_path,
-                password,
-                min_tls_version,
-            )
-        }
-    }
-    .inspect_err(|err| tracing::error!("TLS error: {}", err))?;
-    Ok(config)
-}
-
 pub(crate) unsafe fn outstation_destroy(outstation: *mut Outstation) {
     if !outstation.is_null() {
         drop(Box::from_raw(outstation));
@@ -264,12 +187,12 @@ pub(crate) unsafe fn outstation_channel_create_tcp_client(
 pub(crate) unsafe fn outstation_channel_create_tls_client(
     runtime: *mut Runtime,
     client: *mut crate::TcpClientConfig,
-    tls: ffi::TlsClientConfig,
+    tls: *mut crate::TlsClientConfig,
     builder: *mut crate::OutstationChannelBuilder,
     listener: ffi::ClientStateListener,
 ) -> Result<*mut OutstationChannel, ffi::ParamError> {
     create_channel(runtime, builder, |builder| {
-        let client = with_tls(Config::copy(client)?.client(listener), tls)?;
+        let client = with_tls(Config::copy(client)?.client(listener), Config::copy(tls)?);
         Ok(builder.tcp_client(client))
     })
 }
@@ -290,13 +213,16 @@ pub(crate) unsafe fn outstation_channel_create_tcp_client_with_handler(
 pub(crate) unsafe fn outstation_channel_create_tls_client_with_handler(
     runtime: *mut Runtime,
     client: *mut crate::TcpHandlerConfig,
-    tls: ffi::TlsClientConfig,
+    tls: *mut crate::TlsClientConfig,
     builder: *mut crate::OutstationChannelBuilder,
     handler: ffi::ClientConnectionHandler,
     listener: ffi::ClientStateListener,
 ) -> Result<*mut OutstationChannel, ffi::ParamError> {
     create_channel(runtime, builder, |builder| {
-        let client = with_tls(Config::copy(client)?.client(handler, listener), tls)?;
+        let client = with_tls(
+            Config::copy(client)?.client(handler, listener),
+            Config::copy(tls)?,
+        );
         Ok(builder.tcp_client(client))
     })
 }

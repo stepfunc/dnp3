@@ -21,11 +21,15 @@ pub use handler::*;
 pub use master::*;
 #[cfg(not(feature = "serial"))]
 pub use no_serial::*;
+#[cfg(not(feature = "tls"))]
+pub use no_tls::*;
 pub use outstation::*;
 pub use request::*;
 pub use runtime::*;
 #[cfg(feature = "serial")]
 pub use serial::*;
+#[cfg(feature = "tls")]
+pub use tls::*;
 pub use transport::*;
 pub use write_dead_band_request::*;
 
@@ -39,12 +43,16 @@ mod handler;
 mod master;
 #[cfg(not(feature = "serial"))]
 mod no_serial;
+#[cfg(not(feature = "tls"))]
+mod no_tls;
 mod outstation;
 mod request;
 mod runtime;
 #[cfg(feature = "serial")]
 mod serial;
 mod slot;
+#[cfg(feature = "tls")]
+mod tls;
 mod tracing;
 mod transport;
 #[rustfmt::skip]
