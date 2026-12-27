@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! What masters and outstations connect with: the settings classes of TCP clients, serial ports and
-//! UDP sockets, which each channel created from them copies, and TCP servers.
+//! What masters and outstations connect with: the settings classes of TCP clients and servers, serial
+//! ports and UDP sockets, which each channel or server created from them copies.
 
 use oo_bindgen::model::*;
 
@@ -15,7 +15,7 @@ pub(crate) struct TransportDefinitions {
     pub(crate) tcp_client_config: ClassHandle,
     pub(crate) tcp_handler_config: ClassHandle,
     pub(crate) client_connection_handler: AsynchronousInterface,
-    pub(crate) tcp_server: ClassHandle,
+    pub(crate) tcp_server_config: ClassHandle,
     pub(crate) serial_port_config: ClassHandle,
     pub(crate) master_udp_config: ClassHandle,
     pub(crate) outstation_udp_config: ClassHandle,
@@ -32,6 +32,9 @@ pub(crate) const CLIENT_LISTENER: &str =
 
 pub(crate) const PORT_LISTENER: &str =
     "Listener that is told each state of the serial port, starting with {enum:port_state.disabled}. It can be called before this call returns. A call that fails uses it up too.";
+
+/// How each start of a server binds its port
+pub(crate) const START_ERRORS: &str = "The server is listening when this returns. Fails with {enum:param_error.server_bind_error} if the port can't be bound, for example because another program uses it. Binding isn't retried. This method waits for the port to be bound, so it cannot be called from a callback running on the runtime's threads.";
 
 pub(crate) const NO_TLS_SUPPORT: &str =
     "Fails with {enum:param_error.no_support} if the library was built without TLS.";
@@ -64,7 +67,7 @@ pub(crate) fn define(
             "Settings of a TCP or TLS client whose connections a {interface:client_connection_handler} decides",
         )?,
         client_connection_handler: crate::client_connection_handler::define(lib, shared)?,
-        tcp_server: define_tcp_server(lib, shared)?,
+        tcp_server_config: define_tcp_server_config(lib, shared)?,
         serial_port_config: define_serial_port_config(lib, shared)?,
         master_udp_config: define_master_udp_config(lib, shared)?,
         outstation_udp_config: define_outstation_udp_config(lib, shared)?,
@@ -97,6 +100,23 @@ pub(crate) fn define_create_channel(
         .fails_with(shared.error_type.clone())?
         .doc(docs)?
         .build_static(method)?;
+
+    Ok(method)
+}
+
+/// Define the method of a running server that returns its port
+pub(crate) fn define_get_local_port(
+    lib: &mut LibraryBuilder,
+    server: &ClassDeclarationHandle,
+) -> BackTraced<Method<Unvalidated>> {
+    let method = lib
+        .define_method("get_local_port", server.clone())?
+        .returns(Primitive::U16, "The port")?
+        .doc(
+            doc("Get the port the server was bound to")
+                .details("Use it to find the port the OS assigned to a server created with port 0. It doesn't change when the server is shut down."),
+        )?
+        .build()?;
 
     Ok(method)
 }
@@ -156,45 +176,43 @@ fn define_tcp_config(
     Ok(config)
 }
 
-fn define_tcp_server(
+fn define_tcp_server_config(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
 ) -> BackTraced<ClassHandle> {
-    let tcp_server = lib.declare_class("tcp_server")?;
+    let config = lib.declare_class("tcp_server_config")?;
 
     let constructor = lib
-        .define_constructor(tcp_server.clone())?
+        .define_constructor(config.clone())?
         .param(
             "address",
             StringType,
             "Address to bind, in 'address:port' format; port 0 binds a port the OS assigns",
         )?
         .fails_with(shared.error_type.clone())?
-        .doc("Create a server that binds an address when it starts")?
+        .doc("Create a configuration with the default of every option")?
         .build()?;
 
-    let destructor = lib.define_destructor(tcp_server.clone(), "Destroy the server")?;
+    let destructor = lib.define_destructor(config.clone(), "Destroy the configuration")?;
 
     let set_no_delay = lib
-        .define_method("set_no_delay", tcp_server.clone())?
+        .define_method("set_no_delay", config.clone())?
         .param("value", Primitive::Bool, "Whether TCP_NODELAY is set")?
-        .fails_with(shared.error_type.clone())?
         .doc("Set TCP_NODELAY on each accepted connection (default: true)")?
         .build()?;
 
-    let tcp_server = lib
-        .define_class(&tcp_server)?
+    let config = lib
+        .define_class(&config)?
         .constructor(constructor)?
         .destructor(destructor)?
         .method(set_no_delay)?
         .doc(
-            doc("Where a master or outstation server accepts connections")
-                .details("Creating a server on it consumes it: afterwards its methods fail with {enum:param_error.consumed}, and it must still be destroyed.")
-                .details("Not safe to use from more than one thread at a time."),
+            doc("Settings of a TCP or TLS server, for a {class:master_server} or an {class:outstation_server_builder}")
+                .details("Each server copies it, so later changes don't affect that server. Use it from one thread at a time."),
         )?
         .build()?;
 
-    Ok(tcp_server)
+    Ok(config)
 }
 
 fn define_serial_port_config(

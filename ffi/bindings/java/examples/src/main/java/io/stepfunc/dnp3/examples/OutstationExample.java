@@ -69,7 +69,8 @@ public class OutstationExample {
   private static void run(Runtime runtime, String[] args) throws IOException {
     final String transport = args[0];
     if (transport.equals("tcp-server")) {
-      runTcpServer(runtime, argumentOr(args, TCP_ENDPOINT));
+      System.out.println("Starting TCP server on " + argumentOr(args, TCP_ENDPOINT));
+      runServer(runtime, argumentOr(args, TCP_ENDPOINT), null);
     } else if (transport.equals("tcp-client")) {
       runTcpClient(runtime, argumentOr(args, TCP_ENDPOINT));
     } else if (transport.equals("udp")) {
@@ -78,27 +79,10 @@ public class OutstationExample {
       runSerial(runtime, argumentOr(args, SERIAL_PORT));
     } else if (transport.equals("tls-ca")) {
       System.out.println("Starting TLS server with CA chain on " + argumentOr(args, TLS_ENDPOINT));
-      runTlsServer(runtime, argumentOr(args, TLS_ENDPOINT), getCaTlsConfig());
+      runServer(runtime, argumentOr(args, TLS_ENDPOINT), getCaTlsConfig());
     } else {
       System.out.println("Starting TLS server with self-signed certificates on " + argumentOr(args, TLS_ENDPOINT));
-      runTlsServer(runtime, argumentOr(args, TLS_ENDPOINT), getSelfSignedTlsConfig());
-    }
-  }
-
-  private static OutstationServer createServer(Runtime runtime, String endpoint) {
-    // ANCHOR: create_tcp_server
-    OutstationServer server = OutstationServer.create(runtime, new TcpServer(endpoint), LinkErrorMode.CLOSE);
-    // ANCHOR_END: create_tcp_server
-    return server;
-  }
-
-  private static void runTcpServer(Runtime runtime, String endpoint) throws IOException {
-    System.out.println("Starting TCP server on " + endpoint);
-    OutstationServer server = createServer(runtime, endpoint);
-    try {
-      runServer(server);
-    } finally {
-      server.shutdown();
+      runServer(runtime, argumentOr(args, TLS_ENDPOINT), getSelfSignedTlsConfig());
     }
   }
 
@@ -142,19 +126,6 @@ public class OutstationExample {
     runOutstation(channel, outstation);
   }
 
-  private static void runTlsServer(Runtime runtime, String endpoint, TlsServerConfig config) throws IOException {
-    OutstationServer server = createServer(runtime, endpoint);
-    // ANCHOR: create_tls_server
-    server.setTls(config);
-    // ANCHOR_END: create_tls_server
-
-    try {
-      runServer(server);
-    } finally {
-      server.shutdown();
-    }
-  }
-
   private static TlsServerConfig getCaTlsConfig() {
     // ANCHOR: tls_ca_chain_config
     TlsServerConfig config =
@@ -183,22 +154,45 @@ public class OutstationExample {
     return config;
   }
 
-  private static void runServer(OutstationServer server) throws IOException {
+  // run a TLS server, or a TCP server if `tls` is null
+  private static void runServer(Runtime runtime, String endpoint, TlsServerConfig tls) throws IOException {
+    // ANCHOR: create_tcp_server
+    TcpServerConfig tcp = new TcpServerConfig(endpoint);
+    OutstationServerBuilder serverBuilder = new OutstationServerBuilder(tcp, LinkErrorMode.CLOSE);
+    // ANCHOR_END: create_tcp_server
+
     // ANCHOR: tcp_server_add_outstation
     OutstationChannelBuilder builder = new OutstationChannelBuilder();
     Outstation outstation = addOutstation(builder);
     OutstationChannel channel =
-            server.addChannel(
+            serverBuilder.addChannel(
                     builder,
                     AddressFilter.any(),
                     state -> System.out.println("connection state: " + state));
     // ANCHOR_END: tcp_server_add_outstation
 
-    // ANCHOR: tcp_server_bind
-    server.bind();
-    // ANCHOR_END: tcp_server_bind
+    OutstationServer server = startServer(runtime, serverBuilder, tls);
+    try {
+      runOutstation(channel, outstation);
+    } finally {
+      // shutting the server down here also keeps a reference to it while the console loop runs, so it isn't
+      // garbage collected, which would stop it
+      server.shutdown();
+    }
+  }
 
-    runOutstation(channel, outstation);
+  private static OutstationServer startServer(
+          Runtime runtime, OutstationServerBuilder serverBuilder, TlsServerConfig config) {
+    if (config != null) {
+      // ANCHOR: create_tls_server
+      OutstationServer server = OutstationServer.startTls(runtime, serverBuilder, config);
+      // ANCHOR_END: create_tls_server
+      return server;
+    }
+    // ANCHOR: tcp_server_bind
+    OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
+    // ANCHOR_END: tcp_server_bind
+    return server;
   }
 
   private static OutstationConfig getOutstationConfig() {

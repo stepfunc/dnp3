@@ -7,10 +7,14 @@
 use crate::database::DatabaseTypes;
 use crate::shared::{SharedDefinitions, TIMEOUT_VALUE};
 use crate::transport::{
-    define_create_channel, TransportDefinitions, CLIENT_LISTENER, COPIED_SETTINGS, NO_TLS_SUPPORT,
-    PORT_LISTENER,
+    define_create_channel, define_get_local_port, TransportDefinitions, CLIENT_LISTENER,
+    COPIED_SETTINGS, NO_TLS_SUPPORT, PORT_LISTENER, START_ERRORS,
 };
 use oo_bindgen::model::*;
+
+/// The value doc of each parameter that takes a channel's builder
+const CHANNEL_BUILDER: &str =
+    "The channel's settings and outstations. The call uses it up, whatever it returns.";
 
 struct OutstationTypes {
     database_transaction: SynchronousInterface,
@@ -46,96 +50,143 @@ pub(crate) fn define(
     let outstation = define_outstation(lib, &types)?;
     let builder = define_outstation_channel_builder(lib, shared_def, &types, &outstation)?;
     let channel = define_outstation_channel(lib, shared_def, transport, &builder)?;
-    let address_filter = define_address_filter(lib, shared_def)?;
-    let tls_server_config = define_tls_server_config(lib, shared_def)?;
+    let server_builder =
+        define_outstation_server_builder(lib, shared_def, transport, &types, &builder, &channel)?;
+    define_outstation_server(lib, shared_def, &server_builder)?;
 
-    let outstation_server = lib.declare_class("outstation_server")?;
+    Ok(())
+}
 
-    let create = lib
-        .define_function("outstation_server_create")?
-        .param("runtime", shared_def.runtime_class.clone(), "Runtime to run the server and its outstations on")?
-        .param("server", transport.tcp_server.declaration(), "Where the server accepts connections; consumed")?
+fn define_outstation_server_builder(
+    lib: &mut LibraryBuilder,
+    shared: &SharedDefinitions,
+    transport: &TransportDefinitions,
+    types: &OutstationTypes,
+    channel_builder: &ClassHandle,
+    channel: &ClassHandle,
+) -> BackTraced<ClassHandle> {
+    let address_filter = define_address_filter(lib, shared)?;
+    let builder = lib.declare_class("outstation_server_builder")?;
+
+    let constructor = lib
+        .define_constructor(builder.clone())?
+        .param(
+            "tcp",
+            transport.tcp_server_config.declaration(),
+            COPIED_SETTINGS,
+        )?
         .param(
             "link_error_mode",
-            shared_def.link_error_mode.clone(),
+            shared.link_error_mode.clone(),
             "What a malformed link frame does to a connection, for every outstation on the server",
         )?
-        .returns(outstation_server.clone(), "The server")?
-        .fails_with(shared_def.error_type.clone())?
-        .doc(
-            doc("Create a TCP server for one or more outstation channels")
-                .details("Add its channels with {class:outstation_server.add_channel()}, then start accepting connections with {class:outstation_server.bind()}."),
-        )?
-        .build_static("create")?;
-
-    let set_tls = lib
-        .define_method("set_tls", outstation_server.clone())?
-        .param("config", tls_server_config, "TLS configuration")?
-        .fails_with(shared_def.error_type.clone())?
-        .doc(doc("Accept TLS connections instead of plain TCP")
-            .details("The server runs the handshake of each connection a channel's filter matches in a task of its own, so a peer that stalls its handshake doesn't hold up the others. It closes a handshake that takes longer than 5 seconds, and runs at most {class:outstation_server.set_max_handshakes()} at once.")
-            .details("Fails with {enum:param_error.no_support} if the library was built without TLS."))?
-        .build()?;
-
-    let set_max_handshakes = lib
-        .define_method("set_max_handshakes", outstation_server.clone())?
-        .param("value", Primitive::U16, "Number of handshakes (0 is treated as 1)")?
-        .fails_with(shared_def.error_type.clone())?
-        .doc(doc("Set how many TLS handshakes the server runs at once (default: 16)")
-            .details("When the limit is reached, the server keeps accepting connections, and closes each new one that needs a handshake until a handshake finishes; the master retries. The limit applies to this server alone, across its channels, so peers that stall their handshakes can still refuse legitimate masters while they hold every place: on an untrusted network, give each channel a restrictive {class:address_filter}.")
-            .details("Fails with {enum:param_error.no_support} if the library was built without TLS."))?
-        .build()?;
-
-    let add_channel = lib.define_method("add_channel", outstation_server.clone())?
-        .param("builder", builder.declaration(), "The channel and its outstations; consumed")?
-        .param("filter", address_filter.declaration(), "The connections the channel serves; copied")?
-        .param("listener", types.connection_state_listener.clone(), "Listener for the connection state")?
-        .returns(channel.declaration(), "Control of the channel")?
-        .fails_with(shared_def.error_type.clone())?
-        .doc(doc("Start an outstation channel on the server")
-            .details("The channel starts disabled. Once the server is bound with {class:outstation_server.bind()}, it serves the connections its filter matches from when {class:outstation_channel.enable()} is called, and closes them until then. The server routes each connection by its filter alone, so the link addresses of the outstations need only be unique on their own channel.")
-            .details("The server closes a connection that no filter matches before any other work, such as a TLS handshake. On an untrusted network, prefer a filter naming the masters' addresses to {class:address_filter.any()}.")
-            .details("Fails with {enum:param_error.address_filter_conflict} if the filter overlaps the filter of a channel already on the server. A call that fails for the filter, the server or the builder leaves the builder as it was, so it can be added again. If the server's runtime was already shut down, the call still succeeds and consumes the builder, releasing its callbacks, but the channel never runs.")
-            .warning("Code that runs during this call, such as a logging callback, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
-        .build()?;
-
-    let bind = lib.define_method("bind", outstation_server.clone())?
-        .fails_with(shared_def.error_type.clone())?
-        .doc(doc("Bind the server and start accepting connections for its outstations")
-            .details("If binding fails, the server can't be used again: further calls to this method or {class:outstation_server.add_channel()} fail with {enum:param_error.server_bind_error}. Create a new server to retry.")
-            .warning("Code that runs during this call, such as a logging callback, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
-        .build()?;
-
-    let get_local_port = lib.define_method("get_local_port", outstation_server.clone())?
-        .returns(Primitive::U16, "The port, or 0 if the server isn't bound")?
-        .doc(doc("Get the port the server is bound to")
-            .details("Use it to find the port the OS assigned to a server created with port 0. It's 0 before {class:outstation_server.bind()} succeeds and after {class:outstation_server.shutdown()}. A port doesn't mean that the server still accepts connections: shutting down the runtime stops it too."))?
-        .build()?;
-
-    let shutdown = lib.define_method("shutdown", outstation_server.clone())?
-        .doc(doc("Shut down the server and its channels")
-            .details("The server stops accepting connections, and each of its channels stops once it observes the request. This method returns without waiting for them: a request in progress completes its callbacks first.")
-            .details("Afterwards, {class:outstation_server.add_channel()} and {class:outstation_server.bind()} fail with {enum:param_error.consumed}. Calling it again does nothing.")
-            .details("Shutting down doesn't free the object.")
-            .warning("Code that runs during this call, such as a logging callback, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
+        .fails_with(shared.error_type.clone())?
+        .doc("Create a builder of a server with no channels")?
         .build()?;
 
     let destructor = lib.define_destructor(
-        outstation_server.clone(),
-        "Shut down the server and its channels, then free it.",
+        builder.clone(),
+        doc("Destroy the builder").details("Destroying a builder that no call used up releases the callbacks of its channels. Their {class:outstation_channel} and {class:outstation} objects stay valid, but nothing serves them."),
     )?;
 
-    lib.define_class(&outstation_server)?
-        .static_method(create)?
+    let set_max_handshakes = lib
+        .define_method("set_max_handshakes", builder.clone())?
+        .param("value", Primitive::U16, "Number of handshakes (0 is treated as 1)")?
+        .doc(doc("Set how many TLS handshakes the server runs at once (default: 16)")
+            .details("When the limit is reached, the server keeps accepting connections, and closes each new one that needs a handshake until a handshake finishes; the master retries. The limit applies to this server alone, across its channels, so peers that stall their handshakes can still refuse legitimate masters while they hold every place: on an untrusted network, give each channel a restrictive {class:address_filter}."))?
+        .build()?;
+
+    let add_channel = lib
+        .define_method("add_channel", builder.clone())?
+        .param("builder", channel_builder.declaration(), CHANNEL_BUILDER)?
+        .param("filter", address_filter.declaration(), "The connections the channel serves; copied")?
+        .param(
+            "listener",
+            types.connection_state_listener.clone(),
+            "Listener for the connection state. A call that fails uses it up too.",
+        )?
+        .returns(channel.declaration(), "Control of the channel, which is disabled")?
+        .fails_with(shared.error_type.clone())?
+        .doc(doc("Add an outstation channel to the server")
+            .details("Once the server is started, the channel serves the connections its filter matches from when {class:outstation_channel.enable()} is called, and closes them until then. The server routes each connection by its filter alone, so the link addresses of the outstations need only be unique on their own channel.")
+            .details("The server closes a connection that no filter matches before any other work, such as a TLS handshake. On an untrusted network, prefer a filter naming the masters' addresses to {class:address_filter.any()}.")
+            .details("Fails with {enum:param_error.address_filter_conflict} if the filter overlaps the filter of a channel already added. The server's other channels are unchanged."))?
+        .build()?;
+
+    let builder = lib
+        .define_class(&builder)?
+        .constructor(constructor)?
         .destructor(destructor)?
-        .method(set_tls)?
         .method(set_max_handshakes)?
         .method(add_channel)?
-        .method(bind)?
+        .doc(doc("An {class:outstation_server} being built: its settings and its channels")
+            .details("Nothing runs until {class:outstation_server.start_tcp()} or {class:outstation_server.start_tls()} starts the server. Its channels are fixed from then on.")
+            .details("Each start method uses up the builder it's given, whatever it returns. Afterwards adding a channel or starting it again fails with {enum:param_error.consumed}, and its settings can still be set but have no effect.")
+            .details("In C, it must still be destroyed.")
+            .details("Not safe to use from more than one thread at a time."))?
+        .build()?;
+
+    Ok(builder)
+}
+
+fn define_outstation_server(
+    lib: &mut LibraryBuilder,
+    shared: &SharedDefinitions,
+    server_builder: &ClassHandle,
+) -> BackTraced<()> {
+    const RUNTIME: &str = "Runtime on which to run the server and its channels";
+    const BUILDER: &str =
+        "The server's settings and channels. The call uses it up, whatever it returns.";
+
+    let tls_server_config = define_tls_server_config(lib, shared)?;
+    let server = lib.declare_class("outstation_server")?;
+
+    let start_tcp = lib
+        .define_function("outstation_server_start_tcp")?
+        .param("runtime", shared.runtime_class.clone(), RUNTIME)?
+        .param("builder", server_builder.declaration(), BUILDER)?
+        .returns(server.clone(), "The running server")?
+        .fails_with(shared.error_type.clone())?
+        .doc(doc("Start a TCP server").details(START_ERRORS))?
+        .build_static("start_tcp")?;
+
+    let start_tls = lib
+        .define_function("outstation_server_start_tls")?
+        .param("runtime", shared.runtime_class.clone(), RUNTIME)?
+        .param("builder", server_builder.declaration(), BUILDER)?
+        .param("tls", tls_server_config, "TLS configuration")?
+        .returns(server.clone(), "The running server")?
+        .fails_with(shared.error_type.clone())?
+        .doc(doc("Start a TLS server")
+            .details("The server runs the handshake of each connection a channel's filter matches in a task of its own, so a peer that stalls its handshake doesn't hold up the others. It closes a handshake that takes longer than 5 seconds, and runs at most {class:outstation_server_builder.set_max_handshakes()} at once.")
+            .details(START_ERRORS)
+            .details(NO_TLS_SUPPORT))?
+        .build_static("start_tls")?;
+
+    let get_local_port = define_get_local_port(lib, &server)?;
+
+    let shutdown = lib
+        .define_method("shutdown", server.clone())?
+        .doc(doc("Shut down the server and its channels")
+            .details("The server stops accepting connections, and each of its channels stops once it observes the request. This method returns without waiting for them: a request in progress completes its callbacks first. Calling it again does nothing.")
+            .details("Shutting down doesn't free the object."))?
+        .build()?;
+
+    let destructor = lib.define_destructor(
+        server.clone(),
+        "Shut down the server and its channels, then free it",
+    )?;
+
+    lib.define_class(&server)?
+        .static_method(start_tcp)?
+        .static_method(start_tls)?
+        .destructor(destructor)?
         .method(get_local_port)?
         .method(shutdown)?
-        .doc(doc("TCP server that accepts connections and routes each to an outstation channel by the peer's address")
-            .details("The server keeps each of its channels running until the channel is shut down with {class:outstation_channel.shutdown()}, or the server is shut down. {class:outstation_server.shutdown()} stops the server and all of its channels."))?
+        .doc(doc("Running TCP or TLS server that accepts connections and routes each to an outstation channel by the peer's address")
+            .details("An {class:outstation_server_builder} has its channels. The server keeps each one running until the channel is shut down with {class:outstation_channel.shutdown()}, or the server is shut down.")
+            .details("In .NET and Java, keep a reference to it for as long as the server should run. The garbage collector stops a server that is only used through its {class:outstation_channel} and {class:outstation} objects, and its channels with it.")
+            .details("Safe to use from any thread."))?
         .build()?;
 
     Ok(())
@@ -233,8 +284,8 @@ fn define_outstation_channel(
         .method(set_decode_level)?
         .doc(
             doc("Control of an outstation channel: one connection, serial port or socket, shared by one or more outstations")
-                .details("Its create methods return it, as does adding an {class:outstation_channel_builder} to an {class:outstation_server}. It controls the whole channel: enabling, disabling or shutting it down acts on all of its outstations. The channel starts disabled, and doesn't communicate until {class:outstation_channel.enable()} is called.")
-                .details("A channel lasts until it is shut down with {class:outstation_channel.shutdown()}, or until this object and every {class:outstation} of the channel are destroyed. A server also holds its channels, until it is shut down. Keep this object or one of the outstations for as long as the channel should last, and call {class:outstation_channel.shutdown()} to stop it at a known time.")
+                .details("Its create methods return it, as does {class:outstation_server_builder.add_channel()}. It controls the whole channel: enabling, disabling or shutting it down acts on all of its outstations. The channel starts disabled, and doesn't communicate until {class:outstation_channel.enable()} is called.")
+                .details("A channel lasts until it is shut down with {class:outstation_channel.shutdown()}, or until this object and every {class:outstation} of the channel are destroyed. A server also holds its channels, from when they are added to its {class:outstation_server_builder} until it is shut down. Keep this object or one of the outstations for as long as the channel should last, and call {class:outstation_channel.shutdown()} to stop it at a known time.")
                 .details("Safe to use from any thread."),
         )?
         .build()?;
@@ -254,7 +305,7 @@ fn define_create_methods(
         (
             "builder",
             FunctionArgument::from(builder.declaration()),
-            "The channel's settings and outstations. The call uses it up, whatever it returns.",
+            CHANNEL_BUILDER,
         )
     };
     let client = || {
@@ -449,7 +500,7 @@ fn define_outstation_channel_builder(
         .doc(
             doc("An outstation channel being built: its settings and its outstations, each with its own link address, database and callbacks, sharing one connection to their master")
                 .details("The channel's settings can be set before or after its outstations are added.")
-                .details("Each create method of {class:outstation_channel} uses up the builder it's given, whatever it returns, as does an {class:outstation_server.add_channel()} that succeeds. Afterwards {class:outstation_channel_builder.add_outstation()} and any other use of it fail with {enum:param_error.consumed}, and its settings can still be set but have no effect.")
+                .details("Each create method of {class:outstation_channel} uses up the builder it's given, whatever it returns, as does {class:outstation_server_builder.add_channel()}. Afterwards {class:outstation_channel_builder.add_outstation()} and any other use of it fail with {enum:param_error.consumed}, and its settings can still be set but have no effect.")
                 .details("In C, it must still be destroyed.")
                 .details("Not safe to use from more than one thread at a time."),
         )?
@@ -1530,7 +1581,7 @@ fn define_address_filter(
         .method(add)?
         .doc(
             doc("Filters connecting clients by their IP address to associate a connecting master with an outstation channel on the server")
-                .details("Address filters must be DISJOINT, i.e. two filters cannot accept the same IP address. The {class:outstation_server.add_channel()} method will fail if the filter conflicts with the filter of a channel already on the server.")
+                .details("Address filters must be DISJOINT, i.e. two filters cannot accept the same IP address. The {class:outstation_server_builder.add_channel()} method will fail if the filter conflicts with the filter of a channel already added.")
                 .details("Not safe to use from more than one thread at a time.")
         )?
         .build()?;

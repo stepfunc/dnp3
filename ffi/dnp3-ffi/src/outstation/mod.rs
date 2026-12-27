@@ -19,75 +19,24 @@ use dnp3::outstation::{
 };
 #[cfg(feature = "tls")]
 use dnp3::tcp::tls::TlsServerConfig;
-use dnp3::tcp::{FilterError, ServerHandle};
+use dnp3::tcp::{FilterError, Server, ServerHandle};
 use dnp3::udp::{OutstationUdpConfig, UdpSocketMode};
 
 pub use database::*;
 pub use struct_constructors::*;
 
 use crate::slot::{Config, Slot};
-use crate::{ffi, with_tls, Runtime, RuntimeHandle};
+use crate::{ffi, with_tls, Runtime};
 
 mod adapters;
 mod database;
 mod struct_constructors;
 
-enum OutstationServerState {
-    Configuring(dnp3::tcp::Server),
-    Running(ServerHandle),
-    /// Binding consumed the server and failed, so it can't be used again
-    BindFailed,
-    /// Shut down, so it can't be used again
-    Shutdown,
-}
-
-impl OutstationServerState {
-    /// The builder, or the error for a call that needs a server still being configured
-    fn configuring(&mut self) -> Result<&mut dnp3::tcp::Server, ffi::ParamError> {
-        match self {
-            Self::Configuring(server) => Ok(server),
-            Self::Running(_) => Err(ffi::ParamError::ServerAlreadyStarted),
-            Self::BindFailed => Err(ffi::ParamError::ServerBindError),
-            Self::Shutdown => Err(ffi::ParamError::Consumed),
-        }
-    }
-
-    /// Take the builder to bind it, leaving `BindFailed` until the bind succeeds
-    fn take_for_bind(&mut self) -> Result<dnp3::tcp::Server, ffi::ParamError> {
-        match std::mem::replace(self, Self::BindFailed) {
-            Self::Configuring(server) => Ok(server),
-            mut other => {
-                // put the state back, with the error a call that needs a configuring server gets
-                let error = other.configuring().err();
-                *self = other;
-                Err(error.unwrap_or(ffi::ParamError::ServerBindError))
-            }
-        }
-    }
-}
-
-/// Calls on one server are serialized: `add_channel` and `bind` hold the lock for their whole
-/// call, `shutdown` only for its state transition
-pub struct OutstationServer {
-    runtime: RuntimeHandle,
-    state: std::sync::Mutex<OutstationServerState>,
-}
-
-impl OutstationServer {
-    fn new(runtime: RuntimeHandle, server: dnp3::tcp::Server) -> Self {
-        Self {
-            runtime,
-            state: std::sync::Mutex::new(OutstationServerState::Configuring(server)),
-        }
-    }
-
-    #[expect(
-        clippy::unwrap_used,
-        reason = "a poisoned lock means a panic already happened while configuring the server"
-    )]
-    fn state(&self) -> std::sync::MutexGuard<'_, OutstationServerState> {
-        self.state.lock().unwrap()
-    }
+/// What a binding's `outstation_server_builder` holds: the server, and the tasks of its channels, which
+/// starting the server spawns
+pub struct ServerBuilder {
+    server: Server,
+    channels: Vec<OutstationTask<adapters::Application>>,
 }
 
 /// What a binding's `outstation_channel_builder` holds: the builder of a channel, and the handle that
@@ -118,18 +67,93 @@ pub type Outstation = OutstationHandle;
 /// Control of a channel
 pub type OutstationChannel = ChannelHandle;
 
-pub(crate) unsafe fn outstation_server_create(
-    runtime: *mut Runtime,
-    server: *mut crate::TcpServer,
+/// A running server, which stops when this is dropped
+pub type OutstationServer = ServerHandle;
+
+pub(crate) unsafe fn outstation_server_builder_create(
+    tcp: *mut crate::TcpServerConfig,
     link_error_mode: ffi::LinkErrorMode,
+) -> Result<*mut crate::OutstationServerBuilder, ffi::ParamError> {
+    let tcp = Config::copy(tcp)?.server();
+    Ok(Slot::create(ServerBuilder {
+        server: Server::new(tcp, link_error_mode.into()),
+        channels: Vec::new(),
+    }))
+}
+
+pub(crate) unsafe fn outstation_server_builder_destroy(
+    instance: *mut crate::OutstationServerBuilder,
+) {
+    Slot::destroy(instance)
+}
+
+#[cfg(not(feature = "tls"))]
+pub(crate) unsafe fn outstation_server_builder_set_max_handshakes(
+    _instance: *mut crate::OutstationServerBuilder,
+    _value: u16,
+) {
+}
+
+#[cfg(feature = "tls")]
+pub(crate) unsafe fn outstation_server_builder_set_max_handshakes(
+    instance: *mut crate::OutstationServerBuilder,
+    value: u16,
+) {
+    let value = std::num::NonZeroUsize::new(value.into()).unwrap_or(std::num::NonZeroUsize::MIN);
+    // returns nothing, so a null or used-up builder is ignored
+    let _ = Slot::with(instance, |x| x.server.max_handshakes(value));
+}
+
+pub(crate) unsafe fn outstation_server_builder_add_channel(
+    instance: *mut crate::OutstationServerBuilder,
+    builder: *mut crate::OutstationChannelBuilder,
+    filter: *mut AddressFilter,
+    listener: ffi::ConnectionStateListener,
+) -> Result<*mut OutstationChannel, ffi::ParamError> {
+    let ChannelBuilder { builder, channel } = Slot::take_from(builder)?;
+    let filter = filter
+        .as_ref()
+        .ok_or(ffi::ParamError::NullParameter)?
+        .into();
+    Slot::with(instance, |x| {
+        let task = x.server.add_channel(builder, filter, listener)?;
+        x.channels.push(task);
+        Ok::<_, FilterError>(())
+    })??;
+    Ok(Box::into_raw(Box::new(channel)))
+}
+
+pub(crate) unsafe fn outstation_server_start_tcp(
+    runtime: *mut Runtime,
+    builder: *mut crate::OutstationServerBuilder,
+) -> Result<*mut OutstationServer, ffi::ParamError> {
+    let builder = Slot::take_from(builder)?;
+    start_server(runtime, builder)
+}
+
+pub(crate) unsafe fn outstation_server_start_tls(
+    runtime: *mut Runtime,
+    builder: *mut crate::OutstationServerBuilder,
+    tls: ffi::TlsServerConfig,
+) -> Result<*mut OutstationServer, ffi::ParamError> {
+    let mut builder = Slot::take_from(builder)?;
+    set_tls(&mut builder.server, tls)?;
+    start_server(runtime, builder)
+}
+
+/// Bind the server, then spawn its channels and the task that accepts their connections
+unsafe fn start_server(
+    runtime: *mut Runtime,
+    builder: ServerBuilder,
 ) -> Result<*mut OutstationServer, ffi::ParamError> {
     let runtime = crate::runtime_handle(runtime)?;
-    let server = Slot::take_from(server)?;
-    let server = dnp3::tcp::Server::new(server, link_error_mode.into());
-    Ok(Box::into_raw(Box::new(OutstationServer::new(
-        runtime.clone(),
-        server,
-    ))))
+    let ServerBuilder { server, channels } = builder;
+    let (handle, task) = runtime.block_on(server.bind())??;
+    for channel in channels {
+        runtime.spawn(channel.run())?;
+    }
+    runtime.spawn(task.run())?;
+    Ok(Box::into_raw(Box::new(handle)))
 }
 
 pub(crate) unsafe fn outstation_server_destroy(server: *mut OutstationServer) {
@@ -139,61 +163,27 @@ pub(crate) unsafe fn outstation_server_destroy(server: *mut OutstationServer) {
 }
 
 pub(crate) unsafe fn outstation_server_get_local_port(server: *mut OutstationServer) -> u16 {
-    match server.as_ref().map(|server| server.state()).as_deref() {
-        Some(OutstationServerState::Running(handle)) => handle.local_addr().port(),
-        _ => 0,
-    }
+    server
+        .as_ref()
+        .map_or(0, |server| server.local_addr().port())
 }
 
 pub(crate) unsafe fn outstation_server_shutdown(server: *mut OutstationServer) {
     if let Some(server) = server.as_ref() {
-        // the lock covers only the transition, so dropping what was taken happens outside it
-        let taken = std::mem::replace(&mut *server.state(), OutstationServerState::Shutdown);
-        // dropping a configuring server or a running server's handle stops its channels
-        drop(taken);
+        server.shutdown();
     }
 }
 
-#[cfg(not(feature = "tls"))]
-pub(crate) unsafe fn outstation_server_set_tls(
-    _server: *mut OutstationServer,
-    _config: ffi::TlsServerConfig,
-) -> Result<(), ffi::ParamError> {
-    Err(ffi::ParamError::NoSupport)
-}
-
+/// Secure the connections `server` accepts with TLS
 #[cfg(feature = "tls")]
-pub(crate) unsafe fn outstation_server_set_tls(
-    server: *mut OutstationServer,
-    config: ffi::TlsServerConfig,
-) -> Result<(), ffi::ParamError> {
-    let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    // the server's own state takes precedence over a configuration that fails to load
-    server.state().configuring()?;
-    // loaded with no lock held: it reads files and logs errors, and a logging callback may call
-    // this server
-    let config = tls_server_config(config)?;
-    server.state().configuring()?.tls(config);
+fn set_tls(server: &mut Server, config: ffi::TlsServerConfig) -> Result<(), ffi::ParamError> {
+    server.tls(tls_server_config(config)?);
     Ok(())
 }
 
 #[cfg(not(feature = "tls"))]
-pub(crate) unsafe fn outstation_server_set_max_handshakes(
-    _server: *mut OutstationServer,
-    _value: u16,
-) -> Result<(), ffi::ParamError> {
+fn set_tls(_server: &mut Server, _config: ffi::TlsServerConfig) -> Result<(), ffi::ParamError> {
     Err(ffi::ParamError::NoSupport)
-}
-
-#[cfg(feature = "tls")]
-pub(crate) unsafe fn outstation_server_set_max_handshakes(
-    server: *mut OutstationServer,
-    value: u16,
-) -> Result<(), ffi::ParamError> {
-    let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    let value = std::num::NonZeroUsize::new(value.into()).unwrap_or(std::num::NonZeroUsize::MIN);
-    server.state().configuring()?.max_handshakes(value);
-    Ok(())
 }
 
 #[cfg(feature = "tls")]
@@ -240,53 +230,6 @@ fn tls_server_config(config: ffi::TlsServerConfig) -> Result<TlsServerConfig, ff
     }
     .inspect_err(|err| tracing::error!("TLS error: {}", err))?;
     Ok(config)
-}
-
-pub(crate) unsafe fn outstation_server_add_channel(
-    server: *mut OutstationServer,
-    builder: *mut crate::OutstationChannelBuilder,
-    filter: *mut AddressFilter,
-    listener: ffi::ConnectionStateListener,
-) -> Result<*mut OutstationChannel, ffi::ParamError> {
-    let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    let mut state = server.state();
-    let configuring = state.configuring()?;
-    let filter = filter
-        .as_ref()
-        .ok_or(ffi::ParamError::NullParameter)?
-        .into();
-    let builder = Slot::get(builder)?;
-    // refused before the builder is taken, so it can be added again, and while the listener is
-    // still a parameter, which drops after `state` releases the lock
-    dnp3::ffi::check_filter(configuring, &filter)?;
-    let ChannelBuilder { builder, channel } = builder.take()?;
-
-    // can't fail: the filter was checked under the same lock
-    let task = configuring.add_channel(builder, filter, listener)?;
-    // a runtime that can't take the task drops it, and the callbacks with it, outside the lock
-    drop(state);
-    spawn_channel(&server.runtime, channel, task)
-}
-
-pub(crate) unsafe fn outstation_server_bind(
-    server: *mut OutstationServer,
-) -> Result<(), ffi::ParamError> {
-    let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-
-    let mut state = server.state();
-    // the server's own state takes precedence over a refusal by the runtime
-    state.configuring()?;
-
-    // The builder is taken only inside the future, so a call the runtime refuses leaves the
-    // server as it was
-    let (handle, task) = server.runtime.block_on(async {
-        let builder = state.take_for_bind()?;
-        builder.bind().await.map_err(ffi::ParamError::from)
-    })??;
-    server.runtime.spawn(task.run())?;
-
-    *state = OutstationServerState::Running(handle);
-    Ok(())
 }
 
 pub(crate) unsafe fn outstation_destroy(outstation: *mut Outstation) {
@@ -429,16 +372,7 @@ where
 {
     let ChannelBuilder { builder, channel } = Slot::take_from(builder)?;
     let runtime = crate::runtime_handle(runtime)?;
-    spawn_channel(&runtime, channel, connect(builder)?)
-}
-
-/// Spawn the `task` of the channel `channel` controls
-fn spawn_channel(
-    runtime: &RuntimeHandle,
-    channel: ChannelHandle,
-    task: OutstationTask<adapters::Application>,
-) -> Result<*mut OutstationChannel, ffi::ParamError> {
-    runtime.spawn(task.run())?;
+    runtime.spawn(connect(builder)?.run())?;
     Ok(Box::into_raw(Box::new(channel)))
 }
 

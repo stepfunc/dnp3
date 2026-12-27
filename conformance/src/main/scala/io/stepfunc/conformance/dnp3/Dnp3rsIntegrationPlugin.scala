@@ -10,7 +10,7 @@ import io.stepfunc.dnp3c.dnp3.app._
 import io.stepfunc.dnp3c.dnp3.app.objects.AttributeValue
 import io.stepfunc.dnp3c.dnp3.{AbnormalFlag, ActionResult, ActionTiming, CheckReporter, DeferredCheck, EventExpectation, InputKind, IntegrationPlugin, OutputKind, PluginReporter, PointKind, TimeQuality}
 import io.stepfunc.dnp3c.protocol.parsing.UInt8
-import io.stepfunc.dnp3.{AddressFilter, AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, ClassZeroConfig, Counter, DatabaseConfig, DoubleBit, DoubleBitBinaryInput, EventBufferConfig, FrozenCounter, LinkErrorMode, Outstation, OutstationChannelBuilder, OutstationChannel, Runtime, RuntimeConfig, OutstationServer, TcpServer}
+import io.stepfunc.dnp3.{AddressFilter, AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, ClassZeroConfig, Counter, DatabaseConfig, DoubleBit, DoubleBitBinaryInput, EventBufferConfig, FrozenCounter, LinkErrorMode, Outstation, OutstationChannelBuilder, OutstationChannel, Runtime, RuntimeConfig, OutstationServer, OutstationServerBuilder, TcpServerConfig}
 import org.joou.UInteger
 import org.joou.Unsigned.{uint, ushort}
 
@@ -833,8 +833,9 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
     runtimeConfig.numCoreThreads = ushort(1)
     this.runtime = new Runtime(runtimeConfig)
 
-    // Create channel
-    this.server = OutstationServer.create(runtime, new TcpServer(s"${config.tcpConfig.address}:${config.tcpConfig.port}"), LinkErrorMode.DISCARD)
+    // Create the server's builder
+    val tcp = new TcpServerConfig(s"${config.tcpConfig.address}:${config.tcpConfig.port}")
+    val serverBuilder = new OutstationServerBuilder(tcp, LinkErrorMode.DISCARD)
 
     // Create config
     this.controlHandler = new QueuedControlHandler(config.commandHandlerConfig.disableBinaryOutput, config.commandHandlerConfig.disableAnalogOutput)
@@ -867,18 +868,18 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
     val builder = new OutstationChannelBuilder()
     builder.setKeepAlive(Duration.ZERO)
     this.outstation = builder.addOutstation(dnp3Config, databaseConfig, app)
-    this.channel = server.addChannel(builder, AddressFilter.any(), listener)
+    this.channel = serverBuilder.addChannel(builder, AddressFilter.any(), listener)
 
     // Create the database
     this.trackingDatabase = new TrackingDatabase(app, this.outstation, config.testDatabaseConfig, this.controlHandler)
     app.onWriteStringAttribute = trackingDatabase.writeStringAttribute
     app.onAssignClass = trackingDatabase.assignClass
 
+    // Start the server
+    this.server = OutstationServer.startTcp(runtime, serverBuilder)
+
     // A channel starts disabled
     this.channel.enable()
-
-    // Start the server
-    this.server.bind()
   }
 
   private def shutdown(): Unit = {

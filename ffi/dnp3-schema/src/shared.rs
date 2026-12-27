@@ -96,7 +96,6 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             "address_filter_conflict",
             "Conflict in the address filter specification",
         )?
-        .add_error("server_already_started", "Server already started")?
         .add_error(
             "server_bind_error",
             "Server failed to bind to the specified port",

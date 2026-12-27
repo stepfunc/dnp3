@@ -181,7 +181,17 @@ impl Server {
         filter: AddressFilter,
         listener: L,
     ) -> Result<OutstationTask<A>, FilterError> {
-        self.check_filter(&filter)?;
+        // a channel shut down, or whose task was dropped, no longer holds its filter
+        self.router.outstations.retain(OutstationInfo::is_available);
+        if self
+            .router
+            .outstations
+            .iter()
+            .any(|x| filter.conflicts_with(&x.filter))
+        {
+            return Err(FilterError);
+        }
+
         let (route, sender) =
             ServerRoute::create(Box::new(listener), self.link_error_mode, self.tcp.address());
         let channel = builder.channel().clone();
@@ -195,21 +205,6 @@ impl Server {
             newest: None,
         });
         Ok(task)
-    }
-
-    /// Fails if `filter` overlaps the filter of a channel already added
-    pub(crate) fn check_filter(&mut self, filter: &AddressFilter) -> Result<(), FilterError> {
-        // a channel shut down, or whose task was dropped, no longer holds its filter
-        self.router.outstations.retain(OutstationInfo::is_available);
-        if self
-            .router
-            .outstations
-            .iter()
-            .any(|x| filter.conflicts_with(&x.filter))
-        {
-            return Err(FilterError);
-        }
-        Ok(())
     }
 
     /// Bind the server, returning its handle and the task that accepts connections

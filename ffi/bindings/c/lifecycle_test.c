@@ -40,6 +40,8 @@ typedef struct state_t {
     // outcomes of the full-queue test's reads: two queued, then one refused
     int read_completed[3];
     int read_failed[3];
+    // how many times an application's callbacks were released
+    int releases;
     dnp3_param_error_t call_result;
     dnp3_master_channel_t *channel;
     dnp3_association_id_t association;
@@ -277,6 +279,22 @@ static void on_slot_read_failure(dnp3_read_error_t error, void *ctx)
     unlock(slot->state);
 }
 
+static void on_released(void *ctx)
+{
+    state_t *state = (state_t *)ctx;
+    lock(state);
+    state->releases++;
+    unlock(state);
+}
+
+static int count_releases(state_t *state)
+{
+    lock(state);
+    int releases = state->releases;
+    unlock(state);
+    return releases;
+}
+
 static void *add_poll(void *ctx)
 {
     state_t *state = (state_t *)ctx;
@@ -299,14 +317,14 @@ static void *add_poll(void *ctx)
 
 // a builder of a channel of one outstation with no events and the test's points; the caller
 // destroys the builder and the outstation
-static dnp3_outstation_channel_builder_t *create_builder(bool unsolicited, dnp3_outstation_t **outstation)
+static dnp3_outstation_channel_builder_t *create_builder(bool unsolicited, dnp3_outstation_application_t application,
+                                                         dnp3_outstation_t **outstation)
 {
     dnp3_outstation_config_t *config = NULL;
     dnp3_outstation_config_create(OUTSTATION_ADDRESS, MASTER_ADDRESS, &config);
     dnp3_outstation_config_set_support_unsolicited(config, unsolicited);
     dnp3_database_config_t *database = dnp3_database_config_create(dnp3_event_buffer_config_no_events());
     dnp3_outstation_channel_builder_t *builder = dnp3_outstation_channel_builder_create();
-    dnp3_outstation_application_t application = {0};
     dnp3_outstation_channel_builder_add_outstation(builder, config, database, application, outstation);
     dnp3_database_config_destroy(database);
     dnp3_outstation_config_destroy(config);
@@ -315,28 +333,41 @@ static dnp3_outstation_channel_builder_t *create_builder(bool unsolicited, dnp3_
     return builder;
 }
 
-static dnp3_param_error_t create_outstation_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_outstation_server_t **server,
-                                                   dnp3_outstation_channel_t **channel, dnp3_outstation_t **outstation)
+// a builder of a server on `endpoint` with one enabled channel, whose one outstation has the test's
+// points and calls `application`; the caller destroys what was created, also after a failure
+static dnp3_param_error_t create_server_builder(const char *endpoint, dnp3_outstation_application_t application,
+                                                dnp3_outstation_server_builder_t **server, dnp3_outstation_channel_t **channel,
+                                                dnp3_outstation_t **outstation)
 {
-    dnp3_tcp_server_t *tcp = NULL;
-    dnp3_param_error_t err = dnp3_tcp_server_create(endpoint, &tcp);
+    dnp3_outstation_channel_builder_t *builder = create_builder(false, application, outstation);
+    dnp3_tcp_server_config_t *tcp = NULL;
+    dnp3_param_error_t err = dnp3_tcp_server_config_create(endpoint, &tcp);
     if (!err) {
-        err = dnp3_outstation_server_create(runtime, tcp, DNP3_LINK_ERROR_MODE_CLOSE, server);
+        err = dnp3_outstation_server_builder_create(tcp, DNP3_LINK_ERROR_MODE_CLOSE, server);
     }
-    dnp3_tcp_server_destroy(tcp);
-    if (err) {
-        return err;
+    if (!err) {
+        dnp3_connection_state_listener_t listener = {0};
+        dnp3_address_filter_t *filter = dnp3_address_filter_any();
+        err = dnp3_outstation_server_builder_add_channel(*server, builder, filter, listener, channel);
+        dnp3_address_filter_destroy(filter);
     }
-    dnp3_connection_state_listener_t listener = {0};
-    dnp3_address_filter_t *filter = dnp3_address_filter_any();
-    dnp3_outstation_channel_builder_t *builder = create_builder(false, outstation);
-    err = dnp3_outstation_server_add_channel(*server, builder, filter, listener, channel);
+    dnp3_tcp_server_config_destroy(tcp);
     dnp3_outstation_channel_builder_destroy(builder);
-    dnp3_address_filter_destroy(filter);
+    // a channel starts disabled
+    dnp3_outstation_channel_enable(*channel);
+    return err;
+}
+
+static dnp3_param_error_t start_outstation_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_outstation_server_t **server,
+                                                  dnp3_outstation_channel_t **channel, dnp3_outstation_t **outstation)
+{
+    dnp3_outstation_application_t application = {0};
+    dnp3_outstation_server_builder_t *builder = NULL;
+    dnp3_param_error_t err = create_server_builder(endpoint, application, &builder, channel, outstation);
     if (!err) {
-        // a channel starts disabled
-        dnp3_outstation_channel_enable(*channel);
+        err = dnp3_outstation_server_start_tcp(runtime, builder, server);
     }
+    dnp3_outstation_server_builder_destroy(builder);
     return err;
 }
 
@@ -430,19 +461,20 @@ static bool connect_outstation(dnp3_runtime_t *runtime, const char *endpoint, dn
 {
     bool ok = check(runtime != NULL, "create the runtime");
     if (ok) {
-        dnp3_tcp_server_t *tcp = NULL;
+        dnp3_tcp_server_config_t *tcp = NULL;
         dnp3_link_id_config_t *link_id = dnp3_link_id_config_create();
-        dnp3_param_error_t err = dnp3_tcp_server_create(endpoint, &tcp);
+        dnp3_param_error_t err = dnp3_tcp_server_config_create(endpoint, &tcp);
         if (!err) {
-            err = dnp3_master_server_start(runtime, tcp, link_id, handler, server);
+            err = dnp3_master_server_start_tcp(runtime, tcp, link_id, handler, server);
         }
         dnp3_link_id_config_destroy(link_id);
-        dnp3_tcp_server_destroy(tcp);
+        dnp3_tcp_server_config_destroy(tcp);
         ok = check_param(err, DNP3_PARAM_ERROR_OK, "start the master server");
     }
     if (ok) {
         dnp3_tcp_client_config_t *client = NULL;
-        dnp3_outstation_channel_builder_t *builder = create_builder(unsolicited, outstation);
+        dnp3_outstation_application_t application = {0};
+        dnp3_outstation_channel_builder_t *builder = create_builder(unsolicited, application, outstation);
         dnp3_param_error_t err = create_client_config(endpoint, &client);
         if (!err) {
             err = dnp3_outstation_channel_create_tcp_client(runtime, client, builder, client_listener(state), channel);
@@ -567,9 +599,8 @@ static bool destroying_a_channel_stops_it_and_fails_queued_requests(void)
     dnp3_read_task_callback_t second = {.on_complete = &on_second_read_complete, .on_failure = &on_second_read_failure, .ctx = &state};
 
     bool ok = check(runtime != NULL, "create the runtime") &&
-              check_param(create_outstation_server(runtime, "127.0.0.1:20145", &server, &outstation_channel, &outstation), DNP3_PARAM_ERROR_OK,
-                          "create the outstation server") &&
-              check_param(dnp3_outstation_server_bind(server), DNP3_PARAM_ERROR_OK, "bind the server") &&
+              check_param(start_outstation_server(runtime, "127.0.0.1:20145", &server, &outstation_channel, &outstation), DNP3_PARAM_ERROR_OK,
+                          "start the outstation server") &&
               check_param(create_master(runtime, "127.0.0.1:20145", &state, read_handler, &state.channel, &association),
                           DNP3_PARAM_ERROR_OK, "create the master") &&
               enable_master(state.channel) &&
@@ -605,12 +636,15 @@ static bool destroying_a_channel_stops_it_and_fails_queued_requests(void)
     return ok;
 }
 
-// catches a channel or outstation destructor that stops a channel the server still owns
+// catches a channel or outstation destructor that stops a channel its server holds, and a server or
+// builder that doesn't hold its channels: here nothing else does, from before the start
 static bool destroying_the_wrappers_of_a_server_owned_channel_leaves_it_running(void)
 {
     state_t state;
     init_state(&state);
     dnp3_runtime_t *runtime = create_runtime();
+    dnp3_outstation_application_t application = {0};
+    dnp3_outstation_server_builder_t *builder = NULL;
     dnp3_outstation_server_t *server = NULL;
     dnp3_outstation_channel_t *outstation_channel = NULL;
     dnp3_outstation_t *outstation = NULL;
@@ -619,11 +653,12 @@ static bool destroying_the_wrappers_of_a_server_owned_channel_leaves_it_running(
     dnp3_read_handler_t read_handler = {.handle_binary_input = &record_binary_input, .ctx = &state};
 
     bool ok = check(runtime != NULL, "create the runtime") &&
-              check_param(create_outstation_server(runtime, "127.0.0.1:20142", &server, &outstation_channel, &outstation), DNP3_PARAM_ERROR_OK,
-                          "create the outstation server") &&
-              check_param(dnp3_outstation_server_bind(server), DNP3_PARAM_ERROR_OK, "bind the server");
+              check_param(create_server_builder("127.0.0.1:20142", application, &builder, &outstation_channel, &outstation),
+                          DNP3_PARAM_ERROR_OK, "create the server's builder");
     dnp3_outstation_channel_destroy(outstation_channel);
     dnp3_outstation_destroy(outstation);
+    ok = ok && check_param(dnp3_outstation_server_start_tcp(runtime, builder, &server), DNP3_PARAM_ERROR_OK, "start the server");
+    dnp3_outstation_server_builder_destroy(builder);
 
     ok = ok && check_param(create_master(runtime, "127.0.0.1:20142", &state, read_handler, &channel, &association), DNP3_PARAM_ERROR_OK,
                            "create the master") &&
@@ -643,6 +678,50 @@ static bool destroying_the_wrappers_of_a_server_owned_channel_leaves_it_running(
     return ok;
 }
 
+// catches a start that ignores or retries a failure to bind, that leaves its builder usable, or that
+// leaves a channel's task running: the channel and outstation are still held here, so only a task that
+// was dropped, or never spawned, has released the application's callbacks
+static bool a_busy_port_fails_the_start_and_leaves_nothing_running(void)
+{
+    state_t state;
+    init_state(&state);
+    dnp3_runtime_t *runtime = create_runtime();
+    dnp3_outstation_server_t *first = NULL;
+    dnp3_outstation_channel_t *first_channel = NULL;
+    dnp3_outstation_t *first_outstation = NULL;
+    dnp3_outstation_server_builder_t *builder = NULL;
+    dnp3_outstation_server_t *server = NULL;
+    dnp3_outstation_channel_t *channel = NULL;
+    dnp3_outstation_t *outstation = NULL;
+    dnp3_outstation_application_t application = {.on_destroy = &on_released, .ctx = &state};
+
+    bool ok = check(runtime != NULL, "create the runtime") &&
+              check_param(start_outstation_server(runtime, "127.0.0.1:0", &first, &first_channel, &first_outstation), DNP3_PARAM_ERROR_OK,
+                          "start the first server");
+    if (ok) {
+        char endpoint[32];
+        snprintf(endpoint, sizeof(endpoint), "127.0.0.1:%u", (unsigned)dnp3_outstation_server_get_local_port(first));
+        ok = check_param(create_server_builder(endpoint, application, &builder, &channel, &outstation), DNP3_PARAM_ERROR_OK,
+                         "create the second server's builder");
+    }
+    ok = ok && check(count_releases(&state) == 0, "the builder holds the application") &&
+         check_param(dnp3_outstation_server_start_tcp(runtime, builder, &server), DNP3_PARAM_ERROR_SERVER_BIND_ERROR,
+                     "start a server on a busy port") &&
+         check(count_releases(&state) == 1, "the failed start releases the application once") &&
+         check_param(dnp3_outstation_server_start_tcp(runtime, builder, &server), DNP3_PARAM_ERROR_CONSUMED,
+                     "start a server from a used-up builder");
+
+    dnp3_outstation_server_builder_destroy(builder);
+    dnp3_outstation_server_destroy(server);
+    dnp3_outstation_channel_destroy(channel);
+    dnp3_outstation_destroy(outstation);
+    dnp3_outstation_server_destroy(first);
+    dnp3_outstation_channel_destroy(first_channel);
+    dnp3_outstation_destroy(first_outstation);
+    dnp3_runtime_destroy(runtime);
+    return ok && check(count_releases(&state) == 1, "nothing releases the application again");
+}
+
 // catches a shutdown that waits for calls already in progress, which here would wait for a read
 // handler that is only released after shutdown returns
 static bool shutdown_overlaps_a_call_in_progress(void)
@@ -658,9 +737,8 @@ static bool shutdown_overlaps_a_call_in_progress(void)
     bool started = false;
 
     bool ok = check(runtime != NULL, "create the runtime") &&
-              check_param(create_outstation_server(runtime, "127.0.0.1:20143", &server, &outstation_channel, &outstation), DNP3_PARAM_ERROR_OK,
-                          "create the outstation server") &&
-              check_param(dnp3_outstation_server_bind(server), DNP3_PARAM_ERROR_OK, "bind the server") &&
+              check_param(start_outstation_server(runtime, "127.0.0.1:20143", &server, &outstation_channel, &outstation), DNP3_PARAM_ERROR_OK,
+                          "start the outstation server") &&
               check_param(create_master(runtime, "127.0.0.1:20143", &state, read_handler, &state.channel, &state.association),
                           DNP3_PARAM_ERROR_OK, "create the master") &&
               enable_master(state.channel) &&
@@ -744,9 +822,8 @@ static bool a_full_request_queue_refuses_the_request(void)
     }
 
     bool ok = check(runtime != NULL, "create the runtime") &&
-              check_param(create_outstation_server(runtime, "127.0.0.1:20147", &server, &outstation_channel, &outstation), DNP3_PARAM_ERROR_OK,
-                          "create the outstation server") &&
-              check_param(dnp3_outstation_server_bind(server), DNP3_PARAM_ERROR_OK, "bind the server") &&
+              check_param(start_outstation_server(runtime, "127.0.0.1:20147", &server, &outstation_channel, &outstation), DNP3_PARAM_ERROR_OK,
+                          "start the outstation server") &&
               check_param(create_master_with_config(runtime, "127.0.0.1:20147", &state, config, read_handler, &channel, &association),
                           DNP3_PARAM_ERROR_OK, "create the master") &&
               enable_master(channel) &&
@@ -789,6 +866,7 @@ int main(void)
     ok = destroying_a_channel_stops_it_and_fails_queued_requests() && ok;
     ok = a_full_request_queue_refuses_the_request() && ok;
     ok = destroying_the_wrappers_of_a_server_owned_channel_leaves_it_running() && ok;
+    ok = a_busy_port_fails_the_start_and_leaves_nothing_running() && ok;
     ok = a_channel_runs_until_its_last_wrapper_is_destroyed() && ok;
     ok = shutdown_overlaps_a_call_in_progress() && ok;
     printf(ok ? "lifecycle test passed\n" : "lifecycle test failed\n");

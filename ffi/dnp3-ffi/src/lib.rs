@@ -69,6 +69,8 @@ pub type DatabaseConfig = slot::Config<dnp3::outstation::database::DatabaseConfi
 pub type OutstationUdpConfig = slot::Config<dnp3::udp::OutstationUdpConfig>;
 /// An outstation channel and its outstations, until a call creates the channel
 pub type OutstationChannelBuilder = slot::Slot<outstation::ChannelBuilder>;
+/// An outstation server and its channels, until a call starts the server
+pub type OutstationServerBuilder = slot::Slot<outstation::ServerBuilder>;
 
 /// The handle of `runtime`, or the error of a null or shut-down runtime
 pub(crate) unsafe fn runtime_handle(

@@ -157,12 +157,12 @@ namespace dnp3_tests
             var runtime = new Runtime(new RuntimeConfig { NumCoreThreads = 2 });
             try
             {
-                var server = OutstationServer.Create(runtime, new TcpServer(Endpoint), LinkErrorMode.Close);
+                var serverBuilder = new OutstationServerBuilder(new TcpServerConfig(Endpoint), LinkErrorMode.Close);
                 var application = new OutstationApplication();
                 var builder = new OutstationChannelBuilder();
                 builder.SetWriteTimeout(TimeSpan.FromSeconds(10));
                 AddOutstation(builder, OutstationAddress, application, true, 42.0);
-                var outstationChannel = server.AddChannel(
+                var outstationChannel = serverBuilder.AddChannel(
                     builder,
                     AddressFilter.Any(),
                     dnp3.functional.ConnectionStateListener.create(state => { })
@@ -170,7 +170,7 @@ namespace dnp3_tests
                 // adding the channel took the builder: what's left only reports that it was consumed
                 var consumed = Assert.ThrowsException<ParamException>(() => AddOutstation(builder, 1025, application, true, 42.0));
                 Assert.AreEqual(ParamError.Consumed, consumed.error);
-                server.Bind();
+                var server = OutstationServer.StartTcp(runtime, serverBuilder);
                 // a channel starts disabled
                 outstationChannel.Enable();
 
@@ -258,13 +258,13 @@ namespace dnp3_tests
                 var builder = new OutstationChannelBuilder();
                 AddOutstation(builder, OutstationAddress, firstControls, true, 42.0);
                 AddOutstation(builder, secondAddress, secondControls, false, 7.0);
-                var server = OutstationServer.Create(runtime, new TcpServer(MultiDropEndpoint), LinkErrorMode.Close);
-                var outstationChannel = server.AddChannel(
+                var serverBuilder = new OutstationServerBuilder(new TcpServerConfig(MultiDropEndpoint), LinkErrorMode.Close);
+                var outstationChannel = serverBuilder.AddChannel(
                     builder,
                     AddressFilter.Any(),
                     dnp3.functional.ConnectionStateListener.create(state => { })
                 );
-                server.Bind();
+                var server = OutstationServer.StartTcp(runtime, serverBuilder);
                 outstationChannel.Enable();
 
                 var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
