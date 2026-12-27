@@ -70,27 +70,24 @@ pub(crate) unsafe fn link_id_config_destroy(instance: *mut crate::LinkIdConfig) 
     Config::destroy(instance)
 }
 
-pub(crate) unsafe fn link_id_config_set_max_tasks(
-    instance: *mut crate::LinkIdConfig,
-    value: u16,
-) -> Result<(), ParamError> {
+pub(crate) unsafe fn link_id_config_set_max_tasks(instance: *mut crate::LinkIdConfig, value: u16) {
     let value = NonZeroUsize::new(value.into()).unwrap_or(NonZeroUsize::MIN);
-    Config::update(instance, |x| x.max_tasks(value))
+    Config::set(instance, |x| x.max_tasks(value));
 }
 
 pub(crate) unsafe fn link_id_config_set_timeout(
     instance: *mut crate::LinkIdConfig,
     value: Duration,
-) -> Result<(), ParamError> {
+) {
     let value = Period::saturating(value);
-    Config::update(instance, |x| x.timeout(value))
+    Config::set(instance, |x| x.timeout(value));
 }
 
 pub(crate) unsafe fn link_id_config_set_decode_level(
     instance: *mut crate::LinkIdConfig,
     value: ffi::PhysDecodeLevel,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| x.decode_level(value.into()))
+) {
+    Config::set(instance, |x| x.decode_level(value.into()));
 }
 
 pub(crate) unsafe fn accept_handler_accept(

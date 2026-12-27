@@ -6,7 +6,6 @@
 
 use crate::ffi::ParamError;
 use crate::slot::Config;
-use dnp3::app::Period;
 use dnp3::link::EndpointAddress;
 use dnp3::tcp::Endpoint;
 use std::ffi::{CStr, CString};
@@ -31,11 +30,9 @@ pub(crate) unsafe fn connection_info_destroy(instance: *mut ConnectionInfo) {
     Config::destroy(instance)
 }
 
-pub(crate) unsafe fn connection_info_set_timeout(
-    instance: *mut ConnectionInfo,
-    timeout: Duration,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| x.timeout(Period::saturating(timeout)))
+pub(crate) unsafe fn connection_info_set_timeout(instance: *mut ConnectionInfo, timeout: Duration) {
+    let timeout = crate::optional_period(timeout);
+    Config::set(instance, |x| dnp3::ffi::set_connection_timeout(x, timeout));
 }
 
 pub(crate) unsafe fn connection_info_set_local_endpoint(

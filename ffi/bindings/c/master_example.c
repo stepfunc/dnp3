@@ -351,12 +351,14 @@ void run_command(dnp3_master_channel_t *channel, dnp3_association_id_t associati
         printf("disable: success\n");
     }
     else if (strcmp(cmd, "dln") == 0) {
-        print_outcome("dln", dnp3_master_channel_set_decode_level(channel, dnp3_decode_level_nothing()), "success");
+        dnp3_master_channel_set_decode_level(channel, dnp3_decode_level_nothing());
+        printf("dln: success\n");
     }
     else if (strcmp(cmd, "dlv") == 0) {
         dnp3_decode_level_t level = dnp3_decode_level_nothing();
         level.application = DNP3_APP_DECODE_LEVEL_OBJECT_VALUES;
-        print_outcome("dlv", dnp3_master_channel_set_decode_level(channel, level), "success");
+        dnp3_master_channel_set_decode_level(channel, level);
+        printf("dlv: success\n");
     }
     else if (strcmp(cmd, "rao") == 0) {
         dnp3_read_request_t *request = dnp3_read_request_create();

@@ -40,7 +40,6 @@ pub(crate) fn define(
                   docs: Doc<Unvalidated>| {
         lib.define_method(name, request.clone())?
             .param("value", ty, desc)?
-            .fails_with(shared.error_type.clone())?
             .doc(docs)?
             .build()
     };

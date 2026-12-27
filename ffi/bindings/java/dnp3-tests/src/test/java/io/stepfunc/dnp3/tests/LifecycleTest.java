@@ -237,8 +237,8 @@ class LifecycleTest {
       channel.enable();
       channel.disable();
       channel.setDecodeLevel(DecodeLevel.nothing());
-      assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.removePoll(poll));
-      assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.read(association, class0()));
+      assertParamError(ParamError.SHUTDOWN, () -> channel.removePoll(poll));
+      assertParamError(ParamError.SHUTDOWN, () -> channel.read(association, class0()));
     } finally {
       runtime.shutdown();
     }
@@ -268,13 +268,11 @@ class LifecycleTest {
     channel.enable();
     channel.disable();
     channel.setDecodeLevel(DecodeLevel.nothing());
-    channel.getDecodeLevel();
     // every blocking method of the master channel
     assertParamError(
-        ParamError.ALREADY_SHUTDOWN,
-        () -> addAssociation(channel, ushort(1025), new ReadHandler() {}));
+        ParamError.SHUTDOWN, () -> addAssociation(channel, ushort(1025), new ReadHandler() {}));
     assertParamError(
-        ParamError.ALREADY_SHUTDOWN,
+        ParamError.SHUTDOWN,
         () ->
             udpChannel.addUdpAssociation(
                 OUTSTATION_ADDRESS,
@@ -282,23 +280,22 @@ class LifecycleTest {
                 associationConfig(),
                 new ReadHandler() {},
                 UtcTimestamp::invalid));
-    assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.removeAssociation(association));
+    assertParamError(ParamError.SHUTDOWN, () -> channel.removeAssociation(association));
     assertParamError(
-        ParamError.ALREADY_SHUTDOWN,
-        () -> channel.addPoll(association, class0(), Duration.ofSeconds(60)));
-    assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.removePoll(poll));
+        ParamError.SHUTDOWN, () -> channel.addPoll(association, class0(), Duration.ofSeconds(60)));
+    assertParamError(ParamError.SHUTDOWN, () -> channel.removePoll(poll));
 
     // a refused file read fails synchronously and never reports an abort
     FileReaderRecorder reader = new FileReaderRecorder();
     assertParamError(
-        ParamError.ALREADY_SHUTDOWN,
+        ParamError.SHUTDOWN,
         () -> channel.readFile(association, "file.txt", FileReadConfig.defaults(), reader));
     assertEquals(0, reader.aborts.get());
 
     // async requests and a demanded poll are refused synchronously too
-    assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.demandPoll(poll));
-    assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.read(association, class0()));
-    assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.checkLinkStatus(association));
+    assertParamError(ParamError.SHUTDOWN, () -> channel.demandPoll(poll));
+    assertParamError(ParamError.SHUTDOWN, () -> channel.read(association, class0()));
+    assertParamError(ParamError.SHUTDOWN, () -> channel.checkLinkStatus(association));
 
     // the outstation channel, and its outstation
     station.channel.enable();
@@ -396,11 +393,11 @@ class LifecycleTest {
       Thread.sleep(200);
 
       channel.shutdown();
-      assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.removeAssociation(association));
+      assertParamError(ParamError.SHUTDOWN, () -> channel.removeAssociation(association));
       channel.shutdown();
 
       release.countDown();
-      assertEquals(ParamError.ALREADY_SHUTDOWN, inProgress.get(WAIT_SECONDS, TimeUnit.SECONDS));
+      assertEquals(ParamError.SHUTDOWN, inProgress.get(WAIT_SECONDS, TimeUnit.SECONDS));
       // a shutdown that waited for the call could only return once the handler gave up
       assertTrue(released.get(WAIT_SECONDS, TimeUnit.SECONDS));
       server.shutdown();
@@ -605,7 +602,7 @@ class LifecycleTest {
 
       assertEquals(null, result.get(WAIT_SECONDS, TimeUnit.SECONDS));
       assertParamError(
-          ParamError.ALREADY_SHUTDOWN,
+          ParamError.SHUTDOWN,
           () -> addAssociation(channel, OUTSTATION_ADDRESS, new ReadHandler() {}));
     } finally {
       runtime.shutdown();
@@ -703,7 +700,7 @@ class LifecycleTest {
           };
       Connected listener = new Connected();
       MasterChannelConfig config = new MasterChannelConfig(MASTER_ADDRESS);
-      config.setRequestQueueSize(ushort(2));
+      config.setMaxQueuedRequests(ushort(2));
       MasterChannel channel = channel(runtime, endpoint(server), listener, config);
       AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, blocking);
       channel.enable();
@@ -759,7 +756,7 @@ class LifecycleTest {
             }
           };
       MasterChannelConfig config = new MasterChannelConfig(MASTER_ADDRESS);
-      config.setRequestQueueSize(ushort(1));
+      config.setMaxQueuedRequests(ushort(1));
       Connected listener = new Connected();
       MasterChannel channel = channel(runtime, endpoint(server), listener, config);
       AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, demanding);
@@ -905,10 +902,10 @@ class LifecycleTest {
   void theTlsFactoriesTakeTheNameAndThePassword() {
     String cert = CERTS + "entity1_cert.pem";
     assertParamError(
-        ParamError.INVALID_DNS_NAME,
+        ParamError.INVALID_SERVER_NAME,
         () -> TlsClientConfig.trustCa("not a name", cert, identity("entity2"), MinTlsVersion.V12));
     assertParamError(
-        ParamError.INVALID_DNS_NAME,
+        ParamError.INVALID_SERVER_NAME,
         () -> TlsServerConfig.trustCa("not a name", cert, identity("entity2"), MinTlsVersion.V12));
 
     String ownCert = CERTS + "entity2_cert.pem";
@@ -919,10 +916,10 @@ class LifecycleTest {
 
     TlsIdentityFiles withoutPassword = new TlsIdentityFiles(ownCert, encryptedKey);
     assertParamError(
-        ParamError.OTHER_TLS_ERROR,
+        ParamError.BAD_TLS_CONFIG,
         () -> TlsClientConfig.pinCertificate(cert, withoutPassword, MinTlsVersion.V12));
     assertParamError(
-        ParamError.OTHER_TLS_ERROR,
+        ParamError.BAD_TLS_CONFIG,
         () -> TlsServerConfig.pinCertificate(cert, withoutPassword, MinTlsVersion.V12));
   }
 

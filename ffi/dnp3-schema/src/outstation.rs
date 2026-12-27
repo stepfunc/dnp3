@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::database::DatabaseTypes;
-use crate::shared::{SharedDefinitions, TIMEOUT_VALUE};
+use crate::shared::{SharedDefinitions, KEEP_ALIVE_VALUE, TIMEOUT_VALUE};
 use crate::transport::{
     define_create_channel, define_get_local_port, TransportDefinitions, CLIENT_LISTENER,
     COPIED_SETTINGS, PORT_LISTENER, START_ERRORS, TLS_CONFIG,
@@ -34,7 +34,7 @@ impl OutstationTypes {
         Ok(Self {
             database_transaction,
             outstation_config: define_outstation_config(lib, shared)?,
-            database_config: define_database_config(lib, shared)?,
+            database_config: define_database_config(lib)?,
             outstation_application: define_outstation_application(lib, shared, &database_handle)?,
             connection_state_listener: define_connection_state_listener(lib)?,
         })
@@ -243,7 +243,6 @@ fn define_outstation_channel(
     let set_decode_level = lib
         .define_method("set_decode_level", channel.clone())?
         .param("level", shared.decode_level.clone(), "Decode log")?
-        .fails_with(shared.error_type.clone())?
         .doc(doc("Set decoding log level").details("It takes effect once the channel finishes what it's doing. The call never waits, and has no effect if the channel was shut down."))?
         .build()?;
 
@@ -447,7 +446,7 @@ fn define_outstation_channel_builder(
         .param(
             "value",
             DurationType::Milliseconds,
-            "Period, zero turns keep-alives off",
+            KEEP_ALIVE_VALUE,
         )?
         .doc(doc("Set the period of inactivity before a REQUEST_LINK_STATUS is sent to the master (default: 60 seconds)").details("The first outstation added to the channel sends it, from its address. There is no maximum."))?
         .build()?;
@@ -606,7 +605,6 @@ fn define_outstation_config(
                   docs: Doc<Unvalidated>| {
         lib.define_method(name, config.clone())?
             .param("value", ty, desc)?
-            .fails_with(shared.error_type.clone())?
             .doc(docs)?
             .build()
     };
@@ -652,14 +650,13 @@ fn define_outstation_config(
         .param(
             "hold",
             DurationType::Milliseconds,
-            "How long to gather events after the first one, or 0 to send as soon as an event is queued",
+            "How long to gather events after the first one, or 0 (or a value below 1 ms) to send as soon as an event is queued",
         )?
         .param(
             "count",
             Primitive::U16,
             "How many events queued in the enabled classes send before the hold expires, or 0 for no count",
         )?
-        .fails_with(shared.error_type.clone())?
         .doc(
             doc("Set how long to gather events before starting a series of unsolicited responses (default: no hold)")
                 .details("The first event queued in a class the master enabled starts the hold, and later events don't restart it. When the hold expires, the outstation reports every event queued in the enabled classes. With a count, it reports them as soon as that many are queued in the enabled classes together. Events that don't fit one response go right after its confirm. The null unsolicited response at startup, retries, and the series after a failed one's retry delay aren't held.")
@@ -711,10 +708,7 @@ fn define_outstation_config(
     Ok(config)
 }
 
-fn define_database_config(
-    lib: &mut LibraryBuilder,
-    shared: &SharedDefinitions,
-) -> BackTraced<ClassHandle> {
+fn define_database_config(lib: &mut LibraryBuilder) -> BackTraced<ClassHandle> {
     let event_buffer_config = define_event_buffer_config(lib)?;
     let class_zero_config = define_class_zero_config(lib)?;
 
@@ -739,14 +733,12 @@ fn define_database_config(
             class_zero_config,
             "Point types reported in class 0",
         )?
-        .fails_with(shared.error_type.clone())?
         .doc("Set the point types reported in class 0")?
         .build()?;
 
     let set_max_read_selection = lib
         .define_method("set_max_read_selection", config.clone())?
         .param("value", Primitive::U16, "Number of selections; a value below 64 is raised to 64")?
-        .fails_with(shared.error_type.clone())?
         .doc(doc("Limit the headers processed in a READ request (default and minimum: 64)").details("Internally, this controls the size of pre-allocated buffers used to process requests.").details("A READ answers the first of its headers that READ supports, up to this limit, each counting once whatever it selects, event headers and headers that select nothing included. Static selections have the same limit, which a class 0 header can reach first, since it makes one per type that has points.").details("Past the limit, further headers or selections are ignored, the rest are answered, and the response sets the PARAMETER_ERROR IIN bit. Device attributes (group 0) have a separate, fixed limit of 32 selections per READ.").details("Independent of this limit, a READ, ASSIGN_CLASS or freeze that asks for more work than 16 headers of all objects is rejected whole: a header of all objects or with a count is one such header, a range counts its width up to one, and an index list a little per index. A READ is answered with PARAMETER_ERROR and no objects."))?
         .build()?;
 

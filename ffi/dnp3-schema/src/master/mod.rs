@@ -10,7 +10,7 @@ pub(crate) mod request;
 pub(crate) mod server;
 pub(crate) mod write_dead_band_request;
 
-use crate::shared::{SharedDefinitions, TIMEOUT_VALUE};
+use crate::shared::{SharedDefinitions, KEEP_ALIVE_VALUE, TIMEOUT_VALUE};
 use crate::transport::{
     define_create_channel, TransportDefinitions, CLIENT_LISTENER, COPIED_SETTINGS, PORT_LISTENER,
     TLS_CONFIG,
@@ -49,7 +49,7 @@ pub(crate) fn define(
         .define_method("shutdown", master_channel_class.clone())?
         .doc(
             doc("Shut down the channel")
-                .details("Requests still queued or waiting fail with a shutdown error, and later calls fail with {enum:param_error.already_shutdown}, except {class:master_channel.enable()}, {class:master_channel.disable()} and {class:master_channel.set_decode_level()}, which have no effect on it, and {class:master_channel.get_decode_level()}, which still returns the level set last. Calling it again does nothing.")
+                .details("Requests still queued or waiting fail with a shutdown error, and later calls fail with {enum:param_error.shutdown}, except {class:master_channel.enable()}, {class:master_channel.disable()} and {class:master_channel.set_decode_level()}, which have no effect on it. Calling it again does nothing.")
                 .details("Shutting down doesn't free the object."),
         )?
         .build()?;
@@ -187,18 +187,7 @@ pub(crate) fn define(
             shared.decode_level.clone(),
             "Decoding level",
         )?
-        .fails_with(shared.error_type.clone())?
         .doc(doc("Set the decoding level for the channel").details("It takes effect once the channel finishes what it's doing. The call never waits, and has no effect if the channel was shut down."))?
-        .build()?;
-
-    let get_decode_level_method = lib
-        .define_method("get_decode_level", master_channel_class.clone())?
-        .returns(shared.decode_level.clone(), "Decode level")?
-        .fails_with(shared.error_type.clone())?
-        .doc(
-            doc("Get the decoding level for the channel")
-                .details("It's the level set last, or the configured one. The call never waits."),
-        )?
         .build()?;
 
     let read_callback = define_read_callback(lib, shared.nothing.clone())?;
@@ -579,7 +568,6 @@ pub(crate) fn define(
         .method(add_udp_association_method)?
         .method(remove_association_method)?
         .method(set_decode_level_method)?
-        .method(get_decode_level_method)?
         .method(add_poll_method)?
         .method(remove_poll_method)?
         .method(demand_poll_method)?
@@ -729,7 +717,6 @@ fn define_association_config(
                   docs: Doc<Unvalidated>| {
         lib.define_method(name, association_config.clone())?
             .param("value", ty, desc)?
-            .fails_with(shared.error_type.clone())?
             .doc(docs)?
             .build()
     };
@@ -781,7 +768,7 @@ fn define_association_config(
         "Delays",
         doc("Set the delays between retries of failed automatic tasks"),
     )?;
-    let set_keep_alive = setter(lib, "set_keep_alive", DurationType::Milliseconds.into(), "Period, zero turns keep-alives off", doc("Set the period of inactivity before a REQUEST_LINK_STATUS is sent to the outstation (default: 60 seconds)").details("There is no maximum."))?;
+    let set_keep_alive = setter(lib, "set_keep_alive", DurationType::Milliseconds.into(), KEEP_ALIVE_VALUE, doc("Set the period of inactivity before a REQUEST_LINK_STATUS is sent to the outstation (default: 60 seconds)").details("There is no maximum."))?;
     let set_auto_integrity_scan_on_buffer_overflow = setter(
         lib,
         "set_auto_integrity_scan_on_buffer_overflow",
@@ -940,7 +927,6 @@ fn define_master_channel_config(
     let set_decode_level = lib
         .define_method("set_decode_level", config.clone())?
         .param("value", shared.decode_level.clone(), "Decode level")?
-        .fails_with(shared.error_type.clone())?
         .doc("Set the initial decode level, which {class:master_channel.set_decode_level()} changes later (default: nothing)")?
         .build()?;
 
@@ -951,7 +937,6 @@ fn define_master_channel_config(
             Primitive::U16,
             "Size in bytes (a size below 249 is raised to 249)",
         )?
-        .fails_with(shared.error_type.clone())?
         .doc("Set the size of the buffer of transmitted requests (default: 2048)")?
         .build()?;
 
@@ -962,14 +947,12 @@ fn define_master_channel_config(
             Primitive::U16,
             "Size in bytes (a size below 2048 is raised to 2048)",
         )?
-        .fails_with(shared.error_type.clone())?
         .doc("Set the size of the buffer of received responses (default: 2048)")?
         .build()?;
 
-    let set_request_queue_size = lib
-        .define_method("set_request_queue_size", config.clone())?
+    let set_max_queued_requests = lib
+        .define_method("set_max_queued_requests", config.clone())?
         .param("value", Primitive::U16, "Number of requests (0 is treated as 1)")?
-        .fails_with(shared.error_type.clone())?
         .doc(doc("Set how many requests the channel's queue holds (default: 16)").details("While the queue is full, a request that completes through a callback or a future, {class:master_channel.read_file()} and {class:master_channel.demand_poll()} fail with {enum:param_error.too_many_requests} without being made. Methods that add or remove an association or a poll wait for space instead."))?
         .build()?;
 
@@ -980,14 +963,12 @@ fn define_master_channel_config(
             DurationType::Milliseconds,
             TIMEOUT_VALUE,
         )?
-        .fails_with(shared.error_type.clone())?
         .doc(doc("Set how long the master waits for one write to its channel to complete (default: 30 seconds)").details("A write takes this long only when the peer has stopped reading, or a serial line has stalled. It then fails, which ends the session as any I/O failure does: a channel that reconnects retries as it does after one, and a channel that a {class:master_server} started ends for good."))?
         .build()?;
 
     let set_parse_zero_length_strings = lib
         .define_method("set_parse_zero_length_strings", config.clone())?
         .param("value", Primitive::Bool, "Whether zero-length strings are parsed")?
-        .fails_with(shared.error_type.clone())?
         .doc(doc("Parse empty octet strings encoded as g110v0 or g111v0 (default: false)").details("The specification doesn't permit this encoding for values, but some legacy devices report or write empty strings with it. Leave this off unless a device needs it: a g110v0 range carries no value bytes, so a header of a few bytes names up to 65,536 empty values."))?
         .build()?;
 
@@ -998,7 +979,7 @@ fn define_master_channel_config(
         .method(set_decode_level)?
         .method(set_tx_buffer_size)?
         .method(set_rx_buffer_size)?
-        .method(set_request_queue_size)?
+        .method(set_max_queued_requests)?
         .method(set_write_timeout)?
         .method(set_parse_zero_length_strings)?
         .doc(doc("Configuration of a master, independent of its connection").details("Starting a master copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?

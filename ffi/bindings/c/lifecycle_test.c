@@ -758,11 +758,10 @@ static bool shutdown_overlaps_a_call_in_progress(void)
         // queued behind the read that the handler is holding
         sleep_ms(200);
         dnp3_master_channel_shutdown(state.channel);
-        ok = check_param(dnp3_master_channel_remove_association(state.channel, state.association), DNP3_PARAM_ERROR_ALREADY_SHUTDOWN,
-                         "a call after shutdown") &&
-             // these never fail: after a shutdown they do nothing
-             check_param(dnp3_master_channel_set_decode_level(state.channel, dnp3_decode_level_nothing()), DNP3_PARAM_ERROR_OK,
-                         "set the decode level after shutdown");
+        ok = check_param(dnp3_master_channel_remove_association(state.channel, state.association), DNP3_PARAM_ERROR_SHUTDOWN,
+                         "a call after shutdown");
+        // after a shutdown these do nothing
+        dnp3_master_channel_set_decode_level(state.channel, dnp3_decode_level_nothing());
         dnp3_master_channel_enable(state.channel);
         dnp3_master_channel_disable(state.channel);
         dnp3_master_channel_shutdown(state.channel);
@@ -777,7 +776,7 @@ static bool shutdown_overlaps_a_call_in_progress(void)
         }
         pthread_join(thread, NULL);
         lock(&state);
-        ok = ok && check_param(state.call_result, DNP3_PARAM_ERROR_ALREADY_SHUTDOWN, "the call in progress");
+        ok = ok && check_param(state.call_result, DNP3_PARAM_ERROR_SHUTDOWN, "the call in progress");
         unlock(&state);
     }
     if (ok) {
@@ -814,7 +813,7 @@ static bool a_full_request_queue_refuses_the_request(void)
     dnp3_read_handler_t read_handler = {.handle_binary_input = &block_in_binary_input, .ctx = &state};
     dnp3_master_channel_config_t *config = NULL;
     dnp3_master_channel_config_create(MASTER_ADDRESS, &config);
-    dnp3_master_channel_config_set_request_queue_size(config, 2);
+    dnp3_master_channel_config_set_max_queued_requests(config, 2);
     read_slot_t slots[3] = {{&state, 0}, {&state, 1}, {&state, 2}};
     dnp3_read_task_callback_t callbacks[3];
     for (int i = 0; i < 3; i++) {

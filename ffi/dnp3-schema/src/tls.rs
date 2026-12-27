@@ -14,7 +14,7 @@ use crate::shared::SharedDefinitions;
 const CA_CERT_PATH: &str = "Path to the PEM-encoded certificate(s) of the trusted authorities";
 
 /// The errors that every factory documents
-const FACTORY_ERRORS: &str = "This reads the files, and fails with {enum:param_error.other_tls_error} if there is a problem with them, which is logged. Fails with {enum:param_error.no_support} if the library was built without TLS.";
+const FACTORY_ERRORS: &str = "This reads the files, and fails with {enum:param_error.bad_tls_config} if there is a problem with them, which is logged. Fails with {enum:param_error.no_support} if the library was built without TLS.";
 
 /// What the factories of both configurations take
 struct FactoryTypes {
@@ -55,7 +55,7 @@ fn define_tls_client_config(
         .doc(doc("Trust servers whose certificate a certificate authority (CA) issued for a server name")
             .details("The server's certificate must chain to one of the trusted certificates, directly or through intermediate certificates that the server presents.")
             .details("The server name must match an entry in the SAN extension of the server's certificate. An entry for a DNS name can have a wildcard. If the certificate has no SAN extension, a DNS name must match its Common Name exactly, and an IP address is rejected.")
-            .details("Fails with {enum:param_error.invalid_dns_name} if the name is neither a DNS name nor an IP address.")
+            .details("Fails with {enum:param_error.invalid_server_name} if the name is neither a DNS name nor an IP address.")
             .details(FACTORY_ERRORS))?
         .build_static("trust_ca")?;
 
@@ -118,7 +118,7 @@ fn define_tls_server_config(
         .doc(doc("Trust clients whose certificate a certificate authority (CA) issued for a client name")
             .details("Every client must present a certificate that chains to one of the trusted certificates, directly or through intermediate certificates that the client presents.")
             .details("The client name must match an entry in the SAN extension of the client's certificate. An entry for a DNS name can have a wildcard. If the certificate has no SAN extension, a DNS name must match its Common Name exactly, and an IP address is rejected. The name isn't compared with the address the client connects from.")
-            .details("Fails with {enum:param_error.invalid_dns_name} if the name is neither a DNS name nor an IP address.")
+            .details("Fails with {enum:param_error.invalid_server_name} if the name is neither a DNS name nor an IP address.")
             .details(FACTORY_ERRORS))?
         .build_static("trust_ca")?;
 

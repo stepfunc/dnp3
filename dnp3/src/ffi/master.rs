@@ -63,11 +63,6 @@ impl<A: MasterApplication> MasterHandle<A> {
         self.inner().set_decode_level(level);
     }
 
-    /// The master's decode level
-    pub fn get_decode_level(&self) -> DecodeLevel {
-        self.inner().get_decode_level()
-    }
-
     /// Remove the association with `address`
     pub async fn remove_association(&self, address: EndpointAddress) -> Result<(), Shutdown> {
         self.inner().remove_association(address).await

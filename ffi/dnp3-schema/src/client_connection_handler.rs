@@ -9,7 +9,7 @@ use oo_bindgen::model::{
     StringType,
 };
 
-use crate::shared::TIMEOUT_VALUE;
+use crate::shared::{connect_timeout_doc, CONNECT_TIMEOUT_VALUE};
 
 pub(crate) fn define(
     lib: &mut LibraryBuilder,
@@ -93,11 +93,12 @@ fn define_connection_info(
 
     let set_timeout = lib
         .define_method("set_timeout", connection_info.clone())?
-        .param("timeout_ms", DurationType::Milliseconds, TIMEOUT_VALUE)?
-        .fails_with(shared.error_type.clone())?
-        .doc(doc("Set the connection timeout").details(
-            "Optional: If not called, the operating system's default timeout will be used",
-        ))?
+        .param(
+            "timeout_ms",
+            DurationType::Milliseconds,
+            CONNECT_TIMEOUT_VALUE,
+        )?
+        .doc(connect_timeout_doc())?
         .build()?;
 
     let set_local_endpoint = lib

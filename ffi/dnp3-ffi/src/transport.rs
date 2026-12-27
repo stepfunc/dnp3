@@ -11,7 +11,6 @@ use std::ffi::CStr;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use dnp3::app::Period;
 use dnp3::link::LinkErrorMode;
 use dnp3::tcp::{TcpClient, TcpServer};
 use dnp3::udp::UdpEndpoint;
@@ -130,8 +129,7 @@ pub(crate) unsafe fn endpoint_list_set_connect_strategy(
     list: *mut EndpointList,
     value: ffi::ConnectStrategy,
 ) {
-    // returns nothing, so a null list is ignored, here and in the other setters without a result
-    let _ = Config::update(list, |x| x.connect_strategy(value.into()));
+    Config::set(list, |x| x.connect_strategy(value.into()));
 }
 
 pub(crate) unsafe fn endpoint_list_set_local_endpoint(
@@ -143,7 +141,8 @@ pub(crate) unsafe fn endpoint_list_set_local_endpoint(
 }
 
 pub(crate) unsafe fn endpoint_list_set_connect_timeout(list: *mut EndpointList, timeout: Duration) {
-    let _ = Config::update(list, |x| x.connect_timeout(Period::saturating(timeout)));
+    let timeout = crate::optional_period(timeout);
+    Config::set(list, |x| dnp3::ffi::set_connect_timeout(x, timeout));
 }
 
 pub(crate) unsafe fn tcp_client_config_create(
@@ -163,14 +162,14 @@ pub(crate) unsafe fn tcp_client_config_set_link_error_mode(
     instance: *mut TcpClientConfig,
     value: ffi::LinkErrorMode,
 ) {
-    let _ = Config::update(instance, |mut x| {
+    Config::set(instance, |mut x| {
         x.options.link_error_mode = Some(value.into());
         x
     });
 }
 
 pub(crate) unsafe fn tcp_client_config_set_no_delay(instance: *mut TcpClientConfig, value: bool) {
-    let _ = Config::update(instance, |mut x| {
+    Config::set(instance, |mut x| {
         x.options.no_delay = Some(value);
         x
     });
@@ -193,14 +192,14 @@ pub(crate) unsafe fn tcp_handler_config_set_link_error_mode(
     instance: *mut TcpHandlerConfig,
     value: ffi::LinkErrorMode,
 ) {
-    let _ = Config::update(instance, |mut x| {
+    Config::set(instance, |mut x| {
         x.options.link_error_mode = Some(value.into());
         x
     });
 }
 
 pub(crate) unsafe fn tcp_handler_config_set_no_delay(instance: *mut TcpHandlerConfig, value: bool) {
-    let _ = Config::update(instance, |mut x| {
+    Config::set(instance, |mut x| {
         x.options.no_delay = Some(value);
         x
     });
@@ -220,7 +219,7 @@ pub(crate) unsafe fn tcp_server_config_destroy(instance: *mut TcpServerConfig) {
 }
 
 pub(crate) unsafe fn tcp_server_config_set_no_delay(instance: *mut TcpServerConfig, value: bool) {
-    let _ = Config::update(instance, |x| TcpServerSettings {
+    Config::set(instance, |x| TcpServerSettings {
         no_delay: Some(value),
         ..x
     });
@@ -251,7 +250,7 @@ pub(crate) unsafe fn serial_port_config_set_retry_strategy(
     instance: *mut SerialPortConfig,
     value: ffi::RetryStrategy,
 ) {
-    let _ = Config::update(instance, |x| x.retry_strategy(value));
+    Config::set(instance, |x| x.retry_strategy(value));
 }
 
 pub(crate) unsafe fn master_udp_config_create(
@@ -269,12 +268,12 @@ pub(crate) unsafe fn master_udp_config_set_read_mode(
     instance: *mut MasterUdpConfig,
     value: ffi::LinkReadMode,
 ) {
-    let _ = Config::update(instance, |x| x.read_mode(value.into()));
+    Config::set(instance, |x| x.read_mode(value.into()));
 }
 
 pub(crate) unsafe fn master_udp_config_set_retry_strategy(
     instance: *mut MasterUdpConfig,
     value: ffi::RetryStrategy,
 ) {
-    let _ = Config::update(instance, |x| x.retry(value.into()));
+    Config::set(instance, |x| x.retry(value.into()));
 }

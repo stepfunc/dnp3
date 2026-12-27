@@ -272,17 +272,12 @@ static dnp3_param_error_t add_outstation(dnp3_outstation_channel_builder_t *buil
 {
     dnp3_outstation_config_t *config = NULL;
     dnp3_param_error_t err = dnp3_outstation_config_create(address, MASTER_ADDRESS, &config);
-    // a buffer size below the minimum is raised to it, not refused
-    if (!err) {
-        err = dnp3_outstation_config_set_solicited_buffer_size(config, 0);
-    }
-    if (!err) {
-        err = dnp3_outstation_config_set_unsolicited_buffer_size(config, 0);
-    }
     if (err) {
-        dnp3_outstation_config_destroy(config);
         return err;
     }
+    // a buffer size below the minimum is raised to it
+    dnp3_outstation_config_set_solicited_buffer_size(config, 0);
+    dnp3_outstation_config_set_unsolicited_buffer_size(config, 0);
     dnp3_database_config_t *database = dnp3_database_config_create(dnp3_event_buffer_config_no_events());
     err = dnp3_outstation_channel_builder_add_outstation(builder, config, database, application, outstation);
     dnp3_database_config_destroy(database);
@@ -385,21 +380,11 @@ static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_ch
     }
     dnp3_master_channel_config_t *channel_config = NULL;
     err = dnp3_master_channel_config_create(MASTER_ADDRESS, &channel_config);
-    // a write timeout of zero is raised to 1 ms, not refused
     if (!err) {
-        err = dnp3_master_channel_config_set_write_timeout(channel_config, 0);
-    }
-    if (!err) {
-        err = dnp3_master_channel_config_set_write_timeout(channel_config, 10000);
-    }
-    // a buffer size below the minimum is raised to it, not refused
-    if (!err) {
-        err = dnp3_master_channel_config_set_tx_buffer_size(channel_config, 0);
-    }
-    if (!err) {
-        err = dnp3_master_channel_config_set_rx_buffer_size(channel_config, 0);
-    }
-    if (!err) {
+        dnp3_master_channel_config_set_write_timeout(channel_config, 10000);
+        // a buffer size below the minimum is raised to it
+        dnp3_master_channel_config_set_tx_buffer_size(channel_config, 0);
+        dnp3_master_channel_config_set_rx_buffer_size(channel_config, 0);
         err = dnp3_master_channel_create_tcp_client(runtime, client, channel_config, listener, channel);
     }
     dnp3_master_channel_config_destroy(channel_config);
@@ -544,10 +529,10 @@ static bool invalid_utf8_is_refused(dnp3_outstation_t *outstation)
     dnp3_param_error_t appended = dnp3_endpoint_list_add(endpoints, "z\xFCrich:20000");
     dnp3_endpoint_list_destroy(endpoints);
 
-    return check(created == DNP3_PARAM_ERROR_STRING_NOT_UTF8, "an endpoint list isn't created from an endpoint that isn't UTF-8") &&
-           check(appended == DNP3_PARAM_ERROR_STRING_NOT_UTF8, "an endpoint that isn't UTF-8 isn't added to a list") &&
+    return check(created == DNP3_PARAM_ERROR_INVALID_UTF8, "an endpoint list isn't created from an endpoint that isn't UTF-8") &&
+           check(appended == DNP3_PARAM_ERROR_INVALID_UTF8, "an endpoint that isn't UTF-8 isn't added to a list") &&
            check(defined == DNP3_ATTR_DEF_ERROR_BAD_VALUE, "an attribute that isn't UTF-8 isn't defined") &&
-           check(added == DNP3_PARAM_ERROR_STRING_NOT_UTF8, "an attribute that isn't UTF-8 isn't added to a request");
+           check(added == DNP3_PARAM_ERROR_INVALID_UTF8, "an attribute that isn't UTF-8 isn't added to a request");
 }
 
 // catches an error type without its null error: the call would crash
