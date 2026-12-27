@@ -40,8 +40,6 @@ pub(crate) struct ServerRoute {
     inbox: SessionInbox,
     listener: Box<dyn BoxedListener<ConnectionState>>,
     pub(crate) link_error_mode: LinkErrorMode,
-    /// the server's address, if it's known before the server binds
-    listen: Option<SocketAddr>,
 }
 
 impl ServerRoute {
@@ -49,25 +47,14 @@ impl ServerRoute {
     pub(crate) fn create(
         listener: Box<dyn BoxedListener<ConnectionState>>,
         link_error_mode: LinkErrorMode,
-        listen: Option<SocketAddr>,
     ) -> (Self, SessionOffer) {
         let (offer, inbox) = session_slot();
         let route = Self {
             inbox,
             listener,
             link_error_mode,
-            listen,
         };
         (route, offer)
-    }
-
-    /// The span of the outstation on this route. It names no link address: a connection can
-    /// carry several, as on a multi-drop line, so each session's span names its peer instead
-    pub(crate) fn span(&self) -> tracing::Span {
-        match self.listen {
-            Some(listen) => tracing::info_span!("dnp3-outstation-tcp", "listen" = ?listen),
-            None => tracing::info_span!("dnp3-outstation-tcp"),
-        }
     }
 
     pub(crate) fn into_adapter<A: OutstationApplication>(

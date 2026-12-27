@@ -103,7 +103,7 @@ pub struct MasterServerTask {
     no_delay: bool,
     link_id_config: LinkIdConfig,
     shutdown: ShutdownListener,
-    span: tracing::Span,
+    addr: SocketAddr,
 }
 
 impl std::fmt::Debug for MasterServerTask {
@@ -133,7 +133,6 @@ impl MasterServer {
         let no_delay = self.server.no_delay;
         let listener = self.server.bind().await?;
         let addr = listener.local_addr()?;
-        let span = tracing::info_span!("master-tcp-server", addr = ?addr);
         let (signal, shutdown) = crate::util::shutdown::shutdown_signal();
         let handle = ServerHandle { addr, signal };
         let task = MasterServerTask {
@@ -141,7 +140,7 @@ impl MasterServer {
             no_delay,
             link_id_config: self.link_id_config,
             shutdown,
-            span,
+            addr,
         };
         Ok((handle, task))
     }
@@ -157,15 +156,20 @@ impl MasterServerTask {
     /// The future is `Send` when the handler and the futures of its methods are, so it can be
     /// spawned on a multi-threaded runtime.
     pub fn run<C: ConnectionHandler>(self, handler: C) -> impl Future<Output = Shutdown> {
-        let span = self.span.clone();
+        let addr = self.addr;
         let task = self.into_accept_task(handler);
         async move {
-            tracing::info!("accepting connections");
-            let Err(shutdown) = task.run().await;
-            tracing::info!("shutdown");
-            shutdown
+            // created when the future is first polled, so its parent is the span the caller runs it in
+            let span = tracing::info_span!("dnp3-master-tcp-server", addr = ?addr);
+            async move {
+                tracing::info!("accepting connections");
+                let Err(shutdown) = task.run().await;
+                tracing::info!("shutdown");
+                shutdown
+            }
+            .instrument(span)
+            .await
         }
-        .instrument(span)
     }
 
     fn into_accept_task<C: ConnectionHandler>(self, handler: C) -> AcceptTask<C, TcpListener> {
