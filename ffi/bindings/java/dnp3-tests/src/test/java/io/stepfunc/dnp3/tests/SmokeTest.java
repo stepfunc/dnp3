@@ -191,7 +191,6 @@ class SmokeTest {
                   channel
                       .sendAndExpectEmptyResponse(
                           association, FunctionCode.ASSIGN_CLASS, assignClass)
-                      .toCompletableFuture()
                       .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS));
       assertEquals(
           EmptyResponseError.IIN_ERROR, ((EmptyResponseException) refused.getCause()).error);
@@ -293,17 +292,13 @@ class SmokeTest {
   static void readClass0(MasterChannel channel, AssociationId association) throws Exception {
     ReadRequest request = new ReadRequest();
     request.addClasses(true, false, false, false);
-    channel
-        .read(association, request)
-        .toCompletableFuture()
-        .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+    channel.read(association, request).get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
   }
 
   // a direct operate of a latch on at index 0
   static void latchOn(MasterChannel channel, AssociationId association) throws Exception {
     channel
         .operate(association, CommandMode.DIRECT_OPERATE, latchOnCommand())
-        .toCompletableFuture()
         .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
   }
 
@@ -334,7 +329,6 @@ class SmokeTest {
             () ->
                 channel
                     .operate(association, mode, commands)
-                    .toCompletableFuture()
                     .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS));
     assertEquals(expected, ((CommandException) failed.getCause()).error);
   }

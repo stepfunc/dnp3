@@ -244,7 +244,7 @@ public class MasterExample {
         try {
           System.out.println(line + ": " + runOneCommand(channel, association, poll, line));
         } catch (ExecutionException ex) {
-          // the command's CompletionStage failed
+          // the command's future failed
           System.out.println(line + ": " + ex.getCause().getMessage());
         } catch (Exception ex) {
           System.out.println(line + ": " + ex.getMessage());
@@ -273,7 +273,7 @@ public class MasterExample {
       {
         ReadRequest request = new ReadRequest();
         request.addAllObjects(Variation.GROUP40_VAR0);
-        channel.read(association, request).toCompletableFuture().get();
+        channel.read(association, request).get();
         return success;
       }
       case "rmo":
@@ -281,7 +281,7 @@ public class MasterExample {
         ReadRequest request = new ReadRequest();
         request.addAllObjects(Variation.GROUP10_VAR0);
         request.addAllObjects(Variation.GROUP40_VAR0);
-        channel.read(association, request).toCompletableFuture().get();
+        channel.read(association, request).get();
         return success;
       }
       case "rco":
@@ -289,7 +289,7 @@ public class MasterExample {
         ReadRequest request = new ReadRequest();
         request.addAllObjects(Variation.GROUP20_VAR0);
         request.addAllObjects(Variation.GROUP21_VAR0);
-        channel.read(association, request).toCompletableFuture().get();
+        channel.read(association, request).get();
         return success;
       }
       case "cmd":
@@ -300,7 +300,6 @@ public class MasterExample {
         commands.addG12V1U16(ushort(3), control);
         channel
                 .operate(association, CommandMode.SELECT_BEFORE_OPERATE, commands)
-                .toCompletableFuture()
                 .get();
         // ANCHOR_END: assoc_control
         return success;
@@ -311,7 +310,7 @@ public class MasterExample {
         CommandSet commands = new CommandSet();
         Group12Var1 control = Group12Var1.fromCode(ControlCode.fromOpType(OpType.LATCH_ON));
         commands.addG12V1U16(ushort(3), control);
-        channel.operateNoAck(association, commands).toCompletableFuture().get();
+        channel.operateNoAck(association, commands).get();
         // ANCHOR_END: assoc_control_no_ack
         // the request was sent: the outstation doesn't answer
         return "sent";
@@ -321,10 +320,10 @@ public class MasterExample {
         channel.demandPoll(poll);
         return "poll demanded";
       case "lts":
-        channel.synchronizeTime(association, TimeSyncMode.LAN).toCompletableFuture().get();
+        channel.synchronizeTime(association, TimeSyncMode.LAN).get();
         return success;
       case "nts":
-        channel.synchronizeTime(association, TimeSyncMode.NON_LAN).toCompletableFuture().get();
+        channel.synchronizeTime(association, TimeSyncMode.NON_LAN).get();
         return success;
       case "wad":
       {
@@ -332,7 +331,7 @@ public class MasterExample {
         WriteDeadBandRequest request = new WriteDeadBandRequest();
         request.addG34v1U8(ubyte(3), ushort(5));
         request.addG34v3U16(ushort(4), 2.5f);
-        channel.writeDeadBands(association, request).toCompletableFuture().get();
+        channel.writeDeadBands(association, request).get();
         // ANCHOR_END: write_dead_bands
         return success;
       }
@@ -344,7 +343,7 @@ public class MasterExample {
         request.addTimeAndInterval(ulong(0), uint(86400000));
         // apply this schedule to all counters
         request.addAllObjects(Variation.GROUP20_VAR0);
-        channel.sendAndExpectEmptyResponse(association, FunctionCode.FREEZE_AT_TIME, request).toCompletableFuture().get();
+        channel.sendAndExpectEmptyResponse(association, FunctionCode.FREEZE_AT_TIME, request).get();
         // ANCHOR_END: freeze_at_time
         return success;
       }
@@ -353,7 +352,7 @@ public class MasterExample {
         // copy every counter to its frozen counter
         Request request = new Request();
         request.addAllObjects(Variation.GROUP20_VAR0);
-        channel.sendAndExpectEmptyResponse(association, FunctionCode.IMMEDIATE_FREEZE, request).toCompletableFuture().get();
+        channel.sendAndExpectEmptyResponse(association, FunctionCode.IMMEDIATE_FREEZE, request).get();
         return success;
       }
       case "fcl":
@@ -361,7 +360,7 @@ public class MasterExample {
         // copy every counter to its frozen counter, then clear the counter
         Request request = new Request();
         request.addAllObjects(Variation.GROUP20_VAR0);
-        channel.sendAndExpectEmptyResponse(association, FunctionCode.FREEZE_CLEAR, request).toCompletableFuture().get();
+        channel.sendAndExpectEmptyResponse(association, FunctionCode.FREEZE_CLEAR, request).get();
         return success;
       }
       case "rda":
@@ -369,7 +368,7 @@ public class MasterExample {
         // ANCHOR: read_attributes
         ReadRequest request = new ReadRequest();
         request.addDeviceAttribute(AttributeVariations.ALL_ATTRIBUTES_REQUEST, ubyte(0));
-        channel.read(association, request).toCompletableFuture().get();
+        channel.read(association, request).get();
         // ANCHOR_END: read_attributes
         return success;
       }
@@ -378,7 +377,7 @@ public class MasterExample {
         // ANCHOR: write_attribute
         Request request = new Request();
         request.addStringAttribute(AttributeVariations.USER_ASSIGNED_LOCATION, ubyte(0), "Mt. Olympus");
-        channel.sendAndExpectEmptyResponse(association, FunctionCode.WRITE, request).toCompletableFuture().get();
+        channel.sendAndExpectEmptyResponse(association, FunctionCode.WRITE, request).get();
         // ANCHOR_END: write_attribute
         return success;
       }
@@ -386,18 +385,18 @@ public class MasterExample {
       {
         ReadRequest request = new ReadRequest();
         request.addDeviceAttribute(AttributeVariations.LIST_OF_VARIATIONS, ubyte(0));
-        channel.read(association, request).toCompletableFuture().get();
+        channel.read(association, request).get();
         return success;
       }
       case "crt":
       {
-        Duration delay = channel.coldRestart(association).toCompletableFuture().get();
+        Duration delay = channel.coldRestart(association).get();
         System.out.println("restart delay: " + delay);
         return success;
       }
       case "wrt":
       {
-        Duration delay = channel.warmRestart(association).toCompletableFuture().get();
+        Duration delay = channel.warmRestart(association).get();
         System.out.println("restart delay: " + delay);
         return success;
       }
@@ -406,7 +405,7 @@ public class MasterExample {
         // ANCHOR: read_directory
         List<FileInfo> items = channel
                 .readDirectory(association, ".", DirReadConfig.defaults())
-                .toCompletableFuture().get();
+                .get();
         for (FileInfo info : items) {
           printFileInfo(info);
         }
@@ -416,7 +415,7 @@ public class MasterExample {
       case "gfi":
       {
         // ANCHOR: get_file_info
-        FileInfo info = channel.getFileInfo(association, ".").toCompletableFuture().get();
+        FileInfo info = channel.getFileInfo(association, ".").get();
         printFileInfo(info);
         // ANCHOR_END: get_file_info
         return success;
@@ -439,7 +438,7 @@ public class MasterExample {
         OpenFileRequest request = new OpenFileRequest("hello_world.txt", FileMode.WRITE, permissions);
         request.setTimeCreated(ulong(System.currentTimeMillis()));
         request.setMaxBlockSize(ushort(512));
-        OpenFile file = channel.openFile(association, request).toCompletableFuture().get();
+        OpenFile file = channel.openFile(association, request).get();
 
         List<UByte> line = new ArrayList<>();
         for (byte b : "hello world\n".getBytes(StandardCharsets.UTF_8)) {
@@ -447,14 +446,14 @@ public class MasterExample {
         }
 
         // write the 'hello world' line to the file twice
-        channel.writeFileBlock(association, file.fileHandle, uint(0), false, line).toCompletableFuture().get();
-        channel.writeFileBlock(association, file.fileHandle, uint(1), true, line).toCompletableFuture().get();
-        channel.closeFile(association, file.fileHandle).toCompletableFuture().get();
+        channel.writeFileBlock(association, file.fileHandle, uint(0), false, line).get();
+        channel.writeFileBlock(association, file.fileHandle, uint(1), true, line).get();
+        channel.closeFile(association, file.fileHandle).get();
         // ANCHOR_END: write_file
         return success;
       }
       case "lsr":
-        channel.checkLinkStatus(association).toCompletableFuture().get();
+        channel.checkLinkStatus(association).get();
         return success;
       default:
         return "unknown command, type help for a list";

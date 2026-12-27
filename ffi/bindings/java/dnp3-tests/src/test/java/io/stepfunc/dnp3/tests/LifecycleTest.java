@@ -465,7 +465,7 @@ class LifecycleTest {
       AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, new ReadHandler() {});
       channel.enable();
       listener.await();
-      channel.read(association, class0()).toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+      channel.read(association, class0()).get(WAIT_SECONDS, TimeUnit.SECONDS);
 
       channel.shutdown();
       server.shutdown();
@@ -706,10 +706,10 @@ class LifecycleTest {
       listener.await();
 
       // the master's task is held in the read handler, so it takes nothing from its queue
-      CompletableFuture<Nothing> held = channel.read(association, class0()).toCompletableFuture();
+      CompletableFuture<Nothing> held = channel.read(association, class0());
       assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
-      CompletableFuture<Nothing> second = channel.read(association, class0()).toCompletableFuture();
-      CompletableFuture<Nothing> third = channel.read(association, class0()).toCompletableFuture();
+      CompletableFuture<Nothing> second = channel.read(association, class0());
+      CompletableFuture<Nothing> third = channel.read(association, class0());
       assertParamError(ParamError.TOO_MANY_REQUESTS, () -> channel.read(association, class0()));
 
       release.countDown();
