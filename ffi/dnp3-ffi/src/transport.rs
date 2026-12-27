@@ -11,7 +11,6 @@ use std::ffi::CStr;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use dnp3::app::Period;
 use dnp3::link::LinkErrorMode;
 use dnp3::tcp::{TcpClient, TcpServer};
 use dnp3::udp::UdpEndpoint;
@@ -22,30 +21,12 @@ use crate::ffi::ParamError;
 use crate::slot::Config;
 use crate::SerialPortSettings;
 
-pub type EndpointList = Config<EndpointListSettings>;
+pub type EndpointList = Config<dnp3::tcp::EndpointList>;
 pub type TcpClientConfig = Config<TcpClientSettings>;
 pub type TcpHandlerConfig = Config<TcpHandlerSettings>;
 pub type TcpServerConfig = Config<TcpServerSettings>;
 pub type SerialPortConfig = Config<SerialPortSettings>;
 pub type MasterUdpConfig = Config<UdpEndpoint>;
-
-/// What an [`EndpointList`] holds
-#[derive(Clone)]
-pub struct EndpointListSettings {
-    endpoints: dnp3::tcp::EndpointList,
-    /// Kept apart from `endpoints`, which can't return to having no timeout
-    connect_timeout: Option<Period>,
-}
-
-impl EndpointListSettings {
-    fn endpoints(self) -> dnp3::tcp::EndpointList {
-        set(
-            self.endpoints,
-            self.connect_timeout,
-            dnp3::tcp::EndpointList::connect_timeout,
-        )
-    }
-}
 
 /// What a [`TcpClientConfig`] holds
 #[derive(Clone)]
@@ -114,8 +95,8 @@ impl TcpServerSettings {
     }
 }
 
-/// Set an option with `setter`, if the application set it
-pub(crate) fn set<B, T, F: FnOnce(B, T) -> B>(builder: B, value: Option<T>, setter: F) -> B {
+/// Set an option of a client or server with `setter`, if the application set it
+fn set<B, T, F: FnOnce(B, T) -> B>(builder: B, value: Option<T>, setter: F) -> B {
     match value {
         Some(value) => setter(builder, value),
         None => builder,
@@ -127,10 +108,9 @@ pub(crate) fn set<B, T, F: FnOnce(B, T) -> B>(builder: B, value: Option<T>, sett
 pub(crate) unsafe fn endpoint_list_create(
     main_endpoint: &CStr,
 ) -> Result<*mut EndpointList, ParamError> {
-    Ok(Config::create(EndpointListSettings {
-        endpoints: dnp3::tcp::EndpointList::new(main_endpoint.to_str()?),
-        connect_timeout: None,
-    }))
+    Ok(Config::create(dnp3::tcp::EndpointList::new(
+        main_endpoint.to_str()?,
+    )))
 }
 
 pub(crate) unsafe fn endpoint_list_destroy(list: *mut EndpointList) {
@@ -142,20 +122,14 @@ pub(crate) unsafe fn endpoint_list_add(
     endpoint: &CStr,
 ) -> Result<(), ParamError> {
     let endpoint = endpoint.to_str()?;
-    Config::update(list, |x| EndpointListSettings {
-        endpoints: x.endpoints.add_endpoint(endpoint),
-        ..x
-    })
+    Config::update(list, |x| x.add_endpoint(endpoint))
 }
 
 pub(crate) unsafe fn endpoint_list_set_connect_strategy(
     list: *mut EndpointList,
     value: ffi::ConnectStrategy,
 ) {
-    Config::set(list, |x| EndpointListSettings {
-        endpoints: x.endpoints.connect_strategy(value.into()),
-        ..x
-    });
+    Config::set(list, |x| x.connect_strategy(value.into()));
 }
 
 pub(crate) unsafe fn endpoint_list_set_local_endpoint(
@@ -163,24 +137,19 @@ pub(crate) unsafe fn endpoint_list_set_local_endpoint(
     endpoint: &CStr,
 ) -> Result<(), ParamError> {
     let addr: SocketAddr = endpoint.to_str()?.parse()?;
-    Config::update(list, |x| EndpointListSettings {
-        endpoints: x.endpoints.local_endpoint(addr),
-        ..x
-    })
+    Config::update(list, |x| x.local_endpoint(addr))
 }
 
 pub(crate) unsafe fn endpoint_list_set_connect_timeout(list: *mut EndpointList, timeout: Duration) {
-    Config::set(list, |x| EndpointListSettings {
-        connect_timeout: crate::optional_period(timeout),
-        ..x
-    });
+    let timeout = crate::optional_period(timeout);
+    Config::set(list, |x| dnp3::ffi::set_connect_timeout(x, timeout));
 }
 
 pub(crate) unsafe fn tcp_client_config_create(
     endpoints: *mut EndpointList,
 ) -> Result<*mut TcpClientConfig, ParamError> {
     Ok(Config::create(TcpClientSettings {
-        endpoints: Config::copy(endpoints)?.endpoints(),
+        endpoints: Config::copy(endpoints)?,
         options: TcpOptions::default(),
     }))
 }

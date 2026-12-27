@@ -74,6 +74,12 @@ pub(crate) const CONNECT_TIMEOUT_VALUE: &str =
 pub(crate) const KEEP_ALIVE_VALUE: &str =
     "Period; zero, or a value below 1 ms, turns keep-alives off";
 
+/// The documentation of each connect timeout setter
+pub(crate) fn connect_timeout_doc() -> Doc<Unvalidated> {
+    doc("Set how long to wait for the peer to accept a TCP connection (default: the operating system's limit, which can be minutes)")
+        .details("A host name that resolves to several addresses gives each of them this long. The time to look up the name isn't included, nor is the TLS handshake, which has a limit of its own. The operating system can give up sooner, by its own limit.")
+}
+
 pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> {
     let error_type = lib
         .define_error_type(
@@ -116,7 +122,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             "logging_already_configured",
             "Logging can only be configured once",
         )?
-        .add_error("point_does_not_exist", "The database has no point with this index")?
+        .add_error("point_does_not_exist", "The database has no point of this type with this index")?
         .add_error(
             "invalid_server_name",
             "The name of a TLS server or client is neither a DNS name nor an IP address",
@@ -494,7 +500,7 @@ fn define_endpoint_list(
     let set_connect_timeout = lib
         .define_method("set_connect_timeout", endpoint_list.clone())?
         .param("timeout", DurationType::Milliseconds, CONNECT_TIMEOUT_VALUE)?
-        .doc(doc("Set how long to wait for each TCP connection attempt (default: the operating system's limit)").details("The operating system can give up sooner, by its own limit."))?
+        .doc(connect_timeout_doc())?
         .build()?;
 
     let endpoint_list = lib.define_class(&endpoint_list)?

@@ -6,29 +6,13 @@
 
 use crate::ffi::ParamError;
 use crate::slot::Config;
-use crate::transport::set;
-use dnp3::app::Period;
 use dnp3::link::EndpointAddress;
 use dnp3::tcp::Endpoint;
 use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
 use std::time::Duration;
 
-pub type ConnectionInfo = Config<ConnectionSettings>;
-
-/// What a [`ConnectionInfo`] holds
-#[derive(Clone)]
-pub struct ConnectionSettings {
-    info: dnp3::tcp::ConnectionInfo,
-    /// Kept apart from `info`, which can't return to having no timeout
-    timeout: Option<Period>,
-}
-
-impl ConnectionSettings {
-    fn info(self) -> dnp3::tcp::ConnectionInfo {
-        set(self.info, self.timeout, dnp3::tcp::ConnectionInfo::timeout)
-    }
-}
+pub type ConnectionInfo = Config<dnp3::tcp::ConnectionInfo>;
 
 pub(crate) unsafe fn connection_info_create(
     endpoint: &CStr,
@@ -39,10 +23,7 @@ pub(crate) unsafe fn connection_info_create(
         return Err(ParamError::InvalidSocketAddress);
     }
     let endpoint = Endpoint::from(endpoint.to_string());
-    Ok(Config::create(ConnectionSettings {
-        info: dnp3::tcp::ConnectionInfo::new(endpoint),
-        timeout: None,
-    }))
+    Ok(Config::create(dnp3::tcp::ConnectionInfo::new(endpoint)))
 }
 
 pub(crate) unsafe fn connection_info_destroy(instance: *mut ConnectionInfo) {
@@ -50,10 +31,8 @@ pub(crate) unsafe fn connection_info_destroy(instance: *mut ConnectionInfo) {
 }
 
 pub(crate) unsafe fn connection_info_set_timeout(instance: *mut ConnectionInfo, timeout: Duration) {
-    Config::set(instance, |x| ConnectionSettings {
-        timeout: crate::optional_period(timeout),
-        ..x
-    });
+    let timeout = crate::optional_period(timeout);
+    Config::set(instance, |x| dnp3::ffi::set_connection_timeout(x, timeout));
 }
 
 pub(crate) unsafe fn connection_info_set_local_endpoint(
@@ -61,10 +40,7 @@ pub(crate) unsafe fn connection_info_set_local_endpoint(
     local_endpoint: &CStr,
 ) -> Result<(), ParamError> {
     let local = local_endpoint.to_str()?.parse()?;
-    Config::update(instance, |x| ConnectionSettings {
-        info: x.info.local_endpoint(local),
-        ..x
-    })
+    Config::update(instance, |x| x.local_endpoint(local))
 }
 
 pub(crate) unsafe fn connection_info_set_master_address(
@@ -72,10 +48,7 @@ pub(crate) unsafe fn connection_info_set_master_address(
     address: u16,
 ) -> Result<(), ParamError> {
     let address = EndpointAddress::try_new(address)?;
-    Config::update(instance, |x| ConnectionSettings {
-        info: x.info.master_address(address),
-        ..x
-    })
+    Config::update(instance, |x| x.master_address(address))
 }
 
 pub struct NextEndpointAction {
@@ -97,7 +70,7 @@ pub(crate) unsafe fn next_endpoint_action_connect_to(
     info: *const ConnectionInfo,
 ) -> Result<(), ParamError> {
     let action = instance.as_mut().ok_or(ParamError::NullParameter)?;
-    action.action = Ok(Config::copy(info)?.info());
+    action.action = Ok(Config::copy(info)?);
     Ok(())
 }
 

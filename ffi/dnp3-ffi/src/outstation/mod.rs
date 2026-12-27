@@ -499,8 +499,8 @@ pub(crate) unsafe fn outstation_config_set_unsolicited_hold(
 ) {
     // a hold of 0 sends at once and ignores the count; a hold shorter than a period's minimum is
     // raised to it
-    let hold = (!hold.is_zero()).then(|| {
-        let hold = UnsolicitedHold::new(Period::saturating(hold));
+    let hold = crate::optional_period(hold).map(|hold| {
+        let hold = UnsolicitedHold::new(hold);
         match NonZeroU16::new(count) {
             Some(count) => hold.or_count(count),
             None => hold,
