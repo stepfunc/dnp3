@@ -207,7 +207,7 @@ impl From<FileError> for ffi::FileError {
             FileErrorKind::Task(x) => x.into(),
             FileErrorKind::WrongHandle => ffi::FileError::WrongHandle,
             // a kind added before the bindings have a value for it
-            _ => ffi::FileError::NoConnection,
+            _ => ffi::FileError::InternalError,
         }
     }
 }

@@ -162,7 +162,7 @@ async fn expect_a_stalled_write_to_end_the_run_after(config: MasterChannelConfig
     assert_eq!(started.elapsed(), limit);
     assert_eq!(
         check.await.unwrap().map_err(|err| err.kind()),
-        Err(TaskErrorKind::NoConnection)
+        Err(TaskErrorKind::Io)
     );
 }
 

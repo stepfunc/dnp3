@@ -567,7 +567,7 @@ impl From<CommandError> for ffi::CommandError {
             CommandErrorKind::BadStatus(_) => Self::BadStatus,
             CommandErrorKind::HeaderMismatch => Self::HeaderMismatch,
             // a kind added before the bindings have a value for it
-            _ => Self::NoConnection,
+            _ => Self::InternalError,
         }
     }
 }
@@ -581,7 +581,7 @@ impl From<TimeSyncError> for ffi::TimeSyncError {
             TimeSyncErrorKind::Overflow => Self::Overflow,
             TimeSyncErrorKind::StillNeedsTime => Self::StillNeedsTime,
             // a kind added before the bindings have a value for it
-            _ => Self::NoConnection,
+            _ => Self::InternalError,
         }
     }
 }
@@ -1079,6 +1079,9 @@ macro_rules! define_task_from_impl {
                 match err {
                     TaskErrorKind::TooManyRequests => Self::TooManyRequests,
                     TaskErrorKind::NoConnection => Self::NoConnection,
+                    TaskErrorKind::Io => Self::IoError,
+                    TaskErrorKind::BadFrame => Self::BadFraming,
+                    TaskErrorKind::Internal => Self::InternalError,
                     TaskErrorKind::UnsupportedResponse => Self::UnsupportedResponse,
                     TaskErrorKind::BadResponse => Self::BadResponse,
                     TaskErrorKind::UnsupportedOrBadResponse => Self::UnsupportedOrBadResponse,
@@ -1092,7 +1095,7 @@ macro_rules! define_task_from_impl {
                     TaskErrorKind::ReadAborted => Self::$read_aborted,
                     TaskErrorKind::OperationFailed => Self::$operation_failed,
                     // a kind added before the bindings have a value for it
-                    _ => Self::NoConnection,
+                    _ => Self::InternalError,
                 }
             }
         }
@@ -1107,26 +1110,26 @@ macro_rules! define_task_from_impl {
 
 // only a time sync reports SystemTimeNotAvailable; the other errors keep the mapping it had before it
 // was a separate variant. Only a read reports ReadAborted; the errors of other tasks never see it,
-// and map it as an unknown kind. Only the master application sees OperationFailed: a requester's
-// error names the failure itself, so the other errors keep the mapping it had before
-define_task_from_impl!(CommandError, BadResponse, NoConnection, BadResponse);
+// so there it could only be a bug in the library. Only the master application sees OperationFailed:
+// a requester's error names the failure itself, so the other errors keep the mapping it had before
+define_task_from_impl!(CommandError, BadResponse, InternalError, BadResponse);
 define_task_from_impl!(
     TimeSyncError,
     SystemTimeNotAvailable,
-    NoConnection,
+    InternalError,
     BadResponse
 );
-define_task_from_impl!(RestartError, BadResponse, NoConnection, BadResponse);
+define_task_from_impl!(RestartError, BadResponse, InternalError, BadResponse);
 define_task_from_impl!(ReadError, BadResponse, ReadAborted, BadResponse);
-define_task_from_impl!(LinkStatusError, BadResponse, NoConnection, BadResponse);
+define_task_from_impl!(LinkStatusError, BadResponse, InternalError, BadResponse);
 define_task_from_impl!(
     TaskError,
     SystemTimeNotAvailable,
     ReadAborted,
     OperationFailed
 );
-define_task_from_impl!(EmptyResponseError, BadResponse, NoConnection, BadResponse);
-define_task_from_impl!(FileError, BadResponse, NoConnection, BadResponse);
+define_task_from_impl!(EmptyResponseError, BadResponse, InternalError, BadResponse);
+define_task_from_impl!(FileError, BadResponse, InternalError, BadResponse);
 
 impl From<ffi::FileReadConfig> for FileReadConfig {
     fn from(value: ffi::FileReadConfig) -> Self {

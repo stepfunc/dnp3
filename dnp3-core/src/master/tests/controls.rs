@@ -231,7 +231,7 @@ fn a_command_offered_unwritten_at_session_end_keeps_its_sequence() {
     harness.end_session(EndReason::Disconnected);
     assert_eq!(
         command.take(),
-        Some(Err(TaskErrorDetail::NoConnection.into()))
+        Some(Err(TaskErrorDetail::Disconnected.into()))
     );
     drop(harness);
 
@@ -253,7 +253,7 @@ fn an_operate_dropped_before_it_is_formatted_takes_no_sequence() {
     harness.end_session(EndReason::Disconnected);
     assert_eq!(
         command.take(),
-        Some(Err(TaskErrorDetail::NoConnection.into()))
+        Some(Err(TaskErrorDetail::Disconnected.into()))
     );
     drop(harness);
 

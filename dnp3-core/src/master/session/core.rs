@@ -277,8 +277,9 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
 
     /// End the session for `reason` and return the master
     ///
-    /// The queued requests fail, as does the task in progress unless its final response was
-    /// already processed. The associations and their polls stay for the next session.
+    /// The task in progress fails for `reason`, unless its final response was already processed, and
+    /// the queued requests fail with the same error. The associations and their polls stay for the
+    /// next session.
     pub fn end(self, reason: EndReason) -> &'a mut Master<A, S> {
         let master = DropGuard::dismiss(self.guard);
         master.end_session(reason);

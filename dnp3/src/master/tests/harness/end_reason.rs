@@ -18,20 +18,29 @@ use dnp3_core::master::{Master, MasterSetup, UserRequest};
 /// The error the core fails a request with when its session ends for `reason`, which the driver
 /// must pass on as it is
 pub(crate) fn ended_by(reason: EndReason) -> TaskError {
-    let config = MasterConfig::new(endpoint(MASTER));
-    let now = MonotonicTime::from_elapsed(Duration::ZERO);
-    let setup = MasterSetup::new();
-    let mut core =
-        Master::<NullHandler, PromiseFamily>::stream(&config, setup, LinkErrorMode::Close);
-    let outstation = endpoint(OUTSTATION);
-    core.manage()
-        .add_association(outstation, PhysAddr::NONE, quiet(), null(), now)
-        .unwrap();
+    let mut core = core();
     let mut session = core.begin_session(None);
     let (promise, mut reply) = Promise::one_shot();
     session
-        .request(outstation, UserRequest::read(class_0(), promise))
+        .request(endpoint(OUTSTATION), UserRequest::read(class_0(), promise))
         .unwrap();
     session.end(reason);
     reply.try_recv().unwrap().unwrap_err()
+}
+
+/// The error the core has for a request made between sessions, to an association it has
+pub(crate) fn refused() -> TaskError {
+    core().refusal(endpoint(OUTSTATION))
+}
+
+/// A master with one association
+fn core() -> Master<NullHandler, PromiseFamily> {
+    let config = MasterConfig::new(endpoint(MASTER));
+    let now = MonotonicTime::from_elapsed(Duration::ZERO);
+    let setup = MasterSetup::new();
+    let mut core = Master::stream(&config, setup, LinkErrorMode::Close);
+    core.manage()
+        .add_association(endpoint(OUTSTATION), PhysAddr::NONE, quiet(), null(), now)
+        .unwrap();
+    core
 }

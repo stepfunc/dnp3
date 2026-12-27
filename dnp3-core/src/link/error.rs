@@ -59,6 +59,13 @@ pub struct LinkFault {
     kind: ParseError,
 }
 
+impl LinkFault {
+    /// What failed: a malformed frame, or the library itself
+    pub(crate) fn cause(self) -> ParseError {
+        self.kind
+    }
+}
+
 impl From<ParseError> for LinkFault {
     fn from(kind: ParseError) -> Self {
         Self { kind }

@@ -23,7 +23,7 @@ use crate::master::tests::harness::requests::{
     command_response, crob, forty_crobs, forty_crobs_request, latch_on_3_request, response,
     unsol_confirm, unsol_with_data,
 };
-use crate::master::tests::harness::{ended_by, AssocInfoEvent, ReadEvent, TestApp};
+use crate::master::tests::harness::{ended_by, refused, AssocInfoEvent, ReadEvent, TestApp};
 use crate::master::{CommandMode, TaskType};
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{user_data, watchdog, MAX_APP_BYTES_PER_FRAME};
@@ -152,8 +152,8 @@ async fn disabling_fails_the_queued_operate_no_ack_and_one_made_while_disabled_i
         assert_eq!(no_ack.try_recv(), Ok(Err(disabled)));
         assert_eq!(blocker.await.unwrap(), Err(disabled.into()));
 
-        let refused = harness.association.operate_no_ack(crob()).await;
-        assert_eq!(refused, Err(ended_by(EndReason::Disconnected)));
+        let result = harness.association.operate_no_ack(crob()).await;
+        assert_eq!(result, Err(refused()));
     })
     .await;
 }

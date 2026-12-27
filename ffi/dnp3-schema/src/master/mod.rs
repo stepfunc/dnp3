@@ -1202,7 +1202,10 @@ const TASK_ERRORS: &[(&str, &str)] = &[
         "write_error",
         "insufficient buffer space to serialize the request",
     ),
-    ("no_connection", "there is no connection, it failed, or the master was disabled"),
+    (
+        "no_connection",
+        "the channel had no connection (or open serial port) for the request: it was disabled, connecting, or waiting to retry. A request also fails with this if the channel is disabled before it completes, and the outstation may have executed that request",
+    ),
     ("shutdown", "master was shutdown"),
     ("association_removed", "association was removed, or doesn't exist"),
     ("bad_encoding", "request data could not be encoded"),
@@ -1215,6 +1218,18 @@ const TASK_ERRORS: &[(&str, &str)] = &[
     (
         "unsupported_or_bad_response",
         "response contained objects that are either malformed or valid but not supported by the library (e.g. a qualifier code that can't be used with a variation)",
+    ),
+    (
+        "io_error",
+        "the connection (or serial port) failed or was lost before the request completed. The outstation may have executed the request",
+    ),
+    (
+        "bad_framing",
+        "the bytes received weren't a valid link-layer frame, which closed the connection before the request completed. The outstation may have executed the request",
+    ),
+    (
+        "internal_error",
+        "an internal error occurred in the library itself, which should never happen",
     ),
 ];
 
