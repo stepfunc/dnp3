@@ -62,7 +62,9 @@ class LifecycleTest {
 
   // add an outstation that calls `application` to `builder`
   static Outstation addOutstation(
-      OutstationBuilder builder, OutstationConfig config, OutstationApplication application) {
+      OutstationChannelBuilder builder,
+      OutstationConfig config,
+      OutstationApplication application) {
     return builder.addOutstation(
         config, new DatabaseConfig(EventBufferConfig.noEvents()), application);
   }
@@ -81,7 +83,7 @@ class LifecycleTest {
       OutstationConfig config,
       OutstationApplication application,
       AddressFilter filter) {
-    OutstationBuilder builder = new OutstationBuilder();
+    OutstationChannelBuilder builder = new OutstationChannelBuilder();
     Outstation outstation = addOutstation(builder, config, application);
     OutstationChannel channel = server.addChannel(builder, filter, state -> {});
     channel.enable();
@@ -125,9 +127,8 @@ class LifecycleTest {
 
   static MasterChannel channel(
       Runtime runtime, String endpoint, ClientStateListener listener, MasterChannelConfig config) {
-    TcpClient client = new TcpClient(new EndpointList(endpoint));
-    client.setListener(listener);
-    return MasterChannel.startTcpClient(runtime, config, client);
+    TcpClientConfig client = new TcpClientConfig(new EndpointList(endpoint));
+    return MasterChannel.createTcpClient(runtime, client, config, listener);
   }
 
   static AssociationId addAssociation(MasterChannel channel, UShort address, ReadHandler handler) {
@@ -221,8 +222,8 @@ class LifecycleTest {
     AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, new ReadHandler() {});
     PollId poll = channel.addPoll(association, class0(), Duration.ofSeconds(60));
     MasterChannel udpChannel =
-        MasterChannel.startUdp(
-            runtime, new MasterChannelConfig(MASTER_ADDRESS), new UdpEndpoint("127.0.0.1:0"));
+        MasterChannel.createUdp(
+            runtime, new MasterUdpConfig("127.0.0.1:0"), new MasterChannelConfig(MASTER_ADDRESS));
     OutstationServer configuring =
         OutstationServer.create(runtime, new TcpServer(endpoint(20111)), LinkErrorMode.CLOSE);
     OutstationServer running =
@@ -282,17 +283,19 @@ class LifecycleTest {
     assertParamError(
         ParamError.RUNTIME_DESTROYED, () -> channel(runtime, UNUSED_ENDPOINT, state -> {}));
 
-    // a start that fails takes nothing: catches a start that consumes its builder or connection
-    // before it finds the runtime gone
-    OutstationBuilder builder = new OutstationBuilder();
-    addOutstation(
-        builder,
-        new OutstationConfig(OUTSTATION_ADDRESS, MASTER_ADDRESS),
-        new SmokeTest.TestOutstationApplication());
-    TcpClient client = new TcpClient(new EndpointList(UNUSED_ENDPOINT));
-    assertParamError(ParamError.RUNTIME_DESTROYED, () -> builder.startTcpClient(runtime, client));
-    builder.setDecodeLevel(DecodeLevel.nothing());
-    client.setNoDelay(false);
+    // catches a create that leaves its builder usable when it finds the runtime gone
+    OutstationChannelBuilder builder = builder();
+    TcpClientConfig client = new TcpClientConfig(new EndpointList(UNUSED_ENDPOINT));
+    assertParamError(
+        ParamError.RUNTIME_DESTROYED,
+        () -> OutstationChannel.createTcpClient(runtime, client, builder, state -> {}));
+    assertParamError(
+        ParamError.CONSUMED,
+        () ->
+            addOutstation(
+                builder,
+                new OutstationConfig(ushort(1025), MASTER_ADDRESS),
+                new SmokeTest.TestOutstationApplication()));
 
     channel.shutdown();
     station.channel.shutdown();
@@ -774,6 +777,7 @@ class LifecycleTest {
       runtime.shutdown();
     }
   }
+
   // catches a client that doesn't connect where its handler says, and a ConnectionInfo that takes
   // an
   // empty endpoint, whose failure the handler would hear of only as a name that doesn't resolve
@@ -783,42 +787,119 @@ class LifecycleTest {
     assertParamError(ParamError.INVALID_SOCKET_ADDRESS, () -> new ConnectionInfo(""));
 
     Runtime runtime = runtime(2);
-    try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
-      String endpoint = endpoint(server.getLocalPort());
-      ClientConnectionHandler handler =
-          new ClientConnectionHandler() {
-            @Override
-            public Duration disconnected(String addr, String hostname) {
-              return Duration.ofSeconds(1);
-            }
-
-            @Override
-            public void connecting(String addr, String hostname) {}
-
-            @Override
-            public void connectFailed(String addr, String hostname) {}
-
-            @Override
-            public void connected(String addr, String hostname) {}
-
-            @Override
-            public void resolutionFailed(String hostname) {}
-
-            @Override
-            public void next(NextEndpointAction action) {
-              action.connectTo(new ConnectionInfo(endpoint));
-            }
-          };
-      TcpClient client = TcpClient.createWithHandler(handler, "handler");
-      MasterChannel channel =
-          MasterChannel.startTcpClient(runtime, new MasterChannelConfig(MASTER_ADDRESS), client);
+    try (ServerSocket server = localServer()) {
+      OutstationChannel channel =
+          OutstationChannel.createTcpClientWithHandler(
+              runtime,
+              new TcpHandlerConfig("handler"),
+              builder(),
+              connectTo(endpoint(server.getLocalPort())),
+              state -> {});
       channel.enable();
       // times out unless the client connects here
-      server.setSoTimeout((int) TimeUnit.SECONDS.toMillis(WAIT_SECONDS));
       server.accept().close();
       channel.shutdown();
     } finally {
       runtime.shutdown();
     }
+  }
+
+  // catches a createTls... method that drops its TLS configuration and connects in plaintext
+  @Test
+  @Timeout(60)
+  void theTlsMethodsConnectWithTls() throws Exception {
+    String certs = "../../../../certs/self_signed/";
+    TlsClientConfig tls =
+        new TlsClientConfig(
+                "test.com",
+                certs + "entity2_cert.pem",
+                certs + "entity1_cert.pem",
+                certs + "entity1_key.pem",
+                "")
+            .withCertificateMode(CertificateMode.SELF_SIGNED);
+
+    Runtime runtime = runtime(2);
+    try (ServerSocket server = localServer()) {
+      String endpoint = endpoint(server.getLocalPort());
+      TcpClientConfig client = new TcpClientConfig(new EndpointList(endpoint));
+
+      MasterChannel master =
+          MasterChannel.createTlsClient(
+              runtime, client, tls, new MasterChannelConfig(MASTER_ADDRESS), state -> {});
+      master.enable();
+      assertTlsHandshake(server);
+      master.shutdown();
+
+      OutstationChannel outstation =
+          OutstationChannel.createTlsClient(runtime, client, tls, builder(), state -> {});
+      outstation.enable();
+      assertTlsHandshake(server);
+      outstation.shutdown();
+
+      OutstationChannel withHandler =
+          OutstationChannel.createTlsClientWithHandler(
+              runtime,
+              new TcpHandlerConfig("handler"),
+              tls,
+              builder(),
+              connectTo(endpoint),
+              state -> {});
+      withHandler.enable();
+      assertTlsHandshake(server);
+      withHandler.shutdown();
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  // a server whose accept() times out unless a client connects
+  static ServerSocket localServer() throws Exception {
+    ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+    server.setSoTimeout((int) TimeUnit.SECONDS.toMillis(WAIT_SECONDS));
+    return server;
+  }
+
+  // the next connection starts with a TLS handshake record
+  static void assertTlsHandshake(ServerSocket server) throws Exception {
+    try (Socket socket = server.accept()) {
+      socket.setSoTimeout((int) TimeUnit.SECONDS.toMillis(WAIT_SECONDS));
+      assertEquals(0x16, socket.getInputStream().read());
+    }
+  }
+
+  // the builder of a channel with one outstation
+  static OutstationChannelBuilder builder() {
+    OutstationChannelBuilder builder = new OutstationChannelBuilder();
+    addOutstation(
+        builder,
+        new OutstationConfig(OUTSTATION_ADDRESS, MASTER_ADDRESS),
+        new SmokeTest.TestOutstationApplication());
+    return builder;
+  }
+
+  static ClientConnectionHandler connectTo(String endpoint) {
+    return new ClientConnectionHandler() {
+      @Override
+      public Duration disconnected(String addr, String hostname) {
+        return Duration.ofSeconds(1);
+      }
+
+      @Override
+      public void connecting(String addr, String hostname) {}
+
+      @Override
+      public void connectFailed(String addr, String hostname) {}
+
+      @Override
+      public void connected(String addr, String hostname) {}
+
+      @Override
+      public void resolutionFailed(String hostname) {}
+
+      @Override
+      public void next(NextEndpointAction action) {
+        action.connectTo(new ConnectionInfo(endpoint));
+      }
+    };
   }
 }

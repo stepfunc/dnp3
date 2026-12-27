@@ -11,7 +11,10 @@ pub(crate) mod server;
 pub(crate) mod write_dead_band_request;
 
 use crate::shared::{SharedDefinitions, TIMEOUT_VALUE};
-use crate::transport::TransportDefinitions;
+use crate::transport::{
+    define_create_channel, TransportDefinitions, CLIENT_LISTENER, COPIED_SETTINGS, NO_TLS_SUPPORT,
+    PORT_LISTENER,
+};
 use oo_bindgen::model::*;
 
 pub(crate) fn define(
@@ -29,79 +32,13 @@ pub(crate) fn define(
     let write_dead_band_request = crate::master::write_dead_band_request::define(lib)?;
     let empty_response_callback = define_empty_response_callback(lib, shared.nothing.clone())?;
 
-    let start_doc = |transport: &str| {
-        doc(format!("Start a master that communicates over {transport}"))
-            .details("The master starts disabled: add its associations, then call {class:master_channel.enable()}.")
-            .details("The config is copied, so it may be destroyed afterwards. The connection is consumed.")
-    };
-
-    let start_tcp_client_fn = lib
-        .define_function("master_channel_start_tcp_client")?
-        .param(
-            "runtime",
-            shared.runtime_class.clone(),
-            "Runtime on which to run the master",
-        )?
-        .param(
-            "config",
-            master_channel_config.declaration(),
-            "Configuration of the master",
-        )?
-        .param(
-            "client",
-            transport.tcp_client.declaration(),
-            "TCP or TLS client to connect with",
-        )?
-        .returns(master_channel_class.clone(), "The master's channel")?
-        .fails_with(shared.error_type.clone())?
-        .doc(start_doc("TCP, or TLS if the client is configured for it"))?
-        .build_static("start_tcp_client")?;
-
-    let start_serial_fn = lib
-        .define_function("master_channel_start_serial")?
-        .param(
-            "runtime",
-            shared.runtime_class.clone(),
-            "Runtime on which to run the master",
-        )?
-        .param(
-            "config",
-            master_channel_config.declaration(),
-            "Configuration of the master",
-        )?
-        .param(
-            "port",
-            transport.serial_port.declaration(),
-            "Serial port to open",
-        )?
-        .returns(master_channel_class.clone(), "The master's channel")?
-        .fails_with(shared.error_type.clone())?
-        .doc(start_doc("a serial port"))?
-        .build_static("start_serial")?;
-
-    let start_udp_fn =
-        lib.define_function("master_channel_start_udp")?
-            .param(
-                "runtime",
-                shared.runtime_class.clone(),
-                "Runtime on which to run the master",
-            )?
-            .param(
-                "config",
-                master_channel_config.declaration(),
-                "Configuration of the master",
-            )?
-            .param(
-                "endpoint",
-                transport.udp_endpoint.declaration(),
-                "UDP socket to bind",
-            )?
-            .returns(master_channel_class.clone(), "The master's channel")?
-            .fails_with(shared.error_type.clone())?
-            .doc(start_doc("UDP").details(
-                "Add its associations with {class:master_channel.add_udp_association()}.",
-            ))?
-            .build_static("start_udp")?;
+    let create_methods = define_create_methods(
+        lib,
+        shared,
+        transport,
+        &master_channel_config,
+        &master_channel_class,
+    )?;
 
     let channel_destructor = lib.define_destructor(
         master_channel_class.clone(),
@@ -628,11 +565,13 @@ pub(crate) fn define(
         )?
         .build()?;
 
-    let master_channel_class = lib.define_class(&master_channel_class)?
-        .destructor(channel_destructor)?
-        .static_method(start_tcp_client_fn)?
-        .static_method(start_serial_fn)?
-        .static_method(start_udp_fn)?
+    let mut master_channel_class = lib
+        .define_class(&master_channel_class)?
+        .destructor(channel_destructor)?;
+    for method in create_methods {
+        master_channel_class = master_channel_class.static_method(method)?;
+    }
+    let master_channel_class = master_channel_class
         .method(shutdown_method)?
         .method(enable_method)?
         .method(disable_method)?
@@ -877,6 +816,111 @@ fn define_association_config(
         .build()?;
 
     Ok(association_config)
+}
+
+/// The static methods that create a master's channel, one for each way it connects
+fn define_create_methods(
+    lib: &mut LibraryBuilder,
+    shared: &SharedDefinitions,
+    transport: &TransportDefinitions,
+    config: &ClassHandle,
+    channel: &ClassDeclarationHandle,
+) -> BackTraced<Vec<StaticMethod<Unvalidated>>> {
+    let config = || {
+        (
+            "config",
+            FunctionArgument::from(config.declaration()),
+            "Configuration of the master, which is copied",
+        )
+    };
+    let client = || {
+        (
+            "client",
+            transport.tcp_client_config.declaration().into(),
+            COPIED_SETTINGS,
+        )
+    };
+    let listener = || {
+        (
+            "listener",
+            shared.client_state_listener.clone().into(),
+            CLIENT_LISTENER,
+        )
+    };
+    let docs = |summary: &str, add: &str| {
+        doc(summary).details(format!("The master is disabled: add its associations with {{class:master_channel.{add}()}}, then call {{class:master_channel.enable()}}.").as_str())
+    };
+    let mut create = |method: &str, params, docs: Doc<Unvalidated>| {
+        define_create_channel(
+            lib,
+            shared,
+            ("master_channel", channel),
+            method,
+            params,
+            docs,
+        )
+    };
+
+    Ok(vec![
+        create(
+            "create_tcp_client",
+            vec![client(), config(), listener()],
+            docs(
+                "Create a master that connects to its outstations over TCP",
+                "add_association",
+            ),
+        )?,
+        create(
+            "create_tls_client",
+            vec![
+                client(),
+                (
+                    "tls",
+                    shared.tls_client_config.clone().into(),
+                    "TLS configuration",
+                ),
+                config(),
+                listener(),
+            ],
+            docs(
+                "Create a master that connects to its outstations over TLS",
+                "add_association",
+            )
+            .details(NO_TLS_SUPPORT),
+        )?,
+        create(
+            "create_serial",
+            vec![
+                (
+                    "port",
+                    transport.serial_port_config.declaration().into(),
+                    COPIED_SETTINGS,
+                ),
+                config(),
+                (
+                    "listener",
+                    shared.port_state_listener.clone().into(),
+                    PORT_LISTENER,
+                ),
+            ],
+            docs("Create a master on a serial port", "add_association"),
+        )?,
+        create(
+            "create_udp",
+            vec![
+                (
+                    "udp",
+                    transport.master_udp_config.declaration().into(),
+                    COPIED_SETTINGS,
+                ),
+                config(),
+            ],
+            docs(
+                "Create a master that communicates over UDP",
+                "add_udp_association",
+            ),
+        )?,
+    ])
 }
 
 fn define_master_channel_config(

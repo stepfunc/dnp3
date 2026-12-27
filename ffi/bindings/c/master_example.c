@@ -174,17 +174,16 @@ dnp3_master_channel_t *create_tcp_channel(dnp3_runtime_t *runtime, const char *e
     dnp3_master_channel_t *channel = NULL;
     dnp3_master_channel_config_t *config = get_master_channel_config();
     dnp3_endpoint_list_t *endpoints = NULL;
-    dnp3_tcp_client_t *client = NULL;
+    dnp3_tcp_client_config_t *client = NULL;
     dnp3_param_error_t err = dnp3_endpoint_list_create(endpoint, &endpoints);
     if (!err) {
-        err = dnp3_tcp_client_create(endpoints, &client);
+        err = dnp3_tcp_client_config_create(endpoints, &client);
     }
     if (!err) {
-        dnp3_tcp_client_set_listener(client, get_client_state_listener());
-        err = dnp3_master_channel_start_tcp_client(runtime, config, client, &channel);
+        err = dnp3_master_channel_create_tcp_client(runtime, client, config, get_client_state_listener(), &channel);
     }
-    // the channel copied the config and took the client, so all three can be freed
-    dnp3_tcp_client_destroy(client);
+    // the channel copied its settings, so all three can be freed
+    dnp3_tcp_client_config_destroy(client);
     dnp3_endpoint_list_destroy(endpoints);
     dnp3_master_channel_config_destroy(config);
     // ANCHOR_END: create_tcp_channel
@@ -200,12 +199,12 @@ dnp3_master_channel_t *create_udp_channel(dnp3_runtime_t *runtime, const char *l
     // ANCHOR: create_udp_channel
     dnp3_master_channel_t *channel = NULL;
     dnp3_master_channel_config_t *config = get_master_channel_config();
-    dnp3_udp_endpoint_t *endpoint = NULL;
-    dnp3_param_error_t err = dnp3_udp_endpoint_create(local_endpoint, &endpoint);
+    dnp3_master_udp_config_t *udp = NULL;
+    dnp3_param_error_t err = dnp3_master_udp_config_create(local_endpoint, &udp);
     if (!err) {
-        err = dnp3_master_channel_start_udp(runtime, config, endpoint, &channel);
+        err = dnp3_master_channel_create_udp(runtime, udp, config, &channel);
     }
-    dnp3_udp_endpoint_destroy(endpoint);
+    dnp3_master_udp_config_destroy(udp);
     dnp3_master_channel_config_destroy(config);
     // ANCHOR_END: create_udp_channel
 
@@ -220,14 +219,13 @@ dnp3_master_channel_t *create_serial_channel(dnp3_runtime_t *runtime, const char
     // ANCHOR: create_serial_channel
     dnp3_master_channel_t *channel = NULL;
     dnp3_master_channel_config_t *config = get_master_channel_config();
-    dnp3_serial_port_t *port = NULL;
+    dnp3_serial_port_config_t *port = NULL;
     // 9600 8N1, no flow control
-    dnp3_param_error_t err = dnp3_serial_port_create(port_path, dnp3_serial_settings_init(), &port);
+    dnp3_param_error_t err = dnp3_serial_port_config_create(port_path, dnp3_serial_settings_init(), &port);
     if (!err) {
-        dnp3_serial_port_set_listener(port, get_port_state_listener());
-        err = dnp3_master_channel_start_serial(runtime, config, port, &channel);
+        err = dnp3_master_channel_create_serial(runtime, port, config, get_port_state_listener(), &channel);
     }
-    dnp3_serial_port_destroy(port);
+    dnp3_serial_port_config_destroy(port);
     dnp3_master_channel_config_destroy(config);
     // ANCHOR_END: create_serial_channel
 
@@ -243,19 +241,15 @@ dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *e
     dnp3_master_channel_t *channel = NULL;
     dnp3_master_channel_config_t *config = get_master_channel_config();
     dnp3_endpoint_list_t *endpoints = NULL;
-    dnp3_tcp_client_t *client = NULL;
+    dnp3_tcp_client_config_t *client = NULL;
     dnp3_param_error_t err = dnp3_endpoint_list_create(endpoint, &endpoints);
     if (!err) {
-        err = dnp3_tcp_client_create(endpoints, &client);
+        err = dnp3_tcp_client_config_create(endpoints, &client);
     }
     if (!err) {
-        dnp3_tcp_client_set_listener(client, get_client_state_listener());
-        err = dnp3_tcp_client_set_tls(client, tls_config);
+        err = dnp3_master_channel_create_tls_client(runtime, client, tls_config, config, get_client_state_listener(), &channel);
     }
-    if (!err) {
-        err = dnp3_master_channel_start_tcp_client(runtime, config, client, &channel);
-    }
-    dnp3_tcp_client_destroy(client);
+    dnp3_tcp_client_config_destroy(client);
     dnp3_endpoint_list_destroy(endpoints);
     dnp3_master_channel_config_destroy(config);
     // ANCHOR_END: create_tls_channel

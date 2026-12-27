@@ -6,9 +6,9 @@
 
 //! What binding classes hold.
 //!
-//! A [`Slot`] holds a value configured in place, until the call that starts something on it takes
-//! it. A class whose value was taken is a shell: its methods fail with [`ParamError::Consumed`], and
-//! its destructor frees it.
+//! A [`Slot`] holds a value configured in place, until the call that uses it up takes it. A class
+//! whose value was taken is a shell: its methods fail with [`ParamError::Consumed`], and its
+//! destructor frees it.
 //!
 //! A [`Config`] holds a value that is only ever copied into what it configures, so it is never
 //! taken.
@@ -72,13 +72,11 @@ impl<T> Slot<T> {
     }
 
     /// Take the value of a checked instance, leaving a shell
-    ///
-    /// Check every other argument of the call before taking, so a call that fails takes nothing.
     pub(crate) fn take(&mut self) -> Result<T, ParamError> {
         self.0.take().ok_or(ParamError::Consumed)
     }
 
-    /// Take the value, leaving a shell, for a call with nothing else to check afterwards
+    /// Take the value, leaving a shell
     pub(crate) unsafe fn take_from(instance: *mut Self) -> Result<T, ParamError> {
         instance.as_mut().ok_or(ParamError::NullParameter)?.take()
     }

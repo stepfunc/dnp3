@@ -119,17 +119,17 @@ public class MasterExample {
 
   private static MasterChannel createTcpChannel(Runtime runtime, String endpoint) {
     // ANCHOR: create_tcp_channel
-    TcpClient client = new TcpClient(new EndpointList(endpoint));
-    client.setListener(state -> System.out.println("client state: " + state));
-    MasterChannel channel = MasterChannel.startTcpClient(runtime, getMasterChannelConfig(), client);
+    TcpClientConfig client = new TcpClientConfig(new EndpointList(endpoint));
+    MasterChannel channel = MasterChannel.createTcpClient(
+            runtime, client, getMasterChannelConfig(), state -> System.out.println("client state: " + state));
     // ANCHOR_END: create_tcp_channel
     return channel;
   }
 
   private static MasterChannel createUdpChannel(Runtime runtime) {
     // ANCHOR: create_udp_channel
-    UdpEndpoint endpoint = new UdpEndpoint(UDP_LOCAL_ENDPOINT);
-    MasterChannel channel = MasterChannel.startUdp(runtime, getMasterChannelConfig(), endpoint);
+    MasterUdpConfig udp = new MasterUdpConfig(UDP_LOCAL_ENDPOINT);
+    MasterChannel channel = MasterChannel.createUdp(runtime, udp, getMasterChannelConfig());
     // ANCHOR_END: create_udp_channel
     return channel;
   }
@@ -137,19 +137,18 @@ public class MasterExample {
   private static MasterChannel createSerialChannel(Runtime runtime, String path) {
     // ANCHOR: create_serial_channel
     // 9600 baud, 8 data bits, 1 stop bit, no parity, no flow control
-    SerialPort port = new SerialPort(path, new SerialSettings());
-    port.setListener(state -> System.out.println("port state: " + state));
-    MasterChannel channel = MasterChannel.startSerial(runtime, getMasterChannelConfig(), port);
+    SerialPortConfig port = new SerialPortConfig(path, new SerialSettings());
+    MasterChannel channel = MasterChannel.createSerial(
+            runtime, port, getMasterChannelConfig(), state -> System.out.println("port state: " + state));
     // ANCHOR_END: create_serial_channel
     return channel;
   }
 
   private static MasterChannel createTlsChannel(Runtime runtime, String endpoint, TlsClientConfig config) {
     // ANCHOR: create_tls_channel
-    TcpClient client = new TcpClient(new EndpointList(endpoint));
-    client.setListener(state -> System.out.println("client state: " + state));
-    client.setTls(config);
-    MasterChannel channel = MasterChannel.startTcpClient(runtime, getMasterChannelConfig(), client);
+    TcpClientConfig client = new TcpClientConfig(new EndpointList(endpoint));
+    MasterChannel channel = MasterChannel.createTlsClient(
+            runtime, client, config, getMasterChannelConfig(), state -> System.out.println("client state: " + state));
     // ANCHOR_END: create_tls_channel
     return channel;
   }

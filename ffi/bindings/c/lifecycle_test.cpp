@@ -146,10 +146,10 @@ void run(State &state)
     auto server = dnp3::MasterServer::start(runtime, tcp, link_id_config, std::make_unique<ConnectionHandler>(state));
 
     dnp3::EndpointList endpoints{std::string(endpoint)};
-    dnp3::TcpClient client(endpoints);
+    dnp3::TcpClientConfig client(endpoints);
     dnp3::OutstationConfig outstation_config(outstation_address, master_address);
     dnp3::DatabaseConfig database_config(dnp3::EventBufferConfig::no_events());
-    dnp3::OutstationBuilder builder;
+    dnp3::OutstationChannelBuilder builder;
     auto outstation = builder.add_outstation(outstation_config, database_config, std::make_unique<dnp3::OutstationApplication>());
     auto add_points = dnp3::functional::database_transaction([](dnp3::Database &db) {
         db.add_binary_input(0, dnp3::EventClass::none, dnp3::BinaryInputConfig());
@@ -157,7 +157,8 @@ void run(State &state)
                                dnp3::UpdateOptions::detect_event());
     });
     outstation.transaction(add_points);
-    auto outstation_channel = builder.start_tcp_client(runtime, client);
+    auto outstation_channel = dnp3::OutstationChannel::create_tcp_client(
+        runtime, client, builder, dnp3::functional::client_state_listener([](dnp3::ClientState) {}));
     outstation_channel.enable();
 
     state.wait_for([&]() { return state.channel != nullptr; }, "the server to start a channel");

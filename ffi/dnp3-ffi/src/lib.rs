@@ -19,9 +19,13 @@ pub use client_connection_handler::*;
 pub use command::*;
 pub use handler::*;
 pub use master::*;
+#[cfg(not(feature = "serial"))]
+pub use no_serial::*;
 pub use outstation::*;
 pub use request::*;
 pub use runtime::*;
+#[cfg(feature = "serial")]
+pub use serial::*;
 pub use transport::*;
 pub use write_dead_band_request::*;
 
@@ -33,9 +37,13 @@ mod command;
 mod decoding;
 mod handler;
 mod master;
+#[cfg(not(feature = "serial"))]
+mod no_serial;
 mod outstation;
 mod request;
 mod runtime;
+#[cfg(feature = "serial")]
+mod serial;
 mod slot;
 mod tracing;
 mod transport;
@@ -58,9 +66,9 @@ pub type OpenFileRequest = slot::Config<dnp3::master::OpenFileRequest>;
 pub type LinkIdConfig = slot::Config<dnp3::tcp::LinkIdConfig>;
 pub type OutstationConfig = slot::Config<dnp3::outstation::OutstationConfig>;
 pub type DatabaseConfig = slot::Config<dnp3::outstation::database::DatabaseConfig>;
-pub type OutstationUdpConfig = slot::Slot<dnp3::udp::OutstationUdpConfig>;
-/// An outstation channel and its outstations, until it starts
-pub type OutstationBuilder = slot::Slot<outstation::ChannelBuilder>;
+pub type OutstationUdpConfig = slot::Config<dnp3::udp::OutstationUdpConfig>;
+/// An outstation channel and its outstations, until a call creates the channel
+pub type OutstationChannelBuilder = slot::Slot<outstation::ChannelBuilder>;
 
 /// The handle of `runtime`, or the error of a null or shut-down runtime
 pub(crate) unsafe fn runtime_handle(

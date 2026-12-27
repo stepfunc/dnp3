@@ -126,9 +126,8 @@ class ExampleMaster
     private static MasterChannel CreateTcpChannel(Runtime runtime, string endpoint)
     {
         // ANCHOR: create_tcp_channel
-        var client = new TcpClient(new EndpointList(endpoint));
-        client.SetListener(new LogListener("client"));
-        var channel = MasterChannel.StartTcpClient(runtime, GetMasterChannelConfig(), client);
+        var client = new TcpClientConfig(new EndpointList(endpoint));
+        var channel = MasterChannel.CreateTcpClient(runtime, client, GetMasterChannelConfig(), new LogListener("client"));
         // ANCHOR_END: create_tcp_channel
         return channel;
     }
@@ -136,8 +135,8 @@ class ExampleMaster
     private static MasterChannel CreateUdpChannel(Runtime runtime)
     {
         // ANCHOR: create_udp_channel
-        var endpoint = new UdpEndpoint(UdpLocalEndpoint);
-        var channel = MasterChannel.StartUdp(runtime, GetMasterChannelConfig(), endpoint);
+        var udp = new MasterUdpConfig(UdpLocalEndpoint);
+        var channel = MasterChannel.CreateUdp(runtime, udp, GetMasterChannelConfig());
         // ANCHOR_END: create_udp_channel
         return channel;
     }
@@ -145,9 +144,8 @@ class ExampleMaster
     private static MasterChannel CreateSerialChannel(Runtime runtime, string path)
     {
         // ANCHOR: create_serial_channel
-        var port = new SerialPort(path, new SerialSettings()); // 9600 8N1, no flow control
-        port.SetListener(new LogListener("port"));
-        var channel = MasterChannel.StartSerial(runtime, GetMasterChannelConfig(), port);
+        var port = new SerialPortConfig(path, new SerialSettings()); // 9600 8N1, no flow control
+        var channel = MasterChannel.CreateSerial(runtime, port, GetMasterChannelConfig(), new LogListener("port"));
         // ANCHOR_END: create_serial_channel
         return channel;
     }
@@ -155,10 +153,8 @@ class ExampleMaster
     private static MasterChannel CreateTlsChannel(Runtime runtime, string endpoint, TlsClientConfig config)
     {
         // ANCHOR: create_tls_channel
-        var client = new TcpClient(new EndpointList(endpoint));
-        client.SetListener(new LogListener("client"));
-        client.SetTls(config);
-        var channel = MasterChannel.StartTcpClient(runtime, GetMasterChannelConfig(), client);
+        var client = new TcpClientConfig(new EndpointList(endpoint));
+        var channel = MasterChannel.CreateTlsClient(runtime, client, config, GetMasterChannelConfig(), new LogListener("client"));
         // ANCHOR_END: create_tls_channel
         return channel;
     }

@@ -105,11 +105,11 @@ public class OutstationExample {
   private static void runTcpClient(Runtime runtime, String endpoint) throws IOException {
     System.out.println("Starting TCP client to " + endpoint);
     // ANCHOR: create_tcp_client
-    TcpClient client = new TcpClient(new EndpointList(endpoint));
-    client.setListener(state -> System.out.println("client state: " + state));
-    OutstationBuilder builder = new OutstationBuilder();
+    TcpClientConfig client = new TcpClientConfig(new EndpointList(endpoint));
+    OutstationChannelBuilder builder = new OutstationChannelBuilder();
     Outstation outstation = addOutstation(builder);
-    OutstationChannel channel = builder.startTcpClient(runtime, client);
+    OutstationChannel channel = OutstationChannel.createTcpClient(
+            runtime, client, builder, state -> System.out.println("client state: " + state));
     // ANCHOR_END: create_tcp_client
 
     runOutstation(channel, outstation);
@@ -120,9 +120,9 @@ public class OutstationExample {
     // ANCHOR: create_udp
     OutstationUdpConfig udpConfig = new OutstationUdpConfig(UDP_LOCAL_ENDPOINT, remoteEndpoint);
 
-    OutstationBuilder builder = new OutstationBuilder();
+    OutstationChannelBuilder builder = new OutstationChannelBuilder();
     Outstation outstation = addOutstation(builder);
-    OutstationChannel channel = builder.startUdp(runtime, udpConfig);
+    OutstationChannel channel = OutstationChannel.createUdp(runtime, udpConfig, builder);
     // ANCHOR_END: create_udp
 
     runOutstation(channel, outstation);
@@ -132,11 +132,11 @@ public class OutstationExample {
     System.out.println("Starting serial transport on " + path);
     // ANCHOR: create_serial_server
     // 9600 baud, 8 data bits, 1 stop bit, no parity, no flow control
-    SerialPort port = new SerialPort(path, new SerialSettings());
-    port.setListener(state -> System.out.println("port state: " + state));
-    OutstationBuilder builder = new OutstationBuilder();
+    SerialPortConfig port = new SerialPortConfig(path, new SerialSettings());
+    OutstationChannelBuilder builder = new OutstationChannelBuilder();
     Outstation outstation = addOutstation(builder);
-    OutstationChannel channel = builder.startSerial(runtime, port);
+    OutstationChannel channel = OutstationChannel.createSerial(
+            runtime, port, builder, state -> System.out.println("port state: " + state));
     // ANCHOR_END: create_serial_server
 
     runOutstation(channel, outstation);
@@ -185,7 +185,7 @@ public class OutstationExample {
 
   private static void runServer(OutstationServer server) throws IOException {
     // ANCHOR: tcp_server_add_outstation
-    OutstationBuilder builder = new OutstationBuilder();
+    OutstationChannelBuilder builder = new OutstationChannelBuilder();
     Outstation outstation = addOutstation(builder);
     OutstationChannel channel =
             server.addChannel(
@@ -217,7 +217,7 @@ public class OutstationExample {
   }
 
   // the example's one outstation, added to the channel the builder builds, with its points
-  private static Outstation addOutstation(OutstationBuilder builder) {
+  private static Outstation addOutstation(OutstationChannelBuilder builder) {
     // ANCHOR: outstation_builder
     // override the default application decoding level of the channel
     builder.setDecodeLevel(new DecodeLevel().withApplication(AppDecodeLevel.OBJECT_VALUES));
@@ -231,7 +231,7 @@ public class OutstationExample {
     // ANCHOR_END: outstation_builder
 
     // ANCHOR: database_init
-    // add the points before the channel starts
+    // add the points before the channel is enabled
     outstation.transaction(db -> initializeDatabase(db));
     // ANCHOR_END: database_init
     return outstation;

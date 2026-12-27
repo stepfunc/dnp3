@@ -23,7 +23,7 @@ pub(crate) fn define(
     let handler = lib
         .define_interface(
             "client_connection_handler",
-            "Provides fine-grained control over how TCP and TLS clients connect to endpoints"
+            "Decides how an outstation channel's TCP or TLS client connects: which endpoint to try next, and how long to wait between attempts"
         )?
         .begin_callback(
             "disconnected",
@@ -124,7 +124,7 @@ fn define_connection_info(
             doc("Change the master address for this and all subsequent connections")
                 .details("Optional: The master address change is persistent and remains active across reconnections until explicitly changed again.")
                 .details("This is useful when an outstation needs to communicate with different masters at different endpoints, such as during failover scenarios or when connecting to a backup master.")
-                .details("Until the client connects with an address set here, each outstation uses the master address of its configuration. To return to that address later, set it again. A master ignores this setting.")
+                .details("Until the client connects with an address set here, each outstation uses the master address of its configuration. To return to that address later, set it again.")
         )?
         .build()?;
 

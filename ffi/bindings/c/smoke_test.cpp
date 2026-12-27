@@ -189,7 +189,7 @@ void run(State &state)
     auto server = dnp3::OutstationServer::create(runtime, tcp, dnp3::LinkErrorMode::close);
     dnp3::OutstationConfig outstation_config(outstation_address, master_address);
     dnp3::DatabaseConfig database_config(dnp3::EventBufferConfig::no_events());
-    dnp3::OutstationBuilder builder;
+    dnp3::OutstationChannelBuilder builder;
     builder.set_write_timeout(std::chrono::seconds(10));
     auto add_points = dnp3::functional::database_transaction([](dnp3::Database &db) {
         const dnp3::Flags online(dnp3::flag::online);
@@ -202,34 +202,26 @@ void run(State &state)
     outstation.transaction(add_points);
     auto filter = dnp3::AddressFilter::any();
     auto outstation_channel = server.add_channel(builder, filter, dnp3::functional::connection_state_listener([](dnp3::ConnectionState) {}));
-    // the started channel took the builder: what's left only reports that it was consumed
+    // adding the channel took the builder: what's left only reports that it was consumed
     try {
-        builder.set_write_timeout(std::chrono::seconds(10));
-        check(false, "a started builder is consumed");
+        builder.add_outstation(outstation_config, database_config, std::make_unique<OutstationApplication>(state));
+        check(false, "an added builder is consumed");
     }
     catch (const dnp3::ParamException &ex) {
-        check(ex.error == dnp3::ParamError::consumed, "a started builder is consumed");
+        check(ex.error == dnp3::ParamError::consumed, "an added builder is consumed");
     }
     server.bind();
     // a channel starts disabled
     outstation_channel.enable();
 
     dnp3::EndpointList endpoints{std::string(endpoint)};
-    dnp3::TcpClient client(endpoints);
-    client.set_listener(dnp3::functional::client_state_listener([&state](dnp3::ClientState client_state) {
-        state.update([&]() { state.connected = client_state == dnp3::ClientState::connected; });
-    }));
+    dnp3::TcpClientConfig client(endpoints);
     dnp3::MasterChannelConfig channel_config(master_address);
     channel_config.set_write_timeout(std::chrono::seconds(10));
-    auto channel = dnp3::MasterChannel::start_tcp_client(runtime, channel_config, client);
-    // the channel took the client: what's left only reports that it was consumed
-    try {
-        client.set_no_delay(false);
-        check(false, "a client a master started on is consumed");
-    }
-    catch (const dnp3::ParamException &ex) {
-        check(ex.error == dnp3::ParamError::consumed, "a client a master started on is consumed");
-    }
+    auto channel = dnp3::MasterChannel::create_tcp_client(
+        runtime, client, channel_config, dnp3::functional::client_state_listener([&state](dnp3::ClientState client_state) {
+            state.update([&]() { state.connected = client_state == dnp3::ClientState::connected; });
+        }));
     // no startup integrity poll or unsolicited setup, so only the test's own requests are made
     dnp3::AssociationConfig config;
     config.set_disable_unsol_classes(dnp3::EventClasses::none());

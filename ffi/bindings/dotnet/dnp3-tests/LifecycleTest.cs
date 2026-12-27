@@ -35,15 +35,17 @@ namespace dnp3_tests
             SmokeTest.QuietAssociation();
 
         // a builder with one outstation at `address`, and the outstation
-        static (OutstationBuilder Builder, Outstation Outstation) CreateBuilder(ushort address)
+        static (OutstationChannelBuilder Builder, Outstation Outstation) CreateBuilder(ushort address)
         {
-            var builder = new OutstationBuilder();
-            var outstation = builder.AddOutstation(
+            var builder = new OutstationChannelBuilder();
+            return (builder, AddOutstation(builder, address));
+        }
+
+        static Outstation AddOutstation(OutstationChannelBuilder builder, ushort address) =>
+            builder.AddOutstation(
                 new OutstationConfig(address, MasterAddress),
                 new DatabaseConfig(EventBufferConfig.NoEvents()),
                 new SmokeTest.OutstationApplication());
-            return (builder, outstation);
-        }
 
         // a channel of one outstation on `server`, enabled: one starts disabled
         static (OutstationChannel Channel, Outstation Outstation) AddChannel(OutstationServer server, ushort address)
@@ -63,9 +65,11 @@ namespace dnp3_tests
 
         static MasterChannel CreateChannel(Runtime runtime, string endpoint, Action<ClientState> listener)
         {
-            var client = new dnp3.TcpClient(new EndpointList(endpoint));
-            client.SetListener(dnp3.functional.ClientStateListener.create(listener));
-            return MasterChannel.StartTcpClient(runtime, new MasterChannelConfig(MasterAddress), client);
+            return MasterChannel.CreateTcpClient(
+                runtime,
+                new TcpClientConfig(new EndpointList(endpoint)),
+                new MasterChannelConfig(MasterAddress),
+                dnp3.functional.ClientStateListener.create(listener));
         }
 
         static AssociationId AddAssociation(MasterChannel channel, ushort address, IReadHandler handler) =>
@@ -165,7 +169,7 @@ namespace dnp3_tests
             var channel = CreateChannel(runtime, UnusedEndpoint, state => { });
             var association = AddAssociation(channel, OutstationAddress, new SmokeTest.ReadHandler());
             var poll = channel.AddPoll(association, Class0(), TimeSpan.FromSeconds(60));
-            var udpChannel = MasterChannel.StartUdp(runtime, new MasterChannelConfig(MasterAddress), new UdpEndpoint("127.0.0.1:0"));
+            var udpChannel = MasterChannel.CreateUdp(runtime, new MasterUdpConfig("127.0.0.1:0"), new MasterChannelConfig(MasterAddress));
             var server = OutstationServer.Create(runtime, new TcpServer(Endpoint(20131)), LinkErrorMode.Close);
             var station = AddChannel(server, OutstationAddress);
             server.Bind();
@@ -207,13 +211,12 @@ namespace dnp3_tests
             // nothing new can be created
             AssertParamError(ParamError.RuntimeDestroyed, () => CreateChannel(runtime, UnusedEndpoint, state => { }));
 
-            // a start that fails takes nothing: catches a start that consumes its builder or
-            // connection before it finds the runtime gone
+            // catches a create that leaves its builder usable when it finds the runtime gone
             var (builder, _) = CreateBuilder(OutstationAddress);
-            var client = new dnp3.TcpClient(new EndpointList(UnusedEndpoint));
-            AssertParamError(ParamError.RuntimeDestroyed, () => builder.StartTcpClient(runtime, client));
-            builder.SetDecodeLevel(DecodeLevel.Nothing());
-            client.SetNoDelay(false);
+            var client = new TcpClientConfig(new EndpointList(UnusedEndpoint));
+            var listener = dnp3.functional.ClientStateListener.create(state => { });
+            AssertParamError(ParamError.RuntimeDestroyed, () => OutstationChannel.CreateTcpClient(runtime, client, builder, listener));
+            AssertParamError(ParamError.Consumed, () => AddOutstation(builder, 1025));
 
             channel.Shutdown();
             station.Channel.Shutdown();

@@ -133,10 +133,9 @@ dnp3::MasterChannel create_tcp_channel(dnp3::Runtime &runtime, const std::string
     // ANCHOR: create_tcp_channel
     auto config = get_master_channel_config();
     dnp3::EndpointList endpoints(endpoint);
-    dnp3::TcpClient client(endpoints);
-    client.set_listener(create_client_state_listener());
+    dnp3::TcpClientConfig client(endpoints);
 
-    auto channel = dnp3::MasterChannel::start_tcp_client(runtime, config, client);
+    auto channel = dnp3::MasterChannel::create_tcp_client(runtime, client, config, create_client_state_listener());
     // ANCHOR_END: create_tcp_channel
     return channel;
 }
@@ -145,9 +144,9 @@ dnp3::MasterChannel create_udp_channel(dnp3::Runtime &runtime, const std::string
 {
     // ANCHOR: create_udp_channel
     auto config = get_master_channel_config();
-    dnp3::UdpEndpoint endpoint(local_endpoint);
+    dnp3::MasterUdpConfig udp(local_endpoint);
 
-    auto channel = dnp3::MasterChannel::start_udp(runtime, config, endpoint);
+    auto channel = dnp3::MasterChannel::create_udp(runtime, udp, config);
     // ANCHOR_END: create_udp_channel
     return channel;
 }
@@ -156,10 +155,9 @@ dnp3::MasterChannel create_serial_channel(dnp3::Runtime &runtime, const std::str
 {
     // ANCHOR: create_serial_channel
     auto config = get_master_channel_config();
-    dnp3::SerialPort port(path, dnp3::SerialSettings()); // 9600 8N1, no flow control
-    port.set_listener(create_port_state_listener());
+    dnp3::SerialPortConfig port(path, dnp3::SerialSettings()); // 9600 8N1, no flow control
 
-    auto channel = dnp3::MasterChannel::start_serial(runtime, config, port);
+    auto channel = dnp3::MasterChannel::create_serial(runtime, port, config, create_port_state_listener());
     // ANCHOR_END: create_serial_channel
     return channel;
 }
@@ -169,11 +167,9 @@ dnp3::MasterChannel create_tls_channel(dnp3::Runtime &runtime, const std::string
     // ANCHOR: create_tls_channel
     auto config = get_master_channel_config();
     dnp3::EndpointList endpoints(endpoint);
-    dnp3::TcpClient client(endpoints);
-    client.set_listener(create_client_state_listener());
-    client.set_tls(tls_config);
+    dnp3::TcpClientConfig client(endpoints);
 
-    auto channel = dnp3::MasterChannel::start_tcp_client(runtime, config, client);
+    auto channel = dnp3::MasterChannel::create_tls_client(runtime, client, tls_config, config, create_client_state_listener());
     // ANCHOR_END: create_tls_channel
     return channel;
 }
