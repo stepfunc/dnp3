@@ -155,7 +155,7 @@ impl MasterServerTask {
     ///
     /// The future is `Send` when the handler and the futures of its methods are, so it can be
     /// spawned on a multi-threaded runtime.
-    pub fn run<C: ConnectionHandler>(self, handler: C) -> impl Future<Output = Shutdown> {
+    pub fn run<C: ConnectionHandler>(self, handler: C) -> impl Future<Output = ()> {
         let addr = self.addr;
         let task = self.into_accept_task(handler);
         async move {
@@ -404,14 +404,13 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
     }
 
     // an `async fn` would hold `self` twice
-    fn run(mut self) -> impl Future<Output = Shutdown> {
+    fn run(mut self) -> impl Future<Output = ()> {
         async move {
             tracing::info!("accepting connections");
-            let Err(shutdown) = self.accept_connections().await;
+            let Err(Shutdown { .. }) = self.accept_connections().await;
             // the listener is closed before the log says so
             drop(self);
             tracing::info!("shutdown");
-            shutdown
         }
     }
 
@@ -1155,7 +1154,7 @@ mod tests {
 
     struct FaultyServer {
         handle: ShutdownSignal,
-        task: tokio::task::JoinHandle<Shutdown>,
+        task: tokio::task::JoinHandle<()>,
         events: mpsc::UnboundedReceiver<Event>,
         channels: mpsc::UnboundedReceiver<MasterChannel<NullHandler>>,
     }
@@ -1231,7 +1230,7 @@ mod tests {
             let (listener, _peers) = FaultyListener::new(&[]);
             let server = FaultyServer::spawn(listener, false);
             server.handle.shutdown();
-            let Shutdown { .. } = server.task.await.unwrap();
+            server.task.await.unwrap();
         })
         .await;
     }
@@ -1407,7 +1406,7 @@ mod tests {
             assert_eq!(server.events.recv().await, Some(Event::Accept));
 
             drop(server.handle);
-            let Shutdown { .. } = server.task.await.unwrap();
+            server.task.await.unwrap();
             assert_closed(&mut first).await;
             assert_closed(&mut second).await;
             // closed by the shutdown, not by the identification timeout
@@ -1532,7 +1531,7 @@ mod tests {
 
             peers.attempts.recv().await.unwrap();
             drop(server.handle);
-            let Shutdown { .. } = server.task.await.unwrap();
+            server.task.await.unwrap();
             let mut count = 1;
             while peers.attempts.recv().await.is_some() {
                 count += 1;
