@@ -8,8 +8,8 @@ slug: /api/outstation/serial_outstation
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Create a `SerialPort` and start the outstation channel on it with `OutstationBuilder.startSerial` (Rust:
-`OutstationBuilder::serial`). The port takes:
+In the bindings, create a `SerialPortConfig` and pass it to `OutstationChannel.createSerial` with the runtime, the channel's
+builder and a `PortStateListener`. In Rust, create a `SerialPort` and pass it to `OutstationBuilder::serial`. The port takes:
 
 * Path of the serial device (e.g., `COM3` on Windows or `/dev/ttyS3` on Linux)
 * `SerialSettings` struct:
@@ -19,7 +19,8 @@ Create a `SerialPort` and start the outstation channel on it with `OutstationBui
   * Parity
   * Flow control
 * Optionally, a `RetryStrategy`: how long to wait before retrying the serial port if it cannot be opened or fails because it is removed from the OS (default: 1 second, backing off to 10).
-* Optionally, a `PortStateListener` (Rust: a `Listener<PortState>`), which reports the port's state: disabled, open, waiting to retry, or shut down.
+
+The `PortStateListener` (Rust: an optional `Listener<PortState>` of the `SerialPort`) reports the port's state: disabled, open, waiting to retry, or shut down.
 
 The channel starts disabled, like any other. Once [enabled](./outstation.mdx), it opens the port in the background, retrying as needed. It behaves identically to channels on other connections.
 

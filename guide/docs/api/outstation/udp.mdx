@@ -8,9 +8,10 @@ slug: /api/outstation/udp_outstation
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Create an `OutstationUdpConfig` with the local address and port the socket binds and the master's address and port.
-Start the outstation channel on it with `OutstationBuilder.startUdp` (Rust: `OutstationBuilder::udp`). The channel starts disabled, like any other. Once [enabled](./outstation.mdx), it opens the socket in the
-background, retrying as needed.
+Create an `OutstationUdpConfig` with the local address and port the socket binds and the master's address and port. Pass
+it to `OutstationChannel.createUdp` with the runtime and the channel's builder (Rust: `OutstationBuilder::udp`). The
+channel starts disabled, like any other. Once [enabled](./outstation.mdx), it opens the socket in the background,
+retrying as needed.
 
 The socket mode decides who the outstation talks to:
 

@@ -12,17 +12,17 @@ An outstation needs three things:
    what only it knows, hand it the master's controls, and tell it what the session is doing.
 3. **A connection**: a TCP or TLS server that hosts one or more channels, a TCP or TLS client, a serial port, or UDP.
 
-An `OutstationBuilder` builds a channel: one or more outstations sharing one connection. Adding an outstation to it gives
-you that outstation's `Outstation` (Rust: `OutstationHandle`), through which you update the points in its database.
-Starting the builder on its connection gives you the channel's `OutstationChannel` (in Rust, `OutstationBuilder::new`
-returns it with the builder), which enables, disables or adjusts the channel while it runs.
+An `OutstationChannelBuilder` (Rust: `OutstationBuilder`) builds a channel: one or more outstations sharing one connection.
+Adding an outstation to it gives you that outstation's `Outstation` (Rust: `OutstationHandle`), through which you update the
+points in its database. Creating the channel from the builder and its connection gives you the channel's `OutstationChannel`
+(in Rust, `OutstationBuilder::new` returns it with the builder), which enables, disables or adjusts the channel while it runs.
 
 ```mermaid
 flowchart LR
     config["Configuration"] --> builder
     app(["Your application"]):::user --> builder
-    builder["OutstationBuilder"] -- "add outstation" --> handle["Outstation"]
-    builder -- "start on a connection" --> channel["OutstationChannel"]
+    builder["OutstationChannelBuilder"] -- "add outstation" --> handle["Outstation"]
+    builder -- "create with a connection" --> channel["OutstationChannel"]
     app -- "transactions" --> handle
     handle --> db[("Database")]
     classDef user fill:#ffffff,stroke:#888888,stroke-dasharray:4 4,color:#333333

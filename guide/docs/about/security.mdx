@@ -199,7 +199,8 @@ your `accept` callback asks for the same way, so a peer that stalls holds up onl
 | Outstation | TLS handshake | `max_handshakes` | 16 | 5 seconds |
 | Master | Link identification | `max_tasks` | 128 | Its timeout, 5 seconds by default |
 
-The limit applies to each listener. While all of its tasks are taken, the server keeps accepting, closes each new
+Set `max_handshakes` on the `Server` in Rust and on the `TlsServerConfig` in the bindings, and `max_tasks` on the
+`LinkIdConfig`. The limit applies to each listener. While all of its tasks are taken, the server keeps accepting, closes each new
 connection that needs a task, and serves the others; the closed peers retry. Peers that stall on purpose can still take
 every task and refuse legitimate connections until they time out. On an untrusted network, give each outstation channel
 a filter naming its masters' addresses instead of accepting any address, and have the master server's `accept` callback
@@ -215,10 +216,10 @@ strictly. [Conformance testing](interoperability.mdx#conformance-testing) checks
 
 TLS is implemented with [rustls](https://github.com/rustls/rustls), not OpenSSL, and is mutually authenticated.
 
-* In authority-based mode, the library trusts only the certificate authority you configure: it never
-  loads the operating system's trust store or any built-in set of roots.
-* In self-signed mode, the peer's certificate is compared byte for byte with the one you configure, and
-  certificate chains are rejected.
+* A configuration that trusts certificate authorities trusts only the ones you configure: it never loads the
+  operating system's trust store or any built-in set of roots.
+* A configuration that pins a certificate compares it byte for byte with the one the peer presents, and certificate
+  chains are rejected.
 * TLS sessions aren't resumed. Every connection makes a full handshake, which checks the peer's certificate, so
   a peer can't reconnect once its certificate has expired.
 

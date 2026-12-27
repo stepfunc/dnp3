@@ -85,7 +85,7 @@ The master shuts down once the channel and every handle made from it are dropped
 Each outstation address can be used once per channel: the master rejects a second association with the same address.
 
 On a UDP channel, use `addUdpAssociation` (Rust: `add_association` on a `UdpMasterBuilder` or `UdpMasterChannel`),
-which also takes the outstation's endpoint; see [UDP](./udp.mdx).
+which also takes the outstation's address and port; see [UDP](./udp.mdx).
 
 ## Removing
 

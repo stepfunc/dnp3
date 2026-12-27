@@ -8,9 +8,11 @@ slug: /api/master/tcp_client
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Create a `TcpClient` from the endpoints to connect to, set its `ClientStateListener`, and start the channel on it with
-`MasterChannel.startTcpClient` (Rust: `MasterBuilder::tcp_client`), the runtime and the
-[channel configuration](./channel_config.mdx). Starting the channel consumes the client.
+In the bindings, create a `TcpClientConfig` from the endpoints to connect to, and pass it to
+`MasterChannel.createTcpClient` with the runtime, the [channel configuration](./channel_config.mdx) and a
+`ClientStateListener`. The channel copies the configurations, so you can use them for other channels.
+
+In Rust, create a `TcpClient` from the endpoints, set its listener, and pass it to `MasterBuilder::tcp_client`.
 
 <Tabs
 groupId="language"
@@ -66,11 +68,17 @@ background, and reconnects after the connection fails.
 ## EndpointList
 
 An `EndpointList` contains remote endpoints the master will try to connect to. It must have at least one entry; additional entries serve as backups. The channel tries each endpoint in order, back to back, until one connects.
-After a successful connection, the next attempt starts again at the first endpoint. Each endpoint is a `<host>:<port>` tuple where "host" is:
+After a successful connection, the next attempt starts again at the first endpoint.
 
-* IPv4 address
-* IPv6 address
-* Domain name
+Each endpoint is a host and a port, where the host is an IPv4 address, an IPv6 address, or a DNS name that the library
+resolves at each connection attempt. In Rust, pass an `Endpoint`, or a `SocketAddr` if you have one. Write an IPv6
+address without brackets. A host that is empty, or contains a `:` and isn't an IPv6 address, is refused. A name that can't be
+resolved is a failed connection attempt, which the client retries.
+
+An outstation that is switched off, or behind a firewall that drops packets, doesn't answer a connection attempt at all. By
+default the attempt then lasts until the operating system gives up, which can take minutes. `EndpointList.setConnectTimeout`
+(Rust: `connect_timeout`) sets a shorter limit, which applies to each address that a DNS name resolves to. In the bindings, a
+timeout of zero removes the limit again.
 
 ## ConnectStrategy
 
@@ -80,22 +88,15 @@ wait `reconnectDelay` before the next attempt.
 
 ## ClientConnectionHandler
 
-To decide each connection attempt yourself, implement a `ClientConnectionHandler` and create the client with
-`TcpClient.createWithHandler` (Rust: `with_handler`) instead of an `EndpointList`. Its `next` callback picks
-the endpoint of the next attempt, with its own timeout and local address, or says how long to wait before asking
-again. `disconnected` returns the delay before reconnecting after a connection fails. The other callbacks report each
-attempt: `connecting`, then `connected` or `connectFailed`, and `resolutionFailed` when a name doesn't resolve.
-
-An attempt cut short because the channel was disabled or shut down reports `connecting`, then neither `connected` nor
-`connectFailed`.
-
-In Rust, `EndpointList::into_handler` returns the handler that a client created from the list uses, so a handler of your
-own can wrap it.
+In Rust, a master can decide each connection attempt itself, as an outstation can in every language: implement a
+`ClientConnectionHandler`, and create the client with `TcpClient::with_handler` instead of an `EndpointList`. The
+outstation's [TCP client](../outstation/tcp_client.mdx#clientconnectionhandler) page describes the handler. A master ignores
+the master address that it can set.
 
 ## TLS
 
-To connect with TLS, give the client a `TlsClientConfig` with `TcpClient.setTls` (Rust: `tls`) before you
-start the channel. Everything else on this page applies unchanged. See [TLS](../tls.mdx) for the configuration's
+To connect with TLS, create a `TlsClientConfig` and pass it to `MasterChannel.createTlsClient`, which takes the same
+arguments as `createTcpClient` otherwise. In Rust, pass it to `TcpClient::tls`. Everything else on this page applies unchanged. See [TLS](../tls.mdx) for the configuration's
 options and for generating certificates.
 
 ### Certificate authority-based configuration
