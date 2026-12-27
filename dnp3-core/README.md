@@ -2,22 +2,22 @@ Commercial library by [Step Function I/O](https://stepfunc.io/)
 
 # DNP3 core
 
-The sans-I/O DNP3 (IEEE 1815) master and outstation that the [dnp3] crate runs on
-[Tokio](https://tokio.rs/). Each role is a full protocol stack that does no I/O, reads no clock and
-spawns nothing, so you can run it on any runtime: Tokio, an embedded executor, or a blocking loop on
-bare metal.
+A DNP3 (IEEE 1815) master and outstation, both with a [sans-I/O](https://sans-io.readthedocs.io/)
+API: the library implements the protocol, and your code does the I/O. It never touches a socket,
+reads a clock or spawns a task, so it runs anywhere: on Tokio, on an embedded executor, or in a
+blocking loop on bare metal.
 
-Most applications use [dnp3] instead. It runs both roles on Tokio over TCP, TLS, UDP and serial, and
-the bindings for C, C++, .NET and Java are built on it.
+Most applications use [dnp3] instead. It runs this crate on [Tokio](https://tokio.rs/) over
+TCP, TLS, UDP and serial, and the bindings for C, C++, .NET and Java are built on it.
 
 # Features
 
-- Subset Level 4 master and outstation, plus octet strings and master file transfer, which no subset
-  level defines. By design, the outstation refuses one Level 4 request, a WRITE of its maximum transmit
-  fragment size (g0v240); the guide's [interoperability page](https://docs.stepfunc.io/dnp3/2.0.0-M1/guide/docs/interop#subset-levels)
-  explains why.
+- [Subset Level 4](https://docs.stepfunc.io/dnp3/2.0.0-M1/guide/docs/interop#subset-levels) master
+  and outstation, plus octet strings and master file transfer
 - Converts between DNP3 objects and measurement types such as `BinaryInput` and `AnalogInput`
 - Zero-copy, zero-allocation parsing of application data
+- `no_std`, with buffers allocated once at startup. Polling, event reporting and time
+  synchronization don't allocate after that
 - Written in safe Rust, with sources of panics restricted by lints, and the parsing of data received
   from the network proven panic-free at link time. See the
   [security page](https://docs.stepfunc.io/dnp3/2.0.0-M1/guide/docs/security) of the guide for what is
@@ -25,7 +25,7 @@ the bindings for C, C++, .NET and Java are built on it.
 
 # Cargo features and targets
 
-It's `no_std` and needs a global allocator. Its Cargo features, none of them on by default:
+The crate is `no_std`. None of its Cargo features are on by default:
 
 - **std**: I/O errors from `std::io`, and wall time from `SystemTime`.
 - **tracing**: log through the [tracing](https://crates.io/crates/tracing) crate.
@@ -39,6 +39,16 @@ It builds for targets without atomic compare-and-swap, such as Cortex-M0 and M0+
 riscv32imc, with the tracing feature off. On those targets the master isn't `Send`.
 
 The minimum supported Rust version is 1.100.
+
+# Memory
+
+The crate uses `alloc`, so your program provides a global allocator. Buffers, queues and the event
+buffer are allocated at fixed sizes when you create a master or outstation, and the rest of the setup
+is adding its associations, polls and points. Once running, these are what still allocate:
+
+- Octet string events
+- Device attributes the master writes to the outstation
+- Some of the requests your application makes of the master, such as commands and file transfers
 
 # How it runs
 
