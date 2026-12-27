@@ -72,8 +72,9 @@ After a successful connection, the next attempt starts again at the first endpoi
 
 Each endpoint is a host and a port, where the host is an IPv4 address, an IPv6 address, or a DNS name that the library
 resolves at each connection attempt. In Rust, pass an `Endpoint`, or a `SocketAddr` if you have one. Write an IPv6
-address without brackets. A host that is empty, or contains a `:` and isn't an IPv6 address, is refused. A name that can't be
-resolved is a failed connection attempt, which the client retries.
+address without brackets. A host that is empty, or contains a `:` and isn't an IPv6 address, is refused. So are four
+numbers that aren't an IPv4 address, such as `192.168.001.010`, since a number can't have leading zeros. A name that can't
+be resolved is a failed connection attempt, which the client retries.
 
 An outstation that is switched off, or behind a firewall that drops packets, doesn't answer a connection attempt at all. By
 default the attempt then lasts until the operating system gives up, which can take minutes. `EndpointList.setConnectTimeout`

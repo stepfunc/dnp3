@@ -80,6 +80,9 @@ The endpoint that a client connects to is a host and a port, given separately: `
 bindings have an argument for each. Write an IPv6 address without brackets. A host that is empty, or contains a `:` and isn't an
 IPv6 address, is refused. A client with such a host used to be created, and never connected.
 
+Four numbers that aren't an IPv4 address, as in `192.168.001.010`, are refused too. Write that one as `192.168.1.10`: some
+systems read a number with leading zeros as octal, so the client could connect to `192.168.1.8`.
+
 ### TLS
 
 A TLS configuration is created by a method that says which peers it trusts. The certificate and private key of your own
