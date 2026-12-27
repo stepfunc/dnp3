@@ -141,9 +141,9 @@ void run(State &state)
     runtime_config.num_core_threads = 2;
     dnp3::Runtime runtime(runtime_config);
 
-    dnp3::TcpServer tcp{std::string(endpoint)};
+    dnp3::TcpServerConfig tcp{std::string(endpoint)};
     dnp3::LinkIdConfig link_id_config;
-    auto server = dnp3::MasterServer::start(runtime, tcp, link_id_config, std::make_unique<ConnectionHandler>(state));
+    auto server = dnp3::MasterServer::start_tcp(runtime, tcp, link_id_config, std::make_unique<ConnectionHandler>(state));
 
     dnp3::EndpointList endpoints{std::string(endpoint)};
     dnp3::TcpClientConfig client(endpoints);

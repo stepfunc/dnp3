@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::shared::{SharedDefinitions, TIMEOUT_VALUE};
-use crate::transport::TransportDefinitions;
+use crate::transport::{TransportDefinitions, COPIED_SETTINGS, START_ERRORS};
 use oo_bindgen::model::*;
 
 pub(crate) fn define_server_components(
@@ -43,28 +43,31 @@ pub(crate) fn define_server_components(
         )?
         .build()?;
 
-    let start = lib
-        .define_function("master_server_start")?
+    let start_tcp = lib
+        .define_function("master_server_start_tcp")?
         .doc(
             doc("Start a TCP server that accepts connections from outstations")
                 .details("The behavior of each connection is controlled by callbacks to a user-defined implementation of a {interface:connection_handler}.")
-                .details("The server is consumed, even when binding fails: create a new {class:tcp_server} to retry. The link identification config is copied.")
+                .details(START_ERRORS)
         )?
         .param("runtime", shared.runtime_class.clone(), "Runtime on which to run the server")?
-        .param("server", transport.tcp_server.declaration(), "Where the server accepts connections")?
-        .param("link_id_config", link_id_config.declaration(), "Configuration used when identifying outstations based on received link-frames")?
-        .param("connection_handler", conn_handler, " Callbacks used to accept and start communication sessions")?
-        .returns(master_server.clone(), "Handle to the running server that allows it to be shut down")?
+        .param("tcp", transport.tcp_server_config.declaration(), COPIED_SETTINGS)?
+        .param("link_id_config", link_id_config.declaration(), "Configuration used when identifying outstations based on received link-frames, which is copied")?
+        .param("connection_handler", conn_handler, "Callbacks used to accept and start communication sessions. A call that fails uses it up too.")?
+        .returns(master_server.clone(), "The running server")?
         .fails_with(shared.error_type.clone())?
-        .build_static("start")?;
+        .build_static("start_tcp")?;
 
     let _master_server = lib
         .define_class(&master_server)?
         .destructor(destructor)?
         .method(get_local_port)?
         .method(shutdown)?
-        .doc("A TCP server that accepts connections from outstations, each the channel of one master")?
-        .static_method(start)?
+        .doc(
+            doc("A TCP server that accepts connections from outstations, each the channel of one master")
+                .details("In .NET and Java, keep a reference to it for as long as the server should run: the garbage collector stops a server that nothing refers to."),
+        )?
+        .static_method(start_tcp)?
         .build()?;
 
     Ok(())

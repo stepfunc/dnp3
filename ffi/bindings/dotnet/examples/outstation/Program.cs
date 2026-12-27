@@ -32,12 +32,12 @@ class ExampleOutstation
         var argument = args.Length == 2 ? args[1] : null;
         Action<Runtime> run = args.Length < 1 || args.Length > 2 ? null : args[0] switch
         {
-            "tcp-server" => runtime => RunTcpServer(runtime, argument ?? TcpEndpoint),
+            "tcp-server" => runtime => RunServer(runtime, argument ?? TcpEndpoint, null),
             "tcp-client" => runtime => RunTcpClient(runtime, argument ?? TcpEndpoint),
             "udp" => runtime => RunUdp(runtime, argument ?? UdpRemoteEndpoint),
             "serial" => runtime => RunSerial(runtime, argument ?? SerialPortPath),
-            "tls-ca" => runtime => RunTlsServer(runtime, argument ?? TlsEndpoint, GetCaTlsConfig()),
-            "tls-self-signed" => runtime => RunTlsServer(runtime, argument ?? TlsEndpoint, GetSelfSignedTlsConfig()),
+            "tls-ca" => runtime => RunServer(runtime, argument ?? TlsEndpoint, GetCaTlsConfig()),
+            "tls-self-signed" => runtime => RunServer(runtime, argument ?? TlsEndpoint, GetSelfSignedTlsConfig()),
             _ => null,
         };
         if (run == null)
@@ -64,28 +64,6 @@ class ExampleOutstation
         {
             // shuts down the server and outstation
             runtime.Shutdown();
-        }
-    }
-
-    private static OutstationServer CreateServer(Runtime runtime, string endpoint)
-    {
-        // ANCHOR: create_tcp_server
-        var server = OutstationServer.Create(runtime, new TcpServer(endpoint), LinkErrorMode.Close);
-        // ANCHOR_END: create_tcp_server
-        return server;
-    }
-
-    private static void RunTcpServer(Runtime runtime, string endpoint)
-    {
-        var server = CreateServer(runtime, endpoint);
-        try
-        {
-            RunServer(server);
-        }
-        finally
-        {
-            // shutting the server down here also keeps it referenced (not finalized) while the console loop runs
-            server.Shutdown();
         }
     }
 
@@ -126,16 +104,28 @@ class ExampleOutstation
         RunOutstation(channel, outstation);
     }
 
-    private static void RunTlsServer(Runtime runtime, string endpoint, TlsServerConfig config)
+    // run a TLS server, or a TCP server if `tls` is null
+    private static void RunServer(Runtime runtime, string endpoint, TlsServerConfig tls)
     {
-        var server = CreateServer(runtime, endpoint);
-        // ANCHOR: create_tls_server
-        server.SetTls(config);
-        // ANCHOR_END: create_tls_server
+        // ANCHOR: create_tcp_server
+        var tcp = new TcpServerConfig(endpoint);
+        var serverBuilder = new OutstationServerBuilder(tcp, LinkErrorMode.Close);
+        // ANCHOR_END: create_tcp_server
 
+        // ANCHOR: tcp_server_add_outstation
+        var builder = new OutstationChannelBuilder();
+        var outstation = AddOutstation(builder);
+        var channel = serverBuilder.AddChannel(
+            builder,
+            AddressFilter.Any(),
+            new LogListener("connection")
+        );
+        // ANCHOR_END: tcp_server_add_outstation
+
+        var server = StartServer(runtime, serverBuilder, tls);
         try
         {
-            RunServer(server);
+            RunOutstation(channel, outstation);
         }
         finally
         {
@@ -144,23 +134,19 @@ class ExampleOutstation
         }
     }
 
-    private static void RunServer(OutstationServer server)
+    private static OutstationServer StartServer(Runtime runtime, OutstationServerBuilder serverBuilder, TlsServerConfig config)
     {
-        // ANCHOR: tcp_server_add_outstation
-        var builder = new OutstationChannelBuilder();
-        var outstation = AddOutstation(builder);
-        var channel = server.AddChannel(
-            builder,
-            AddressFilter.Any(),
-            new LogListener("connection")
-        );
-        // ANCHOR_END: tcp_server_add_outstation
-
+        if (config != null)
+        {
+            // ANCHOR: create_tls_server
+            var tlsServer = OutstationServer.StartTls(runtime, serverBuilder, config);
+            // ANCHOR_END: create_tls_server
+            return tlsServer;
+        }
         // ANCHOR: tcp_server_bind
-        server.Bind();
+        var server = OutstationServer.StartTcp(runtime, serverBuilder);
         // ANCHOR_END: tcp_server_bind
-
-        RunOutstation(channel, outstation);
+        return server;
     }
 
     // the example's one outstation, added to the channel the builder builds, with its points

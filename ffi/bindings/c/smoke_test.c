@@ -295,7 +295,7 @@ static dnp3_param_error_t add_outstation(dnp3_outstation_channel_builder_t *buil
 }
 
 // a channel the server serves for 127.0.0.2, which the master never connects from
-static bool add_other_channel(dnp3_outstation_server_t *server)
+static bool add_other_channel(dnp3_outstation_server_builder_t *server)
 {
     dnp3_address_filter_t *filter = NULL;
     if (!check_param(dnp3_address_filter_create("127.0.0.2", &filter), "create the other channel's filter")) {
@@ -304,29 +304,19 @@ static bool add_other_channel(dnp3_outstation_server_t *server)
     dnp3_outstation_channel_builder_t *builder = dnp3_outstation_channel_builder_create();
     dnp3_connection_state_listener_t listener = {0};
     dnp3_outstation_channel_t *channel = NULL;
-    dnp3_param_error_t err = dnp3_outstation_server_add_channel(server, builder, filter, listener, &channel);
+    dnp3_param_error_t err = dnp3_outstation_server_builder_add_channel(server, builder, filter, listener, &channel);
     dnp3_address_filter_destroy(filter);
     dnp3_outstation_channel_builder_destroy(builder);
-    // the server holds the channel
+    // the server's builder holds the channel
     dnp3_outstation_channel_destroy(channel);
     return check_param(err, "add the other channel");
 }
 
 // two outstations on one channel: the first answers at OUTSTATION_ADDRESS, the second at
 // SECOND_OUTSTATION_ADDRESS
-static bool start_outstations(dnp3_runtime_t *runtime, state_t *state, dnp3_outstation_server_t **server,
-                              dnp3_outstation_channel_t **channel, dnp3_outstation_t **first, dnp3_outstation_t **second)
+static bool add_channel(dnp3_outstation_server_builder_t *server, state_t *state, dnp3_outstation_channel_t **channel,
+                        dnp3_outstation_t **first, dnp3_outstation_t **second)
 {
-    dnp3_tcp_server_t *tcp = NULL;
-    if (!check_param(dnp3_tcp_server_create(ENDPOINT, &tcp), "create the TCP server")) {
-        return false;
-    }
-    dnp3_param_error_t err = dnp3_outstation_server_create(runtime, tcp, DNP3_LINK_ERROR_MODE_CLOSE, server);
-    dnp3_tcp_server_destroy(tcp);
-    if (!check_param(err, "create the outstation server") || !add_other_channel(*server)) {
-        return false;
-    }
-
     dnp3_outstation_channel_builder_t *builder = dnp3_outstation_channel_builder_create();
     dnp3_outstation_application_t controls = {.operate_g12v1 = &operate_g12v1, .ctx = state};
     dnp3_outstation_application_t no_controls = {0};
@@ -343,18 +333,10 @@ static bool start_outstations(dnp3_runtime_t *runtime, state_t *state, dnp3_outs
     dnp3_outstation_channel_builder_set_rx_buffer_size(builder, 0);
     if (ok) {
         dnp3_connection_state_listener_t listener = {0};
-        dnp3_address_filter_t *any = dnp3_address_filter_any();
-        // catches a refusal that consumes the builder: the next call would fail with consumed
-        ok = check(dnp3_outstation_server_add_channel(*server, builder, any, listener, channel) == DNP3_PARAM_ERROR_ADDRESS_FILTER_CONFLICT,
-                   "a filter that overlaps the other channel's is refused");
-        dnp3_address_filter_destroy(any);
-    }
-    if (ok) {
-        dnp3_connection_state_listener_t listener = {0};
         dnp3_address_filter_t *filter = NULL;
-        err = dnp3_address_filter_create("127.0.0.1", &filter);
+        dnp3_param_error_t err = dnp3_address_filter_create("127.0.0.1", &filter);
         if (!err) {
-            err = dnp3_outstation_server_add_channel(*server, builder, filter, listener, channel);
+            err = dnp3_outstation_server_builder_add_channel(server, builder, filter, listener, channel);
         }
         dnp3_address_filter_destroy(filter);
         // adding the channel took the builder: what's left only reports that it was consumed
@@ -364,16 +346,27 @@ static bool start_outstations(dnp3_runtime_t *runtime, state_t *state, dnp3_outs
     }
     dnp3_outstation_channel_builder_destroy(builder);
     dnp3_outstation_destroy(duplicate);
-    if (!ok) {
-        return false;
-    }
+    return ok;
+}
 
-    if (!check_param(dnp3_outstation_server_bind(*server), "bind the server")) {
+static bool start_outstations(dnp3_runtime_t *runtime, state_t *state, dnp3_outstation_server_t **server,
+                              dnp3_outstation_channel_t **channel, dnp3_outstation_t **first, dnp3_outstation_t **second)
+{
+    dnp3_tcp_server_config_t *tcp = NULL;
+    if (!check_param(dnp3_tcp_server_config_create(ENDPOINT, &tcp), "create the TCP server's settings")) {
         return false;
     }
+    dnp3_outstation_server_builder_t *builder = NULL;
+    dnp3_param_error_t err = dnp3_outstation_server_builder_create(tcp, DNP3_LINK_ERROR_MODE_CLOSE, &builder);
+    dnp3_tcp_server_config_destroy(tcp);
+
+    bool ok = check_param(err, "create the server's builder") && add_other_channel(builder) &&
+              add_channel(builder, state, channel, first, second) &&
+              check_param(dnp3_outstation_server_start_tcp(runtime, builder, server), "start the server");
+    dnp3_outstation_server_builder_destroy(builder);
     // a channel starts disabled
     dnp3_outstation_channel_enable(*channel);
-    return true;
+    return ok;
 }
 
 static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_channel_t **channel, dnp3_association_id_t *first,

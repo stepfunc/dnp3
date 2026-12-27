@@ -41,14 +41,13 @@ constexpr const char *SELF_SIGNED_ENTITY_KEY = "./certs/self_signed/entity2_key.
 // number of points of each type in the example's database
 constexpr uint16_t POINT_COUNT = 10;
 
-void run_tcp_server(Runtime &runtime, const std::string &endpoint);
 void run_tcp_client(Runtime &runtime, const std::string &endpoint);
 void run_tcp_client_with_connection_handler(Runtime &runtime);
 void run_udp(Runtime &runtime, const std::string &remote_endpoint);
 void run_serial(Runtime &runtime, const std::string &path);
 void run_tls_server(Runtime &runtime, const std::string &endpoint, const TlsServerConfig &config);
-OutstationServer create_server(Runtime &runtime, const std::string &endpoint);
-void run_server(OutstationServer &server);
+void run_server(Runtime &runtime, const std::string &endpoint, const TlsServerConfig *tls);
+OutstationServer start_server(Runtime &runtime, OutstationServerBuilder &server_builder, const TlsServerConfig *tls);
 Outstation add_outstation(OutstationChannelBuilder &builder);
 void run_outstation(OutstationChannel &channel, Outstation &outstation);
 void print_help();
@@ -80,7 +79,7 @@ int main(int argc, char *argv[])
 
     try {
         if (transport == "tcp-server") {
-            run_tcp_server(runtime, argument ? argument : TCP_ENDPOINT);
+            run_server(runtime, argument ? argument : TCP_ENDPOINT, nullptr);
         }
         else if (transport == "tcp-client") {
             run_tcp_client(runtime, argument ? argument : TCP_ENDPOINT);
@@ -111,22 +110,6 @@ int main(int argc, char *argv[])
     }
 
     return EXIT_SUCCESS;
-}
-
-OutstationServer create_server(Runtime &runtime, const std::string &endpoint)
-{
-    // ANCHOR: create_tcp_server
-    TcpServer tcp(endpoint);
-    auto server = OutstationServer::create(runtime, tcp, LinkErrorMode::close);
-    // ANCHOR_END: create_tcp_server
-    return server;
-}
-
-void run_tcp_server(Runtime &runtime, const std::string &endpoint)
-{
-    std::cout << "Starting TCP server on " << endpoint << std::endl;
-    auto server = create_server(runtime, endpoint);
-    run_server(server);
 }
 
 void run_tcp_client(Runtime &runtime, const std::string &endpoint)
@@ -203,33 +186,47 @@ void run_serial(Runtime &runtime, const std::string &path)
 
 void run_tls_server(Runtime &runtime, const std::string &endpoint, const TlsServerConfig &config)
 {
-    std::cout << "Starting TLS server on " << endpoint << std::endl;
-    auto server = create_server(runtime, endpoint);
-    // ANCHOR: create_tls_server
-    server.set_tls(config);
-    // ANCHOR_END: create_tls_server
-
-    run_server(server);
+    run_server(runtime, endpoint, &config);
 }
 
-void run_server(OutstationServer &server)
+// run a TLS server, or a TCP server if `tls` is null
+void run_server(Runtime &runtime, const std::string &endpoint, const TlsServerConfig *tls)
 {
+    std::cout << "Starting " << (tls ? "TLS" : "TCP") << " server on " << endpoint << std::endl;
+    // ANCHOR: create_tcp_server
+    TcpServerConfig tcp(endpoint);
+    OutstationServerBuilder server_builder(tcp, LinkErrorMode::close);
+    // ANCHOR_END: create_tcp_server
+
     // ANCHOR: tcp_server_add_outstation
     OutstationChannelBuilder builder;
     auto outstation = add_outstation(builder);
     auto filter = AddressFilter::any();
-    auto channel = server.add_channel(
+    auto channel = server_builder.add_channel(
         builder,
         filter,
         connection_state_listener([](ConnectionState state) { std::cout << "connection state: " << to_string(state) << std::endl; })
     );
     // ANCHOR_END: tcp_server_add_outstation
 
-    // ANCHOR: tcp_server_bind
-    server.bind();
-    // ANCHOR_END: tcp_server_bind
-
+    // the server stops when this is destroyed
+    auto server = start_server(runtime, server_builder, tls);
     run_outstation(channel, outstation);
+}
+
+OutstationServer start_server(Runtime &runtime, OutstationServerBuilder &server_builder, const TlsServerConfig *tls)
+{
+    if (tls) {
+        const TlsServerConfig &config = *tls;
+        // ANCHOR: create_tls_server
+        auto server = OutstationServer::start_tls(runtime, server_builder, config);
+        // ANCHOR_END: create_tls_server
+        return server;
+    }
+    // ANCHOR: tcp_server_bind
+    auto server = OutstationServer::start_tcp(runtime, server_builder);
+    // ANCHOR_END: tcp_server_bind
+    return server;
 }
 
 // the example's one outstation, added to the channel `builder` builds, with its points

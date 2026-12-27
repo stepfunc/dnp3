@@ -185,8 +185,8 @@ void run(State &state)
     runtime_config.num_core_threads = 2;
     dnp3::Runtime runtime(runtime_config);
 
-    dnp3::TcpServer tcp{std::string(endpoint)};
-    auto server = dnp3::OutstationServer::create(runtime, tcp, dnp3::LinkErrorMode::close);
+    dnp3::TcpServerConfig tcp{std::string(endpoint)};
+    dnp3::OutstationServerBuilder server_builder(tcp, dnp3::LinkErrorMode::close);
     dnp3::OutstationConfig outstation_config(outstation_address, master_address);
     dnp3::DatabaseConfig database_config(dnp3::EventBufferConfig::no_events());
     dnp3::OutstationChannelBuilder builder;
@@ -201,7 +201,7 @@ void run(State &state)
     auto outstation = builder.add_outstation(outstation_config, database_config, std::make_unique<OutstationApplication>(state));
     outstation.transaction(add_points);
     auto filter = dnp3::AddressFilter::any();
-    auto outstation_channel = server.add_channel(builder, filter, dnp3::functional::connection_state_listener([](dnp3::ConnectionState) {}));
+    auto outstation_channel = server_builder.add_channel(builder, filter, dnp3::functional::connection_state_listener([](dnp3::ConnectionState) {}));
     // adding the channel took the builder: what's left only reports that it was consumed
     try {
         builder.add_outstation(outstation_config, database_config, std::make_unique<OutstationApplication>(state));
@@ -210,7 +210,7 @@ void run(State &state)
     catch (const dnp3::ParamException &ex) {
         check(ex.error == dnp3::ParamError::consumed, "an added builder is consumed");
     }
-    server.bind();
+    auto server = dnp3::OutstationServer::start_tcp(runtime, server_builder);
     // a channel starts disabled
     outstation_channel.enable();
 

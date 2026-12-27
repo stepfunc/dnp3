@@ -17,7 +17,7 @@ use dnp3::tcp::{AcceptAction, AcceptConfig, AcceptedSession, LinkIdConfig, Rejec
 use crate::ffi;
 use crate::ffi::ParamError;
 use crate::handler::Application;
-use crate::slot::{Config, Slot};
+use crate::slot::Config;
 
 pub struct MasterServer {
     handle: ServerHandle,
@@ -49,23 +49,16 @@ pub(crate) unsafe fn master_server_shutdown(instance: *mut MasterServer) {
     }
 }
 
-pub(crate) unsafe fn master_server_start(
+pub(crate) unsafe fn master_server_start_tcp(
     runtime: *mut crate::Runtime,
-    server: *mut crate::TcpServer,
+    tcp: *mut crate::TcpServerConfig,
     link_id_config: *mut crate::LinkIdConfig,
     connection_handler: ffi::ConnectionHandler,
 ) -> Result<*mut MasterServer, ParamError> {
     let runtime = crate::runtime_handle(runtime)?;
-    let link_id_config = Config::copy(link_id_config)?;
-    let server_slot = Slot::get(server)?;
-    // taken inside the future the runtime runs, so a refused call leaves the server unconsumed
-    let (handle, task) = runtime.block_on(async {
-        let server = server_slot.take()?;
-        dnp3::tcp::MasterServer::new(server, link_id_config)
-            .bind()
-            .await
-            .map_err(ParamError::from)
-    })??;
+    let tcp = Config::copy(tcp)?.server();
+    let server = dnp3::tcp::MasterServer::new(tcp, Config::copy(link_id_config)?);
+    let (handle, task) = runtime.block_on(server.bind())??;
     runtime.spawn(task.run(connection_handler))?;
     Ok(Box::into_raw(Box::new(MasterServer { handle })))
 }

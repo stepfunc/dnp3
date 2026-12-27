@@ -48,10 +48,10 @@ namespace dnp3_tests
                 new SmokeTest.OutstationApplication());
 
         // a channel of one outstation on `server`, enabled: one starts disabled
-        static (OutstationChannel Channel, Outstation Outstation) AddChannel(OutstationServer server, ushort address)
+        static (OutstationChannel Channel, Outstation Outstation) AddChannel(OutstationServerBuilder serverBuilder, ushort address)
         {
             var (builder, outstation) = CreateBuilder(address);
-            var channel = server.AddChannel(builder, AddressFilter.Any(), dnp3.functional.ConnectionStateListener.create(state => { }));
+            var channel = serverBuilder.AddChannel(builder, AddressFilter.Any(), dnp3.functional.ConnectionStateListener.create(state => { }));
             channel.Enable();
             return (channel, outstation);
         }
@@ -170,9 +170,9 @@ namespace dnp3_tests
             var association = AddAssociation(channel, OutstationAddress, new SmokeTest.ReadHandler());
             var poll = channel.AddPoll(association, Class0(), TimeSpan.FromSeconds(60));
             var udpChannel = MasterChannel.CreateUdp(runtime, new MasterUdpConfig("127.0.0.1:0"), new MasterChannelConfig(MasterAddress));
-            var server = OutstationServer.Create(runtime, new TcpServer(Endpoint(20131)), LinkErrorMode.Close);
-            var station = AddChannel(server, OutstationAddress);
-            server.Bind();
+            var serverBuilder = new OutstationServerBuilder(new TcpServerConfig(Endpoint(20131)), LinkErrorMode.Close);
+            var station = AddChannel(serverBuilder, OutstationAddress);
+            var server = OutstationServer.StartTcp(runtime, serverBuilder);
 
             runtime.Shutdown();
 
@@ -234,9 +234,9 @@ namespace dnp3_tests
             var runtime = CreateRuntime();
             try
             {
-                var server = OutstationServer.Create(runtime, new TcpServer(Endpoint(20133)), LinkErrorMode.Close);
-                AddBinaryInput(AddChannel(server, OutstationAddress).Outstation);
-                server.Bind();
+                var serverBuilder = new OutstationServerBuilder(new TcpServerConfig(Endpoint(20133)), LinkErrorMode.Close);
+                AddBinaryInput(AddChannel(serverBuilder, OutstationAddress).Outstation);
+                var server = OutstationServer.StartTcp(runtime, serverBuilder);
 
                 var entered = new ManualResetEventSlim();
                 var release = new ManualResetEventSlim();
@@ -300,8 +300,8 @@ namespace dnp3_tests
             }
         }
 
-        // catches server shutdowns that keep the listener open, errors other than Consumed after an
-        // OutstationServer's shutdown, and a wrong port reported for a server bound to port 0
+        // catches server shutdowns that keep the listener open, a wrong port reported for a server bound
+        // to port 0, and a port that a shutdown clears
         [TestMethod]
         [Timeout(60000)]
         public async Task ServerShutdown()
@@ -309,11 +309,10 @@ namespace dnp3_tests
             var runtime = CreateRuntime();
             try
             {
-                var outstationServer = OutstationServer.Create(runtime, new TcpServer(Endpoint(0)), LinkErrorMode.Close);
-                var station = AddChannel(outstationServer, OutstationAddress);
-                Assert.AreEqual(0, outstationServer.GetLocalPort());
-                outstationServer.Bind();
-                var masterServer = MasterServer.Start(runtime, new TcpServer(Endpoint(0)), new LinkIdConfig(), new ConnectionHandler());
+                var serverBuilder = new OutstationServerBuilder(new TcpServerConfig(Endpoint(0)), LinkErrorMode.Close);
+                var station = AddChannel(serverBuilder, OutstationAddress);
+                var outstationServer = OutstationServer.StartTcp(runtime, serverBuilder);
+                var masterServer = MasterServer.StartTcp(runtime, new TcpServerConfig(Endpoint(0)), new LinkIdConfig(), new ConnectionHandler());
                 var outstationPort = outstationServer.GetLocalPort();
                 var masterPort = masterServer.GetLocalPort();
                 Assert.AreNotEqual(outstationPort, masterPort);
@@ -330,9 +329,7 @@ namespace dnp3_tests
                 masterServer.Shutdown();
                 masterServer.Shutdown();
 
-                AssertParamError(ParamError.Consumed, () => AddChannel(outstationServer, 1025));
-                AssertParamError(ParamError.Consumed, () => outstationServer.Bind());
-                Assert.AreEqual(0, outstationServer.GetLocalPort());
+                Assert.AreEqual(outstationPort, outstationServer.GetLocalPort());
                 Assert.AreEqual(masterPort, masterServer.GetLocalPort());
                 await AwaitPortReleased(outstationPort);
                 await AwaitPortReleased(masterPort);

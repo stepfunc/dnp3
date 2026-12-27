@@ -198,7 +198,7 @@ impl Server {
     }
 
     /// Fails if `filter` overlaps the filter of a channel already added
-    pub(crate) fn check_filter(&mut self, filter: &AddressFilter) -> Result<(), FilterError> {
+    fn check_filter(&mut self, filter: &AddressFilter) -> Result<(), FilterError> {
         // a channel shut down, or whose task was dropped, no longer holds its filter
         self.router.outstations.retain(OutstationInfo::is_available);
         if self

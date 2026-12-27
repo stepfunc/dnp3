@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! What channels and servers connect with. The settings classes are copied into each channel created
-//! from them, which gets its Rust transport, with its callbacks, only then.
+//! What channels and servers connect with. The settings classes are copied into each channel or server
+//! created from them, which gets its Rust transport, with its callbacks, only then.
 
 use std::ffi::CStr;
 use std::net::SocketAddr;
@@ -13,19 +13,19 @@ use std::time::Duration;
 
 use dnp3::app::Period;
 use dnp3::link::LinkErrorMode;
-use dnp3::tcp::TcpClient;
+use dnp3::tcp::{TcpClient, TcpServer};
 use dnp3::udp::UdpEndpoint;
 
 use crate::client_connection_handler::ClientConnectionHandlerAdapter;
 use crate::ffi;
 use crate::ffi::ParamError;
-use crate::slot::{Config, Slot};
+use crate::slot::Config;
 use crate::SerialPortSettings;
 
-pub type TcpServer = Slot<dnp3::tcp::TcpServer>;
 pub type EndpointList = Config<dnp3::tcp::EndpointList>;
 pub type TcpClientConfig = Config<TcpClientSettings>;
 pub type TcpHandlerConfig = Config<TcpHandlerSettings>;
+pub type TcpServerConfig = Config<TcpServerSettings>;
 pub type SerialPortConfig = Config<SerialPortSettings>;
 pub type MasterUdpConfig = Config<UdpEndpoint>;
 
@@ -79,7 +79,24 @@ impl TcpOptions {
     }
 }
 
-/// Set an option of a client with `setter`, if the application set it
+/// What a [`TcpServerConfig`] holds, where an option that isn't set keeps the default of [`TcpServer`]
+#[derive(Copy, Clone)]
+pub struct TcpServerSettings {
+    address: SocketAddr,
+    no_delay: Option<bool>,
+}
+
+impl TcpServerSettings {
+    pub(crate) fn server(self) -> TcpServer {
+        set(
+            TcpServer::new(self.address),
+            self.no_delay,
+            TcpServer::no_delay,
+        )
+    }
+}
+
+/// Set an option of a client or server with `setter`, if the application set it
 fn set<B, T, F: FnOnce(B, T) -> B>(builder: B, value: Option<T>, setter: F) -> B {
     match value {
         Some(value) => setter(builder, value),
@@ -206,20 +223,24 @@ pub(crate) unsafe fn tcp_handler_config_set_no_delay(instance: *mut TcpHandlerCo
     });
 }
 
-pub(crate) unsafe fn tcp_server_create(address: &CStr) -> Result<*mut TcpServer, ParamError> {
-    let address: SocketAddr = address.to_str()?.parse()?;
-    Ok(Slot::create(dnp3::tcp::TcpServer::new(address)))
+pub(crate) unsafe fn tcp_server_config_create(
+    address: &CStr,
+) -> Result<*mut TcpServerConfig, ParamError> {
+    Ok(Config::create(TcpServerSettings {
+        address: address.to_str()?.parse()?,
+        no_delay: None,
+    }))
 }
 
-pub(crate) unsafe fn tcp_server_destroy(instance: *mut TcpServer) {
-    Slot::destroy(instance)
+pub(crate) unsafe fn tcp_server_config_destroy(instance: *mut TcpServerConfig) {
+    Config::destroy(instance)
 }
 
-pub(crate) unsafe fn tcp_server_set_no_delay(
-    instance: *mut TcpServer,
-    value: bool,
-) -> Result<(), ParamError> {
-    Slot::update(instance, |x| x.no_delay(value))
+pub(crate) unsafe fn tcp_server_config_set_no_delay(instance: *mut TcpServerConfig, value: bool) {
+    let _ = Config::update(instance, |x| TcpServerSettings {
+        no_delay: Some(value),
+        ..x
+    });
 }
 
 pub(crate) unsafe fn serial_port_config_create(

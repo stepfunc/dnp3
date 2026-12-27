@@ -30,35 +30,11 @@ impl<T> Slot<T> {
         }
     }
 
-    /// The instance, if it still holds its value
-    pub(crate) unsafe fn get<'a>(instance: *mut Self) -> Result<&'a mut Self, ParamError> {
-        let slot = instance.as_mut().ok_or(ParamError::NullParameter)?;
-        if slot.0.is_none() {
-            return Err(ParamError::Consumed);
-        }
-        Ok(slot)
-    }
-
-    /// Replace the value with what `change` makes of it
-    ///
-    /// `change` runs with no borrow of the instance held, since it may call foreign code: a call on
-    /// the same instance from inside it finds the slot empty and fails with `Consumed`.
-    pub(crate) unsafe fn update(
-        instance: *mut Self,
-        change: impl FnOnce(T) -> T,
-    ) -> Result<(), ParamError> {
-        let value = Self::take_from(instance)?;
-        let value = change(value);
-        if let Some(slot) = instance.as_mut() {
-            slot.0 = Some(value);
-        }
-        Ok(())
-    }
-
     /// Apply `change` to the value, and return what it returns
     ///
-    /// `change` runs with the value out of the instance, as in [`Self::update`], since dropping
-    /// what it refuses may call foreign code.
+    /// `change` runs with no borrow of the instance held, since dropping what it refuses may call
+    /// foreign code: a call on the same instance from inside it finds the slot empty and fails with
+    /// `Consumed`.
     pub(crate) unsafe fn with<R, F: FnOnce(&mut T) -> R>(
         instance: *mut Self,
         change: F,
@@ -71,14 +47,10 @@ impl<T> Slot<T> {
         Ok(result)
     }
 
-    /// Take the value of a checked instance, leaving a shell
-    pub(crate) fn take(&mut self) -> Result<T, ParamError> {
-        self.0.take().ok_or(ParamError::Consumed)
-    }
-
     /// Take the value, leaving a shell
     pub(crate) unsafe fn take_from(instance: *mut Self) -> Result<T, ParamError> {
-        instance.as_mut().ok_or(ParamError::NullParameter)?.take()
+        let slot = instance.as_mut().ok_or(ParamError::NullParameter)?;
+        slot.0.take().ok_or(ParamError::Consumed)
     }
 }
 

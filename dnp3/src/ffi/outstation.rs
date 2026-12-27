@@ -9,7 +9,6 @@ use crate::outstation::{
     OutstationApplication, OutstationBuilder, OutstationChannelConfig, OutstationConfig,
     OutstationError, OutstationHandle,
 };
-use crate::tcp::{AddressFilter, FilterError, Server};
 
 /// The handle to an outstation's database that the bindings' application adapter lends to
 /// foreign callbacks, which can't take the generic database access Rust callbacks are given
@@ -37,12 +36,6 @@ impl DatabaseHandle {
     {
         self.0.transaction(func)
     }
-}
-
-/// Fails as [`Server::add_channel`] would with `filter`, so the bindings can refuse a channel before
-/// it owns their callbacks: dropping those runs foreign code, which mustn't run under their lock
-pub fn check_filter(server: &mut Server, filter: &AddressFilter) -> Result<(), FilterError> {
-    server.check_filter(filter)
 }
 
 /// [`OutstationBuilder::add_outstation`], over a database that `application` has a handle to

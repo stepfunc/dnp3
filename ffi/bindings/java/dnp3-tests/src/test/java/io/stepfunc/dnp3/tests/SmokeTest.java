@@ -102,8 +102,8 @@ class SmokeTest {
   void masterReadsAndOperatesOutstation() throws Exception {
     Runtime runtime = new Runtime(new RuntimeConfig().withNumCoreThreads(ushort(2)));
     try {
-      OutstationServer server =
-          OutstationServer.create(runtime, new TcpServer(ENDPOINT), LinkErrorMode.CLOSE);
+      OutstationServerBuilder serverBuilder =
+          new OutstationServerBuilder(new TcpServerConfig(ENDPOINT), LinkErrorMode.CLOSE);
       // the CROB select throws
       TestOutstationApplication application =
           new TestOutstationApplication() {
@@ -117,14 +117,14 @@ class SmokeTest {
       builder.setWriteTimeout(Duration.ofSeconds(10));
       addOutstation(builder, OUTSTATION_ADDRESS, application, true, 42.0);
       OutstationChannel outstationChannel =
-          server.addChannel(builder, AddressFilter.any(), state -> {});
+          serverBuilder.addChannel(builder, AddressFilter.any(), state -> {});
       // adding the channel took the builder: what's left only reports that it was consumed
       ParamException consumed =
           assertThrows(
               ParamException.class,
               () -> addOutstation(builder, ushort(1025), application, true, 42.0));
       assertEquals(ParamError.CONSUMED, consumed.error);
-      server.bind();
+      OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
       // a channel starts disabled
       outstationChannel.enable();
 
@@ -215,11 +215,12 @@ class SmokeTest {
       OutstationChannelBuilder builder = new OutstationChannelBuilder();
       addOutstation(builder, OUTSTATION_ADDRESS, firstControls, true, 42.0);
       addOutstation(builder, secondAddress, secondControls, false, 7.0);
-      OutstationServer server =
-          OutstationServer.create(runtime, new TcpServer(MULTI_DROP_ENDPOINT), LinkErrorMode.CLOSE);
+      OutstationServerBuilder serverBuilder =
+          new OutstationServerBuilder(
+              new TcpServerConfig(MULTI_DROP_ENDPOINT), LinkErrorMode.CLOSE);
       OutstationChannel outstationChannel =
-          server.addChannel(builder, AddressFilter.any(), state -> {});
-      server.bind();
+          serverBuilder.addChannel(builder, AddressFilter.any(), state -> {});
+      OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
       outstationChannel.enable();
 
       CompletableFuture<Void> connected = new CompletableFuture<>();
