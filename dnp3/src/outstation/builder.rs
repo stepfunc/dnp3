@@ -207,7 +207,9 @@ impl PhysLayerKind {
                         .await
                 }
                 Self::Server(route) => {
-                    let span = route.span();
+                    // it names no link address: a connection can carry several, as on a multi-drop
+                    // line, so each session's span names its peer instead
+                    let span = tracing::info_span!("dnp3-outstation-tcp");
                     route.into_adapter(session).run().instrument(span).await
                 }
             }

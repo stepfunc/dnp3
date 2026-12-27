@@ -111,7 +111,7 @@ struct AcceptTask<L = tokio::net::TcpListener> {
 #[must_use = "a ServerTask does nothing unless you call .run()"]
 pub struct ServerTask {
     inner: AcceptTask,
-    span: tracing::Span,
+    addr: SocketAddr,
 }
 
 impl std::fmt::Debug for ServerTask {
@@ -192,8 +192,7 @@ impl Server {
             return Err(FilterError);
         }
 
-        let (route, sender) =
-            ServerRoute::create(Box::new(listener), self.link_error_mode, self.tcp.address());
+        let (route, sender) = ServerRoute::create(Box::new(listener), self.link_error_mode);
         let channel = builder.channel().clone();
         let run = channel.observer();
         let task = builder.into_task(PhysLayerKind::Server(route));
@@ -213,17 +212,20 @@ impl Server {
     pub async fn bind(self) -> std::io::Result<(ServerHandle, ServerTask)> {
         let listener = self.tcp.bind().await?;
         let addr = listener.local_addr()?;
-        let span = tracing::info_span!("tcp-server", "listen" = ?addr);
         let (signal, inner) = self.router.accept_task(listener);
-        Ok((ServerHandle { addr, signal }, ServerTask { inner, span }))
+        Ok((ServerHandle { addr, signal }, ServerTask { inner, addr }))
     }
 }
 
 impl ServerTask {
     /// The future that accepts connections and routes them to the outstations, until the server's
     /// handle shuts it down or is dropped
-    pub fn run(self) -> impl Future<Output = Shutdown> + Send {
-        self.inner.run().instrument(self.span)
+    pub fn run(self) -> impl Future<Output = ()> + Send {
+        async move {
+            // created when the future is first polled, so its parent is the span the caller runs it in
+            let span = tracing::info_span!("dnp3-outstation-tcp-server", "listen" = ?self.addr);
+            self.inner.run().instrument(span).await
+        }
     }
 }
 
@@ -239,7 +241,7 @@ impl Router {
         (signal, task)
     }
 
-    async fn run<L: Listen>(&mut self, listener: L, mut shutdown_rx: ShutdownListener) -> Shutdown {
+    async fn run<L: Listen>(&mut self, listener: L, mut shutdown_rx: ShutdownListener) {
         tracing::info!("accepting connections");
 
         let mut acceptor = Acceptor::new(listener);
@@ -257,8 +259,6 @@ impl Router {
         }
 
         tracing::info!("shutdown");
-
-        Shutdown::default()
     }
 
     /// The next connection, with the server's no-delay setting applied, or the next handshake
@@ -361,7 +361,7 @@ fn handshake<S: Socket>(
 
 impl<L: Listen> AcceptTask<L> {
     // an `async fn` would hold `self` twice: 152 more bytes
-    fn run(mut self) -> impl Future<Output = Shutdown> {
+    fn run(mut self) -> impl Future<Output = ()> {
         async move { self.router.run(self.listener, self.shutdown_rx).await }
     }
 }
@@ -501,7 +501,7 @@ mod tests {
         /// address to connect to and the server's task
         async fn run_on_loopback(
             server: Server,
-        ) -> (ServerHandle, SocketAddr, tokio::task::JoinHandle<Shutdown>) {
+        ) -> (ServerHandle, SocketAddr, tokio::task::JoinHandle<()>) {
             let (handle, task) = server.bind().await.unwrap();
             let addr = handle.local_addr();
             (handle, addr, tokio::spawn(task.run()))
@@ -521,7 +521,7 @@ mod tests {
             ServerHandle,
             SocketAddr,
             Timeline<ConnectionState>,
-            tokio::task::JoinHandle<Shutdown>,
+            tokio::task::JoinHandle<()>,
         ) {
             let (server, timeline) = tls_server(outstation_config(), filter);
             let (handle, addr, task) = run_on_loopback(server).await;
@@ -1077,7 +1077,7 @@ mod tests {
             let _client = tokio::net::TcpStream::connect(addr).await.unwrap();
             assert_eq!(states.recv().await, Some(ConnectionState::Connected));
             drop(handle);
-            let Shutdown { .. } = task.await.unwrap();
+            task.await.unwrap();
         })
         .await;
     }
@@ -1150,7 +1150,7 @@ mod tests {
 
         struct Fixture {
             server: ShutdownSignal,
-            server_task: JoinHandle<Shutdown>,
+            server_task: JoinHandle<()>,
             channel: OutstationChannel,
             outstation: OutstationHandle,
             outstation_task: JoinHandle<()>,
@@ -1670,7 +1670,7 @@ mod tests {
             watchdog(async {
                 let fixture = spawn();
                 fixture.server.shutdown();
-                let Shutdown { .. } = fixture.server_task.await.unwrap();
+                fixture.server_task.await.unwrap();
                 fixture.outstation_task.await.unwrap();
             })
             .await;
