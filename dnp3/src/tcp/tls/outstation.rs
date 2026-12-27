@@ -11,6 +11,7 @@ use std::sync::Arc;
 use sfio_rustls_config::ClientNameVerification;
 use tokio_rustls::rustls;
 use tokio_rustls::rustls::pki_types::ServerName;
+use tokio_rustls::rustls::server::NoServerSessionStorage;
 
 use crate::phys::{PhysLayer, Socket};
 use crate::tcp::tls::{HandshakeError, MinTlsVersion, TlsError, TlsIdentityFiles};
@@ -18,7 +19,8 @@ use crate::tcp::tls::{HandshakeError, MinTlsVersion, TlsError, TlsIdentityFiles}
 /// TLS configuration of a server, which says which clients it trusts
 ///
 /// The server validates each client's certificate during the handshake, and the handshake fails if
-/// it's invalid. One configuration can be cloned for any number of servers.
+/// it's invalid. TLS sessions aren't resumed, so this happens on every connection. One
+/// configuration can be cloned for any number of servers.
 #[derive(Clone)]
 pub struct TlsServerConfig {
     config: Arc<rustls::ServerConfig>,
@@ -112,9 +114,7 @@ impl TlsServerConfig {
         )
         .map_err(TlsError::config)?;
 
-        Ok(Self {
-            config: Arc::new(config),
-        })
+        Ok(Self::new(config))
     }
 
     fn authority(
@@ -133,9 +133,16 @@ impl TlsServerConfig {
         )
         .map_err(TlsError::config)?;
 
-        Ok(Self {
+        Ok(Self::new(config))
+    }
+
+    fn new(mut config: rustls::ServerConfig) -> Self {
+        // a resumed session skips the check of the client's certificate, and the server would resume
+        // one of any age, even after the certificate expires. Without storage it issues no sessions.
+        config.session_storage = Arc::new(NoServerSessionStorage {});
+        Self {
             config: Arc::new(config),
-        })
+        }
     }
 
     /// Run the server's side of a TLS handshake on `socket`, in a future that owns what it needs,
