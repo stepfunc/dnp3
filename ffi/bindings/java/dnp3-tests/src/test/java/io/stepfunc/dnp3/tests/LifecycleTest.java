@@ -117,6 +117,13 @@ class LifecycleTest {
     return new StationServer(OutstationServer.startTcp(runtime, serverBuilder), station);
   }
 
+  // the same server with TLS
+  static OutstationServer startTlsServer(Runtime runtime, TlsServerConfig tls) {
+    OutstationServerBuilder serverBuilder = serverBuilder();
+    addChannel(serverBuilder, OUTSTATION_ADDRESS, AddressFilter.any());
+    return OutstationServer.startTls(runtime, serverBuilder, tls);
+  }
+
   static void addBinaryInput(Outstation outstation) {
     outstation.transaction(
         db -> {
@@ -845,9 +852,7 @@ class LifecycleTest {
   void aTlsServerAcceptsWithTls() throws Exception {
     Runtime runtime = runtime(2);
     try {
-      OutstationServerBuilder serverBuilder = serverBuilder();
-      addChannel(serverBuilder, OUTSTATION_ADDRESS, AddressFilter.any());
-      OutstationServer server = OutstationServer.startTls(runtime, serverBuilder, serverTls());
+      OutstationServer server = startTlsServer(runtime, serverTls());
 
       Connected listener = new Connected();
       MasterChannel channel =
@@ -877,9 +882,7 @@ class LifecycleTest {
 
     Runtime runtime = runtime(2);
     try {
-      OutstationServerBuilder serverBuilder = serverBuilder();
-      addChannel(serverBuilder, OUTSTATION_ADDRESS, AddressFilter.any());
-      OutstationServer server = OutstationServer.startTls(runtime, serverBuilder, tls);
+      OutstationServer server = startTlsServer(runtime, tls);
 
       int port = server.getLocalPort().intValue();
       InetAddress localhost = InetAddress.getByName("127.0.0.1");
@@ -894,6 +897,33 @@ class LifecycleTest {
     } finally {
       runtime.shutdown();
     }
+  }
+
+  // catches a factory that loses the name, which then trusts any name, or one that loses the
+  // password of an encrypted key
+  @Test
+  void theTlsFactoriesTakeTheNameAndThePassword() {
+    String cert = CERTS + "entity1_cert.pem";
+    assertParamError(
+        ParamError.INVALID_DNS_NAME,
+        () -> TlsClientConfig.trustCa("not a name", cert, identity("entity2"), MinTlsVersion.V12));
+    assertParamError(
+        ParamError.INVALID_DNS_NAME,
+        () -> TlsServerConfig.trustCa("not a name", cert, identity("entity2"), MinTlsVersion.V12));
+
+    String ownCert = CERTS + "entity2_cert.pem";
+    String encryptedKey = CERTS + "entity2_key_encrypted.pem";
+    TlsIdentityFiles withPassword = new TlsIdentityFiles(ownCert, encryptedKey, "password");
+    TlsClientConfig.pinCertificate(cert, withPassword, MinTlsVersion.V12);
+    TlsServerConfig.pinCertificate(cert, withPassword, MinTlsVersion.V12);
+
+    TlsIdentityFiles withoutPassword = new TlsIdentityFiles(ownCert, encryptedKey);
+    assertParamError(
+        ParamError.OTHER_TLS_ERROR,
+        () -> TlsClientConfig.pinCertificate(cert, withoutPassword, MinTlsVersion.V12));
+    assertParamError(
+        ParamError.OTHER_TLS_ERROR,
+        () -> TlsServerConfig.pinCertificate(cert, withoutPassword, MinTlsVersion.V12));
   }
 
   static TlsClientConfig clientTls() {

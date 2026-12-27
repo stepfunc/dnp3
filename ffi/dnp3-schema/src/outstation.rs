@@ -113,7 +113,7 @@ fn define_outstation_server_builder(
         .method(add_channel)?
         .doc(doc("An {class:outstation_server} being built: its settings and its channels")
             .details("Nothing runs until {class:outstation_server.start_tcp()} or {class:outstation_server.start_tls()} starts the server. Its channels are fixed from then on.")
-            .details("Each start method uses up the builder it's given, whatever it returns. Afterwards adding a channel or starting it again fails with {enum:param_error.consumed}, and its settings can still be set but have no effect.")
+            .details("Each start method uses up the builder it's given, whatever it returns. Afterwards adding a channel or starting it again fails with {enum:param_error.consumed}.")
             .details("In C, it must still be destroyed.")
             .details("Not safe to use from more than one thread at a time."))?
         .build()?;

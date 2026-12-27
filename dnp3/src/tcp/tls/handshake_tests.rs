@@ -35,19 +35,24 @@ use crate::util::test_support::watchdog;
 /// The subject name of both certificates the authority issued
 const NAME: &str = "test.com";
 
-/// How the configurations validate the peer: against an authority, or a pinned certificate
+/// How the configurations validate the peer, by the constructor they come from
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Trust {
+    /// `trust_ca`
     Authority,
+    /// `trust_ca_any_name`
+    AnyName,
+    /// `pin_certificate`
     Pinned,
 }
 
-const TRUST: [Trust; 2] = [Trust::Authority, Trust::Pinned];
+const TRUST: [Trust; 3] = [Trust::Authority, Trust::AnyName, Trust::Pinned];
 
 /// A client presenting the first entity's certificate
 fn client(trust: Trust, min: MinTlsVersion) -> TlsClientConfig {
     match trust {
         Trust::Authority => ca_client(NAME, min),
+        Trust::AnyName => any_name_client(&ca_chain("ca_cert.pem"), min),
         Trust::Pinned => client_config(min),
     }
 }
@@ -56,6 +61,7 @@ fn client(trust: Trust, min: MinTlsVersion) -> TlsClientConfig {
 fn server(trust: Trust, min: MinTlsVersion) -> TlsServerConfig {
     match trust {
         Trust::Authority => ca_server(NAME, min),
+        Trust::AnyName => any_name_server(&ca_chain("ca_cert.pem"), min),
         Trust::Pinned => server_config(min),
     }
 }
@@ -73,21 +79,21 @@ fn ca_server(name: &str, min: MinTlsVersion) -> TlsServerConfig {
 }
 
 /// A client presenting the first entity's certificate and trusting any server of `authority`
-fn any_name_client(authority: &Path) -> TlsClientConfig {
+fn any_name_client(authority: &Path, min: MinTlsVersion) -> TlsClientConfig {
     let identity = identity(ca_chain, "entity1");
-    TlsClientConfig::trust_ca_any_name(authority, &identity, MinTlsVersion::V1_2).unwrap()
+    TlsClientConfig::trust_ca_any_name(authority, &identity, min).unwrap()
 }
 
 /// A server presenting the second entity's certificate and trusting any client of `authority`
-fn any_name_server(authority: &Path) -> TlsServerConfig {
+fn any_name_server(authority: &Path, min: MinTlsVersion) -> TlsServerConfig {
     let identity = identity(ca_chain, "entity2");
-    TlsServerConfig::trust_ca_any_name(authority, &identity, MinTlsVersion::V1_2).unwrap()
+    TlsServerConfig::trust_ca_any_name(authority, &identity, min).unwrap()
 }
 
 /// A peer that would complete a handshake with [`server`], built without this crate's configuration
 fn peer_client(trust: Trust, versions: ProtocolVersions) -> rustls::ClientConfig {
     match trust {
-        Trust::Authority => sfio_rustls_config::client::authority(
+        Trust::Authority | Trust::AnyName => sfio_rustls_config::client::authority(
             versions,
             ServerNameVerification::SanOrCommonName,
             &ca_chain("ca_cert.pem"),
@@ -103,7 +109,7 @@ fn peer_client(trust: Trust, versions: ProtocolVersions) -> rustls::ClientConfig
 /// A peer that would complete a handshake with [`client`], built without this crate's configuration
 fn peer_server(trust: Trust, versions: ProtocolVersions) -> rustls::ServerConfig {
     match trust {
-        Trust::Authority => sfio_rustls_config::server::authority(
+        Trust::Authority | Trust::AnyName => sfio_rustls_config::server::authority(
             versions,
             ClientNameVerification::None,
             &ca_chain("ca_cert.pem"),
@@ -213,50 +219,21 @@ fn every_constructor_decrypts_the_key_with_its_password() -> Result<(), TlsError
 }
 
 #[tokio::test]
-async fn authority_peers_with_matching_names_complete_the_handshake() {
+async fn peers_that_trust_each_other_complete_the_handshake() {
     watchdog(async {
-        let client = client(Trust::Authority, MinTlsVersion::V1_2);
-        let server = server(Trust::Authority, MinTlsVersion::V1_2);
+        for trust in TRUST {
+            let client = client(trust, MinTlsVersion::V1_2);
+            let server = server(trust, MinTlsVersion::V1_2);
 
-        let (client, server) =
-            handshake(|io| client.connect(io), |io| server.handle_connection(io)).await;
+            let (client, server) =
+                handshake(|io| client.connect(io), |io| server.handle_connection(io)).await;
 
-        let client = client.unwrap();
-        server.unwrap();
-        assert_eq!(
-            client.get_ref().1.protocol_version(),
-            Some(ProtocolVersion::TLSv1_3)
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn peers_that_pin_each_others_certificates_complete_the_handshake() {
-    watchdog(async {
-        let client = client(Trust::Pinned, MinTlsVersion::V1_2);
-        let server = server(Trust::Pinned, MinTlsVersion::V1_2);
-
-        let (client, server) =
-            handshake(|io| client.connect(io), |io| server.handle_connection(io)).await;
-
-        client.unwrap();
-        server.unwrap();
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn any_name_peers_accept_any_trusted_name() {
-    watchdog(async {
-        let client = any_name_client(&ca_chain("ca_cert.pem"));
-        let server = any_name_server(&ca_chain("ca_cert.pem"));
-
-        let (client, server) =
-            handshake(|io| client.connect(io), |io| server.handle_connection(io)).await;
-
-        client.unwrap();
-        server.unwrap();
+            assert_eq!(
+                client.unwrap().get_ref().1.protocol_version(),
+                Some(ProtocolVersion::TLSv1_3)
+            );
+            server.unwrap();
+        }
     })
     .await;
 }
@@ -304,7 +281,7 @@ async fn server_rejects_a_client_with_another_name() {
 async fn any_name_client_rejects_a_server_from_another_authority() {
     watchdog(async {
         // a self-signed CA certificate that didn't issue the server's certificate
-        let client = any_name_client(&cert("entity1_cert.pem"));
+        let client = any_name_client(&cert("entity1_cert.pem"), MinTlsVersion::V1_2);
         let server = server(Trust::Authority, MinTlsVersion::V1_2);
 
         let (client, server) =
@@ -324,7 +301,7 @@ async fn any_name_server_rejects_a_client_from_another_authority() {
     watchdog(async {
         let client = client(Trust::Authority, MinTlsVersion::V1_2);
         // a self-signed CA certificate that didn't issue the client's certificate
-        let server = any_name_server(&cert("entity1_cert.pem"));
+        let server = any_name_server(&cert("entity1_cert.pem"), MinTlsVersion::V1_2);
 
         let (_, server) =
             handshake(|io| client.connect(io), |io| server.handle_connection(io)).await;

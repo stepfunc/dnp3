@@ -45,10 +45,6 @@ pub(crate) unsafe fn tls_client_config_pin_certificate(
     Err(ParamError::NoSupport)
 }
 
-pub(crate) unsafe fn tls_client_config_destroy(instance: *mut TlsClientConfig) {
-    Config::destroy(instance)
-}
-
 pub(crate) unsafe fn tls_server_config_trust_ca(
     _client_name: &CStr,
     _ca_cert_path: &CStr,
@@ -72,10 +68,6 @@ pub(crate) unsafe fn tls_server_config_pin_certificate(
     _min_version: ffi::MinTlsVersion,
 ) -> Result<*mut TlsServerConfig, ParamError> {
     Err(ParamError::NoSupport)
-}
-
-pub(crate) unsafe fn tls_server_config_destroy(instance: *mut TlsServerConfig) {
-    Config::destroy(instance)
 }
 
 /// Does nothing, since there is no configuration

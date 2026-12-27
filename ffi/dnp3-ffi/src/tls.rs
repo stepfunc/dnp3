@@ -65,10 +65,6 @@ pub(crate) unsafe fn tls_client_config_pin_certificate(
     ))
 }
 
-pub(crate) unsafe fn tls_client_config_destroy(instance: *mut TlsClientConfig) {
-    Config::destroy(instance)
-}
-
 pub(crate) unsafe fn tls_server_config_trust_ca(
     client_name: &CStr,
     ca_cert_path: &CStr,
@@ -105,10 +101,6 @@ pub(crate) unsafe fn tls_server_config_pin_certificate(
         &identity.try_into()?,
         min_version.into(),
     ))
-}
-
-pub(crate) unsafe fn tls_server_config_destroy(instance: *mut TlsServerConfig) {
-    Config::destroy(instance)
 }
 
 pub(crate) unsafe fn tls_server_config_set_max_handshakes(

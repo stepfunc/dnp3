@@ -226,6 +226,15 @@ pub(crate) unsafe fn tcp_server_config_set_no_delay(instance: *mut TcpServerConf
     });
 }
 
+// the factories are in `tls.rs`, or `no_tls.rs` in a library built without TLS
+pub(crate) unsafe fn tls_client_config_destroy(instance: *mut crate::TlsClientConfig) {
+    Config::destroy(instance)
+}
+
+pub(crate) unsafe fn tls_server_config_destroy(instance: *mut crate::TlsServerConfig) {
+    Config::destroy(instance)
+}
+
 pub(crate) unsafe fn serial_port_config_create(
     path: &CStr,
     settings: ffi::SerialSettings,
