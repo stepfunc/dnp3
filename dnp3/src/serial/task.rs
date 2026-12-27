@@ -16,7 +16,7 @@ use crate::phys::PhysLayer;
 use crate::serial::{PortState, SerialPort, SerialSettings};
 use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::RoleSession;
-use dnp3_core::driver::EndReason;
+use crate::util::lifecycle::RunError;
 
 pub(crate) struct SerialTask<S> {
     session: S,
@@ -103,7 +103,7 @@ impl<S: RoleSession> Connection for SerialTask<S> {
         Ok((self.port.open().await?, ()))
     }
 
-    async fn failed(&mut self, _: (), err: EndReason) -> Duration {
+    async fn failed(&mut self, _: (), err: RunError) -> Duration {
         // we wait here to prevent any kind of rapid retry scenario if the port opens and then immediately fails
         self.port.wait(err).await
     }

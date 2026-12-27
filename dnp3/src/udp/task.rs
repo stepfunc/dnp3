@@ -13,7 +13,7 @@ use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::RoleSession;
 use crate::udp::factory::UdpFactory;
-use dnp3_core::driver::EndReason;
+use crate::util::lifecycle::RunError;
 
 pub(crate) struct UdpTask<S> {
     session: S,
@@ -77,7 +77,7 @@ impl<S: RoleSession> Connection for UdpTask<S> {
         Ok((self.socket.open().await?, ()))
     }
 
-    async fn failed(&mut self, _: (), err: EndReason) -> Duration {
+    async fn failed(&mut self, _: (), err: RunError) -> Duration {
         tracing::warn!("{err}");
         self.socket.back_off.on_failure()
     }

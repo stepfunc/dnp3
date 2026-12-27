@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
+use std::io::ErrorKind;
 use std::net::SocketAddr;
 
 use tracing::Instrument;
@@ -136,6 +137,11 @@ impl<A: OutstationApplication> SessionAdapter<A> {
                 }
                 // shut down, or the server is gone
                 Ok(None) | Err(RunError::Stop(StopReason::Shutdown)) => Err(Shutdown::default()),
+                // masters come and go, and closing the connection is how one ends its session
+                Err(RunError::Io(err)) if err.kind() == ErrorKind::UnexpectedEof => {
+                    tracing::info!("session ended: {err}");
+                    Ok(None)
+                }
                 Err(err @ (RunError::Link(_) | RunError::Io(_))) => {
                     tracing::warn!("session error: {}", err);
                     Ok(None)

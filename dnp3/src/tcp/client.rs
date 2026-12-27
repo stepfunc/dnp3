@@ -12,7 +12,7 @@ use crate::session::RoleSession;
 use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::{ClientState, ConnectionInfo, Endpoint, TcpClient};
 use crate::util::deadline;
-use dnp3_core::driver::EndReason;
+use crate::util::lifecycle::RunError;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -214,7 +214,7 @@ impl<S: RoleSession> Connection for ClientTask<S> {
         Ok((connected.phys, (connected.addr, connected.endpoint)))
     }
 
-    async fn failed(&mut self, peer: Self::Peer, err: EndReason) -> Duration {
+    async fn failed(&mut self, peer: Self::Peer, err: RunError) -> Duration {
         self.link.failed(peer, err).await
     }
 }
@@ -270,7 +270,7 @@ impl TcpClient {
     async fn failed(
         &mut self,
         (addr, endpoint): (SocketAddr, Endpoint),
-        err: EndReason,
+        err: RunError,
     ) -> Duration {
         tracing::warn!("connection to {addr} failed: {err}");
         let reconnect_delay = self.handler.disconnected(addr, endpoint.host_name());
@@ -660,7 +660,9 @@ mod tests {
             let connected = connect_task(&mut task).await.unwrap();
             assert_eq!(connected.addr, addr);
             let peer = (connected.addr, connected.endpoint);
-            task.link.failed(peer, EndReason::Disconnected).await;
+            task.link
+                .failed(peer, RunError::Io(std::io::ErrorKind::UnexpectedEof.into()))
+                .await;
 
             let host = Some(host);
             let events = events(&mut rx);

@@ -240,8 +240,6 @@ fn client_span(client: &TcpClient) -> tracing::Span {
 mod tests {
     use std::time::Duration;
 
-    use dnp3_core::driver::IoFault;
-
     use super::*;
     use crate::app::measurement::{BinaryInput, Flags, Time};
     use crate::app::Period;
@@ -341,7 +339,7 @@ mod tests {
 
             let started = tokio::time::Instant::now();
             let err = session.run(phys).await;
-            let timed_out = IoFault::from(std::io::ErrorKind::TimedOut);
+            let timed_out = std::io::ErrorKind::TimedOut.into();
             assert_eq!(err, RunError::Io(timed_out));
             assert_eq!(started.elapsed(), limit);
         })
