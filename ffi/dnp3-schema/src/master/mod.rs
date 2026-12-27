@@ -1204,9 +1204,9 @@ const TASK_ERRORS: &[(&str, &str)] = &[
     ),
     (
         "no_connection",
-        "the channel had no connection (or open serial port) for the request: it was disabled, connecting, or waiting to retry. A request that a disable interrupts also fails with this, and the outstation may have executed that request",
+        "the channel had no connection (or open serial port) for the request: it was disabled, connecting, or waiting to retry",
     ),
-    ("shutdown", "master was shutdown. The outstation may have executed a request that was in progress"),
+    ("shutdown", "master was shutdown"),
     ("association_removed", "association was removed, or doesn't exist"),
     ("bad_encoding", "request data could not be encoded"),
     // appended rather than placed next to bad_response so that the values before them keep their

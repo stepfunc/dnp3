@@ -120,8 +120,6 @@ pub enum TaskErrorKind {
     /// The association was removed, or doesn't exist
     AssociationRemoved,
     /// The master has shut down, or its session was dropped
-    ///
-    /// The outstation may have executed a request that was in progress.
     Shutdown,
     /// The request's data can't be encoded
     BadEncoding,
