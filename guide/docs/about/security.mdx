@@ -219,6 +219,8 @@ TLS is implemented with [rustls](https://github.com/rustls/rustls), not OpenSSL,
   loads the operating system's trust store or any built-in set of roots.
 * In self-signed mode, the peer's certificate is compared byte for byte with the one you configure, and
   certificate chains are rejected.
+* TLS sessions aren't resumed. Every connection makes a full handshake, which checks the peer's certificate, so
+  a peer can't reconnect once its certificate has expired.
 
 A server's handshakes run in a limited number of tasks, as [Bounded resources](#bounded-resources) describes. See
 [TLS](../api/tls.mdx) for configuration.

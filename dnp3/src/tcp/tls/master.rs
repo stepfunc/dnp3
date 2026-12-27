@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use sfio_rustls_config::ServerNameVerification;
 use tokio_rustls::rustls;
+use tokio_rustls::rustls::client::Resumption;
 use tokio_rustls::rustls::pki_types::ServerName;
 
 use crate::phys::{PhysLayer, Socket};
@@ -18,7 +19,8 @@ use crate::tcp::tls::{HandshakeError, MinTlsVersion, TlsError, TlsIdentityFiles}
 /// TLS configuration of a client, which says which servers it trusts
 ///
 /// The client validates the server's certificate during the handshake, and the handshake fails if
-/// it's invalid. One configuration can be cloned for any number of clients.
+/// it's invalid. TLS sessions aren't resumed, so this happens on every connection. One
+/// configuration can be cloned for any number of clients.
 #[derive(Clone)]
 pub struct TlsClientConfig {
     // server name used in SNI - if and only if it's a DNS name, does nothing for IP
@@ -106,10 +108,7 @@ impl TlsClientConfig {
         )
         .map_err(TlsError::config)?;
 
-        Ok(Self {
-            server_name: no_server_name(),
-            config: Arc::new(config),
-        })
+        Ok(Self::new(no_server_name(), config))
     }
 
     fn authority(
@@ -132,10 +131,20 @@ impl TlsClientConfig {
         )
         .map_err(TlsError::config)?;
 
-        Ok(Self {
-            server_name: server_name.unwrap_or_else(no_server_name),
+        Ok(Self::new(
+            server_name.unwrap_or_else(no_server_name),
+            config,
+        ))
+    }
+
+    fn new(server_name: ServerName<'static>, mut config: rustls::ClientConfig) -> Self {
+        // a resumed session skips the check of the server's certificate, and rustls sets no limit on
+        // how long a session can be resumed again and again, even after the certificate expires
+        config.resumption = Resumption::disabled();
+        Self {
+            server_name,
             config: Arc::new(config),
-        })
+        }
     }
 
     pub(crate) async fn handle_connection<S: Socket>(
