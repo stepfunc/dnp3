@@ -25,8 +25,7 @@ Protocol decoding is always logged at the Info level and is configured separatel
 
 :::warning
 The logging callback runs on the thread that logs the message. That can be your own, inside a call to the library such as
-creating a TLS configuration, or a channel's, while it holds the mutex of an outstation's database. So the callback must not
-start a transaction, and your code must not hold a lock that the callback needs while it calls the library.
+creating a TLS configuration, or a channel's, while it holds the mutex of an outstation's database.
 :::
 
 ## Configuration
