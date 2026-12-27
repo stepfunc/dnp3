@@ -22,7 +22,8 @@ pub struct Endpoint {
     host: Host,
 }
 
-/// The host given to [`Endpoint::new`] is empty, or contains a `:` and isn't an IPv6 address
+/// The host given to [`Endpoint::new`] is empty, contains a `:` and isn't an IPv6 address, or is four
+/// numbers that aren't an IPv4 address
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 #[error("invalid host '{host}': expected an IP address or a DNS name, without a port or brackets")]
 pub struct InvalidEndpoint {
@@ -42,14 +43,16 @@ impl Endpoint {
     /// Create an endpoint from a host, which is an IP address or a DNS name, and a port
     ///
     /// An IPv6 address is written without brackets, and can have a scope, as in `fe80::1%eth0`. This
-    /// fails if the host is empty, or if it contains a `:` and isn't an IPv6 address, such as a host
-    /// with a port. It doesn't check that a name exists: a lookup that fails is a failed
-    /// connection attempt, which the client retries.
+    /// fails if the host is empty, if it contains a `:` and isn't an IPv6 address, such as a host
+    /// with a port, or if it's four numbers separated by dots that aren't an IPv4 address, such as
+    /// `192.168.001.010`, since a number can't have leading zeros. It doesn't check that a name
+    /// exists: a lookup that fails is a failed connection attempt, which the client retries.
     pub fn new(host: &str, port: u16) -> Result<Self, InvalidEndpoint> {
         if let Ok(ip) = host.parse::<IpAddr>() {
             return Ok(SocketAddr::new(ip, port).into());
         }
-        if host.is_empty() || (host.contains(':') && !is_scoped_ipv6(host)) {
+        if host.is_empty() || (host.contains(':') && !is_scoped_ipv6(host)) || is_four_numbers(host)
+        {
             return Err(InvalidEndpoint {
                 host: host.to_owned(),
             });
@@ -88,6 +91,13 @@ fn is_scoped_ipv6(host: &str) -> bool {
     host.split_once('%').is_some_and(|(address, scope)| {
         address.parse::<Ipv6Addr>().is_ok() && !scope.is_empty() && !scope.contains(':')
     })
+}
+
+/// Whether `host` is written like an IPv4 address. One that `IpAddr` doesn't parse isn't looked up as a
+/// name, since some systems read a number with leading zeros as octal, and connect to another address.
+fn is_four_numbers(host: &str) -> bool {
+    let is_number = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
+    host.split('.').count() == 4 && host.split('.').all(is_number)
 }
 
 impl From<SocketAddr> for Endpoint {
@@ -160,6 +170,22 @@ mod tests {
             Endpoint::new("fe80::1%eth0", 20004),
             name("fe80::1%eth0", 20004)
         );
+    }
+
+    // catches an address that the OS would read differently, and a check that refuses a name with numbers
+    #[test]
+    fn four_numbers_are_an_ipv4_address_or_refused() {
+        for host in [
+            "192.168.001.010",
+            "010.0.0.1",
+            "10.0.0.256",
+            "10.0.0.4294967296",
+        ] {
+            assert_eq!(Endpoint::new(host, 20000), refused(host));
+        }
+        for host in ["10.0.0.rtu1", "1.2.3", "1.2.3.4.5", "rtu.10.0.1", "10.0..1"] {
+            assert_eq!(Endpoint::new(host, 20000), name(host, 20000));
+        }
     }
 
     // catches a missing check, and one for a scope that lets a port or an empty scope through
