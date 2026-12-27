@@ -1126,8 +1126,9 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oo-bindgen"
-version = "0.8.8"
-source = "git+https://github.com/stepfunc/oo_bindgen?branch=0.9#8563fe38426076bacae9c633ef3da946479cff94"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a0bc5adddeebcce67a392749ce317a9b22ebd65128a1da0509d4e90a8fab043"
 dependencies = [
  "anyhow",
  "backtrace",
@@ -1469,12 +1470,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "rx509"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3b4a7d26e4a603b3cedff6a968d356e445c10dbc3e4cf6bd414fd5428437e73"
-
-[[package]]
 name = "salsa20"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1586,22 +1581,23 @@ dependencies = [
 
 [[package]]
 name = "sfio-rustls-config"
-version = "0.4.2"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff0277b1d34b1e9128629f6ccc2ce642ee6b1883f4207dde4dcb9effea12d927"
+checksum = "a044d6d216ceccd2fd4db94103166a320f229fbb4863f142a30c6c57c9e07012"
 dependencies = [
+ "der",
  "pem",
  "pkcs8",
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",
- "rx509",
 ]
 
 [[package]]
 name = "sfio-tokio-ffi"
 version = "0.10.0"
-source = "git+https://github.com/stepfunc/tokio-ffi?rev=82be8939ad501e9ce8eb10518d8557b75831d92b#82be8939ad501e9ce8eb10518d8557b75831d92b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03d31b022620e0761cbc66be62e7e3f3a4c398c6ff42c4f161d593095a8e27e6"
 dependencies = [
  "oo-bindgen",
 ]
@@ -1618,7 +1614,8 @@ dependencies = [
 [[package]]
 name = "sfio-tracing-ffi"
 version = "0.10.0"
-source = "git+https://github.com/stepfunc/tracing-ffi?rev=e40480110ea6dbdab3ba96568e1a532a18b47536#e40480110ea6dbdab3ba96568e1a532a18b47536"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ee6c8322f6dd6e89e696863a9159d48a04dcdeb2b9ebe337d5b6110b838fd95"
 dependencies = [
  "oo-bindgen",
 ]
@@ -2064,7 +2061,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
