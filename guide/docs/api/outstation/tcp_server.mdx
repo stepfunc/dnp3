@@ -27,19 +27,22 @@ E --> H[Outstation 1024]
 end
 ```
 
-## Creating a server
+## Building a server
 
-Create a `TcpServer` with the endpoint to bind, and the server from it with
-`OutstationServer.create(runtime, tcpServer, linkErrorMode)` (Rust: `Server::new(TcpServer::new(..), LinkErrorMode)`).
-Creating the server doesn't bind it: that waits for `bind`, once its channels are added. Specify the endpoint as
-`<address>:<port>`, where the address is any valid IPv4 or IPv6 local address, with brackets around an IPv6 one (`[::1]:20000`):
+In the bindings:
+
+1. Create a `TcpServerConfig` with the address and port to listen on, and an `OutstationServerBuilder` from it.
+2. Add each channel to the builder.
+3. Pass the builder to `OutstationServer.startTcp` or `OutstationServer.startTls`, which returns the running server.
+
+In Rust, create a `Server` from a `TcpServer`, add each channel to it, `bind` it, and spawn the `run()` future of the task
+that `bind` returns.
+
+The address is the local one to listen on, such as:
 
 * `127.0.0.1` for localhost only
 * `0.0.0.0` for all adapters
-* The IP address for a particular adapter
-
-Port 0 binds a port the operating system assigns. After `bind`, read it with `OutstationServer.getLocalPort` (Rust:
-`ServerHandle::local_addr`).
+* The IP address of a particular adapter
 
 
 <Tabs
@@ -94,8 +97,8 @@ values={[
 
 ## Adding channels
 
-You can now add one or more outstation channels to the server. `OutstationServer.addChannel` takes the channel's `OutstationBuilder`, with its outstations already added, an `AddressFilter` and a `ConnectionStateListener`, and returns the channel's `OutstationChannel`. The filter determines which masters are allowed to connect to the channel's outstations. Since each connection goes to one channel, the outstations' link addresses need only be unique on their own channel.
-If the filter allows any of the addresses that the filter of a channel already on the server allows, then `addChannel` fails. In the bindings, it leaves the builder as it was, so you can add it again with another filter; in Rust, the builder was moved into the call and is gone. The channel starts disabled, like any other: once the server is bound, it closes the connections it's handed until you [enable](./outstation.mdx) it.
+You can now add one or more outstation channels. `OutstationServerBuilder.addChannel` (Rust: `Server::add_channel`) takes the channel's `OutstationChannelBuilder` (Rust: `OutstationBuilder`), with its outstations already added, an `AddressFilter` and a `ConnectionStateListener`, and returns the channel's `OutstationChannel`. The filter determines which masters are allowed to connect to the channel's outstations. Since each connection goes to one channel, the outstations' link addresses need only be unique on their own channel.
+If the filter allows any of the addresses that the filter of a channel already on the server allows, then `addChannel` fails. The call uses up the channel's builder, also when it fails, but the server and its other channels are unchanged. The channel starts disabled, like any other: once the server runs, it closes the connections it's handed until you [enable](./outstation.mdx) it.
 
 <Tabs
 groupId="language"
@@ -113,7 +116,7 @@ values={[
 {{#include ../examples/outstation/src/main.rs:tcp_server_add_outstation}}
 ```
 
-In Rust, `add_channel` takes the channel's `OutstationBuilder` and returns the `OutstationTask` to spawn.
+In Rust, `add_channel` returns the channel's `OutstationTask`, whose `run` future you spawn.
 
 </TabItem>
 <TabItem value="C">
@@ -128,7 +131,6 @@ In Rust, `add_channel` takes the channel's `OutstationBuilder` and returns the `
 
 ```cpp
 {{#include ../ffi/bindings/c/outstation_example.cpp:tcp_server_add_outstation}}
-// check error
 ```
 
 </TabItem>
@@ -173,10 +175,10 @@ The `ConnectionStateListener` (Rust: a `Listener<ConnectionState>`) given to `ad
 channel closes the connections it's handed without reporting them. With TLS, it reports `Connected` once the handshake
 has succeeded. When a new connection replaces the channel's current one, it reports `Disconnected`, then `Connected`.
 
+## Starting the server
 
-## Binding the server
-
-Once you've added all the channels associated with the server, you can then bind the server which will cause it to start accepting connections.
+Once you've added all the channels, start the server. It's listening when the call returns, and its channels are fixed from
+then on. The call uses up the server's builder, also when it fails.
 
 <Tabs
 groupId="language"
@@ -226,20 +228,28 @@ values={[
 </TabItem>
 </Tabs>
 
-:::note
-Binding may fail if the underlying socket bind/listen calls fail, such as when another process is already bound to that port. In the bindings, if `bind` fails with
-`ServerBindError`, create a new server and add its channels again.
+Starting the server fails if it can't bind the port, for example because another process already uses it. In the bindings the
+error is `ServerBindError`. It isn't retried: to try again, build the server and its channels anew.
 
-In Rust, `bind` returns the server's handle and the `ServerTask` whose `run` future accepts connections.
+With port 0, the operating system assigns the port. Read it with `OutstationServer.getLocalPort` (Rust:
+`ServerHandle::local_addr`).
+
+`OutstationServer.shutdown` (Rust: `ServerHandle::shutdown`, or dropping the handle) stops the server and all of its channels.
+
+:::warning
+In Java and .NET, keep a reference to the `OutstationServer` for as long as it should run. The garbage collector stops a server
+that nothing refers to, and its channels with it, even if your program still uses its `OutstationChannel`s and `Outstation`s.
+Calling `shutdown` on it at the end of your program is enough.
 :::
 
 ## TLS
 
-To accept TLS connections instead of plain TCP, give the server a `TlsServerConfig` with `OutstationServer.setTls`
-(Rust: `Server::tls`) before you bind it. Everything else is the same. The server checks each connection against its
-channels' filters before the handshake, and runs each handshake in a task of its own, within the limits that
-[Bounded resources](../../about/security.mdx#bounded-resources) describes. See [TLS](../tls.mdx) for the configuration's
-options and for generating certificates.
+To accept TLS connections instead of plain TCP, create a `TlsServerConfig` and start the server with
+`OutstationServer.startTls`, which takes it after the builder. In Rust, pass it to `Server::tls` before you `bind`.
+Everything else is the same. The server checks each connection against its channels' filters before the handshake, and
+runs each handshake in a task of its own, within the limits that [Bounded
+resources](../../about/security.mdx#bounded-resources) describes. See [TLS](../tls.mdx) for the configuration's options
+and for generating certificates.
 
 ### Certificate authority
 

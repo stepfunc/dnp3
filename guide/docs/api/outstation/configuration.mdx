@@ -9,7 +9,8 @@ import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
 An outstation channel takes its settings at three levels: each outstation's behavior in an `OutstationConfig`, each
-outstation's database in a `DatabaseConfig`, and the settings of the channel they share on its `OutstationBuilder`.
+outstation's database in a `DatabaseConfig`, and the settings of the channel they share on its
+`OutstationChannelBuilder` (Rust: `OutstationBuilder`).
 
 ### OutstationConfig
 
@@ -70,21 +71,25 @@ values={[
 </TabItem>
 </Tabs>
 
-### OutstationBuilder
+### OutstationChannelBuilder
 
 The event buffers, the class 0 contents and the READ selection limit are part of a `DatabaseConfig`. By default, class
 0 includes every type of point except octet strings; its `ClassZeroConfig` changes which types it includes.
 
-An `OutstationBuilder` builds a channel: one or more outstations that share one connection to their master, each with
-its own link address, database and callbacks. Its `addOutstation` takes an outstation's `OutstationConfig`, its
-`DatabaseConfig` and its `OutstationApplication`, creates its database, and returns its `Outstation` (Rust:
-`OutstationHandle`), through which you add the points before the channel starts. The channel's settings are its
-initial decode level, its write timeout (default: 30 seconds), which is how long one write to the connection may take
-before it fails and ends the session, its receive buffer size and its keep-alive period, which the first outstation
-added sends. In the bindings they are set on the builder, at any time before it starts. Starting the channel on a
-connection, or adding it to an `OutstationServer`, consumes the builder.
+An `OutstationChannelBuilder` (Rust: `OutstationBuilder`) builds a channel: one or more outstations that share one
+connection to their master, each with its own link address, database and callbacks. Its `addOutstation` takes an
+outstation's `OutstationConfig`, its `DatabaseConfig` and its `OutstationApplication`, creates its database, and returns
+its `Outstation` (Rust: `OutstationHandle`), through which you add the points before the channel is enabled. The
+channel's settings are its initial decode level, its write timeout (default: 30 seconds), which is how long one write to
+the connection may take before it fails and ends the session, its receive buffer size and its keep-alive period, which
+the first outstation added sends. In the bindings they are set on the builder, before or after its outstations are
+added.
 
-The outstations are fixed once the channel starts. The callbacks of all the outstations on a channel run one at a time,
+In the bindings, pass the builder to one of the static `create...` methods of `OutstationChannel`, such as
+`createTcpClient`, or to the `addChannel` of an [`OutstationServerBuilder`](./tcp_server.mdx). The call returns the channel, and uses
+the builder up, also when it fails: build a new one for another attempt.
+
+The outstations are fixed once the channel is created. The callbacks of all the outstations on a channel run one at a time,
 and a channel's `enable`, `disable` and `shutdown` act on all of its outstations.
 
 <Tabs

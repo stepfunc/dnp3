@@ -9,8 +9,9 @@ import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
 A UDP channel isn't connected to one outstation, so each association on it also needs the outstation's address and port.
-Create a `UdpEndpoint` with the local address and port the channel listens on, start the channel on it with
-`MasterChannel.startUdp` (Rust: `UdpMasterBuilder::udp`), then add each association with its remote endpoint:
+Create a `MasterUdpConfig` (Rust: `UdpEndpoint`) with the local address and port the channel listens on, create the channel
+from it with `MasterChannel.createUdp` (Rust: `UdpMasterBuilder::udp`), and add each association with the address and port of
+its outstation:
 
 <Tabs
 groupId="language"
@@ -85,13 +86,13 @@ if the old endpoint may still be answering.
 ## The socket
 
 The master binds its socket when the channel is enabled. If the bind fails, or the socket fails later, the master binds
-it again after the delay set by the endpoint's `RetryStrategy`, with `UdpEndpoint.setRetry` (Rust: `retry`;
+it again after the delay set by its `RetryStrategy`, with `MasterUdpConfig.setRetryStrategy` (Rust: `UdpEndpoint::retry`;
 default: 1 second, backing off to 10).
 
 An IPv4 socket can't reach an IPv6 outstation, nor the reverse: requests to it time out, and the master logs a warning for
 each datagram it can't send. To reach both IPv4 and IPv6 outstations, use one master for each. On Linux, one master bound
-to `[::]` reaches both by default.
+to `::` reaches both by default.
 
 By default, each link frame must arrive within one datagram. For an outstation that splits frames across datagrams, set
-the endpoint's `LinkReadMode` to `Stream` with `UdpEndpoint.setReadMode` (Rust: `read_mode`). The master
+the `LinkReadMode` to `Stream` with `MasterUdpConfig.setReadMode` (Rust: `UdpEndpoint::read_mode`). The master
 discards a malformed frame either way.

@@ -8,10 +8,11 @@ slug: /api/outstation/outstation_handle
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Adding an outstation to an `OutstationBuilder` gives you its `Outstation` (Rust: `OutstationHandle`). In the
-bindings, starting the builder on a connection, or adding it to an `OutstationServer`, gives you the channel's
-`OutstationChannel`; in Rust, `OutstationBuilder::new` returns it with the builder. Behind them, an asynchronous task runs the channel's outstations and answers the requests of their
-master. Your application keeps them for as long as the channel runs and uses them to:
+Adding an outstation to an `OutstationChannelBuilder` (Rust: `OutstationBuilder`) gives you its `Outstation` (Rust:
+`OutstationHandle`). In the bindings, you get the channel's `OutstationChannel` when you create the channel from the
+builder, or add it to an `OutstationServerBuilder`; in Rust, `OutstationBuilder::new` returns it with the builder.
+Behind them, an asynchronous task runs the channel's outstations and answers the requests of their master. Your
+application keeps them for as long as the channel runs and uses them to:
 
 | Do this | With |
 |---------|------|
@@ -37,7 +38,8 @@ started anything, starts nothing.
 A channel runs until `shutdown`, or until its `OutstationChannel` and every one of its `Outstation`s are destroyed
 (dropped, in Rust). Destroying only one of them stops nothing. In Java and .NET they are destroyed when the garbage
 collector finds them unreachable, so keep the channel or one of its outstations for as long as the channel should run,
-and call `shutdown` to stop it at a known time. A channel on an `OutstationServer` is also kept running by the server.
+and call `shutdown` to stop it at a known time. An `OutstationServer` also keeps its channels running, but they don't keep
+the server: in Java and .NET, [keep a reference to it](./tcp_server.mdx#starting-the-server) too.
 
 `shutdown` stops a channel at any time. One on a server stops while the server and its other channels keep running,
 and the server closes later connections for it. Afterwards, `enable`, `disable` and `setDecodeLevel` have no

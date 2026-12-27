@@ -24,9 +24,8 @@ Protocol decoding is always logged at the Info level and is configured separatel
 :::
 
 :::warning
-The logging callback can run inside a call to the library, for example while an `OutstationServer` adds a channel
-or binds. It must not call the library's channels, outstations or servers, and your code must not hold a lock that the
-logging callback needs while it calls `add_channel`, `bind` or `shutdown` on an `OutstationServer`.
+The logging callback runs on the thread that logs the message. That can be your own, inside a call to the library such as
+creating a TLS configuration, or a channel's, while it holds the mutex of an outstation's database.
 :::
 
 ## Configuration
@@ -110,7 +109,7 @@ INFO dnp3-master-tcp-client{endpoint="127.0.0.1:20000"}:task{type=Function(Disab
 ## Protocol decoding
 
 Configure protocol decoding per channel (TCP connection, serial port, etc.): set the initial `DecodeLevel` in a master
-channel's configuration or an outstation channel's configuration (the outstation builder in the bindings), and change
+channel's configuration or an outstation channel's configuration (the `OutstationChannelBuilder` in the bindings), and change
 it at any time with the channel's `set_decode_level`. An outstation channel's decode level applies to every outstation
 on it. It controls decoding for each layer of the protocol stack:
 

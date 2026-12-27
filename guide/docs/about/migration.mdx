@@ -24,7 +24,11 @@ Check these first. Your program can build without them and behave differently. Y
   30 seconds by default, the session ends as with any I/O error. Raise it if your links need longer.
 * **A failed TCP, TLS or serial connection closes at once**, before `disconnected` and the state listener are called. It used to stay open
   until the retry delay ended.
-* **Starting a channel on a serial port doesn't fail if the port can't be opened.** The channel retries. Watch the port's
+* **TLS sessions aren't resumed.** Every connection makes a full handshake, which checks the peer's certificate, so a peer whose
+  certificate has expired can no longer reconnect.
+* **The `hostname` that a `ClientConnectionHandler` gets no longer has the port.** It used to be the whole endpoint, such as
+  `dnp3.example.com:20000`. Change code that compares it or takes the port from it.
+* **Creating a channel on a serial port doesn't fail if the port can't be opened.** The channel retries. Watch the port's
   state listener to see it.
 * **Serial and UDP channels retry after 1 second, backing off to 10**, unless you set a retry strategy. Set equal minimum
   and maximum delays for a fixed one.
@@ -58,11 +62,10 @@ Check these first. Your program can build without them and behave differently. Y
 
 ### Channels
 
-You set up a channel's transport separately from its configuration. The transports are types of their own, such as
-`TcpClient`, `TcpServer` and `SerialPort`, and hold their own options, such as the state listener. A TCP client's retry
-delays, connection timeout and local endpoint are set on its `EndpointList`. TLS is an option of a TCP client or an outstation
-server, not a separate function. `no_delay` is an option of each client and server, in place of the global functions that
-turned it off.
+You set up a channel's transport separately from its configuration. Each transport has a type of its own with its options:
+`TcpClient`, `TcpServer` and `SerialPort` in Rust, and `TcpClientConfig`, `TcpServerConfig` and `SerialPortConfig` in the
+bindings. A TCP client's retry delays, connection timeout and local endpoint are set on its `EndpointList`. `no_delay` is an
+option of each client and server, in place of the global functions that turned it off.
 
 An outstation is added to a channel, even if it's the only one, because several outstations can now share one
 ([multi-drop](../api/outstation/configuration.mdx#multi-drop)). Use the outstation for database transactions, and its channel
@@ -70,6 +73,27 @@ to enable, disable or shut it down. The decode level, receive buffer size, keep-
 channel. A master's keep-alive still belongs to each association.
 
 `enable`, `disable`, `shutdown` and the decode level calls return at once, so a callback can make them.
+
+### Endpoints
+
+The endpoint that a client connects to is a host and a port, given separately: `Endpoint::new` takes both in Rust, and the
+bindings have an argument for each. Write an IPv6 address without brackets. A host that is empty, or contains a `:` and isn't an
+IPv6 address, is refused. A client with such a host used to be created, and never connected.
+
+### TLS
+
+A TLS configuration is created by a method that says which peers it trusts. The certificate and private key of your own
+side go in a `TlsIdentityFiles`, with the key's password if it has one.
+
+| 1.x | 2.0 |
+|-----|-----|
+| `full_pki`, or the certificate mode `AuthorityBased` (`authority_based`) | `trust_ca` |
+| `full_pki` with `None` as the name, or the name `*` with `allow_server_name_wildcard` or `allow_client_name_wildcard` | `trust_ca_any_name` |
+| `self_signed`, or the certificate mode `SelfSigned` (`self_signed`) | `pin_certificate` |
+| `peer_cert_path` | The path that these methods take |
+| `local_cert_path`, `private_key_path`, `password` | `TlsIdentityFiles` |
+
+See [Configuration](../api/tls.mdx#configuration) for what each method checks.
 
 ### Configuration
 
@@ -135,6 +159,7 @@ The minimum version is Rust 1.100.
 * **Builders replace the `spawn_*` functions:** `MasterBuilder`, `UdpMasterBuilder` and `OutstationBuilder`. Each gives you a
   channel, to control it, and a task, whose `run` future you spawn. A server's `bind` returns its handle and its task the
   same way.
+* **TLS is an option** of a `TcpClient` or an outstation's `Server`, set with `tls`, not a separate function.
 * **A UDP master has its own channel type**, `UdpMasterChannel`, whose `add_association` takes the outstation's socket
   address too.
 * **A master's address and buffer sizes** go in a `MasterConfig`, which you give to the `MasterChannelConfig`.
@@ -193,6 +218,10 @@ These were renamed or replaced:
 | `DirReadConfig` | `FileReadConfig` |
 | `FreezeIndices` | `PointIndices` |
 | `EventClass::Class1 \| EventClass::Class2` | `EventClasses::new` |
+| `Endpoint::hostname`, `Endpoint::address`, or an endpoint as a `String` | `Endpoint::new`, or a `SocketAddr` |
+| `EndpointList::single`, and `EndpointList::new` with a list | `EndpointList::new`, then `add_endpoint` for each of the others |
+| `EndpointList::into_connect_handler` | `EndpointList::into_handler` |
+| `MinTlsVersion::V12`, `MinTlsVersion::V13` | `MinTlsVersion::V1_2`, `MinTlsVersion::V1_3` |
 | `ConnectionInfo::set_timeout` and the other setters | `timeout` and so on, returning the updated value |
 | A deadband as an `f64` | `AnalogDeadband::new` |
 | `Timestamp::to_datetime_utc` | `raw_value`, in milliseconds since 1970: chrono is gone |
@@ -210,22 +239,39 @@ This section is for C, C++, Java and C#. The section for your language follows.
 * **The channel's request queue is bounded**, separately from each association's: 16 requests by default. When it's full, a
   request fails at once with the parameter error `TooManyRequests`, and its callback isn't called. `demand_poll`, which a
   callback can now call, fails the same way.
-* **Starting a channel consumes its transport and any outstation builder.** Create new ones for another channel. Adding a
-  channel to a server consumes only the builder.
 * **A control handler's `unknown` status is sent as undefined.** It was sent as success.
 
 ### Setup
 
-* `start_tcp_client`, `start_serial` and `start_udp` of a `MasterChannel` replace its `create_*` functions. Start the master
-  before you add its associations. For TLS, call `set_tls` on the `TcpClient`.
-* An `OutstationBuilder` has the same three methods, in place of the outstation's `create_*` functions. For a server, pass the
-  builder to the `add_channel` of an `OutstationServer`, then call `bind`.
-* `MasterServer.start` replaces `MasterServer.create_tcp_server` (in C, `dnp3_create_master_tcp_server`).
-* `ConnectOptions` is gone. Its options are the `EndpointList`'s.
-* A `ConnectionInfo` is created with its endpoint, which can't be empty. `set_endpoint`, `clear_timeout` and
-  `clear_local_endpoint` are gone: create a new one instead.
-* In C, C++ and Java, creating an `EndpointList`, or adding to one, can fail, because invalid strings are now refused. See
-  [Strings](../languages/bindings.mdx#strings).
+Each way to connect has a method of its own, which takes the settings first and the callbacks last:
+
+| 1.x | 2.0 |
+|-----|-----|
+| `MasterChannel.create_tcp_channel`, `create_tcp_channel_2` | `MasterChannel.create_tcp_client` with a `TcpClientConfig` |
+| `MasterChannel.create_tls_channel`, `create_tls_channel_2` | `MasterChannel.create_tls_client` with a `TcpClientConfig` and a `TlsClientConfig` |
+| `MasterChannel.create_serial_channel` | `MasterChannel.create_serial` with a `SerialPortConfig` |
+| `MasterChannel.create_udp_channel` | `MasterChannel.create_udp` with a `MasterUdpConfig` |
+| `Outstation.create_tcp_client`, and the other `create_...` methods | `OutstationChannel.create_tcp_client`, and so on, with an `OutstationChannelBuilder` |
+| `Outstation.create_serial_session`, `create_serial_session_2`, `create_serial_session_fault_tolerant` | `OutstationChannel.create_serial` |
+| `OutstationServer.create_tcp_server` | `OutstationServerBuilder`, with a `TcpServerConfig` |
+| `OutstationServer.add_outstation` | `OutstationChannelBuilder.add_outstation`, then `OutstationServerBuilder.add_channel` |
+| `OutstationServer.bind` | `OutstationServer.start_tcp` |
+| `OutstationServer.create_tls_server` | The same as for TCP, with `start_tls` and a `TlsServerConfig` |
+| `MasterServer.create_tcp_server` (in C, `dnp3_create_master_tcp_server`) | `MasterServer.start_tcp` with a `TcpServerConfig` |
+
+* **A configuration is copied, and a builder is used up** by the call you pass it to, also when the call fails. Build a new one to
+  try again.
+* **Every address has a separate port**, such as a local endpoint, the address of a server, and both addresses of a UDP
+  outstation.
+* **`TlsClientConfig` and `TlsServerConfig` are classes.** Creating one reads the files at once, and fails if there is a problem
+  with them. The minimum TLS version is a required argument: it was 1.2 by default.
+* `ConnectOptions` is gone. Its options are the `EndpointList`'s. In C, its timeout was in seconds, and
+  `dnp3_endpoint_list_set_connect_timeout` takes milliseconds.
+* A `ConnectionInfo` is created with its endpoint. `set_endpoint` and `clear_local_endpoint` are gone: create a new one instead.
+  `set_timeout` with zero replaces `clear_timeout`.
+* `MasterChannel.get_decode_level` is gone.
+* Creating an `EndpointList`, or adding to one, can fail, because an invalid host is refused. So is an invalid string, in C, C++
+  and Java: see [Strings](../languages/bindings.mdx#strings).
 * `shutdown` stops a master, an outstation channel or a server without freeing it.
 
 ### Requests
@@ -249,6 +295,19 @@ and has the new names too, except for device attributes:
   `update_octet_string` returns `bad_value`, where `update_octet_string_2` returned `no_point`.
 * `link_status_error` no longer has `unexpected_response`.
 
+### Error codes
+
+These values of `ParamError` changed:
+
+| 1.x | 2.0 |
+|-----|-----|
+| `string_not_utf8` | `invalid_utf8` |
+| `master_already_shutdown` | `shutdown` |
+| `invalid_socket_address` | `invalid_ip_address`, or `invalid_host` for the host that a client connects to |
+| `invalid_dns_name` | `invalid_server_name` |
+| `invalid_peer_certificate`, `invalid_local_certificate`, `invalid_private_key`, `other_tls_error` | `bad_tls_config`. The log has the cause |
+| `server_already_started`, `invalid_timeout`, `invalid_buffer_size` | Gone |
+
 ### Platforms
 
 Prebuilt bindings are no longer shipped for Linux x86, Linux ARMv7hf, Linux ARMv6 soft float or macOS x64. On ARMv7, use the
@@ -265,10 +324,10 @@ In C:
   `dnp3_master_application_t` and its read handler. Each has one `ctx` and one `on_destroy`. Set the fields by name, so a changed
   order can't mix them up.
 * **Some functions now return an error.** `dnp3_endpoint_list_create` and `dnp3_connection_info_create` return their result
-  through an output parameter. `dnp3_endpoint_list_add`, `dnp3_connection_info_set_timeout` and
-  `dnp3_request_add_string_attribute` return the error.
+  through an output parameter. `dnp3_endpoint_list_add` and `dnp3_request_add_string_attribute` return the error.
 * **The old request constructors** in the table above are named `dnp3_request_new_*`.
-* **Destroy an object after its `shutdown`**, and a transport or builder after a channel consumed it.
+* **Destroy an object after its `shutdown`**, and a configuration or builder after the call you passed it to,
+  whether it succeeded or not.
 
 In C++:
 

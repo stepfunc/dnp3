@@ -65,13 +65,25 @@ flowchart TB
     classDef user fill:#ffffff,stroke:#888888,stroke-dasharray:4 4,color:#333333
 ```
 
+## Creating and starting
+
+A static method creates each channel and server, on the class that runs:
+
+* **`create...`** returns a channel, which does nothing until you call `enable`.
+* **`start...`** returns a server that is already listening.
+
+TLS has methods of its own, such as `createTlsClient` and `startTls`, which take the TLS configuration. Classes named `...Config`
+hold only settings and are copied, so you can use one again. An `OutstationChannelBuilder` or `OutstationServerBuilder` is used
+up by the call you pass it to, and so are your callbacks, also when the call fails.
+
 ## Threads and object lifetimes
 
-`Runtime`, `MasterChannel`, `MasterServer`, `OutstationServer`, `OutstationChannel` and `Outstation` can be called from several threads at
-once, and calls made after `shutdown` fail cleanly. Builders, such as `ReadRequest`, `CommandSet`, `EndpointList` or
-`AddressFilter`, are not safe to use from more than one thread at a time. Objects passed to a callback, such as
-`Database` or `AcceptHandler`, are only valid during that callback, so don't keep them. The exception is the
-`MasterChannel` passed to a `ConnectionHandler`'s `start` callbacks, which your application owns.
+`Runtime`, `MasterChannel`, `MasterServer`, `OutstationServer`, `OutstationChannel` and `Outstation` can be called from
+several threads at once, and calls made after `shutdown` fail cleanly. Builders and settings, such as `ReadRequest`,
+`CommandSet`, `OutstationChannelBuilder`, `EndpointList` or `TcpClientConfig`, are not safe to use from more than one
+thread at a time. Objects passed to a callback, such as `Database` or `AcceptHandler`, are only valid during that
+callback, so don't keep them. The exception is the `MasterChannel` passed to a `ConnectionHandler`'s `start` callbacks,
+which your application owns.
 
 ## Strings
 
