@@ -70,7 +70,7 @@ impl<A: MasterApplication> MasterRunner<A> {
         async move {
             let mut session = self.core.begin_session(identity);
             let Err(err) = self.driver.run_until_stopped(io, &mut session).await;
-            session.end(err.into());
+            session.end((&err).into());
             err
         }
     }

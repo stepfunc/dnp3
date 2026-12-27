@@ -102,10 +102,7 @@ impl PhysLayer {
         };
 
         if length == 0 {
-            return Err(std::io::Error::new(
-                ErrorKind::UnexpectedEof,
-                "read return 0",
-            ));
+            return Err(ErrorKind::UnexpectedEof.into());
         }
 
         if level.enabled() {

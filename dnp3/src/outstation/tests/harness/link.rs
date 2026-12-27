@@ -11,7 +11,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dnp3_core::driver::IoFault;
 use dnp3_core::outstation::database::Database;
 use dnp3_core::outstation::OutstationTransport;
 use tokio::task::JoinHandle;
@@ -126,7 +125,7 @@ impl LinkHarness {
         let reset = std::io::ErrorKind::ConnectionReset;
         self.io.read_error(reset);
         let (task, err) = (&mut self.session).await.expect("the session panicked");
-        assert_eq!(err, RunError::Io(IoFault::from(reset)));
+        assert_eq!(err, RunError::Io(reset.into()));
         // the mock reports the read error it returned as a write error
         assert_eq!(
             self.io.pop_event(),

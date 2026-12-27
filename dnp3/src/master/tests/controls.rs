@@ -104,7 +104,10 @@ async fn operate_no_ack_fails_if_the_write_fails() {
         let err = IoFault::from(ErrorKind::BrokenPipe);
         assert_eq!(result, Err(ended_by(EndReason::Io(err))));
 
-        assert_eq!(harness.session.await.unwrap().0, RunError::Io(err));
+        assert_eq!(
+            harness.session.await.unwrap().0,
+            RunError::Io(ErrorKind::BrokenPipe.into())
+        );
         assert_eq!(
             info.pop(),
             [

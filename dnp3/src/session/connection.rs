@@ -12,7 +12,6 @@ use std::time::Duration;
 use super::{wait_for_enabled, wait_for_retry, RoleSession};
 use crate::phys::PhysLayer;
 use crate::util::lifecycle::{RunError, StopReason};
-use dnp3_core::driver::EndReason;
 
 /// The connection-specific parts of a channel that opens a physical layer, runs a session on it,
 /// and retries when either fails
@@ -36,7 +35,7 @@ pub(crate) trait Connection {
 
     /// The session failed and its physical layer is closed, returning the delay before opening
     /// again, which can be zero
-    fn failed(&mut self, peer: Self::Peer, err: EndReason) -> impl Future<Output = Duration>;
+    fn failed(&mut self, peer: Self::Peer, err: RunError) -> impl Future<Output = Duration>;
 }
 
 /// Why [`Connection::open`] didn't open the physical layer
@@ -85,7 +84,7 @@ async fn run_enabled<C: Connection>(connection: &mut C) -> Result<!, StopReason>
                 if let RunError::Stop(reason) = err {
                     return Err(reason);
                 }
-                let delay = connection.failed(peer, err.into()).await;
+                let delay = connection.failed(peer, err).await;
                 if !delay.is_zero() {
                     wait_for_retry(connection.session(), delay).await?;
                 }

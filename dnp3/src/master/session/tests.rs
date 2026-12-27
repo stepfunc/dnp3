@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dnp3_core::decode::DecodeLevel as CoreDecodeLevel;
-use dnp3_core::driver::{IoFault, LinkIdentity, PhysAddr};
+use dnp3_core::driver::{LinkIdentity, PhysAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::task::JoinHandle;
 
@@ -157,7 +157,7 @@ async fn expect_a_stalled_write_to_end_the_run_after(config: MasterChannelConfig
     let started = tokio::time::Instant::now();
     let check = tokio::spawn(async move { association.check_link_status().await });
 
-    let timed_out = IoFault::from(std::io::ErrorKind::TimedOut);
+    let timed_out = std::io::ErrorKind::TimedOut.into();
     assert_eq!(driver.await.unwrap(), RunError::Io(timed_out));
     assert_eq!(started.elapsed(), limit);
     assert_eq!(

@@ -363,7 +363,7 @@ async fn a_failed_confirm_write_ends_the_session_and_settles_the_task_in_progres
             let reply = reply.await.unwrap();
             assert_eq!(
                 harness.session.await.unwrap().0,
-                RunError::Io(err),
+                RunError::Io(ErrorKind::BrokenPipe.into()),
                 "{kind:?}"
             );
             match kind {
@@ -401,7 +401,10 @@ async fn a_dropped_connection_fails_the_task_in_progress_and_the_queued_requests
         let failed = Err(ended_by(EndReason::Io(err)));
         assert_eq!(running.await.unwrap(), failed);
         assert_eq!(queued.await, Ok(failed));
-        assert_eq!(harness.session.await.unwrap().0, RunError::Io(err));
+        assert_eq!(
+            harness.session.await.unwrap().0,
+            RunError::Io(ErrorKind::ConnectionReset.into())
+        );
         assert_eq!(
             events.pop(),
             [
