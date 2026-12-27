@@ -26,7 +26,7 @@ use crate::master::tests::harness::requests::{
     class_0, class_0_request, crob, empty_response, response, with_con,
 };
 use crate::master::tests::harness::{
-    barrier, ended_by, refused, AssocInfoEvent, AssocInfoEventQueue, ReadEventHandler, ReaderEvent,
+    barrier, ended_by, AssocInfoEvent, AssocInfoEventQueue, ReadEventHandler, ReaderEvent,
     RecordingReader, TestApp, TestFileReader, TestTime,
 };
 use crate::master::{
@@ -506,10 +506,8 @@ async fn requests_between_sessions_are_refused_as_the_master_says() {
         assert_eq!(harness.respawn().await, RunError::Stop(StopReason::Disable));
 
         let kind = |result: Result<(), TaskError>| result.map_err(|err| err.kind());
-        assert_eq!(
-            kind(harness.association.read(class_0()).await),
-            Err(TaskErrorKind::NoConnection)
-        );
+        let refused = harness.association.read(class_0()).await.unwrap_err();
+        assert_eq!(refused.kind(), TaskErrorKind::NoConnection);
         assert_eq!(
             kind(removed.read(class_0()).await),
             Err(TaskErrorKind::AssociationRemoved)
@@ -532,7 +530,7 @@ async fn requests_between_sessions_are_refused_as_the_master_says() {
             .unwrap();
         barrier(&mut harness.master).await;
         // the reader of a known association's read is told there's no connection
-        let aborted = ReaderEvent::Aborted(refused().into());
+        let aborted = ReaderEvent::Aborted(refused.into());
         assert_eq!(reader.pop(), [aborted]);
     })
     .await;

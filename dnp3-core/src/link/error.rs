@@ -56,14 +56,7 @@ pub(crate) enum ParseError {
 #[derive(Copy, Clone, PartialEq, Eq, Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct LinkFault {
-    kind: ParseError,
-}
-
-impl LinkFault {
-    /// What failed: a malformed frame, or the library itself
-    pub(crate) fn cause(self) -> ParseError {
-        self.kind
-    }
+    pub(crate) kind: ParseError,
 }
 
 impl From<ParseError> for LinkFault {

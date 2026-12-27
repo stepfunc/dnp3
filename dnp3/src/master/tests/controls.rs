@@ -23,8 +23,8 @@ use crate::master::tests::harness::requests::{
     command_response, crob, forty_crobs, forty_crobs_request, latch_on_3_request, response,
     unsol_confirm, unsol_with_data,
 };
-use crate::master::tests::harness::{ended_by, refused, AssocInfoEvent, ReadEvent, TestApp};
-use crate::master::{CommandMode, TaskType};
+use crate::master::tests::harness::{ended_by, AssocInfoEvent, ReadEvent, TestApp};
+use crate::master::{CommandMode, TaskErrorKind, TaskType};
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{user_data, watchdog, MAX_APP_BYTES_PER_FRAME};
 use dnp3_core::driver::{EndReason, IoFault};
@@ -153,7 +153,10 @@ async fn disabling_fails_the_queued_operate_no_ack_and_one_made_while_disabled_i
         assert_eq!(blocker.await.unwrap(), Err(disabled.into()));
 
         let result = harness.association.operate_no_ack(crob()).await;
-        assert_eq!(result, Err(refused()));
+        assert_eq!(
+            result.map_err(|err| err.kind()),
+            Err(TaskErrorKind::NoConnection)
+        );
     })
     .await;
 }

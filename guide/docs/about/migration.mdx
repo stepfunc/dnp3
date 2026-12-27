@@ -52,9 +52,10 @@ Check these first. Your program can build without them and behave differently. Y
 * **On TCP or TLS, a request can fail at once with `NoConnection` while the client is still connecting.** After `enable`, wait
   until the state listener reports `Connected` before you count on a request.
 * **In the bindings, a request whose connection is lost no longer reports `no_connection`.** It reports `io_error`, or
-  `bad_framing` if a malformed frame closed the connection, so code that checks for `no_connection` has to check these too. In
-  Rust, `TaskError::Link` is now the kind `Io` or `BadFrame`, and `TaskError::Disabled` is `NoConnection`. After any of these, the
-  outstation may have executed the request.
+  `bad_framing` if a malformed frame closed the connection. A response with a malformed header, which was also `no_connection`,
+  is now `bad_response`. Code that checks for `no_connection` has to check these too. In Rust, `TaskError::Link` is now the kind
+  `Io`, `BadFrame` or `Internal`, and `TaskError::Disabled` is `NoConnection`. After any of these, the outstation may have
+  executed the request.
 * **The outcome of a command or file operation is reported before its response is confirmed.** If you shut the channel down
   at once, the confirm may not be sent.
 * **The task callbacks report `OperationFailed`** when the outstation refuses a control or a file request with an error

@@ -94,8 +94,8 @@ pub enum TaskErrorKind {
     /// The channel had no connection (or open serial port) for the request: it was disabled,
     /// connecting, or waiting to retry
     ///
-    /// A request also fails with this if the channel is disabled before it completes. The
-    /// outstation may have executed that request.
+    /// A request that a disable interrupts also fails with this. The outstation may have executed
+    /// that request.
     NoConnection,
     /// The connection (or serial port) failed or was lost before the request completed
     ///
@@ -120,6 +120,8 @@ pub enum TaskErrorKind {
     /// The association was removed, or doesn't exist
     AssociationRemoved,
     /// The master has shut down, or its session was dropped
+    ///
+    /// The outstation may have executed a request that was in progress.
     Shutdown,
     /// The request's data can't be encoded
     BadEncoding,
@@ -151,7 +153,7 @@ impl TaskErrorDetail {
     pub(crate) fn kind(self) -> TaskErrorKind {
         match self {
             Self::TooManyRequests => TaskErrorKind::TooManyRequests,
-            Self::Link(fault) => match fault.cause() {
+            Self::Link(fault) => match fault.kind {
                 ParseError::BadFrame(_) => TaskErrorKind::BadFrame,
                 ParseError::BadLogic(_) => TaskErrorKind::Internal,
             },
