@@ -724,7 +724,7 @@ impl Model {
         StepObs {
             info: vec![AssocInfoEvent::TaskFailure(
                 task_type,
-                TaskError(TaskErrorDetail::NoConnection),
+                TaskError(TaskErrorDetail::Disconnected),
             )],
             ..StepObs::default()
         }
@@ -1190,7 +1190,7 @@ impl Run {
         };
         prop_assert_eq!(&self.reply, &expected);
         prop_assert_eq!(&self.probe, &ending.probe);
-        let disconnected = Reply::Read(Err(TaskError(TaskErrorDetail::NoConnection)));
+        let disconnected = Reply::Read(Err(TaskError(TaskErrorDetail::Disconnected)));
         prop_assert_eq!(&self.probe_reply, &[None, Some(disconnected)]);
         for (step, (expected, observed)) in self.reconnect.iter().enumerate() {
             prop_assert_eq!(expected, observed, "reconnect step {}", step);

@@ -506,10 +506,8 @@ async fn requests_between_sessions_are_refused_as_the_master_says() {
         assert_eq!(harness.respawn().await, RunError::Stop(StopReason::Disable));
 
         let kind = |result: Result<(), TaskError>| result.map_err(|err| err.kind());
-        assert_eq!(
-            kind(harness.association.read(class_0()).await),
-            Err(TaskErrorKind::NoConnection)
-        );
+        let refused = harness.association.read(class_0()).await.unwrap_err();
+        assert_eq!(refused.kind(), TaskErrorKind::NoConnection);
         assert_eq!(
             kind(removed.read(class_0()).await),
             Err(TaskErrorKind::AssociationRemoved)
@@ -532,8 +530,8 @@ async fn requests_between_sessions_are_refused_as_the_master_says() {
             .unwrap();
         barrier(&mut harness.master).await;
         // the reader of a known association's read is told there's no connection
-        let refused = FileError::from(ended_by(EndReason::Disconnected));
-        assert_eq!(reader.pop(), [ReaderEvent::Aborted(refused)]);
+        let aborted = ReaderEvent::Aborted(refused.into());
+        assert_eq!(reader.pop(), [aborted]);
     })
     .await;
 }

@@ -10,7 +10,7 @@ use crate::app::format;
 use crate::app::parse::parser::SingleHeaderError;
 use crate::app::{FreezeInterval, FunctionCode};
 use crate::app::{Iin, ObjectParseError, ParseErrorCause, Shutdown, Variation};
-use crate::link::error::LinkFault;
+use crate::link::error::{LinkFault, ParseError};
 use crate::link::EndpointAddress;
 use crate::master::association::NoAssociation;
 use crate::master::poll::PollId;
@@ -91,8 +91,21 @@ pub struct TaskError(pub(crate) TaskErrorDetail);
 pub enum TaskErrorKind {
     /// Too many user requests are queued
     TooManyRequests,
-    /// There is no connection, it failed, or the master was disabled
+    /// The channel had no connection (or open serial port) for the request: it was disabled,
+    /// connecting, or waiting to retry
+    ///
+    /// A request that a disable interrupts also fails with this. The outstation may have executed
+    /// that request.
     NoConnection,
+    /// The connection (or serial port) failed or was lost before the request completed
+    ///
+    /// The outstation may have executed the request.
+    Io,
+    /// The bytes received weren't a valid link-layer frame, which closed the connection before the
+    /// request completed
+    ///
+    /// The outstation may have executed the request.
+    BadFrame,
     /// The objects of the response use an encoding the master doesn't support
     UnsupportedResponse,
     /// The response is malformed or doesn't match the request
@@ -120,6 +133,10 @@ pub enum TaskErrorKind {
     /// The outstation answered, but the operation didn't succeed, such as a command or file request
     /// it refused with a status, or a time synchronization that couldn't be completed
     OperationFailed,
+    /// An internal error occurred in the library itself
+    ///
+    /// This should never happen, but is reported in case it ever does.
+    Internal,
 }
 
 impl TaskError {
@@ -134,9 +151,12 @@ impl TaskErrorDetail {
     pub(crate) fn kind(self) -> TaskErrorKind {
         match self {
             Self::TooManyRequests => TaskErrorKind::TooManyRequests,
-            Self::Link(_) | Self::Io(_) | Self::NoConnection | Self::Disabled => {
-                TaskErrorKind::NoConnection
-            }
+            Self::Link(fault) => match fault.kind {
+                ParseError::BadFrame(_) => TaskErrorKind::BadFrame,
+                ParseError::BadLogic(_) => TaskErrorKind::Internal,
+            },
+            Self::Io(_) | Self::Disconnected => TaskErrorKind::Io,
+            Self::NoConnection | Self::Disabled => TaskErrorKind::NoConnection,
             Self::MalformedResponse(err) => match err.cause() {
                 ParseErrorCause::Unsupported => TaskErrorKind::UnsupportedResponse,
                 ParseErrorCause::Invalid => TaskErrorKind::BadResponse,
@@ -171,6 +191,9 @@ pub(crate) enum TaskErrorDetail {
     /// The underlying channel failed or closed
     #[error("link-layer or I/O error: {0}")]
     Io(IoFault),
+    /// The connection was lost, without an I/O error to say why
+    #[error("the connection was lost")]
+    Disconnected,
     /// A fragment from the outstation had a malformed application header or wasn't a valid
     /// response
     #[error("malformed response")]
@@ -479,7 +502,7 @@ impl From<format::WriteError> for TaskErrorDetail {
 impl From<EndReason> for TaskErrorDetail {
     fn from(reason: EndReason) -> Self {
         match reason {
-            EndReason::Disconnected => TaskErrorDetail::NoConnection,
+            EndReason::Disconnected => TaskErrorDetail::Disconnected,
             EndReason::Disabled => TaskErrorDetail::Disabled,
             EndReason::Shutdown => TaskErrorDetail::Shutdown,
             EndReason::Link(fault) => TaskErrorDetail::Link(fault),
@@ -583,8 +606,7 @@ mod test {
     use crate::app::variations::Variation;
     use crate::app::FileStatus;
     use crate::app::QualifierCode;
-    use crate::link::error::FrameError;
-    use crate::link::error::ParseError;
+    use crate::link::error::{FrameError, LogicError};
     use crate::master::file::FileErrorDetail;
     use crate::master::{FileError, FileErrorKind};
 
@@ -607,28 +629,13 @@ mod test {
         }
     }
 
-    #[test]
-    fn a_task_failed_by_a_lost_connection_is_no_connection() {
-        let err = TaskError(TaskErrorDetail::from(EndReason::Disconnected));
-        assert_eq!(err.kind(), TaskErrorKind::NoConnection);
-    }
-
-    #[cfg(feature = "std")]
-    #[test]
-    fn a_task_failed_by_an_io_error_is_no_connection() {
-        let err = TaskError(TaskErrorDetail::Io(IoFault::from(
-            std::io::ErrorKind::ConnectionReset,
-        )));
-        assert_eq!(err.kind(), TaskErrorKind::NoConnection);
-    }
-
     // catches a session end that fails its tasks with another cause than its own, such as a link
     // fault reported as a lost connection
     #[test]
     fn a_session_end_fails_tasks_with_its_own_cause() {
         let fault = LinkFault::from(ParseError::BadFrame(FrameError::BadHeaderCrc));
         let rows = [
-            (EndReason::Disconnected, TaskErrorDetail::NoConnection),
+            (EndReason::Disconnected, TaskErrorDetail::Disconnected),
             (EndReason::Disabled, TaskErrorDetail::Disabled),
             (EndReason::Shutdown, TaskErrorDetail::Shutdown),
             (EndReason::Link(fault), TaskErrorDetail::Link(fault)),
@@ -711,13 +718,21 @@ mod test {
     // catches a task error detail classified as the wrong kind, which the FFI reports to users
     #[test]
     fn every_task_error_detail_has_its_kind() {
-        let link = LinkFault::from(ParseError::BadFrame(FrameError::BadHeaderCrc));
+        let bad_frame = LinkFault::from(FrameError::BadHeaderCrc);
+        let bug = LinkFault::from(LogicError::Read);
         let rows = [
             (
                 TaskErrorDetail::TooManyRequests,
                 TaskErrorKind::TooManyRequests,
             ),
-            (TaskErrorDetail::Link(link), TaskErrorKind::NoConnection),
+            (TaskErrorDetail::Link(bad_frame), TaskErrorKind::BadFrame),
+            (TaskErrorDetail::Link(bug), TaskErrorKind::Internal),
+            #[cfg(feature = "std")]
+            (
+                TaskErrorDetail::Io(std::io::ErrorKind::ConnectionReset.into()),
+                TaskErrorKind::Io,
+            ),
+            (TaskErrorDetail::Disconnected, TaskErrorKind::Io),
             (TaskErrorDetail::MalformedHeader, TaskErrorKind::BadResponse),
             (TaskErrorDetail::NoConnection, TaskErrorKind::NoConnection),
             (TaskErrorDetail::Disabled, TaskErrorKind::NoConnection),

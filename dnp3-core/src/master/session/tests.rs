@@ -2170,7 +2170,7 @@ fn a_queue_larger_than_a_byte_holds_its_capacity() {
     let session = QueueSession {
         steps: vec![QueueStep::Burst(258)],
         end: Some(EndReason::Disconnected),
-        err: TaskErrorDetail::NoConnection,
+        err: TaskErrorDetail::Disconnected,
     };
     run_queue_case(NonZeroU16::new(257).unwrap(), &[session]).unwrap();
 }

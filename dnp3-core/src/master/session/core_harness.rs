@@ -165,7 +165,7 @@ pub(crate) fn session_ends() -> Vec<(Option<EndReason>, TaskErrorDetail)> {
     let io = IoFault::from(std::io::ErrorKind::ConnectionReset);
     vec![
         (None, TaskErrorDetail::Shutdown),
-        (Some(EndReason::Disconnected), TaskErrorDetail::NoConnection),
+        (Some(EndReason::Disconnected), TaskErrorDetail::Disconnected),
         (Some(EndReason::Disabled), TaskErrorDetail::Disabled),
         (Some(EndReason::Shutdown), TaskErrorDetail::Shutdown),
         (Some(EndReason::Link(link)), TaskErrorDetail::Link(link)),

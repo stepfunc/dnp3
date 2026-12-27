@@ -56,7 +56,7 @@ pub(crate) enum ParseError {
 #[derive(Copy, Clone, PartialEq, Eq, Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct LinkFault {
-    kind: ParseError,
+    pub(crate) kind: ParseError,
 }
 
 impl From<ParseError> for LinkFault {

@@ -822,7 +822,7 @@ fn malformed_fragments_from_other_outstations_do_not_extend_any_task_deadline() 
 #[test]
 fn every_task_fails_with_the_reason_its_session_ends() {
     let reasons = vec![
-        (EndReason::Disconnected, TaskErrorDetail::NoConnection),
+        (EndReason::Disconnected, TaskErrorDetail::Disconnected),
         (EndReason::Disabled, TaskErrorDetail::Disabled),
         (EndReason::Shutdown, TaskErrorDetail::Shutdown),
     ];
