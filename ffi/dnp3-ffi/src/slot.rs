@@ -79,6 +79,12 @@ impl<T: Clone> Config<T> {
         Ok(())
     }
 
+    /// Replace the value as [`Self::update`] does, for a setter that returns nothing: a null instance
+    /// is ignored
+    pub(crate) unsafe fn set<F: FnOnce(T) -> T>(instance: *mut Self, change: F) {
+        let _ = Self::update(instance, change);
+    }
+
     /// A copy of the value, for whatever it configures
     pub(crate) unsafe fn copy(instance: *const Self) -> Result<T, ParamError> {
         let config = instance.as_ref().ok_or(ParamError::NullParameter)?;

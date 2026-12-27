@@ -116,7 +116,7 @@ impl From<crate::runtime::RuntimeError> for std::os::raw::c_int {
 
 impl From<dnp3::app::Shutdown> for crate::ffi::ParamError {
     fn from(_: dnp3::app::Shutdown) -> Self {
-        crate::ffi::ParamError::AlreadyShutdown
+        crate::ffi::ParamError::Shutdown
     }
 }
 
@@ -124,7 +124,7 @@ impl From<dnp3::ffi::requests::Refused> for crate::ffi::ParamError {
     fn from(refused: dnp3::ffi::requests::Refused) -> Self {
         match refused {
             dnp3::ffi::requests::Refused::QueueFull => crate::ffi::ParamError::TooManyRequests,
-            dnp3::ffi::requests::Refused::Shutdown => crate::ffi::ParamError::AlreadyShutdown,
+            dnp3::ffi::requests::Refused::Shutdown => crate::ffi::ParamError::Shutdown,
         }
     }
 }
@@ -145,7 +145,7 @@ impl From<RuntimeError> for crate::ffi::ParamError {
     }
 }
 
-/// The bindings have no optional duration, so a zero keep-alive turns keep-alives off
-fn keep_alive(value: std::time::Duration) -> Option<dnp3::app::Period> {
+/// The bindings have no optional duration, so zero turns off a setting that is optional in Rust
+fn optional_period(value: std::time::Duration) -> Option<dnp3::app::Period> {
     (!value.is_zero()).then(|| dnp3::app::Period::saturating(value))
 }

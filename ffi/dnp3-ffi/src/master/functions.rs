@@ -109,54 +109,54 @@ pub(crate) unsafe fn master_channel_config_destroy(instance: *mut crate::MasterC
 pub(crate) unsafe fn master_channel_config_set_decode_level(
     instance: *mut crate::MasterChannelConfig,
     value: ffi::DecodeLevel,
-) -> Result<(), ParamError> {
+) {
     let value = value.into();
-    Config::update(instance, |x| x.decode_level(value))
+    Config::set(instance, |x| x.decode_level(value));
 }
 
 pub(crate) unsafe fn master_channel_config_set_tx_buffer_size(
     instance: *mut crate::MasterChannelConfig,
     value: u16,
-) -> Result<(), ParamError> {
+) {
     let size = BufferSize::saturating(value.into());
-    Config::update(instance, |x| {
+    Config::set(instance, |x| {
         update_master_config(x, |m| m.tx_buffer_size(size))
-    })
+    });
 }
 
 pub(crate) unsafe fn master_channel_config_set_rx_buffer_size(
     instance: *mut crate::MasterChannelConfig,
     value: u16,
-) -> Result<(), ParamError> {
+) {
     let size = BufferSize::saturating(value.into());
-    Config::update(instance, |x| {
+    Config::set(instance, |x| {
         update_master_config(x, |m| m.rx_buffer_size(size))
-    })
+    });
 }
 
-pub(crate) unsafe fn master_channel_config_set_request_queue_size(
+pub(crate) unsafe fn master_channel_config_set_max_queued_requests(
     instance: *mut crate::MasterChannelConfig,
     value: u16,
-) -> Result<(), ParamError> {
+) {
     let size = NonZeroUsize::new(value.into()).unwrap_or(NonZeroUsize::MIN);
-    Config::update(instance, |x| x.request_queue_size(size))
+    Config::set(instance, |x| x.request_queue_size(size));
 }
 
 pub(crate) unsafe fn master_channel_config_set_write_timeout(
     instance: *mut crate::MasterChannelConfig,
     value: Duration,
-) -> Result<(), ParamError> {
+) {
     let timeout = Period::saturating(value);
-    Config::update(instance, |x| x.write_timeout(timeout))
+    Config::set(instance, |x| x.write_timeout(timeout));
 }
 
 pub(crate) unsafe fn master_channel_config_set_parse_zero_length_strings(
     instance: *mut crate::MasterChannelConfig,
     value: bool,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| {
+) {
+    Config::set(instance, |x| {
         update_master_config(x, |m| m.parse_zero_length_strings(value))
-    })
+    });
 }
 
 pub(crate) unsafe fn master_channel_create_tcp_client(
@@ -294,87 +294,87 @@ pub(crate) unsafe fn association_config_destroy(instance: *mut crate::Associatio
 pub(crate) unsafe fn association_config_set_response_timeout(
     instance: *mut crate::AssociationConfig,
     value: Duration,
-) -> Result<(), ParamError> {
+) {
     let timeout = Period::saturating(value);
-    Config::update(instance, |x| x.response_timeout(timeout))
+    Config::set(instance, |x| x.response_timeout(timeout));
 }
 
 pub(crate) unsafe fn association_config_set_disable_unsol_classes(
     instance: *mut crate::AssociationConfig,
     value: ffi::EventClasses,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| {
+) {
+    Config::set(instance, |x| {
         x.disable_unsol_classes(convert_event_classes(&value))
-    })
+    });
 }
 
 pub(crate) unsafe fn association_config_set_enable_unsol_classes(
     instance: *mut crate::AssociationConfig,
     value: ffi::EventClasses,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| {
+) {
+    Config::set(instance, |x| {
         x.enable_unsol_classes(convert_event_classes(&value))
-    })
+    });
 }
 
 pub(crate) unsafe fn association_config_set_startup_integrity_classes(
     instance: *mut crate::AssociationConfig,
     value: ffi::Classes,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| {
+) {
+    Config::set(instance, |x| {
         x.startup_integrity_classes(convert_classes(&value))
-    })
+    });
 }
 
 pub(crate) unsafe fn association_config_set_auto_time_sync(
     instance: *mut crate::AssociationConfig,
     value: ffi::AutoTimeSync,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| {
+) {
+    Config::set(instance, |x| {
         x.auto_time_sync(convert_auto_time_sync(&value))
-    })
+    });
 }
 
 pub(crate) unsafe fn association_config_set_auto_tasks_retry_strategy(
     instance: *mut crate::AssociationConfig,
     value: ffi::RetryStrategy,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| x.auto_tasks_retry_strategy(value.into()))
+) {
+    Config::set(instance, |x| x.auto_tasks_retry_strategy(value.into()));
 }
 
 pub(crate) unsafe fn association_config_set_keep_alive(
     instance: *mut crate::AssociationConfig,
     value: Duration,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| x.keep_alive(crate::keep_alive(value)))
+) {
+    Config::set(instance, |x| x.keep_alive(crate::optional_period(value)));
 }
 
 pub(crate) unsafe fn association_config_set_auto_integrity_scan_on_buffer_overflow(
     instance: *mut crate::AssociationConfig,
     value: bool,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| {
+) {
+    Config::set(instance, |x| {
         x.auto_integrity_scan_on_buffer_overflow(value)
-    })
+    });
 }
 
 pub(crate) unsafe fn association_config_set_event_scan_on_events_available(
     instance: *mut crate::AssociationConfig,
     value: ffi::EventClasses,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| {
+) {
+    Config::set(instance, |x| {
         x.event_scan_on_events_available(convert_event_classes(&value))
-    })
+    });
 }
 
 pub(crate) unsafe fn association_config_set_max_queued_user_requests(
     instance: *mut crate::AssociationConfig,
     value: u16,
-) -> Result<(), ParamError> {
+) {
     // a limit of 0 can't be represented, so it's clamped to 1, as the channel's request queue
     // size is
     let value = NonZeroU16::new(value).unwrap_or(NonZeroU16::MIN);
-    Config::update(instance, |x| x.max_queued_user_requests(value))
+    Config::set(instance, |x| x.max_queued_user_requests(value));
 }
 
 pub(crate) unsafe fn master_channel_remove_association(
@@ -795,29 +795,29 @@ pub(crate) unsafe fn open_file_request_destroy(instance: *mut crate::OpenFileReq
 pub(crate) unsafe fn open_file_request_set_auth_key(
     instance: *mut crate::OpenFileRequest,
     value: u32,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| x.auth_key(AuthKey::new(value)))
+) {
+    Config::set(instance, |x| x.auth_key(AuthKey::new(value)));
 }
 
 pub(crate) unsafe fn open_file_request_set_file_size(
     instance: *mut crate::OpenFileRequest,
     value: u32,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| x.file_size(value))
+) {
+    Config::set(instance, |x| x.file_size(value));
 }
 
 pub(crate) unsafe fn open_file_request_set_time_created(
     instance: *mut crate::OpenFileRequest,
     value: u64,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| x.time_created(Timestamp::new(value)))
+) {
+    Config::set(instance, |x| x.time_created(Timestamp::new(value)));
 }
 
 pub(crate) unsafe fn open_file_request_set_max_block_size(
     instance: *mut crate::OpenFileRequest,
     value: u16,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| x.max_block_size(value))
+) {
+    Config::set(instance, |x| x.max_block_size(value));
 }
 
 pub(crate) unsafe fn master_channel_open_file(
@@ -896,17 +896,10 @@ pub(crate) unsafe fn master_channel_check_link_status(
 pub(crate) unsafe fn master_channel_set_decode_level(
     channel: *mut MasterChannel,
     level: ffi::DecodeLevel,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    channel.handle.set_decode_level(level.into());
-    Ok(())
-}
-
-pub(crate) unsafe fn master_channel_get_decode_level(
-    channel: *mut MasterChannel,
-) -> Result<ffi::DecodeLevel, ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    Ok(channel.handle.get_decode_level().into())
+) {
+    if let Some(channel) = channel.as_ref() {
+        channel.handle.set_decode_level(level.into());
+    }
 }
 
 fn convert_event_classes(config: &ffi::EventClasses) -> EventClasses {
@@ -980,7 +973,7 @@ impl From<ffi::PermissionSet> for PermissionSet {
 
 impl From<Utf8Error> for ffi::ParamError {
     fn from(_: Utf8Error) -> Self {
-        Self::StringNotUtf8
+        Self::InvalidUtf8
     }
 }
 
@@ -1021,7 +1014,7 @@ impl From<SpecialAddressError> for ffi::ParamError {
 impl From<AssociationError> for ffi::ParamError {
     fn from(error: AssociationError) -> Self {
         match error.kind() {
-            AssociationErrorKind::Shutdown => Self::AlreadyShutdown,
+            AssociationErrorKind::Shutdown => Self::Shutdown,
             AssociationErrorKind::DuplicateAddress => Self::AssociationDuplicateAddress,
             // a kind added before the bindings have a value for it
             _ => Self::NoSupport,
@@ -1032,7 +1025,7 @@ impl From<AssociationError> for ffi::ParamError {
 impl From<PollError> for ffi::ParamError {
     fn from(error: PollError) -> Self {
         match error.kind() {
-            PollErrorKind::Shutdown => Self::AlreadyShutdown,
+            PollErrorKind::Shutdown => Self::Shutdown,
             PollErrorKind::NoSuchAssociation => Self::AssociationDoesNotExist,
             // demanding or removing a poll reports only that the request was queued
             PollErrorKind::NoSuchPoll => Self::AssociationDoesNotExist,

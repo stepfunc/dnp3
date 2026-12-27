@@ -108,8 +108,7 @@ pub(crate) unsafe fn tls_server_config_set_max_handshakes(
     max: u16,
 ) {
     let max = NonZeroUsize::new(max.into()).unwrap_or(NonZeroUsize::MIN);
-    // returns nothing, so a null configuration is ignored
-    let _ = Config::update(instance, |x| TlsServerSettings {
+    Config::set(instance, |x| TlsServerSettings {
         max_handshakes: Some(max),
         ..x
     });
@@ -163,8 +162,8 @@ impl TryFrom<ffi::TlsIdentityFiles> for TlsIdentityFiles {
 impl From<TlsError> for ParamError {
     fn from(error: TlsError) -> Self {
         match TlsErrorClass::from(error) {
-            TlsErrorClass::InvalidDnsName => Self::InvalidDnsName,
-            TlsErrorClass::Other => Self::OtherTlsError,
+            TlsErrorClass::InvalidDnsName => Self::InvalidServerName,
+            TlsErrorClass::Other => Self::BadTlsConfig,
         }
     }
 }

@@ -22,12 +22,30 @@ use crate::ffi::ParamError;
 use crate::slot::Config;
 use crate::SerialPortSettings;
 
-pub type EndpointList = Config<dnp3::tcp::EndpointList>;
+pub type EndpointList = Config<EndpointListSettings>;
 pub type TcpClientConfig = Config<TcpClientSettings>;
 pub type TcpHandlerConfig = Config<TcpHandlerSettings>;
 pub type TcpServerConfig = Config<TcpServerSettings>;
 pub type SerialPortConfig = Config<SerialPortSettings>;
 pub type MasterUdpConfig = Config<UdpEndpoint>;
+
+/// What an [`EndpointList`] holds
+#[derive(Clone)]
+pub struct EndpointListSettings {
+    endpoints: dnp3::tcp::EndpointList,
+    /// Kept apart from `endpoints`, which can't return to having no timeout
+    connect_timeout: Option<Period>,
+}
+
+impl EndpointListSettings {
+    fn endpoints(self) -> dnp3::tcp::EndpointList {
+        set(
+            self.endpoints,
+            self.connect_timeout,
+            dnp3::tcp::EndpointList::connect_timeout,
+        )
+    }
+}
 
 /// What a [`TcpClientConfig`] holds
 #[derive(Clone)]
@@ -96,8 +114,8 @@ impl TcpServerSettings {
     }
 }
 
-/// Set an option of a client or server with `setter`, if the application set it
-fn set<B, T, F: FnOnce(B, T) -> B>(builder: B, value: Option<T>, setter: F) -> B {
+/// Set an option with `setter`, if the application set it
+pub(crate) fn set<B, T, F: FnOnce(B, T) -> B>(builder: B, value: Option<T>, setter: F) -> B {
     match value {
         Some(value) => setter(builder, value),
         None => builder,
@@ -109,9 +127,10 @@ fn set<B, T, F: FnOnce(B, T) -> B>(builder: B, value: Option<T>, setter: F) -> B
 pub(crate) unsafe fn endpoint_list_create(
     main_endpoint: &CStr,
 ) -> Result<*mut EndpointList, ParamError> {
-    Ok(Config::create(dnp3::tcp::EndpointList::new(
-        main_endpoint.to_str()?,
-    )))
+    Ok(Config::create(EndpointListSettings {
+        endpoints: dnp3::tcp::EndpointList::new(main_endpoint.to_str()?),
+        connect_timeout: None,
+    }))
 }
 
 pub(crate) unsafe fn endpoint_list_destroy(list: *mut EndpointList) {
@@ -123,15 +142,20 @@ pub(crate) unsafe fn endpoint_list_add(
     endpoint: &CStr,
 ) -> Result<(), ParamError> {
     let endpoint = endpoint.to_str()?;
-    Config::update(list, |x| x.add_endpoint(endpoint))
+    Config::update(list, |x| EndpointListSettings {
+        endpoints: x.endpoints.add_endpoint(endpoint),
+        ..x
+    })
 }
 
 pub(crate) unsafe fn endpoint_list_set_connect_strategy(
     list: *mut EndpointList,
     value: ffi::ConnectStrategy,
 ) {
-    // returns nothing, so a null list is ignored, here and in the other setters without a result
-    let _ = Config::update(list, |x| x.connect_strategy(value.into()));
+    Config::set(list, |x| EndpointListSettings {
+        endpoints: x.endpoints.connect_strategy(value.into()),
+        ..x
+    });
 }
 
 pub(crate) unsafe fn endpoint_list_set_local_endpoint(
@@ -139,18 +163,24 @@ pub(crate) unsafe fn endpoint_list_set_local_endpoint(
     endpoint: &CStr,
 ) -> Result<(), ParamError> {
     let addr: SocketAddr = endpoint.to_str()?.parse()?;
-    Config::update(list, |x| x.local_endpoint(addr))
+    Config::update(list, |x| EndpointListSettings {
+        endpoints: x.endpoints.local_endpoint(addr),
+        ..x
+    })
 }
 
 pub(crate) unsafe fn endpoint_list_set_connect_timeout(list: *mut EndpointList, timeout: Duration) {
-    let _ = Config::update(list, |x| x.connect_timeout(Period::saturating(timeout)));
+    Config::set(list, |x| EndpointListSettings {
+        connect_timeout: crate::optional_period(timeout),
+        ..x
+    });
 }
 
 pub(crate) unsafe fn tcp_client_config_create(
     endpoints: *mut EndpointList,
 ) -> Result<*mut TcpClientConfig, ParamError> {
     Ok(Config::create(TcpClientSettings {
-        endpoints: Config::copy(endpoints)?,
+        endpoints: Config::copy(endpoints)?.endpoints(),
         options: TcpOptions::default(),
     }))
 }
@@ -163,14 +193,14 @@ pub(crate) unsafe fn tcp_client_config_set_link_error_mode(
     instance: *mut TcpClientConfig,
     value: ffi::LinkErrorMode,
 ) {
-    let _ = Config::update(instance, |mut x| {
+    Config::set(instance, |mut x| {
         x.options.link_error_mode = Some(value.into());
         x
     });
 }
 
 pub(crate) unsafe fn tcp_client_config_set_no_delay(instance: *mut TcpClientConfig, value: bool) {
-    let _ = Config::update(instance, |mut x| {
+    Config::set(instance, |mut x| {
         x.options.no_delay = Some(value);
         x
     });
@@ -193,14 +223,14 @@ pub(crate) unsafe fn tcp_handler_config_set_link_error_mode(
     instance: *mut TcpHandlerConfig,
     value: ffi::LinkErrorMode,
 ) {
-    let _ = Config::update(instance, |mut x| {
+    Config::set(instance, |mut x| {
         x.options.link_error_mode = Some(value.into());
         x
     });
 }
 
 pub(crate) unsafe fn tcp_handler_config_set_no_delay(instance: *mut TcpHandlerConfig, value: bool) {
-    let _ = Config::update(instance, |mut x| {
+    Config::set(instance, |mut x| {
         x.options.no_delay = Some(value);
         x
     });
@@ -220,7 +250,7 @@ pub(crate) unsafe fn tcp_server_config_destroy(instance: *mut TcpServerConfig) {
 }
 
 pub(crate) unsafe fn tcp_server_config_set_no_delay(instance: *mut TcpServerConfig, value: bool) {
-    let _ = Config::update(instance, |x| TcpServerSettings {
+    Config::set(instance, |x| TcpServerSettings {
         no_delay: Some(value),
         ..x
     });
@@ -251,7 +281,7 @@ pub(crate) unsafe fn serial_port_config_set_retry_strategy(
     instance: *mut SerialPortConfig,
     value: ffi::RetryStrategy,
 ) {
-    let _ = Config::update(instance, |x| x.retry_strategy(value));
+    Config::set(instance, |x| x.retry_strategy(value));
 }
 
 pub(crate) unsafe fn master_udp_config_create(
@@ -269,12 +299,12 @@ pub(crate) unsafe fn master_udp_config_set_read_mode(
     instance: *mut MasterUdpConfig,
     value: ffi::LinkReadMode,
 ) {
-    let _ = Config::update(instance, |x| x.read_mode(value.into()));
+    Config::set(instance, |x| x.read_mode(value.into()));
 }
 
 pub(crate) unsafe fn master_udp_config_set_retry_strategy(
     instance: *mut MasterUdpConfig,
     value: ffi::RetryStrategy,
 ) {
-    let _ = Config::update(instance, |x| x.retry(value.into()));
+    Config::set(instance, |x| x.retry(value.into()));
 }

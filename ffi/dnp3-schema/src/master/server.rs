@@ -88,7 +88,6 @@ fn define_link_id_config(
             Primitive::U16,
             "Number of tasks (0 is treated as 1)",
         )?
-        .fails_with(shared.error_type.clone())?
         .doc(doc("Set the maximum number of connections identified at once (default: 128)")
             .details("The server keeps accepting connections when the limit is reached, and closes each one the handler asks it to identify until an identification finishes; the outstation retries. Connections the handler accepts or rejects directly are served as usual. The limit applies to this server alone. A peer that connects and sends nothing holds its place for the timeout, so enough of them can refuse legitimate outstations: on an untrusted network, reject unknown addresses in {interface:connection_handler.accept()}."))?
         .build()?;
@@ -96,14 +95,12 @@ fn define_link_id_config(
     let set_timeout = lib
         .define_method("set_timeout", config.clone())?
         .param("value", DurationType::Milliseconds, TIMEOUT_VALUE)?
-        .fails_with(shared.error_type.clone())?
         .doc("Set how long to wait for the outstation's first link frame (default: 5 seconds)")?
         .build()?;
 
     let set_decode_level = lib
         .define_method("set_decode_level", config.clone())?
         .param("value", shared.levels.phys.clone(), "Decode level")?
-        .fails_with(shared.error_type.clone())?
         .doc("Set the decode level of the link header read to identify the outstation (default: nothing)")?
         .build()?;
 

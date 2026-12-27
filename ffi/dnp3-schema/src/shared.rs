@@ -62,9 +62,17 @@ pub(crate) struct SharedDefinitions {
     pub link_read_mode: EnumHandle,
 }
 
-/// The value doc of each timeout setter
+/// The value doc of each setter of a timeout that is always on
 pub(crate) const TIMEOUT_VALUE: &str =
     "Timeout; a value below 1 ms is raised to 1 ms (0 doesn't turn it off)";
+
+/// The value doc of each connect timeout setter
+pub(crate) const CONNECT_TIMEOUT_VALUE: &str =
+    "Time to wait for the connection; zero, or a value below 1 ms, restores the default";
+
+/// The value doc of each keep-alive setter
+pub(crate) const KEEP_ALIVE_VALUE: &str =
+    "Period; zero, or a value below 1 ms, turns keep-alives off";
 
 pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> {
     let error_type = lib
@@ -74,7 +82,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             ExceptionType::UncheckedException,
         )?
         .add_null_error("null_parameter", "Null parameter")?
-        .add_error("string_not_utf8", "Provided string argument is not UTF-8")?
+        .add_error("invalid_utf8", "String argument was not valid UTF-8")?
         .add_error(
             "no_support",
             "Native library was compiled without support for this feature",
@@ -91,13 +99,13 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
         .add_error("invalid_dnp3_address", "Invalid link-layer DNP3 address")?
         .add_error(
             "address_filter_conflict",
-            "Conflict in the address filter specification",
+            "The filter was created with a wildcard or accepts any address, so no address can be added, or it overlaps the filter of another channel on the server",
         )?
         .add_error(
             "server_bind_error",
             "Server failed to bind to the specified port",
         )?
-        .add_error("already_shutdown", "The object was already shut down")?
+        .add_error("shutdown", "The object was already shut down")?
         .add_error("runtime_creation_failure", "Failed to create Tokio runtime")?
         .add_error("runtime_destroyed", "Runtime has already been shut down")?
         .add_error(
@@ -108,9 +116,12 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             "logging_already_configured",
             "Logging can only be configured once",
         )?
-        .add_error("point_does_not_exist", "Point does not exist")?
-        .add_error("invalid_dns_name", "Invalid DNS name")?
-        .add_error("other_tls_error", "Other TLS error")?
+        .add_error("point_does_not_exist", "The database has no point with this index")?
+        .add_error(
+            "invalid_server_name",
+            "The name of a TLS server or client is neither a DNS name nor an IP address",
+        )?
+        .add_error("bad_tls_config", "Bad TLS configuration")?
         .add_error(
             "wrong_channel_type",
             "This operation cannot be performed on this channel type",
@@ -482,8 +493,8 @@ fn define_endpoint_list(
 
     let set_connect_timeout = lib
         .define_method("set_connect_timeout", endpoint_list.clone())?
-        .param("timeout", DurationType::Milliseconds, TIMEOUT_VALUE)?
-        .doc("Set a timeout for each TCP connection attempt that might be less than the default for the OS")?
+        .param("timeout", DurationType::Milliseconds, CONNECT_TIMEOUT_VALUE)?
+        .doc(doc("Set how long to wait for each TCP connection attempt (default: the operating system's limit)").details("The operating system can give up sooner, by its own limit."))?
         .build()?;
 
     let endpoint_list = lib.define_class(&endpoint_list)?

@@ -154,7 +154,7 @@ namespace dnp3_tests
                 channel.Enable();
                 channel.Disable();
                 channel.SetDecodeLevel(DecodeLevel.Nothing());
-                AssertParamError(ParamError.AlreadyShutdown, () => channel.Read(association, Class0()));
+                AssertParamError(ParamError.Shutdown, () => channel.Read(association, Class0()));
             }
             finally
             {
@@ -184,27 +184,26 @@ namespace dnp3_tests
             channel.Enable();
             channel.Disable();
             channel.SetDecodeLevel(DecodeLevel.Nothing());
-            channel.GetDecodeLevel();
             // every blocking method of the master channel
-            AssertParamError(ParamError.AlreadyShutdown, () => AddAssociation(channel, 1025, new SmokeTest.ReadHandler()));
-            AssertParamError(ParamError.AlreadyShutdown, () => udpChannel.AddUdpAssociation(
+            AssertParamError(ParamError.Shutdown, () => AddAssociation(channel, 1025, new SmokeTest.ReadHandler()));
+            AssertParamError(ParamError.Shutdown, () => udpChannel.AddUdpAssociation(
                 OutstationAddress,
                 Endpoint(20132),
                 AssociationConfig(),
                 new SmokeTest.ReadHandler(),
                 new SmokeTest.MasterApplication()));
-            AssertParamError(ParamError.AlreadyShutdown, () => channel.RemoveAssociation(association));
-            AssertParamError(ParamError.AlreadyShutdown, () => channel.AddPoll(association, Class0(), TimeSpan.FromSeconds(60)));
-            AssertParamError(ParamError.AlreadyShutdown, () => channel.RemovePoll(poll));
+            AssertParamError(ParamError.Shutdown, () => channel.RemoveAssociation(association));
+            AssertParamError(ParamError.Shutdown, () => channel.AddPoll(association, Class0(), TimeSpan.FromSeconds(60)));
+            AssertParamError(ParamError.Shutdown, () => channel.RemovePoll(poll));
 
             // a refused file read fails synchronously and never reports an abort
             var reader = new FileReader();
-            AssertParamError(ParamError.AlreadyShutdown, () => channel.ReadFile(association, "file.txt", FileReadConfig.Defaults(), reader));
+            AssertParamError(ParamError.Shutdown, () => channel.ReadFile(association, "file.txt", FileReadConfig.Defaults(), reader));
             Assert.AreEqual(0, reader.Aborts);
 
             // async requests and a demanded poll are refused synchronously too
-            AssertParamError(ParamError.AlreadyShutdown, () => channel.DemandPoll(poll));
-            AssertParamError(ParamError.AlreadyShutdown, () => channel.Read(association, Class0()));
+            AssertParamError(ParamError.Shutdown, () => channel.DemandPoll(poll));
+            AssertParamError(ParamError.Shutdown, () => channel.Read(association, Class0()));
 
             // the outstation channel, and its outstation
             station.Channel.Enable();
@@ -289,11 +288,11 @@ namespace dnp3_tests
                 await Task.Delay(200);
 
                 channel.Shutdown();
-                AssertParamError(ParamError.AlreadyShutdown, () => channel.RemoveAssociation(association));
+                AssertParamError(ParamError.Shutdown, () => channel.RemoveAssociation(association));
                 channel.Shutdown();
 
                 release.Set();
-                Assert.AreEqual(ParamError.AlreadyShutdown, await inProgress.WaitAsync(WaitTimeout));
+                Assert.AreEqual(ParamError.Shutdown, await inProgress.WaitAsync(WaitTimeout));
                 // a shutdown that waited for the call could only return once the handler gave up
                 Assert.IsTrue(await released.Task.WaitAsync(WaitTimeout));
                 server.Shutdown();

@@ -265,10 +265,10 @@ pub(crate) unsafe fn outstation_channel_shutdown(channel: *mut OutstationChannel
 pub(crate) unsafe fn outstation_channel_set_decode_level(
     channel: *mut OutstationChannel,
     level: ffi::DecodeLevel,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    channel.set_decode_level(level.into());
-    Ok(())
+) {
+    if let Some(channel) = channel.as_ref() {
+        channel.set_decode_level(level.into());
+    }
 }
 
 pub(crate) unsafe fn outstation_channel_enable(channel: *mut OutstationChannel) {
@@ -341,7 +341,7 @@ pub(crate) unsafe fn outstation_channel_builder_set_keep_alive(
     instance: *mut crate::OutstationChannelBuilder,
     value: Duration,
 ) {
-    let keep_alive = crate::keep_alive(value);
+    let keep_alive = crate::optional_period(value);
     let _ = Slot::with(instance, |x| x.update_config(|c| c.keep_alive(keep_alive)));
 }
 
@@ -381,21 +381,21 @@ pub(crate) unsafe fn outstation_udp_config_set_socket_mode(
     instance: *mut crate::OutstationUdpConfig,
     value: ffi::UdpSocketMode,
 ) {
-    let _ = Config::update(instance, |x| x.socket_mode(value.into()));
+    Config::set(instance, |x| x.socket_mode(value.into()));
 }
 
 pub(crate) unsafe fn outstation_udp_config_set_read_mode(
     instance: *mut crate::OutstationUdpConfig,
     value: ffi::LinkReadMode,
 ) {
-    let _ = Config::update(instance, |x| x.read_mode(value.into()));
+    Config::set(instance, |x| x.read_mode(value.into()));
 }
 
 pub(crate) unsafe fn outstation_udp_config_set_retry_strategy(
     instance: *mut crate::OutstationUdpConfig,
     value: ffi::RetryStrategy,
 ) {
-    let _ = Config::update(instance, |x| x.retry(value.into()));
+    Config::set(instance, |x| x.retry(value.into()));
 }
 
 pub(crate) unsafe fn outstation_config_create(
@@ -416,87 +416,87 @@ pub(crate) unsafe fn outstation_config_destroy(instance: *mut crate::OutstationC
 pub(crate) unsafe fn outstation_config_set_solicited_buffer_size(
     instance: *mut crate::OutstationConfig,
     value: u16,
-) -> Result<(), ffi::ParamError> {
+) {
     let size = BufferSize::saturating(value.into());
-    Config::update(instance, |x| x.solicited_buffer_size(size))
+    Config::set(instance, |x| x.solicited_buffer_size(size));
 }
 
 pub(crate) unsafe fn outstation_config_set_unsolicited_buffer_size(
     instance: *mut crate::OutstationConfig,
     value: u16,
-) -> Result<(), ffi::ParamError> {
+) {
     let size = BufferSize::saturating(value.into());
-    Config::update(instance, |x| x.unsolicited_buffer_size(size))
+    Config::set(instance, |x| x.unsolicited_buffer_size(size));
 }
 
 pub(crate) unsafe fn outstation_config_set_confirm_timeout(
     instance: *mut crate::OutstationConfig,
     value: Duration,
-) -> Result<(), ffi::ParamError> {
+) {
     let timeout = Period::saturating(value);
-    Config::update(instance, |x| x.confirm_timeout(timeout))
+    Config::set(instance, |x| x.confirm_timeout(timeout));
 }
 
 pub(crate) unsafe fn outstation_config_set_select_timeout(
     instance: *mut crate::OutstationConfig,
     value: Duration,
-) -> Result<(), ffi::ParamError> {
+) {
     let timeout = Period::saturating(value);
-    Config::update(instance, |x| x.select_timeout(timeout))
+    Config::set(instance, |x| x.select_timeout(timeout));
 }
 
 pub(crate) unsafe fn outstation_config_set_respond_to_self_address(
     instance: *mut crate::OutstationConfig,
     value: bool,
-) -> Result<(), ffi::ParamError> {
-    Config::update(instance, |x| x.respond_to_self_address(value))
+) {
+    Config::set(instance, |x| x.respond_to_self_address(value));
 }
 
 pub(crate) unsafe fn outstation_config_set_process_broadcast(
     instance: *mut crate::OutstationConfig,
     value: bool,
-) -> Result<(), ffi::ParamError> {
-    Config::update(instance, |x| x.process_broadcast(value))
+) {
+    Config::set(instance, |x| x.process_broadcast(value));
 }
 
 pub(crate) unsafe fn outstation_config_set_support_unsolicited(
     instance: *mut crate::OutstationConfig,
     value: bool,
-) -> Result<(), ffi::ParamError> {
-    Config::update(instance, |x| x.support_unsolicited(value))
+) {
+    Config::set(instance, |x| x.support_unsolicited(value));
 }
 
 pub(crate) unsafe fn outstation_config_set_respond_to_any_master(
     instance: *mut crate::OutstationConfig,
     value: bool,
-) -> Result<(), ffi::ParamError> {
-    Config::update(instance, |x| x.respond_to_any_master(value))
+) {
+    Config::set(instance, |x| x.respond_to_any_master(value));
 }
 
 pub(crate) unsafe fn outstation_config_set_max_unsolicited_retries(
     instance: *mut crate::OutstationConfig,
     value: u32,
-) -> Result<(), ffi::ParamError> {
+) {
     // the maximum means no limit, as it did when this was a struct field
     let value = (value != u32::MAX).then(|| usize::try_from(value).unwrap_or(usize::MAX));
-    Config::update(instance, |x| x.max_unsolicited_retries(value))
+    Config::set(instance, |x| x.max_unsolicited_retries(value));
 }
 
 pub(crate) unsafe fn outstation_config_set_unsolicited_retry_delay(
     instance: *mut crate::OutstationConfig,
     value: Duration,
-) -> Result<(), ffi::ParamError> {
+) {
     // a delay shorter than a period's minimum is raised to it
-    Config::update(instance, |x| {
+    Config::set(instance, |x| {
         x.unsolicited_retry_delay(Period::saturating(value))
-    })
+    });
 }
 
 pub(crate) unsafe fn outstation_config_set_unsolicited_hold(
     instance: *mut crate::OutstationConfig,
     hold: Duration,
     count: u16,
-) -> Result<(), ffi::ParamError> {
+) {
     // a hold of 0 sends at once and ignores the count; a hold shorter than a period's minimum is
     // raised to it
     let hold = (!hold.is_zero()).then(|| {
@@ -506,30 +506,30 @@ pub(crate) unsafe fn outstation_config_set_unsolicited_hold(
             None => hold,
         }
     });
-    Config::update(instance, |x| x.unsolicited_hold(hold))
+    Config::set(instance, |x| x.unsolicited_hold(hold));
 }
 
 pub(crate) unsafe fn outstation_config_set_max_controls_per_request(
     instance: *mut crate::OutstationConfig,
     value: u16,
-) -> Result<(), ffi::ParamError> {
+) {
     // the maximum means no limit, as it did when this was a struct field
     let value = (value != u16::MAX).then_some(value);
-    Config::update(instance, |x| x.max_controls_per_request(value))
+    Config::set(instance, |x| x.max_controls_per_request(value));
 }
 
 pub(crate) unsafe fn outstation_config_set_max_non_read_headers(
     instance: *mut crate::OutstationConfig,
     value: u16,
-) -> Result<(), ffi::ParamError> {
-    Config::update(instance, |x| x.max_non_read_headers(value))
+) {
+    Config::set(instance, |x| x.max_non_read_headers(value));
 }
 
 pub(crate) unsafe fn outstation_config_set_parse_zero_length_strings(
     instance: *mut crate::OutstationConfig,
     value: bool,
-) -> Result<(), ffi::ParamError> {
-    Config::update(instance, |x| x.parse_zero_length_strings(value))
+) {
+    Config::set(instance, |x| x.parse_zero_length_strings(value));
 }
 
 pub(crate) unsafe fn database_config_create(
@@ -545,15 +545,15 @@ pub(crate) unsafe fn database_config_destroy(instance: *mut crate::DatabaseConfi
 pub(crate) unsafe fn database_config_set_class_zero(
     instance: *mut crate::DatabaseConfig,
     value: ffi::ClassZeroConfig,
-) -> Result<(), ffi::ParamError> {
-    Config::update(instance, |x| x.class_zero(value.into()))
+) {
+    Config::set(instance, |x| x.class_zero(value.into()));
 }
 
 pub(crate) unsafe fn database_config_set_max_read_selection(
     instance: *mut crate::DatabaseConfig,
     value: u16,
-) -> Result<(), ffi::ParamError> {
-    Config::update(instance, |x| x.max_read_selection(value))
+) {
+    Config::set(instance, |x| x.max_read_selection(value));
 }
 
 impl Listener<ConnectionState> for ffi::ConnectionStateListener {
