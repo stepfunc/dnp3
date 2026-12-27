@@ -229,8 +229,9 @@ void run_server(Runtime &runtime, const std::string &endpoint, TlsServerConfig *
 OutstationServer start_server(Runtime &runtime, OutstationServerBuilder &server_builder, TlsServerConfig *tls)
 {
     if (tls) {
+        auto &tls_config = *tls;
         // ANCHOR: create_tls_server
-        auto server = OutstationServer::start_tls(runtime, server_builder, *tls);
+        auto server = OutstationServer::start_tls(runtime, server_builder, tls_config);
         // ANCHOR_END: create_tls_server
         return server;
     }
@@ -450,26 +451,26 @@ EventBufferConfig get_event_buffer_config()
 TlsServerConfig get_tls_ca_config()
 {
     // ANCHOR: tls_ca_chain_config
-    auto config = TlsServerConfig::trust_ca(
+    auto tls_config = TlsServerConfig::trust_ca(
         TLS_DOMAIN,
         CA_CHAIN_CA_CERT,
         TlsIdentityFiles(CA_CHAIN_ENTITY_CERT, CA_CHAIN_ENTITY_KEY),
         MinTlsVersion::v12
     );
     // ANCHOR_END: tls_ca_chain_config
-    return config;
+    return tls_config;
 }
 
 TlsServerConfig get_tls_self_signed_config()
 {
     // ANCHOR: tls_self_signed_config
-    auto config = TlsServerConfig::pin_certificate(
+    auto tls_config = TlsServerConfig::pin_certificate(
         SELF_SIGNED_PEER_CERT,
         TlsIdentityFiles(SELF_SIGNED_ENTITY_CERT, SELF_SIGNED_ENTITY_KEY),
         MinTlsVersion::v12
     );
     // ANCHOR_END: tls_self_signed_config
-    return config;
+    return tls_config;
 }
 
 // the methods that aren't overridden keep their default behavior

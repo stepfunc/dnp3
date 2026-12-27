@@ -598,7 +598,8 @@ pub(crate) fn define(
         .doc(
             doc("Represents a communication channel for a master station")
                 .details("To communicate with a particular outstation, you need to add an association with {class:master_channel.add_association()}.")
-                .warning("The methods that add or remove an association or a poll wait for the channel, so they cannot be called from a callback running on the runtime's threads.")
+                .details("Safe to use from any thread.")
+                .warning("The methods that add or remove an association or a poll wait for the channel, so they cannot be called from a callback running on the runtime's threads."),
         )?
         .build()?;
 
