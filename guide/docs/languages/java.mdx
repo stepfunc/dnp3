@@ -107,5 +107,6 @@ try (Scoped stop = channel::shutdown) {
 
 ### Asynchronous methods
 
-Asynchronous methods are transformed into methods that return `CompletionStage<T>`. You can then chain and use the object in an asynchronous
-workflow, or transform it into a `CompletableFuture<T>` and call `get()`.
+Asynchronous methods are transformed into methods that return `CompletableFuture<T>`. You can chain it in an asynchronous workflow, or call
+`get()` or `join()` to wait for the result. It completes on its default executor, normally the common pool, not on a thread of the library.
+Cancelling it doesn't stop the request.

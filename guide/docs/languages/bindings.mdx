@@ -92,7 +92,7 @@ the details. The Rust API is ordinary Rust rather than generated, so its column 
 | Interface | Function pointers | Abstract class | Interface | Interface | Trait |
 | Struct | Struct | Struct | Class | Class | Struct |
 | Iterator | Iterator | Iterator | `List<T>` | `ICollection<T>` | `Iterator` |
-| Async method | Callback | Callback | `CompletionStage<T>` | `Task<T>` | `async fn` |
+| Async method | Callback | Callback | `CompletableFuture<T>` | `Task<T>` | `async fn` |
 | Error | Error code | Exception | Exception | Exception | `Result` |
 
 In C and C++, an iterator is valid only inside the callback that receives it. Java and .NET copy the values into a

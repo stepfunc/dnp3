@@ -289,8 +289,9 @@ In C++:
 In Java:
 
 * **`Boolean.TRUE.equals(..)` of an update's result still compiles**, but is always false. Check the `UpdateInfo` instead.
-* **A continuation of a request's future may run on the channel's task.** Don't block it, or wait in it for another request on
-  the same channel.
+* **A request returns a `CompletableFuture`** instead of a `CompletionStage`, so you can call `get()` or `join()` on it. It
+  completes on the common pool by default, not on the library's own thread, so a continuation no longer holds up the library.
+  Code that relied on that thread to run continuations in order needs its own executor.
 
 In C#:
 
@@ -298,3 +299,4 @@ In C#:
   implementation, so a method whose name or signature changed, such as a read handler's `EndFragment`, no longer implements
   anything. Check each callback you implement against its 2.0 interface.
 * **The `Task` of a request completes on the thread pool**, so awaiting it doesn't hold up the channel.
+* **A null argument throws an `ArgumentNullException`**, and an undefined enum value an `ArgumentOutOfRangeException`.
