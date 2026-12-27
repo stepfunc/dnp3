@@ -113,34 +113,34 @@ class SmokeTest {
               throw new IllegalStateException("the select fails");
             }
           };
-      OutstationBuilder builder = new OutstationBuilder();
+      OutstationChannelBuilder builder = new OutstationChannelBuilder();
       builder.setWriteTimeout(Duration.ofSeconds(10));
       addOutstation(builder, OUTSTATION_ADDRESS, application, true, 42.0);
       OutstationChannel outstationChannel =
           server.addChannel(builder, AddressFilter.any(), state -> {});
-      // the started channel took the builder: what's left only reports that it was consumed
+      // adding the channel took the builder: what's left only reports that it was consumed
       ParamException consumed =
-          assertThrows(ParamException.class, () -> builder.setWriteTimeout(Duration.ofSeconds(10)));
+          assertThrows(
+              ParamException.class,
+              () -> addOutstation(builder, ushort(1025), application, true, 42.0));
       assertEquals(ParamError.CONSUMED, consumed.error);
       server.bind();
       // a channel starts disabled
       outstationChannel.enable();
 
       CompletableFuture<Void> connected = new CompletableFuture<>();
-      TcpClient client = new TcpClient(new EndpointList(ENDPOINT));
-      client.setListener(
-          state -> {
-            if (state == ClientState.CONNECTED) {
-              connected.complete(null);
-            }
-          });
       MasterChannelConfig channelConfig = new MasterChannelConfig(MASTER_ADDRESS);
       channelConfig.setWriteTimeout(Duration.ofSeconds(10));
-      MasterChannel channel = MasterChannel.startTcpClient(runtime, channelConfig, client);
-      // the channel took the client: what's left only reports that it was consumed
-      ParamException clientConsumed =
-          assertThrows(ParamException.class, () -> client.setNoDelay(false));
-      assertEquals(ParamError.CONSUMED, clientConsumed.error);
+      MasterChannel channel =
+          MasterChannel.createTcpClient(
+              runtime,
+              new TcpClientConfig(new EndpointList(ENDPOINT)),
+              channelConfig,
+              state -> {
+                if (state == ClientState.CONNECTED) {
+                  connected.complete(null);
+                }
+              });
       // no startup integrity poll or unsolicited setup, so only the test's own requests are made
       TestReadHandler readHandler = new TestReadHandler();
       AssociationId association =
@@ -212,7 +212,7 @@ class SmokeTest {
       UShort secondAddress = ushort(1025);
       TestOutstationApplication firstControls = new TestOutstationApplication();
       TestOutstationApplication secondControls = new TestOutstationApplication();
-      OutstationBuilder builder = new OutstationBuilder();
+      OutstationChannelBuilder builder = new OutstationChannelBuilder();
       addOutstation(builder, OUTSTATION_ADDRESS, firstControls, true, 42.0);
       addOutstation(builder, secondAddress, secondControls, false, 7.0);
       OutstationServer server =
@@ -223,15 +223,16 @@ class SmokeTest {
       outstationChannel.enable();
 
       CompletableFuture<Void> connected = new CompletableFuture<>();
-      TcpClient client = new TcpClient(new EndpointList(MULTI_DROP_ENDPOINT));
-      client.setListener(
-          state -> {
-            if (state == ClientState.CONNECTED) {
-              connected.complete(null);
-            }
-          });
       MasterChannel channel =
-          MasterChannel.startTcpClient(runtime, new MasterChannelConfig(MASTER_ADDRESS), client);
+          MasterChannel.createTcpClient(
+              runtime,
+              new TcpClientConfig(new EndpointList(MULTI_DROP_ENDPOINT)),
+              new MasterChannelConfig(MASTER_ADDRESS),
+              state -> {
+                if (state == ClientState.CONNECTED) {
+                  connected.complete(null);
+                }
+              });
       TestReadHandler firstReads = new TestReadHandler();
       TestReadHandler secondReads = new TestReadHandler();
       AssociationId first =
@@ -264,7 +265,7 @@ class SmokeTest {
 
   // add an outstation at `address` whose binary and analog inputs 0 have the values given
   static Outstation addOutstation(
-      OutstationBuilder builder,
+      OutstationChannelBuilder builder,
       UShort address,
       OutstationApplication application,
       boolean binary,

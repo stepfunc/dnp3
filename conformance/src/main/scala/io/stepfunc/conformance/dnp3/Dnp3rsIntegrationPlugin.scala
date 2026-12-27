@@ -10,7 +10,7 @@ import io.stepfunc.dnp3c.dnp3.app._
 import io.stepfunc.dnp3c.dnp3.app.objects.AttributeValue
 import io.stepfunc.dnp3c.dnp3.{AbnormalFlag, ActionResult, ActionTiming, CheckReporter, DeferredCheck, EventExpectation, InputKind, IntegrationPlugin, OutputKind, PluginReporter, PointKind, TimeQuality}
 import io.stepfunc.dnp3c.protocol.parsing.UInt8
-import io.stepfunc.dnp3.{AddressFilter, AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, ClassZeroConfig, Counter, DatabaseConfig, DoubleBit, DoubleBitBinaryInput, EventBufferConfig, FrozenCounter, LinkErrorMode, Outstation, OutstationBuilder, OutstationChannel, Runtime, RuntimeConfig, OutstationServer, TcpServer}
+import io.stepfunc.dnp3.{AddressFilter, AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, ClassZeroConfig, Counter, DatabaseConfig, DoubleBit, DoubleBitBinaryInput, EventBufferConfig, FrozenCounter, LinkErrorMode, Outstation, OutstationChannelBuilder, OutstationChannel, Runtime, RuntimeConfig, OutstationServer, TcpServer}
 import org.joou.UInteger
 import org.joou.Unsigned.{uint, ushort}
 
@@ -864,7 +864,7 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
     databaseConfig.setClassZero(new ClassZeroConfig().withDoubleBitBinary(false).withOctetString(false))
 
     // Create the outstation, on a channel of its own
-    val builder = new OutstationBuilder()
+    val builder = new OutstationChannelBuilder()
     builder.setKeepAlive(Duration.ZERO)
     this.outstation = builder.addOutstation(dnp3Config, databaseConfig, app)
     this.channel = server.addChannel(builder, AddressFilter.any(), listener)

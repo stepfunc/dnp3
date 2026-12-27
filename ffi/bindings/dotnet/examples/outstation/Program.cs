@@ -92,11 +92,10 @@ class ExampleOutstation
     private static void RunTcpClient(Runtime runtime, string endpoint)
     {
         // ANCHOR: create_tcp_client
-        var client = new TcpClient(new EndpointList(endpoint));
-        client.SetListener(new LogListener("client"));
-        var builder = new OutstationBuilder();
+        var client = new TcpClientConfig(new EndpointList(endpoint));
+        var builder = new OutstationChannelBuilder();
         var outstation = AddOutstation(builder);
-        var channel = builder.StartTcpClient(runtime, client);
+        var channel = OutstationChannel.CreateTcpClient(runtime, client, builder, new LogListener("client"));
         // ANCHOR_END: create_tcp_client
 
         RunOutstation(channel, outstation);
@@ -107,9 +106,9 @@ class ExampleOutstation
         // ANCHOR: create_udp
         var config = new OutstationUdpConfig(UdpLocalEndpoint, remoteEndpoint);
 
-        var builder = new OutstationBuilder();
+        var builder = new OutstationChannelBuilder();
         var outstation = AddOutstation(builder);
-        var channel = builder.StartUdp(runtime, config);
+        var channel = OutstationChannel.CreateUdp(runtime, config, builder);
         // ANCHOR_END: create_udp
 
         RunOutstation(channel, outstation);
@@ -118,11 +117,10 @@ class ExampleOutstation
     private static void RunSerial(Runtime runtime, string path)
     {
         // ANCHOR: create_serial_server
-        var port = new SerialPort(path, new SerialSettings()); // 9600 8N1, no flow control
-        port.SetListener(new LogListener("port"));
-        var builder = new OutstationBuilder();
+        var port = new SerialPortConfig(path, new SerialSettings()); // 9600 8N1, no flow control
+        var builder = new OutstationChannelBuilder();
         var outstation = AddOutstation(builder);
-        var channel = builder.StartSerial(runtime, port);
+        var channel = OutstationChannel.CreateSerial(runtime, port, builder, new LogListener("port"));
         // ANCHOR_END: create_serial_server
 
         RunOutstation(channel, outstation);
@@ -149,7 +147,7 @@ class ExampleOutstation
     private static void RunServer(OutstationServer server)
     {
         // ANCHOR: tcp_server_add_outstation
-        var builder = new OutstationBuilder();
+        var builder = new OutstationChannelBuilder();
         var outstation = AddOutstation(builder);
         var channel = server.AddChannel(
             builder,
@@ -166,7 +164,7 @@ class ExampleOutstation
     }
 
     // the example's one outstation, added to the channel the builder builds, with its points
-    private static Outstation AddOutstation(OutstationBuilder builder)
+    private static Outstation AddOutstation(OutstationChannelBuilder builder)
     {
         // ANCHOR: outstation_builder
         // override the default application decoding level of the channel
@@ -182,7 +180,7 @@ class ExampleOutstation
         // ANCHOR_END: outstation_builder
 
         // ANCHOR: database_init
-        // add the points before the channel starts
+        // add the points before the channel is enabled
         outstation.Transaction(InitializeDatabase);
         // ANCHOR_END: database_init
         return outstation;

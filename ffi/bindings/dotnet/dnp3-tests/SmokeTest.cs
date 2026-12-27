@@ -159,7 +159,7 @@ namespace dnp3_tests
             {
                 var server = OutstationServer.Create(runtime, new TcpServer(Endpoint), LinkErrorMode.Close);
                 var application = new OutstationApplication();
-                var builder = new OutstationBuilder();
+                var builder = new OutstationChannelBuilder();
                 builder.SetWriteTimeout(TimeSpan.FromSeconds(10));
                 AddOutstation(builder, OutstationAddress, application, true, 42.0);
                 var outstationChannel = server.AddChannel(
@@ -167,25 +167,24 @@ namespace dnp3_tests
                     AddressFilter.Any(),
                     dnp3.functional.ConnectionStateListener.create(state => { })
                 );
-                // the started channel took the builder: what's left only reports that it was consumed
-                var consumed = Assert.ThrowsException<ParamException>(() => builder.SetWriteTimeout(TimeSpan.FromSeconds(10)));
+                // adding the channel took the builder: what's left only reports that it was consumed
+                var consumed = Assert.ThrowsException<ParamException>(() => AddOutstation(builder, 1025, application, true, 42.0));
                 Assert.AreEqual(ParamError.Consumed, consumed.error);
                 server.Bind();
                 // a channel starts disabled
                 outstationChannel.Enable();
 
                 var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var client = new TcpClient(new EndpointList(Endpoint));
-                client.SetListener(dnp3.functional.ClientStateListener.create(state =>
-                {
-                    if (state == ClientState.Connected) connected.TrySetResult(true);
-                }));
                 var channelConfig = new MasterChannelConfig(MasterAddress);
                 channelConfig.SetWriteTimeout(TimeSpan.FromSeconds(10));
-                var channel = MasterChannel.StartTcpClient(runtime, channelConfig, client);
-                // the channel took the client: what's left only reports that it was consumed
-                var clientConsumed = Assert.ThrowsException<ParamException>(() => client.SetNoDelay(false));
-                Assert.AreEqual(ParamError.Consumed, clientConsumed.error);
+                var channel = MasterChannel.CreateTcpClient(
+                    runtime,
+                    new TcpClientConfig(new EndpointList(Endpoint)),
+                    channelConfig,
+                    dnp3.functional.ClientStateListener.create(state =>
+                    {
+                        if (state == ClientState.Connected) connected.TrySetResult(true);
+                    }));
                 // no startup integrity poll or unsolicited setup, so only the test's own requests are made
                 var readHandler = new ReadHandler();
                 var masterApplication = new MasterApplication();
@@ -256,7 +255,7 @@ namespace dnp3_tests
                 const ushort secondAddress = 1025;
                 var firstControls = new OutstationApplication();
                 var secondControls = new OutstationApplication();
-                var builder = new OutstationBuilder();
+                var builder = new OutstationChannelBuilder();
                 AddOutstation(builder, OutstationAddress, firstControls, true, 42.0);
                 AddOutstation(builder, secondAddress, secondControls, false, 7.0);
                 var server = OutstationServer.Create(runtime, new TcpServer(MultiDropEndpoint), LinkErrorMode.Close);
@@ -269,12 +268,14 @@ namespace dnp3_tests
                 outstationChannel.Enable();
 
                 var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var client = new TcpClient(new EndpointList(MultiDropEndpoint));
-                client.SetListener(dnp3.functional.ClientStateListener.create(state =>
-                {
-                    if (state == ClientState.Connected) connected.TrySetResult(true);
-                }));
-                var channel = MasterChannel.StartTcpClient(runtime, new MasterChannelConfig(MasterAddress), client);
+                var channel = MasterChannel.CreateTcpClient(
+                    runtime,
+                    new TcpClientConfig(new EndpointList(MultiDropEndpoint)),
+                    new MasterChannelConfig(MasterAddress),
+                    dnp3.functional.ClientStateListener.create(state =>
+                    {
+                        if (state == ClientState.Connected) connected.TrySetResult(true);
+                    }));
                 var firstReads = new ReadHandler();
                 var secondReads = new ReadHandler();
                 var first = channel.AddAssociation(
@@ -313,7 +314,7 @@ namespace dnp3_tests
         }
 
         // add an outstation at `address` whose binary and analog inputs 0 have the values given
-        static Outstation AddOutstation(OutstationBuilder builder, ushort address, OutstationApplication application, bool binary, double analog)
+        static Outstation AddOutstation(OutstationChannelBuilder builder, ushort address, OutstationApplication application, bool binary, double analog)
         {
             var outstation = builder.AddOutstation(
                 new OutstationConfig(address, MasterAddress),

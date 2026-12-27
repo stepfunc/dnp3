@@ -16,7 +16,7 @@ namespace dnp3_tests
         // never started: the test only uses the outstation's database, which works before its
         // channel starts
         static Outstation CreateOutstation(EventBufferConfig events) =>
-            new OutstationBuilder().AddOutstation(
+            new OutstationChannelBuilder().AddOutstation(
                 new OutstationConfig(1024, 1),
                 new DatabaseConfig(events),
                 new SmokeTest.OutstationApplication());

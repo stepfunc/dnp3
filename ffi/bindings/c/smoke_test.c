@@ -267,7 +267,7 @@ static void on_assign_failure(dnp3_empty_response_error_t error, void *ctx)
 // ---- test ----
 
 // add an outstation at `address` whose points have the values of `points`
-static dnp3_param_error_t add_outstation(dnp3_outstation_builder_t *builder, uint16_t address, const points_t *points,
+static dnp3_param_error_t add_outstation(dnp3_outstation_channel_builder_t *builder, uint16_t address, const points_t *points,
                                          dnp3_outstation_application_t application, dnp3_outstation_t **outstation)
 {
     dnp3_outstation_config_t *config = NULL;
@@ -284,7 +284,7 @@ static dnp3_param_error_t add_outstation(dnp3_outstation_builder_t *builder, uin
         return err;
     }
     dnp3_database_config_t *database = dnp3_database_config_create(dnp3_event_buffer_config_no_events());
-    err = dnp3_outstation_builder_add_outstation(builder, config, database, application, outstation);
+    err = dnp3_outstation_channel_builder_add_outstation(builder, config, database, application, outstation);
     dnp3_database_config_destroy(database);
     dnp3_outstation_config_destroy(config);
     if (!err) {
@@ -301,12 +301,12 @@ static bool add_other_channel(dnp3_outstation_server_t *server)
     if (!check_param(dnp3_address_filter_create("127.0.0.2", &filter), "create the other channel's filter")) {
         return false;
     }
-    dnp3_outstation_builder_t *builder = dnp3_outstation_builder_create();
+    dnp3_outstation_channel_builder_t *builder = dnp3_outstation_channel_builder_create();
     dnp3_connection_state_listener_t listener = {0};
     dnp3_outstation_channel_t *channel = NULL;
     dnp3_param_error_t err = dnp3_outstation_server_add_channel(server, builder, filter, listener, &channel);
     dnp3_address_filter_destroy(filter);
-    dnp3_outstation_builder_destroy(builder);
+    dnp3_outstation_channel_builder_destroy(builder);
     // the server holds the channel
     dnp3_outstation_channel_destroy(channel);
     return check_param(err, "add the other channel");
@@ -327,7 +327,7 @@ static bool start_outstations(dnp3_runtime_t *runtime, state_t *state, dnp3_outs
         return false;
     }
 
-    dnp3_outstation_builder_t *builder = dnp3_outstation_builder_create();
+    dnp3_outstation_channel_builder_t *builder = dnp3_outstation_channel_builder_create();
     dnp3_outstation_application_t controls = {.operate_g12v1 = &operate_g12v1, .ctx = state};
     dnp3_outstation_application_t no_controls = {0};
     dnp3_outstation_t *duplicate = NULL;
@@ -337,12 +337,10 @@ static bool start_outstations(dnp3_runtime_t *runtime, state_t *state, dnp3_outs
                         DNP3_PARAM_ERROR_OUTSTATION_DUPLICATE_ADDRESS,
                     "a second outstation at the same address is refused") &&
               check_param(add_outstation(builder, SECOND_OUTSTATION_ADDRESS, &second_points, no_controls, second),
-                          "add the second outstation") &&
-              // a write timeout of zero is raised to 1 ms, not refused
-              check_param(dnp3_outstation_builder_set_write_timeout(builder, 0), "set a write timeout of zero") &&
-              check_param(dnp3_outstation_builder_set_write_timeout(builder, 10000), "set the channel's write timeout") &&
-              // a buffer size below the minimum is raised to it, not refused
-              check_param(dnp3_outstation_builder_set_rx_buffer_size(builder, 0), "set the channel's receive buffer size");
+                          "add the second outstation");
+    dnp3_outstation_channel_builder_set_write_timeout(builder, 10000);
+    // a buffer size below the minimum is raised to it
+    dnp3_outstation_channel_builder_set_rx_buffer_size(builder, 0);
     if (ok) {
         dnp3_connection_state_listener_t listener = {0};
         dnp3_address_filter_t *any = dnp3_address_filter_any();
@@ -359,13 +357,12 @@ static bool start_outstations(dnp3_runtime_t *runtime, state_t *state, dnp3_outs
             err = dnp3_outstation_server_add_channel(*server, builder, filter, listener, channel);
         }
         dnp3_address_filter_destroy(filter);
-        // the started channel took the builder: what's left only reports that it was consumed
+        // adding the channel took the builder: what's left only reports that it was consumed
         ok = check_param(err, "add the channel") &&
-             check(dnp3_outstation_builder_set_write_timeout(builder, 10000) == DNP3_PARAM_ERROR_CONSUMED, "a started builder is consumed") &&
-             check(dnp3_outstation_builder_set_rx_buffer_size(builder, 0) == DNP3_PARAM_ERROR_CONSUMED,
-                   "a started builder is consumed whatever the buffer size");
+             check(add_outstation(builder, SECOND_OUTSTATION_ADDRESS, &second_points, no_controls, &duplicate) == DNP3_PARAM_ERROR_CONSUMED,
+                   "an added builder is consumed");
     }
-    dnp3_outstation_builder_destroy(builder);
+    dnp3_outstation_channel_builder_destroy(builder);
     dnp3_outstation_destroy(duplicate);
     if (!ok) {
         return false;
@@ -384,16 +381,15 @@ static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_ch
 {
     dnp3_client_state_listener_t listener = {.on_change = &on_client_state, .ctx = state};
     dnp3_endpoint_list_t *endpoints = NULL;
-    dnp3_tcp_client_t *client = NULL;
+    dnp3_tcp_client_config_t *client = NULL;
     dnp3_param_error_t err = dnp3_endpoint_list_create(ENDPOINT, &endpoints);
     if (!err) {
-        err = dnp3_tcp_client_create(endpoints, &client);
+        err = dnp3_tcp_client_config_create(endpoints, &client);
     }
     dnp3_endpoint_list_destroy(endpoints);
-    if (!check_param(err, "create the client")) {
+    if (!check_param(err, "create the client's settings")) {
         return false;
     }
-    dnp3_tcp_client_set_listener(client, listener);
     dnp3_master_channel_config_t *channel_config = NULL;
     err = dnp3_master_channel_config_create(MASTER_ADDRESS, &channel_config);
     // a write timeout of zero is raised to 1 ms, not refused
@@ -411,15 +407,11 @@ static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_ch
         err = dnp3_master_channel_config_set_rx_buffer_size(channel_config, 0);
     }
     if (!err) {
-        err = dnp3_master_channel_start_tcp_client(runtime, channel_config, client, channel);
+        err = dnp3_master_channel_create_tcp_client(runtime, client, channel_config, listener, channel);
     }
-    // the channel took the client: what's left only reports that it was consumed
-    bool consumed = err == DNP3_PARAM_ERROR_OK &&
-                    check(dnp3_tcp_client_set_no_delay(client, false) == DNP3_PARAM_ERROR_CONSUMED,
-                          "a client a master started on is consumed");
     dnp3_master_channel_config_destroy(channel_config);
-    dnp3_tcp_client_destroy(client);
-    if (!check_param(err, "start the master channel") || !consumed) {
+    dnp3_tcp_client_config_destroy(client);
+    if (!check_param(err, "create the master channel")) {
         return false;
     }
 

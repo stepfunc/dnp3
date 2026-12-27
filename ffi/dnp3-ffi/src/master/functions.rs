@@ -20,15 +20,13 @@ use dnp3::link::{EndpointAddress, SpecialAddressError};
 use dnp3::master::*;
 use dnp3::tcp::ClientState;
 
-#[cfg(feature = "serial")]
-use dnp3::serial::*;
 #[cfg(feature = "tls")]
 use dnp3::tcp::tls::*;
 
 use crate::ffi::ParamError;
 use crate::handler::Application;
-use crate::slot::{Config, Slot};
-use crate::{ffi, ByteIterator};
+use crate::slot::Config;
+use crate::{ffi, with_tls, ByteIterator};
 
 pub struct FileInfoIterator {
     inner: std::vec::IntoIter<FileInfo>,
@@ -164,48 +162,53 @@ pub(crate) unsafe fn master_channel_config_set_parse_zero_length_strings(
     })
 }
 
-pub(crate) unsafe fn master_channel_start_tcp_client(
+pub(crate) unsafe fn master_channel_create_tcp_client(
     runtime: *mut crate::runtime::Runtime,
+    client: *mut crate::TcpClientConfig,
     config: *mut crate::MasterChannelConfig,
-    client: *mut crate::TcpClient,
+    listener: ffi::ClientStateListener,
 ) -> Result<*mut MasterChannel, ParamError> {
     let runtime = crate::runtime_handle(runtime)?;
+    let client = Config::copy(client)?.client(listener);
     let config = Config::copy(config)?;
-    let client = Slot::take_from(client)?;
     spawn_stream_master(runtime, config, |builder| builder.tcp_client(client))
 }
 
-#[cfg(feature = "serial")]
-pub(crate) unsafe fn master_channel_start_serial(
+pub(crate) unsafe fn master_channel_create_tls_client(
     runtime: *mut crate::runtime::Runtime,
+    client: *mut crate::TcpClientConfig,
+    tls: ffi::TlsClientConfig,
     config: *mut crate::MasterChannelConfig,
-    port: *mut crate::SerialPort,
+    listener: ffi::ClientStateListener,
 ) -> Result<*mut MasterChannel, ParamError> {
     let runtime = crate::runtime_handle(runtime)?;
+    let client = with_tls(Config::copy(client)?.client(listener), tls)?;
     let config = Config::copy(config)?;
-    let port = Slot::take_from(port)?;
-    spawn_stream_master(runtime, config, |builder| builder.serial(port))
+    spawn_stream_master(runtime, config, |builder| builder.tcp_client(client))
 }
 
-#[cfg(not(feature = "serial"))]
-pub(crate) unsafe fn master_channel_start_serial(
-    _runtime: *mut crate::runtime::Runtime,
-    _config: *mut crate::MasterChannelConfig,
-    _port: *mut crate::SerialPort,
-) -> Result<*mut MasterChannel, ParamError> {
-    Err(ParamError::NoSupport)
-}
-
-pub(crate) unsafe fn master_channel_start_udp(
+pub(crate) unsafe fn master_channel_create_serial(
     runtime: *mut crate::runtime::Runtime,
+    port: *mut crate::SerialPortConfig,
     config: *mut crate::MasterChannelConfig,
-    endpoint: *mut crate::UdpEndpoint,
+    listener: ffi::PortStateListener,
 ) -> Result<*mut MasterChannel, ParamError> {
     let runtime = crate::runtime_handle(runtime)?;
+    let port = Config::copy(port)?;
     let config = Config::copy(config)?;
-    let endpoint = Slot::take_from(endpoint)?;
+    spawn_stream_master(runtime, config, |builder| port.master(builder, listener))
+}
+
+pub(crate) unsafe fn master_channel_create_udp(
+    runtime: *mut crate::runtime::Runtime,
+    udp: *mut crate::MasterUdpConfig,
+    config: *mut crate::MasterChannelConfig,
+) -> Result<*mut MasterChannel, ParamError> {
+    let runtime = crate::runtime_handle(runtime)?;
+    let udp = Config::copy(udp)?;
+    let config = Config::copy(config)?;
     let (builder, channel) = UdpMasterBuilder::new(config);
-    runtime.spawn(builder.udp(endpoint).run())?;
+    runtime.spawn(builder.udp(udp).run())?;
     Ok(MasterChannel::create(runtime, MasterHandle::Udp(channel)))
 }
 
@@ -1031,25 +1034,6 @@ impl From<ffi::PermissionSet> for PermissionSet {
     }
 }
 
-#[cfg(feature = "serial")]
-impl Listener<PortState> for ffi::PortStateListener {
-    async fn update(&mut self, value: PortState) {
-        self.on_change(value.into());
-    }
-}
-
-#[cfg(feature = "serial")]
-impl From<PortState> for ffi::PortState {
-    fn from(value: PortState) -> Self {
-        match value {
-            PortState::Disabled => Self::Disabled,
-            PortState::Wait(_) => Self::Wait,
-            PortState::Open => Self::Open,
-            PortState::Shutdown => Self::Shutdown,
-        }
-    }
-}
-
 impl From<Utf8Error> for ffi::ParamError {
     fn from(_: Utf8Error) -> Self {
         Self::StringNotUtf8
@@ -1062,34 +1046,6 @@ impl From<ffi::RetryStrategy> for RetryStrategy {
             Period::saturating(x.min_delay()),
             Period::saturating(x.max_delay()),
         )
-    }
-}
-
-#[cfg(feature = "serial")]
-impl From<ffi::SerialSettings> for SerialSettings {
-    fn from(from: ffi::SerialSettings) -> Self {
-        Self::default()
-            .baud_rate(from.baud_rate())
-            .data_bits(match from.data_bits() {
-                ffi::DataBits::Five => DataBits::Five,
-                ffi::DataBits::Six => DataBits::Six,
-                ffi::DataBits::Seven => DataBits::Seven,
-                ffi::DataBits::Eight => DataBits::Eight,
-            })
-            .flow_control(match from.flow_control() {
-                ffi::FlowControl::None => FlowControl::None,
-                ffi::FlowControl::Software => FlowControl::Software,
-                ffi::FlowControl::Hardware => FlowControl::Hardware,
-            })
-            .parity(match from.parity() {
-                ffi::Parity::None => Parity::None,
-                ffi::Parity::Odd => Parity::Odd,
-                ffi::Parity::Even => Parity::Even,
-            })
-            .stop_bits(match from.stop_bits() {
-                ffi::StopBits::One => StopBits::One,
-                ffi::StopBits::Two => StopBits::Two,
-            })
     }
 }
 
