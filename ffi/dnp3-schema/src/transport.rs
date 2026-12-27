@@ -21,17 +21,17 @@ pub(crate) struct TransportDefinitions {
     pub(crate) outstation_udp_config: ClassHandle,
 }
 
-/// What the documentation of each settings class ends with
-const REUSABLE_CONFIG: &str = "It can be used for any number of channels. Each one copies it, so later changes don't affect that channel. Not safe to use from more than one thread at a time.";
+/// What the documentation of the settings of a serial port or a UDP socket ends with
+const COPIED_CONFIG: &str = "Each channel copies it, so later changes don't affect that channel. Use it from one thread at a time.";
 
 /// The value doc of each parameter that takes connection settings
 pub(crate) const COPIED_SETTINGS: &str = "Connection settings, which are copied";
 
 pub(crate) const CLIENT_LISTENER: &str =
-    "Listener that is told each state of the connection. A call that fails uses it up too.";
+    "Listener that is told each state of the connection, starting with {enum:client_state.disabled}. It can be called before this call returns. A call that fails uses it up too.";
 
 pub(crate) const PORT_LISTENER: &str =
-    "Listener that is told each state of the serial port. A call that fails uses it up too.";
+    "Listener that is told each state of the serial port, starting with {enum:port_state.disabled}. It can be called before this call returns. A call that fails uses it up too.";
 
 pub(crate) const NO_TLS_SUPPORT: &str =
     "Fails with {enum:param_error.no_support} if the library was built without TLS.";
@@ -41,8 +41,28 @@ pub(crate) fn define(
     shared: &SharedDefinitions,
 ) -> BackTraced<TransportDefinitions> {
     Ok(TransportDefinitions {
-        tcp_client_config: define_tcp_client_config(lib, shared)?,
-        tcp_handler_config: define_tcp_handler_config(lib, shared)?,
+        tcp_client_config: define_tcp_config(
+            lib,
+            shared,
+            "tcp_client_config",
+            (
+                "endpoints",
+                shared.endpoint_list.declaration().into(),
+                "Endpoints to connect to, with their connection settings, which are copied",
+            ),
+            "Settings of a TCP or TLS client that connects to a list of endpoints",
+        )?,
+        tcp_handler_config: define_tcp_config(
+            lib,
+            shared,
+            "tcp_handler_config",
+            (
+                "name",
+                StringType.into(),
+                "Name of the endpoint in the client's log span",
+            ),
+            "Settings of a TCP or TLS client whose connections a {interface:client_connection_handler} decides",
+        )?,
         client_connection_handler: crate::client_connection_handler::define(lib, shared)?,
         tcp_server: define_tcp_server(lib, shared)?,
         serial_port_config: define_serial_port_config(lib, shared)?,
@@ -81,84 +101,27 @@ pub(crate) fn define_create_channel(
     Ok(method)
 }
 
-fn define_tcp_client_config(
+/// Define the settings class `name` of a TCP client, created with `param`
+fn define_tcp_config(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
+    name: &str,
+    param: (&str, FunctionArgument, &str),
+    summary: &str,
 ) -> BackTraced<ClassHandle> {
-    let config = lib.declare_class("tcp_client_config")?;
+    let config = lib.declare_class(name)?;
 
+    let (param_name, param_type, param_doc) = param;
     let constructor = lib
         .define_constructor(config.clone())?
-        .param(
-            "endpoints",
-            shared.endpoint_list.declaration(),
-            "Endpoints to connect to, with their connection settings, which are copied",
-        )?
+        .param(param_name, param_type, param_doc)?
         .fails_with(shared.error_type.clone())?
         .doc("Create a configuration with the default of every option")?
         .build()?;
 
     let destructor = lib.define_destructor(config.clone(), "Destroy the configuration")?;
-    let set_link_error_mode = define_set_link_error_mode(lib, shared, &config)?;
-    let set_no_delay = define_set_no_delay(lib, &config)?;
 
-    let config = lib
-        .define_class(&config)?
-        .constructor(constructor)?
-        .destructor(destructor)?
-        .method(set_link_error_mode)?
-        .method(set_no_delay)?
-        .doc(
-            doc("Settings of a TCP or TLS client that connects to a list of endpoints")
-                .details(REUSABLE_CONFIG),
-        )?
-        .build()?;
-
-    Ok(config)
-}
-
-fn define_tcp_handler_config(
-    lib: &mut LibraryBuilder,
-    shared: &SharedDefinitions,
-) -> BackTraced<ClassHandle> {
-    let config = lib.declare_class("tcp_handler_config")?;
-
-    let constructor = lib
-        .define_constructor(config.clone())?
-        .param(
-            "name",
-            StringType,
-            "Name of the endpoint in the client's log span",
-        )?
-        .fails_with(shared.error_type.clone())?
-        .doc("Create a configuration with the default of every option")?
-        .build()?;
-
-    let destructor = lib.define_destructor(config.clone(), "Destroy the configuration")?;
-    let set_link_error_mode = define_set_link_error_mode(lib, shared, &config)?;
-    let set_no_delay = define_set_no_delay(lib, &config)?;
-
-    let config = lib
-        .define_class(&config)?
-        .constructor(constructor)?
-        .destructor(destructor)?
-        .method(set_link_error_mode)?
-        .method(set_no_delay)?
-        .doc(
-            doc("Settings of a TCP or TLS client whose connections a {interface:client_connection_handler} decides")
-                .details(REUSABLE_CONFIG),
-        )?
-        .build()?;
-
-    Ok(config)
-}
-
-fn define_set_link_error_mode(
-    lib: &mut LibraryBuilder,
-    shared: &SharedDefinitions,
-    config: &ClassDeclarationHandle,
-) -> BackTraced<Method<Unvalidated>> {
-    let method = lib
+    let set_link_error_mode = lib
         .define_method("set_link_error_mode", config.clone())?
         .param(
             "value",
@@ -168,14 +131,7 @@ fn define_set_link_error_mode(
         .doc("Set the link error mode (default: {enum:link_error_mode.close})")?
         .build()?;
 
-    Ok(method)
-}
-
-fn define_set_no_delay(
-    lib: &mut LibraryBuilder,
-    config: &ClassDeclarationHandle,
-) -> BackTraced<Method<Unvalidated>> {
-    let method = lib
+    let set_no_delay = lib
         .define_method("set_no_delay", config.clone())?
         .param("value", Primitive::Bool, "Whether TCP_NODELAY is set")?
         .doc(
@@ -185,7 +141,19 @@ fn define_set_no_delay(
         )?
         .build()?;
 
-    Ok(method)
+    let config = lib
+        .define_class(&config)?
+        .constructor(constructor)?
+        .destructor(destructor)?
+        .method(set_link_error_mode)?
+        .method(set_no_delay)?
+        .doc(
+            doc(summary)
+                .details("It can be used for any number of channels. Each one copies it, so later changes don't affect that channel. Use it from one thread at a time."),
+        )?
+        .build()?;
+
+    Ok(config)
 }
 
 fn define_tcp_server(
@@ -274,7 +242,7 @@ fn define_serial_port_config(
                 .details(
                     "A channel opens its port when it is enabled, and reopens it after it fails.",
                 )
-                .details(REUSABLE_CONFIG),
+                .details(COPIED_CONFIG),
         )?
         .build()?;
 
@@ -316,7 +284,7 @@ fn define_master_udp_config(
         .doc(
             doc("Settings of the UDP socket of a master")
                 .details("Each association has the address of its outstation: see {class:master_channel.add_udp_association()}.")
-                .details(REUSABLE_CONFIG),
+                .details(COPIED_CONFIG),
         )?
         .build()?;
 
@@ -367,7 +335,7 @@ fn define_outstation_udp_config(
         .method(set_socket_mode)?
         .method(set_read_mode)?
         .method(set_retry_strategy)?
-        .doc(doc("Settings of the UDP socket of an outstation").details(REUSABLE_CONFIG))?
+        .doc(doc("Settings of the UDP socket of an outstation").details(COPIED_CONFIG))?
         .build()?;
 
     Ok(config)

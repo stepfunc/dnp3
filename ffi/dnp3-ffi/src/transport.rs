@@ -74,14 +74,16 @@ struct TcpOptions {
 
 impl TcpOptions {
     fn apply(self, client: TcpClient) -> TcpClient {
-        let client = match self.link_error_mode {
-            Some(value) => client.link_error_mode(value),
-            None => client,
-        };
-        match self.no_delay {
-            Some(value) => client.no_delay(value),
-            None => client,
-        }
+        let client = set(client, self.link_error_mode, TcpClient::link_error_mode);
+        set(client, self.no_delay, TcpClient::no_delay)
+    }
+}
+
+/// Set an option of a client with `setter`, if the application set it
+fn set<B, T, F: FnOnce(B, T) -> B>(builder: B, value: Option<T>, setter: F) -> B {
+    match value {
+        Some(value) => setter(builder, value),
+        None => builder,
     }
 }
 

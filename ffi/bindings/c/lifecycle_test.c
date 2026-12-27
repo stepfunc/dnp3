@@ -422,6 +422,41 @@ static dnp3_runtime_t *create_runtime(void)
     return dnp3_runtime_create(config, &runtime) ? NULL : runtime;
 }
 
+// starts a master server with the given handler, and an enabled outstation that connects to it and
+// reports its connection to `state`; the caller destroys what was created, also after a failure
+static bool connect_outstation(dnp3_runtime_t *runtime, const char *endpoint, dnp3_connection_handler_t handler, bool unsolicited,
+                               state_t *state, dnp3_master_server_t **server, dnp3_outstation_channel_t **channel,
+                               dnp3_outstation_t **outstation)
+{
+    bool ok = check(runtime != NULL, "create the runtime");
+    if (ok) {
+        dnp3_tcp_server_t *tcp = NULL;
+        dnp3_link_id_config_t *link_id = dnp3_link_id_config_create();
+        dnp3_param_error_t err = dnp3_tcp_server_create(endpoint, &tcp);
+        if (!err) {
+            err = dnp3_master_server_start(runtime, tcp, link_id, handler, server);
+        }
+        dnp3_link_id_config_destroy(link_id);
+        dnp3_tcp_server_destroy(tcp);
+        ok = check_param(err, DNP3_PARAM_ERROR_OK, "start the master server");
+    }
+    if (ok) {
+        dnp3_tcp_client_config_t *client = NULL;
+        dnp3_outstation_channel_builder_t *builder = create_builder(unsolicited, outstation);
+        dnp3_param_error_t err = create_client_config(endpoint, &client);
+        if (!err) {
+            err = dnp3_outstation_channel_create_tcp_client(runtime, client, builder, client_listener(state), channel);
+        }
+        ok = check_param(err, DNP3_PARAM_ERROR_OK, "create the outstation");
+        dnp3_outstation_channel_builder_destroy(builder);
+        dnp3_tcp_client_config_destroy(client);
+    }
+    if (ok) {
+        dnp3_outstation_channel_enable(*channel);
+    }
+    return ok;
+}
+
 // ---- tests ----
 
 // connects an outstation to a master server with the given handler, and waits for the server to
@@ -437,32 +472,7 @@ static bool server_closes_the_connection(dnp3_connection_handler_t handler, cons
     dnp3_outstation_channel_t *channel = NULL;
     dnp3_outstation_t *outstation = NULL;
 
-    bool ok = check(runtime != NULL, "create the runtime");
-    if (ok) {
-        dnp3_tcp_server_t *tcp = NULL;
-        dnp3_link_id_config_t *link_id = dnp3_link_id_config_create();
-        dnp3_param_error_t err = dnp3_tcp_server_create(endpoint, &tcp);
-        if (!err) {
-            err = dnp3_master_server_start(runtime, tcp, link_id, handler, &server);
-        }
-        dnp3_link_id_config_destroy(link_id);
-        dnp3_tcp_server_destroy(tcp);
-        ok = check_param(err, DNP3_PARAM_ERROR_OK, "start the master server");
-    }
-    if (ok) {
-        dnp3_tcp_client_config_t *client = NULL;
-        dnp3_outstation_channel_builder_t *builder = create_builder(true, &outstation);
-        dnp3_param_error_t err = create_client_config(endpoint, &client);
-        if (!err) {
-            err = dnp3_outstation_channel_create_tcp_client(runtime, client, builder, client_listener(&state), &channel);
-        }
-        ok = check_param(err, DNP3_PARAM_ERROR_OK, "create the outstation");
-        dnp3_outstation_channel_builder_destroy(builder);
-        dnp3_tcp_client_config_destroy(client);
-    }
-    if (ok) {
-        dnp3_outstation_channel_enable(channel);
-    }
+    bool ok = connect_outstation(runtime, endpoint, handler, true, &state, &server, &channel, &outstation);
     ok = ok && wait_for(&state, &is_connected, "the outstation to connect") &&
          wait_for(&state, &is_disconnected_after_connect, "the server to close the connection");
     if (handler.accept_with_link_id) {
@@ -492,32 +502,7 @@ static bool a_channel_runs_until_its_last_wrapper_is_destroyed(void)
     dnp3_outstation_channel_t *channel = NULL;
     dnp3_outstation_t *outstation = NULL;
 
-    bool ok = check(runtime != NULL, "create the runtime");
-    if (ok) {
-        dnp3_tcp_server_t *tcp = NULL;
-        dnp3_link_id_config_t *link_id = dnp3_link_id_config_create();
-        dnp3_param_error_t err = dnp3_tcp_server_create(endpoint, &tcp);
-        if (!err) {
-            err = dnp3_master_server_start(runtime, tcp, link_id, handler, &server);
-        }
-        dnp3_link_id_config_destroy(link_id);
-        dnp3_tcp_server_destroy(tcp);
-        ok = check_param(err, DNP3_PARAM_ERROR_OK, "start the master server");
-    }
-    if (ok) {
-        dnp3_tcp_client_config_t *client = NULL;
-        dnp3_outstation_channel_builder_t *builder = create_builder(false, &outstation);
-        dnp3_param_error_t err = create_client_config(endpoint, &client);
-        if (!err) {
-            err = dnp3_outstation_channel_create_tcp_client(runtime, client, builder, client_listener(&state), &channel);
-        }
-        ok = check_param(err, DNP3_PARAM_ERROR_OK, "create the outstation");
-        dnp3_outstation_channel_builder_destroy(builder);
-        dnp3_tcp_client_config_destroy(client);
-    }
-    if (ok) {
-        dnp3_outstation_channel_enable(channel);
-    }
+    bool ok = connect_outstation(runtime, endpoint, handler, false, &state, &server, &channel, &outstation);
     ok = ok && wait_for(&state, &has_channel, "the master server to start a channel") && enable_master(state.channel) &&
          wait_for(&state, &is_connected, "the outstation to connect");
 

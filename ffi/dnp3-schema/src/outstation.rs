@@ -233,7 +233,7 @@ fn define_outstation_channel(
         .method(set_decode_level)?
         .doc(
             doc("Control of an outstation channel: one connection, serial port or socket, shared by one or more outstations")
-                .details("Its create methods return it, as does adding an {class:outstation_channel_builder} to an {class:outstation_server}. It controls the whole channel: enabling, disabling or shutting it down acts on all of its outstations. The channel starts disabled, and does nothing until {class:outstation_channel.enable()} is called.")
+                .details("Its create methods return it, as does adding an {class:outstation_channel_builder} to an {class:outstation_server}. It controls the whole channel: enabling, disabling or shutting it down acts on all of its outstations. The channel starts disabled, and doesn't communicate until {class:outstation_channel.enable()} is called.")
                 .details("A channel lasts until it is shut down with {class:outstation_channel.shutdown()}, or until this object and every {class:outstation} of the channel are destroyed. A server also holds its channels, until it is shut down. Keep this object or one of the outstations for as long as the channel should last, and call {class:outstation_channel.shutdown()} to stop it at a known time.")
                 .details("Safe to use from any thread."),
         )?
@@ -292,11 +292,11 @@ fn define_create_methods(
             CLIENT_LISTENER,
         )
     };
-    let mut create = |method: &str, params, summary: &str, details: &[&str]| {
-        let docs = doc(summary).details(
-            "The channel is disabled until {class:outstation_channel.enable()} is called.",
-        );
-        let docs = details.iter().fold(docs, |docs, x| docs.details(*x));
+    let docs = |summary: &str| {
+        doc(summary)
+            .details("The channel is disabled until {class:outstation_channel.enable()} is called.")
+    };
+    let mut create = |method: &str, params, docs: Doc<Unvalidated>| {
         define_create_channel(
             lib,
             shared,
@@ -311,26 +311,22 @@ fn define_create_methods(
         create(
             "create_tcp_client",
             vec![client(), builder(), listener()],
-            "Create an outstation channel that connects to a master over TCP",
-            &[],
+            docs("Create an outstation channel that connects to a master over TCP"),
         )?,
         create(
             "create_tls_client",
             vec![client(), tls(), builder(), listener()],
-            "Create an outstation channel that connects to a master over TLS",
-            &[NO_TLS_SUPPORT],
+            docs("Create an outstation channel that connects to a master over TLS").details(NO_TLS_SUPPORT),
         )?,
         create(
             "create_tcp_client_with_handler",
             vec![handler_client(), builder(), handler(), listener()],
-            "Create an outstation channel that connects over TCP to the masters a handler chooses",
-            &[],
+            docs("Create an outstation channel that connects over TCP to the masters a handler chooses"),
         )?,
         create(
             "create_tls_client_with_handler",
             vec![handler_client(), tls(), builder(), handler(), listener()],
-            "Create an outstation channel that connects over TLS to the masters a handler chooses",
-            &[NO_TLS_SUPPORT],
+            docs("Create an outstation channel that connects over TLS to the masters a handler chooses").details(NO_TLS_SUPPORT),
         )?,
         create(
             "create_serial",
@@ -347,8 +343,7 @@ fn define_create_methods(
                     PORT_LISTENER,
                 ),
             ],
-            "Create an outstation channel on a serial port",
-            &[],
+            docs("Create an outstation channel on a serial port"),
         )?,
         create(
             "create_udp",
@@ -360,8 +355,7 @@ fn define_create_methods(
                 ),
                 builder(),
             ],
-            "Create an outstation channel that communicates over UDP",
-            &[],
+            docs("Create an outstation channel that communicates over UDP"),
         )?,
     ])
 }

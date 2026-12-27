@@ -847,9 +847,10 @@ fn define_create_methods(
             CLIENT_LISTENER,
         )
     };
-    let mut create = |method: &str, params, summary: &str, add: &str, details: &[&str]| {
-        let docs = doc(summary).details(format!("The master is disabled: add its associations with {{class:master_channel.{add}()}}, then call {{class:master_channel.enable()}}.").as_str());
-        let docs = details.iter().fold(docs, |docs, x| docs.details(*x));
+    let docs = |summary: &str, add: &str| {
+        doc(summary).details(format!("The master is disabled: add its associations with {{class:master_channel.{add}()}}, then call {{class:master_channel.enable()}}.").as_str())
+    };
+    let mut create = |method: &str, params, docs: Doc<Unvalidated>| {
         define_create_channel(
             lib,
             shared,
@@ -864,9 +865,10 @@ fn define_create_methods(
         create(
             "create_tcp_client",
             vec![client(), config(), listener()],
-            "Create a master that connects to its outstations over TCP",
-            "add_association",
-            &[],
+            docs(
+                "Create a master that connects to its outstations over TCP",
+                "add_association",
+            ),
         )?,
         create(
             "create_tls_client",
@@ -880,9 +882,11 @@ fn define_create_methods(
                 config(),
                 listener(),
             ],
-            "Create a master that connects to its outstations over TLS",
-            "add_association",
-            &[NO_TLS_SUPPORT],
+            docs(
+                "Create a master that connects to its outstations over TLS",
+                "add_association",
+            )
+            .details(NO_TLS_SUPPORT),
         )?,
         create(
             "create_serial",
@@ -899,9 +903,7 @@ fn define_create_methods(
                     PORT_LISTENER,
                 ),
             ],
-            "Create a master on a serial port",
-            "add_association",
-            &[],
+            docs("Create a master on a serial port", "add_association"),
         )?,
         create(
             "create_udp",
@@ -913,9 +915,10 @@ fn define_create_methods(
                 ),
                 config(),
             ],
-            "Create a master that communicates over UDP",
-            "add_udp_association",
-            &[],
+            docs(
+                "Create a master that communicates over UDP",
+                "add_udp_association",
+            ),
         )?,
     ])
 }

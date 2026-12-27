@@ -6,8 +6,9 @@
 
 //! What binding classes hold.
 //!
-//! A [`Slot`] holds a value configured in place, until the call that uses it up takes it. A class whose value was taken is a shell: its methods fail with [`ParamError::Consumed`], and
-//! its destructor frees it.
+//! A [`Slot`] holds a value configured in place, until the call that uses it up takes it. A class
+//! whose value was taken is a shell: its methods fail with [`ParamError::Consumed`], and its
+//! destructor frees it.
 //!
 //! A [`Config`] holds a value that is only ever copied into what it configures, so it is never
 //! taken.
