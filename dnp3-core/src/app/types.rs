@@ -6,9 +6,9 @@
 
 use core::time::Duration;
 
+use crate::app::QualifierCode;
 use crate::app::measurement::DoubleBit;
 use crate::app::variations::Variation;
-use crate::app::QualifierCode;
 
 use scursor::{WriteCursor, WriteError};
 

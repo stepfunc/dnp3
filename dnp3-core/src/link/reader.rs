@@ -246,20 +246,22 @@ pub(crate) fn log_frame(header: Header, payload: &[u8], level: LinkDecodeLevel) 
 
 /// Log a datagram that [`Reader::step`] discarded
 pub(crate) fn log_partial_datagram(length: usize) {
-    warn!("Partial datagram of length {length} did not contain a full link-layer frame. Resetting link-layer parser.");
+    warn!(
+        "Partial datagram of length {length} did not contain a full link-layer frame. Resetting link-layer parser."
+    );
 }
 
 #[cfg(test)]
 mod tests {
 
     use super::*;
+    use crate::link::LinkErrorMode;
     use crate::link::error::{FrameError, ParseError};
     use crate::link::header::AnyAddress;
     use crate::link::test_data::{
-        TestFrame, ACK, CONFIRM_USER_DATA, MULTI_BLOCK_USER_DATA, RESET_LINK, UNCONFIRMED_USER_DATA,
+        ACK, CONFIRM_USER_DATA, MULTI_BLOCK_USER_DATA, RESET_LINK, TestFrame, UNCONFIRMED_USER_DATA,
     };
-    use crate::link::LinkErrorMode;
-    use crate::util::test_support::{named_case, WallClockBound};
+    use crate::util::test_support::{WallClockBound, named_case};
     use core::net::SocketAddr;
 
     #[test]
@@ -879,7 +881,7 @@ mod tests {
         use scursor::WriteCursor;
 
         use super::*;
-        use crate::link::format::{format_data_frame, format_header_only, Payload};
+        use crate::link::format::{Payload, format_data_frame, format_header_only};
         use crate::link::header::{AnyAddress, ControlField};
 
         use proptest::prelude::*;

@@ -206,7 +206,7 @@ object EventVariationModule extends Module {
 object FfiOutstationVariationSchemaModule extends Module {
 
   override def lines(implicit indent: Indentation): Iterator[String] = {
-    "use oo_bindgen::model::{doc, BackTraced, EnumHandle, LibraryBuilder};".eol ++
+    "use oo_bindgen::model::{BackTraced, EnumHandle, LibraryBuilder, doc};".eol ++
     space ++
     separated(OutstationFamily.withEnums.filter(_.ffi).map(f => defineFn(f))).map(l => if (l.isBlank) "" else l)
   }

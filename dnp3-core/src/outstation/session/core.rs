@@ -19,8 +19,8 @@ use crate::outstation::config::{ChannelConfig, OutstationTransport};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::setup::OutstationSetup;
 use crate::outstation::traits::OutstationApplication;
-use crate::transport::reader::Stack;
 use crate::transport::TransportData;
+use crate::transport::reader::Stack;
 use crate::util::clock::{MonotonicTime, Now};
 
 /// Sans-I/O DNP3 outstation channel, whose outstations share one connection and each have their

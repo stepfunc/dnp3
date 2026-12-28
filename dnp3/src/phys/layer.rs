@@ -13,9 +13,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::app::Period;
 use crate::decode::PhysDecodeLevel;
+use crate::phys::PhysAddr;
 use crate::phys::display::display_phys;
 use crate::phys::udp::UdpLayer;
-use crate::phys::PhysAddr;
 use crate::util::deadline::timeout;
 
 /// How long a write may take unless configured otherwise
@@ -183,7 +183,7 @@ mod tests {
 
     use super::*;
     use crate::phys::socket::Socket;
-    use crate::util::test_support::{longest_delay_from, poll_once, watchdog, MASTER_REQUEST};
+    use crate::util::test_support::{MASTER_REQUEST, longest_delay_from, poll_once, watchdog};
 
     /// The in-memory streams tests run a session over
     pub(crate) enum TestStream {

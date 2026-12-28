@@ -15,13 +15,13 @@ use crate::driver::PhysAddr;
 use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
 use crate::link::display::LinkDisplay;
 use crate::link::error::{LinkFault, LogicError};
-use crate::link::format::{format_data_frame, format_header_only, FrameData, Payload};
+use crate::link::format::{FrameData, Payload, format_data_frame, format_header_only};
 use crate::link::header::Header as LinkHeader;
 use crate::link::{EndpointAddress, LinkRole};
+use crate::transport::Outbound;
 use crate::transport::display::display_segment;
 use crate::transport::header::Header;
 use crate::transport::sequence::Sequence;
-use crate::transport::Outbound;
 
 /// where a segment falls in its fragment
 #[derive(Copy, Clone)]

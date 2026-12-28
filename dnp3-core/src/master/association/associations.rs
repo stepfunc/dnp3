@@ -14,9 +14,9 @@ use core::time::Duration;
 use xxhash_rust::xxh64::xxh64;
 
 use super::AssociationConfig;
-use crate::app::parse::parser::Response;
 use crate::app::EventClasses;
 use crate::app::Timestamp;
+use crate::app::parse::parser::Response;
 use crate::app::{ExponentialBackOff, FunctionCode, RetryStrategy};
 use crate::app::{Iin, ResponseHeader};
 use crate::app::{Period, Sequence};
@@ -25,7 +25,7 @@ use crate::master::completion::Completions;
 use crate::master::error::{
     AssociationErrorDetail, PollErrorDetail, TaskError, TaskErrorDetail, TimeSyncErrorDetail,
 };
-use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
+use crate::master::extract::{Delivered, ProcessableResponse, extract_measurements};
 use crate::master::poll::{ActivePoll, PollId, PollMap, PollRun};
 use crate::master::request::{Classes, PollRequest, TimeSyncProcedure};
 use crate::master::tasks::auto::AutoTask;

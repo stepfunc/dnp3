@@ -6,12 +6,12 @@
 
 use core::time::Duration;
 
+use crate::app::FunctionCode;
+use crate::app::Timestamp;
 use crate::app::format::write::HeaderWriter;
 use crate::app::gen::count::CountVariation;
 use crate::app::parse::parser::Response;
 use crate::app::variations::{Group50Var1, Group50Var3};
-use crate::app::FunctionCode;
-use crate::app::Timestamp;
 use crate::master::association::Association;
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{TaskErrorDetail, TimeSyncError, TimeSyncErrorDetail};
@@ -318,15 +318,15 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
 mod tests {
     use core::cell::Cell;
 
+    use crate::app::Sequence;
     use crate::app::format::write::*;
     use crate::app::parse::options::ParseOptions;
     use crate::app::parse::parser::{ParsedFragment, Request};
-    use crate::app::Sequence;
     use crate::app::*;
     use crate::link::EndpointAddress;
     use crate::master::tasks::RequestWriter;
     use crate::master::test_fixtures::{
-        association, null, Slot, TestCompletions, TestSink, SYSTEM_TIME,
+        SYSTEM_TIME, Slot, TestCompletions, TestSink, association, null,
     };
     use crate::master::tests::harness::requests::response;
     use crate::master::{AssociationConfig, NoReader, ReadHandler};

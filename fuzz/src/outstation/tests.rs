@@ -6,9 +6,9 @@
 
 use arbitrary::{Arbitrary, Unstructured};
 
-use super::case::{Case, Op, MASTER, STATIONS};
+use super::case::{Case, MASTER, Op, STATIONS};
 use super::harness::run;
-use crate::wire::{encode_frame, DIR, PRM};
+use crate::wire::{DIR, PRM, encode_frame};
 
 /// The control field of REQUEST_LINK_STATUS from a master
 const REQUEST_LINK_STATUS: u8 = DIR | PRM | 0x09;

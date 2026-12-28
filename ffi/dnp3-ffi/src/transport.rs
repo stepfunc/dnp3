@@ -15,11 +15,11 @@ use dnp3::link::LinkErrorMode;
 use dnp3::tcp::{ChannelLoggingMode, Endpoint, InvalidEndpoint, TcpClient, TcpServer};
 use dnp3::udp::UdpEndpoint;
 
+use crate::SerialPortSettings;
 use crate::client_connection_handler::ClientConnectionHandlerAdapter;
 use crate::ffi;
 use crate::ffi::ParamError;
 use crate::slot::Config;
-use crate::SerialPortSettings;
 
 pub type EndpointList = Config<dnp3::tcp::EndpointList>;
 pub type TcpClientConfig = Config<TcpClientSettings>;

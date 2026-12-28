@@ -1599,7 +1599,9 @@ fn unsync(ts: u64) -> Option<Time> {
 fn cto_holds_for_the_largest_difference_it_can_encode() {
     assert_eq!(
         binary_cto_events(&[sync(TIME), sync(TIME + 65535)]),
-        ok(&[51, 1, 7, 1, 1, 2, 3, 4, 5, 6, 2, 3, 40, 2, 0, 3, 0, 129, 0, 0, 3, 0, 1, 255, 255]),
+        ok(&[
+            51, 1, 7, 1, 1, 2, 3, 4, 5, 6, 2, 3, 40, 2, 0, 3, 0, 129, 0, 0, 3, 0, 1, 255, 255
+        ]),
     );
 }
 
@@ -1742,7 +1744,9 @@ fn double_bit_cto_holds_for_the_largest_difference_it_can_encode() {
     let times = [Time::synchronized(TIME), Time::synchronized(TIME + 65535)];
     assert_eq!(
         double_bit_cto_events(&times),
-        ok(&[51, 1, 7, 1, 1, 2, 3, 4, 5, 6, 4, 3, 40, 2, 0, 3, 0, 129, 0, 0, 3, 0, 65, 255, 255])
+        ok(&[
+            51, 1, 7, 1, 1, 2, 3, 4, 5, 6, 4, 3, 40, 2, 0, 3, 0, 129, 0, 0, 3, 0, 65, 255, 255
+        ])
     );
 }
 
@@ -1894,11 +1898,15 @@ fn relative_time_header_one_byte_short_moves_the_last_event_to_a_new_cto() {
         read_fragments(&mut handle, &CLASS_1, 29),
         vec![
             (
-                vec![51, 1, 7, 1, 1, 2, 3, 4, 5, 6, 2, 3, 40, 2, 0, 3, 0, 129, 0, 0, 3, 0, 1, 1, 0],
+                vec![
+                    51, 1, 7, 1, 1, 2, 3, 4, 5, 6, 2, 3, 40, 2, 0, 3, 0, 129, 0, 0, 3, 0, 1, 1, 0
+                ],
                 false
             ),
             (
-                vec![51, 1, 7, 1, 3, 2, 3, 4, 5, 6, 2, 3, 40, 1, 0, 3, 0, 129, 0, 0],
+                vec![
+                    51, 1, 7, 1, 3, 2, 3, 4, 5, 6, 2, 3, 40, 1, 0, 3, 0, 129, 0, 0
+                ],
                 true
             )
         ]
@@ -1923,7 +1931,9 @@ fn relative_time_header_then_another_type_at_exact_fit_and_one_byte_short() {
         read_fragments(&mut handle, &CLASS_1, 31),
         vec![
             (
-                vec![51, 1, 7, 1, 2, 2, 3, 4, 5, 6, 2, 3, 40, 1, 0, 0, 0, 129, 0, 0],
+                vec![
+                    51, 1, 7, 1, 2, 2, 3, 4, 5, 6, 2, 3, 40, 1, 0, 0, 0, 129, 0, 0
+                ],
                 false
             ),
             (vec![32, 1, 40, 1, 0, 2, 0, 1, 2, 0, 0, 0], true)
@@ -1950,7 +1960,9 @@ fn double_bit_relative_time_header_at_exact_fit_and_one_byte_short() {
     assert_eq!(
         read_fragments(&mut handle, &CLASS_1, 25),
         vec![(
-            vec![51, 1, 7, 1, 2, 2, 3, 4, 5, 6, 4, 3, 40, 2, 0, 1, 0, 129, 0, 0, 1, 0, 65, 1, 0],
+            vec![
+                51, 1, 7, 1, 2, 2, 3, 4, 5, 6, 4, 3, 40, 2, 0, 1, 0, 129, 0, 0, 1, 0, 65, 1, 0
+            ],
             true
         )]
     );
@@ -1958,11 +1970,15 @@ fn double_bit_relative_time_header_at_exact_fit_and_one_byte_short() {
         read_fragments(&mut handle, &CLASS_1, 24),
         vec![
             (
-                vec![51, 1, 7, 1, 2, 2, 3, 4, 5, 6, 4, 3, 40, 1, 0, 1, 0, 129, 0, 0],
+                vec![
+                    51, 1, 7, 1, 2, 2, 3, 4, 5, 6, 4, 3, 40, 1, 0, 1, 0, 129, 0, 0
+                ],
                 false
             ),
             (
-                vec![51, 1, 7, 1, 3, 2, 3, 4, 5, 6, 4, 3, 40, 1, 0, 1, 0, 65, 0, 0],
+                vec![
+                    51, 1, 7, 1, 3, 2, 3, 4, 5, 6, 4, 3, 40, 1, 0, 1, 0, 65, 0, 0
+                ],
                 true
             )
         ]
@@ -2269,7 +2285,9 @@ fn point_added_between_fragments_is_not_in_the_response() {
     // the next READ reports it, with every current value
     assert_eq!(
         read(&mut handle, &[1, 0, 6]),
-        ok(&[1, 2, 1, 0, 0, 0, 0, 0x81, 1, 2, 1, 2, 0, 4, 0, 0x01, 0x81, 0x81])
+        ok(&[
+            1, 2, 1, 0, 0, 0, 0, 0x81, 1, 2, 1, 2, 0, 4, 0, 0x01, 0x81, 0x81
+        ])
     );
 }
 
@@ -2311,7 +2329,9 @@ fn point_removed_and_added_again_between_fragments_is_not_in_the_response() {
     });
     assert_eq!(
         read(&mut handle, &[1, 0, 6]),
-        ok(&[1, 2, 1, 0, 0, 0, 0, 0x81, 1, 2, 1, 2, 0, 2, 0, 0x01, 1, 2, 1, 4, 0, 4, 0, 0x81])
+        ok(&[
+            1, 2, 1, 0, 0, 0, 0, 0x81, 1, 2, 1, 2, 0, 2, 0, 0x01, 1, 2, 1, 4, 0, 4, 0, 0x81
+        ])
     );
 }
 

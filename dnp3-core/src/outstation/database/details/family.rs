@@ -5,6 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::measurement::*;
+use crate::outstation::PointType;
+use crate::outstation::database::ClassZeroConfig;
 use crate::outstation::database::config::*;
 use crate::outstation::database::details::event::buffer::{Event, Variation};
 use crate::outstation::database::details::range::static_db::{
@@ -13,8 +15,6 @@ use crate::outstation::database::details::range::static_db::{
 use crate::outstation::database::details::range::traits::StaticVariation;
 use crate::outstation::database::read::StaticTarget;
 use crate::outstation::database::variations::*;
-use crate::outstation::database::ClassZeroConfig;
-use crate::outstation::PointType;
 
 /// A measurement type, with everything the database associates with it: its event, its
 /// variations, how it detects events, its static points and whether class 0 reports them

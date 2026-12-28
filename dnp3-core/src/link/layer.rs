@@ -17,7 +17,7 @@ use crate::link::header::{
     AnyAddress, BroadcastConfirmMode, ControlField, Destination, FrameInfo, FrameType, Header,
 };
 use crate::link::parser::FramePayload;
-use crate::link::reader::{log_frame, log_partial_datagram, Reader, Step};
+use crate::link::reader::{Reader, Step, log_frame, log_partial_datagram};
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 
 /// A link address the layer answers to, and whether it also answers the self address
@@ -164,10 +164,16 @@ impl core::fmt::Display for Ignored {
                 write!(f, "ignoring unconfirmed user data to {x} with FCV bit set")
             }
             Self::ResetWithFcv(x) => {
-                write!(f, "ignoring reset link states request to {x} with FCV bit set")
+                write!(
+                    f,
+                    "ignoring reset link states request to {x} with FCV bit set"
+                )
             }
             Self::ConfirmedWithoutFcv(x) => {
-                write!(f, "ignoring confirmed user data to {x} with FCV bit NOT set")
+                write!(
+                    f,
+                    "ignoring confirmed user data to {x} with FCV bit NOT set"
+                )
             }
             Self::ConfirmedBroadcast => f.write_str(
                 "ignoring confirmed user data sent to a broadcast address of several outstations",
@@ -177,7 +183,10 @@ impl core::fmt::Display for Ignored {
                 "ignoring {function:?} to {x} from a source that does not own its link secondary state",
             ),
             Self::RepeatedFcb(x) => {
-                write!(f, "ignoring confirmed user data to {x} with non-matching fcb")
+                write!(
+                    f,
+                    "ignoring confirmed user data to {x} with non-matching fcb"
+                )
             }
             Self::LinkStatusWithFcv(x) => {
                 write!(f, "ignoring request link status to {x} with FCV bit set")

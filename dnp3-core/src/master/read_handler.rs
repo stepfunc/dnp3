@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::future::{ready, Future};
+use core::future::{Future, ready};
 
 use crate::app::attr::{AnyAttribute, AttrSequence};
 use crate::app::measurement::*;

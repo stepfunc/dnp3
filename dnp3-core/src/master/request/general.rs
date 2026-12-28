@@ -6,10 +6,10 @@
 
 use alloc::vec::Vec;
 
+use crate::app::FreezeInterval;
 use crate::app::attr::OwnedAttribute;
 use crate::app::format::write::HeaderWriter;
 use crate::app::variations::*;
-use crate::app::FreezeInterval;
 use crate::master::error::{BadEncoding, TaskErrorDetail};
 
 use super::classes::Classes;

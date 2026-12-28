@@ -26,8 +26,8 @@
 //!    support, or an ASSIGN_CLASS class marker, costs what its shape does
 
 use super::context::SessionContext;
-use crate::app::parse::parser::{HeaderCollection, HeaderOnlyQualifier, ObjectHeader};
 use crate::app::FunctionCode;
+use crate::app::parse::parser::{HeaderCollection, HeaderOnlyQualifier, ObjectHeader};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 

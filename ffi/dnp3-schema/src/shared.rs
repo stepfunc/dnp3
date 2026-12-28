@@ -92,8 +92,7 @@ pub(crate) const LOCAL_PORT_VALUE: &str =
     "Local port to bind. With zero the system chooses one, which suits nearly every client.";
 
 /// How a function that takes the host of an endpoint refuses it
-pub(crate) const INVALID_HOST: &str =
-    "Fails with {enum:param_error.invalid_host} if the host is empty, or is neither an IP address nor a host name.";
+pub(crate) const INVALID_HOST: &str = "Fails with {enum:param_error.invalid_host} if the host is empty, or is neither an IP address nor a host name.";
 
 /// How a function that takes an address and a port refuses an address
 pub(crate) const INVALID_IP_ADDRESS: &str =

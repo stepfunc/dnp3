@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::ffi::{CStr, CString};
-use std::future::{ready, Future};
+use std::future::{Future, ready};
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::str::Utf8Error;
 use std::time::Duration;
@@ -14,7 +14,7 @@ use dnp3::app::{
     BufferSize, ConnectStrategy, Listener, Period, PermissionSet, Permissions, RetryStrategy,
     Timestamp,
 };
-use dnp3::ffi::{requests, update_master_config, MasterHandle};
+use dnp3::ffi::{MasterHandle, requests, update_master_config};
 use dnp3::link::{EndpointAddress, SpecialAddressError};
 use dnp3::master::*;
 use dnp3::tcp::ClientState;
@@ -22,7 +22,7 @@ use dnp3::tcp::ClientState;
 use crate::ffi::ParamError;
 use crate::handler::Application;
 use crate::slot::Config;
-use crate::{ffi, with_tls, ByteIterator};
+use crate::{ByteIterator, ffi, with_tls};
 
 pub struct FileInfoIterator {
     inner: std::vec::IntoIter<FileInfo>,

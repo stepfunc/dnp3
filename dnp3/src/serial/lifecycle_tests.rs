@@ -22,7 +22,7 @@ use crate::outstation::OutstationChannel;
 use crate::serial::{PortState, SerialPort, SerialSettings};
 use crate::util::test_support::NullHandler;
 use crate::util::test_support::{
-    outstation_builder, outstation_config, spawn_null_outstation, watchdog, Timeline,
+    Timeline, outstation_builder, outstation_config, spawn_null_outstation, watchdog,
 };
 
 const MISSING_PORT: &str = "/path/that/does/not/exist/dnp3-test";

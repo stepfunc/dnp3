@@ -5,9 +5,9 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use super::*;
-use crate::app::format::free_format::FreeFormat;
-use crate::app::format::WriteError;
 use crate::app::Variation;
+use crate::app::format::WriteError;
+use crate::app::format::free_format::FreeFormat;
 use scursor::{ReadCursor, WriteCursor};
 
 /// Group 70 Variation 2 - authentication

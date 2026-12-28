@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use alloc::collections::{btree_map, BTreeMap};
+use alloc::collections::{BTreeMap, btree_map};
 use core::fmt::Formatter;
 use core::ops::Bound;
 use core::ops::RangeBounds;
@@ -14,15 +14,15 @@ use crate::app::measurement::*;
 use crate::app::parse::range::Range;
 use crate::app::variations::{Group50Var1, Variation};
 use crate::app::{Iin, Iin2, Timestamp};
+use crate::outstation::database::DatabaseConfig;
 use crate::outstation::database::assign::Assignment;
 use crate::outstation::database::config::AnalogDeadband;
+use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::range::traits::StaticVariation;
 use crate::outstation::database::details::range::writer::RangeWriter;
-use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::read::{DeviceValues, StaticTarget};
 use crate::outstation::database::variations::*;
-use crate::outstation::database::DatabaseConfig;
 use crate::outstation::database::{ClassZeroConfig, EventClass, EventMode, UpdateOptions};
 use crate::outstation::{PointIndices, PointType};
 

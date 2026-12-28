@@ -270,7 +270,7 @@ fn is_destination_error(err: &std::io::Error) -> bool {
 
 #[cfg(test)]
 mod scripted {
-    use super::{destination, UdpLayer, UdpType};
+    use super::{UdpLayer, UdpType, destination};
     use crate::phys::PhysAddr;
     use std::collections::VecDeque;
     use std::io::ErrorKind;

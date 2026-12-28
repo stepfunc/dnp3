@@ -18,7 +18,7 @@ use crate::app::control::{
 };
 use crate::app::{FunctionCode, RequestHeader, Sequence, Timestamp};
 use crate::outstation::database::{DatabaseAccess, EventClass};
-use crate::outstation::tests::harness::{current_span, Control, Event, EventSender};
+use crate::outstation::tests::harness::{Control, Event, EventSender, current_span};
 use crate::outstation::traits::{
     ApplicationIin, BroadcastAction, OperateType, OutstationApplication, RequestError, RestartDelay,
 };

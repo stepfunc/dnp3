@@ -106,9 +106,9 @@ mod tests {
     //! code. The examples pin hand-written bytes for counts of 0 to 3.
 
     use super::*;
+    use crate::app::Timestamp;
     use crate::app::parse::test_support::assert_yields_exactly;
     use crate::app::variations::Group50Var1;
-    use crate::app::Timestamp;
 
     use proptest::prelude::*;
 

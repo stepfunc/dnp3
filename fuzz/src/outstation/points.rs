@@ -21,7 +21,7 @@ use dnp3_core::outstation::database::{
 };
 
 use super::case::{PointType, PointsCase, TimeCase, VariationsCase};
-use super::channel::{class_of, POINTS, POINT_NUMBERS, POINT_TYPES};
+use super::channel::{POINT_NUMBERS, POINT_TYPES, POINTS, class_of};
 
 const BINARY_STATIC: [SBi; 2] = [SBi::Group1Var1, SBi::Group1Var2];
 const BINARY_EVENTS: [(Bi, u8); 3] = [

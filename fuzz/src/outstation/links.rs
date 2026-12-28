@@ -8,7 +8,7 @@
 //! the secondary link state of its address, which a frame from a master to it, or to the self
 //! address it answers, reaches
 
-use crate::wire::{OutFrame, Secondary, DIR, PRM};
+use crate::wire::{DIR, OutFrame, PRM, Secondary};
 
 use super::case::{SELF_ADDRESS, STATIONS};
 

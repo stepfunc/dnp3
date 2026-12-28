@@ -7,7 +7,7 @@
 //! Runs `outstation_ops`; see `dnp3_core_fuzz::outstation`
 #![no_main]
 
-use dnp3_core_fuzz::outstation::{run, Case};
+use dnp3_core_fuzz::outstation::{Case, run};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|case: Case| run(&case));

@@ -169,11 +169,7 @@ impl CommandStatus {
     }
 
     pub(crate) fn first_error(&self, other: Self) -> Self {
-        if self.is_success() {
-            other
-        } else {
-            *self
-        }
+        if self.is_success() { other } else { *self }
     }
 }
 

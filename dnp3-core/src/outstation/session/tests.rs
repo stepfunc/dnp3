@@ -8,10 +8,11 @@
 //! staged, in-flight drop recovery on an abandoned input, confirm-wait tracking, and callback
 //! DB-lock reentrancy) and cancellable-write tests on [`OutstationTask`].
 
-use crate::driver::token::commit;
 use crate::driver::PhysAddr;
+use crate::driver::token::commit;
 use crate::link::LinkErrorMode;
 use crate::link::LinkReadMode;
+use crate::outstation::OutstationTransport;
 use crate::outstation::database::Add;
 use crate::outstation::database::AnalogInputConfig;
 use crate::outstation::database::BinaryInputConfig;
@@ -23,10 +24,9 @@ use crate::outstation::database::EventBufferConfig;
 use crate::outstation::database::EventClass;
 use crate::outstation::database::Update;
 use crate::outstation::database::UpdateOptions;
-use crate::outstation::OutstationTransport;
-use crate::util::test_support::poll_once;
 use crate::util::test_support::NullApplication;
 use crate::util::test_support::WallClockBound;
+use crate::util::test_support::poll_once;
 use alloc::rc::Rc;
 use core::assert_matches;
 use core::cell::Cell;
@@ -41,16 +41,16 @@ use crate::app::control::{CommandStatus, Group12Var1};
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{BufferSize, FunctionCode, Period, RequestHeader, Sequence};
 use crate::driver::token::{Action, Input, Transmit};
-use crate::link::{test_data, EndpointAddress};
+use crate::link::{EndpointAddress, test_data};
+use crate::outstation::OutstationSetup;
 use crate::outstation::config::{ChannelConfig, OutstationConfig};
 use crate::outstation::session::core::{Management, Outstation, Session};
 use crate::outstation::session::core_harness::{read_input, request_frames};
 use crate::outstation::session::state::ConfirmWaitInfo;
 use crate::outstation::traits::{OperateType, OutstationApplication, RestartDelay};
-use crate::outstation::OutstationSetup;
+use crate::transport::FragmentAddr;
 use crate::transport::header as transport;
 use crate::transport::sequence::Sequence as TransportSequence;
-use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(10);
@@ -913,7 +913,9 @@ fn a_session_end_right_after_a_select_ends_its_selection() {
     // the CROB echoed with status NO_SELECT (2)
     assert_eq!(
         send_expect_fragment(&mut session, &clock),
-        [0xC1, 0x81, 0x80, 0x00, 12, 1, 0x17, 1, 0, 0x03, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2]
+        [
+            0xC1, 0x81, 0x80, 0x00, 12, 1, 0x17, 1, 0, 0x03, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2
+        ]
     );
 }
 

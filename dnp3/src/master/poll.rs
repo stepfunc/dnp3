@@ -5,8 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::Shutdown;
-use crate::master::messages::Message;
 use crate::master::MasterApplication;
+use crate::master::messages::Message;
 use dnp3_core::master::PollId;
 
 use crate::master::MasterChannel;

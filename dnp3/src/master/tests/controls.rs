@@ -17,16 +17,16 @@ use crate::app::{BufferSize, FunctionCode};
 use crate::link::LinkErrorMode;
 use crate::master::promise::Promise;
 use crate::master::tests::harness::link::{
-    fragment, master_config, request_segment, segment, LinkHarness, OUTSTATION,
+    LinkHarness, OUTSTATION, fragment, master_config, request_segment, segment,
 };
 use crate::master::tests::harness::requests::{
     command_response, crob, forty_crobs, forty_crobs_request, latch_on_3_request, response,
     unsol_confirm, unsol_with_data,
 };
-use crate::master::tests::harness::{ended_by, AssocInfoEvent, ReadEvent, TestApp};
+use crate::master::tests::harness::{AssocInfoEvent, ReadEvent, TestApp, ended_by};
 use crate::master::{CommandMode, TaskErrorKind, TaskType};
 use crate::util::lifecycle::{RunError, StopReason};
-use crate::util::test_support::{user_data, watchdog, MAX_APP_BYTES_PER_FRAME};
+use crate::util::test_support::{MAX_APP_BYTES_PER_FRAME, user_data, watchdog};
 use dnp3_core::driver::{EndReason, IoFault};
 use dnp3_core::master::UserRequest;
 

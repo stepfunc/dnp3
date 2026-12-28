@@ -15,8 +15,8 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Timestamp};
 use crate::master::extract::{
-    extract_header, extract_measurements_inner, Delivered, Extracted, InvalidResponse,
-    ProcessableResponse,
+    Delivered, Extracted, InvalidResponse, ProcessableResponse, extract_header,
+    extract_measurements_inner,
 };
 use crate::master::{HeaderInfo, ReadHandler};
 

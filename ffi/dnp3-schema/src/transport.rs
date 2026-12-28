@@ -9,7 +9,7 @@
 
 use oo_bindgen::model::*;
 
-use crate::shared::{SharedDefinitions, INVALID_IP_ADDRESS, LOCAL_ADDRESS_VALUE};
+use crate::shared::{INVALID_IP_ADDRESS, LOCAL_ADDRESS_VALUE, SharedDefinitions};
 
 pub(crate) struct TransportDefinitions {
     pub(crate) tcp_client_config: ClassHandle,
@@ -29,11 +29,9 @@ const COPIED_CONFIG: &str = "Each channel copies it, so later changes don't affe
 /// The value doc of each parameter that takes connection settings
 pub(crate) const COPIED_SETTINGS: &str = "Connection settings, which are copied";
 
-pub(crate) const CLIENT_LISTENER: &str =
-    "Listener that is told each state of the connection, starting with {enum:client_state.disabled}. It can be called before this call returns. A call that fails uses it up too.";
+pub(crate) const CLIENT_LISTENER: &str = "Listener that is told each state of the connection, starting with {enum:client_state.disabled}. It can be called before this call returns. A call that fails uses it up too.";
 
-pub(crate) const PORT_LISTENER: &str =
-    "Listener that is told each state of the serial port, starting with {enum:port_state.disabled}. It can be called before this call returns. A call that fails uses it up too.";
+pub(crate) const PORT_LISTENER: &str = "Listener that is told each state of the serial port, starting with {enum:port_state.disabled}. It can be called before this call returns. A call that fails uses it up too.";
 
 /// How each start of a server binds its port
 pub(crate) const START_ERRORS: &str = "The server is listening when this returns. Fails with {enum:param_error.server_bind_error} if the port can't be bound, for example because another program uses it. Binding isn't retried. This method waits for the port to be bound, so it cannot be called from a callback running on the runtime's threads.";

@@ -25,11 +25,11 @@
 
 use scursor::WriteCursor;
 
+use crate::app::FunctionCode;
 use crate::app::control::*;
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
-use crate::app::FunctionCode;
 use crate::master::error::CommandResponseError;
 use crate::master::{CommandBuilder, CommandHeaders, CommandSupport};
 

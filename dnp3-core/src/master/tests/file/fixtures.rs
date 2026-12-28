@@ -8,10 +8,10 @@ use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var5, Group70Var6
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
-use crate::master::session::core_harness::{create_association, MasterHarness, TestMaster};
+use crate::master::session::core_harness::{MasterHarness, TestMaster, create_association};
 use crate::master::test_fixtures::Slot;
-use crate::master::tests::harness::requests::{empty_response, free_format, free_format_response};
 use crate::master::tests::harness::AssocInfoEvent;
+use crate::master::tests::harness::requests::{empty_response, free_format, free_format_response};
 use crate::master::{FileError, TaskError, TaskType};
 use crate::util::test_support::named_case;
 

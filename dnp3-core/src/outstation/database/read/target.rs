@@ -17,8 +17,8 @@
 //
 
 use crate::app::Variation;
-use crate::outstation::database::variations::*;
 use crate::outstation::database::EventClass;
+use crate::outstation::database::variations::*;
 
 use super::{EventTarget, ReadTarget, StaticTarget};
 

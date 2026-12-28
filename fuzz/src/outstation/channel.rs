@@ -11,10 +11,10 @@ use std::num::NonZeroU16;
 use std::rc::Rc;
 use std::time::Duration;
 
+use dnp3_core::app::Period;
 use dnp3_core::app::measurement::{
     BinaryInput, BinaryOutputStatus, DoubleBit, DoubleBitBinaryInput, Flags, Time,
 };
-use dnp3_core::app::Period;
 use dnp3_core::driver::MonotonicTime;
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::outstation::database::{
@@ -27,7 +27,7 @@ use dnp3_core::outstation::{
 
 use super::app::{FuzzApp, Record};
 use super::attrs;
-use super::case::{Case, ChannelCase, PointType, PointsCase, MASTER, STATIONS};
+use super::case::{Case, ChannelCase, MASTER, PointType, PointsCase, STATIONS};
 
 pub(super) type Channel = Outstation<FuzzApp, Database>;
 pub(super) type ChannelSession<'a> = Session<'a, FuzzApp, Database>;

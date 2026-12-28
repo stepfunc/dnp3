@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use dnp3::app::attr::*;
 use dnp3::app::Timestamp;
+use dnp3::app::attr::*;
 
 pub(crate) enum FfiAttrValue<'a> {
     VariationList(Option<VariationListAttr>, VariationList<'a>),

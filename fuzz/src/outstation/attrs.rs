@@ -7,13 +7,13 @@
 //! The device attributes each outstation defines, some of them writable, and those it may define
 //! later
 
-use dnp3_core::app::attr::{
-    var, AttrProp, AttrSet, AttrValue, FloatType, OwnedAttrValue, OwnedAttribute,
-};
 use dnp3_core::app::Timestamp;
+use dnp3_core::app::attr::{
+    AttrProp, AttrSet, AttrValue, FloatType, OwnedAttrValue, OwnedAttribute, var,
+};
 use dnp3_core::outstation::database::{AttrDefErrorKind, Database};
 
-use super::case::{cut, cut_str, AttrValueCase};
+use super::case::{AttrValueCase, cut, cut_str};
 
 /// An attribute an outstation defines
 #[derive(Copy, Clone, Debug)]

@@ -15,15 +15,15 @@ use dnp3_core::outstation::database::{
 };
 
 use super::case::{
-    Attr, AttrValueCase, EventModeCase, Header, How, KnownFunction, PointType, PointsCase,
-    TimeCase, Value, MASTER, STATIONS,
+    Attr, AttrValueCase, EventModeCase, Header, How, KnownFunction, MASTER, PointType, PointsCase,
+    STATIONS, TimeCase, Value,
 };
-use super::channel::{endpoint, ChannelSession};
+use super::channel::{ChannelSession, endpoint};
 use super::events::Outstanding;
 use super::harness::{Harness, Next, RunOf};
 use super::points::Band;
 use super::values::{Level, Reading};
-use crate::wire::{layout_of, EventObject, EventTime, TimeForm, ONE_VALUE_OVERHEAD};
+use crate::wire::{EventObject, EventTime, ONE_VALUE_OVERHEAD, TimeForm, layout_of};
 
 /// The points of an outstation's database, and for each with a dead-band, what the dead-band
 /// measures of its last event, or of its value when it was added if it has none, if the harness

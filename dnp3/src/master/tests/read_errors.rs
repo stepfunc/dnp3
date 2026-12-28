@@ -7,9 +7,9 @@
 //! The master's own parse options
 
 use crate::link::LinkErrorMode;
-use crate::master::tests::harness::link::{fragment, master_config, LinkHarness, OUTSTATION};
-use crate::master::tests::harness::requests::{class_0, class_0_request, empty_response, response};
 use crate::master::tests::harness::TestApp;
+use crate::master::tests::harness::link::{LinkHarness, OUTSTATION, fragment, master_config};
+use crate::master::tests::harness::requests::{class_0, class_0_request, empty_response, response};
 use crate::master::{TaskError, TaskErrorKind};
 use crate::util::test_support::watchdog;
 

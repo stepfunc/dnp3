@@ -39,11 +39,11 @@ use scursor::WriteCursor;
 
 use crate::outstation::database::DatabaseConfig;
 
+use crate::app::FunctionCode;
 use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
-use crate::app::FunctionCode;
-use crate::master::extract_recorder::{extract, Value};
+use crate::master::extract_recorder::{Value, extract};
 use crate::outstation::database::*;
 use crate::util::test_support::select_read;
 

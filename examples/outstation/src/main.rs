@@ -25,8 +25,8 @@ use tokio_util::codec::LinesCodec;
 use dnp3::serial::*;
 use dnp3::tcp::tls::*;
 use dnp3::udp::OutstationUdpConfig;
-use dnp3_cli_utils::serial::{DataBitsArg, FlowControlArg, ParityArg, StopBitsArg};
 use dnp3_cli_utils::LogLevel;
+use dnp3_cli_utils::serial::{DataBitsArg, FlowControlArg, ParityArg, StopBitsArg};
 
 /// Number of points of each type in the example's database
 const POINT_COUNT: u16 = 10;

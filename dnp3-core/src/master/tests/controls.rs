@@ -21,7 +21,7 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::{BufferSize, ControlField, FunctionCode, Iin, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::{BadEncoding, TaskErrorDetail};
-use crate::master::session::core_harness::{create_association, MasterHarness, TestMaster};
+use crate::master::session::core_harness::{MasterHarness, TestMaster, create_association};
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::{
     class_0, class_0_request, empty_response, latch_on_3_request, response,

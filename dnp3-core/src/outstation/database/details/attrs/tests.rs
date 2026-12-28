@@ -5,9 +5,9 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use super::*;
-use crate::app::attr::{var, AttrProp, AttrValue, StringAttr};
-use crate::app::attr::{AttrItem, AttrSet};
 use crate::app::Iin2;
+use crate::app::attr::{AttrItem, AttrSet};
+use crate::app::attr::{AttrProp, AttrValue, StringAttr, var};
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::read::{AttrHeader, InEverySet};
 use scursor::ReadCursor;

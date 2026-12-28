@@ -75,13 +75,13 @@ use crate::master::error::{
     CommandError, CommandErrorDetail, CommandResponseError, TaskError, TaskErrorDetail,
 };
 use crate::master::session::core_harness::{
-    create_association_with_time, MasterHarness, TestMaster, Transmission,
+    MasterHarness, TestMaster, Transmission, create_association_with_time,
 };
 use crate::master::tests::harness::requests::{
     analog_event, analog_static, class_0_request, clear_restart_iin, response,
 };
 use crate::master::tests::harness::{AssocInfoEvent, Entry, Log, ReadEvent, TestApp, TestTime};
-use crate::master::tests::outcomes::{Kind, Pending, Reply, MALFORMED, OUTSTATION, UNKNOWN};
+use crate::master::tests::outcomes::{Kind, MALFORMED, OUTSTATION, Pending, Reply, UNKNOWN};
 use crate::master::{Classes, ReadType, TaskType};
 use crate::util::end::EndReason;
 use crate::util::test_support::Sent;
@@ -438,13 +438,13 @@ impl Write {
             let to_outstation = to == OUTSTATION;
             match (control & 0xF0, FunctionCode::try_from(*function).ok()) {
                 (0xD0, Some(FunctionCode::Confirm)) if rest.is_empty() => {
-                    return Write::UnsolicitedConfirm(to, seq)
+                    return Write::UnsolicitedConfirm(to, seq);
                 }
                 (0xC0, Some(FunctionCode::Confirm)) if rest.is_empty() && to_outstation => {
-                    return Write::Confirm(seq)
+                    return Write::Confirm(seq);
                 }
                 (0xC0, Some(function)) if function != FunctionCode::Confirm && to_outstation => {
-                    return Write::Request(function, seq, rest.to_vec())
+                    return Write::Request(function, seq, rest.to_vec());
                 }
                 _ => {}
             }

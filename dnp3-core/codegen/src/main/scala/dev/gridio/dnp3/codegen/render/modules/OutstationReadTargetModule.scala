@@ -21,8 +21,8 @@ object OutstationReadTargetModule extends Module {
 
   override def lines(implicit indent: Indentation): Iterator[String] = {
     "use crate::app::Variation;".eol ++
-    "use crate::outstation::database::variations::*;".eol ++
     "use crate::outstation::database::EventClass;".eol ++
+    "use crate::outstation::database::variations::*;".eol ++
     space ++
     "use super::{EventTarget, ReadTarget, StaticTarget};".eol ++
     space ++

@@ -24,7 +24,7 @@ pub use database::*;
 pub use struct_constructors::*;
 
 use crate::slot::{Config, Slot};
-use crate::{ffi, set_server_tls, with_tls, Runtime};
+use crate::{Runtime, ffi, set_server_tls, with_tls};
 
 mod adapters;
 mod database;

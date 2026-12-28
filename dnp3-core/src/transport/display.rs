@@ -6,7 +6,7 @@
 
 use core::fmt::Display;
 
-use crate::decode::{format_bytes, TransportDecodeLevel};
+use crate::decode::{TransportDecodeLevel, format_bytes};
 use crate::transport::header::Header;
 
 /// What a segment of `header` and `payload` logs at `level`

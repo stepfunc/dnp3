@@ -5,13 +5,13 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::FreezeInterval;
-use core::future::{ready, Future};
+use core::future::{Future, ready};
 
-use crate::app::attr::Attribute;
 use crate::app::RequestHeader;
 use crate::app::Sequence;
-use crate::app::{control::*, Timestamp};
+use crate::app::attr::Attribute;
 use crate::app::{FunctionCode, Iin, Iin1, Iin2};
+use crate::app::{Timestamp, control::*};
 use crate::outstation::database::{DatabaseAccess, EventClass};
 
 /// Application-controlled IIN bits

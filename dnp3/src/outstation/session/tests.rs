@@ -44,9 +44,9 @@ use crate::session::RoleSession;
 use crate::udp::OutstationUdpConfig;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{
-    link_frame, outstation_config, poll_once, segment_frame, spawn_null_outstation,
-    transport_header, user_data, watchdog, NullApplication, LINK_HEADER_LENGTH, MASTER_REQUEST,
-    MASTER_USER_DATA, MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH,
+    LINK_HEADER_LENGTH, MASTER_REQUEST, MASTER_USER_DATA, MAX_APP_BYTES_PER_FRAME,
+    MAX_LINK_FRAME_LENGTH, NullApplication, link_frame, outstation_config, poll_once,
+    segment_frame, spawn_null_outstation, transport_header, user_data, watchdog,
 };
 
 const OUTSTATION: u16 = 10;
@@ -752,8 +752,8 @@ async fn read_frame(peer: &mut DuplexStream) -> Vec<u8> {
 /// A task with unsolicited responses enabled for class 1, whose binary input 0 reports class 1
 /// events, idle over a duplex that holds 15 unread bytes, with its handle, the peer and the run,
 /// which ends the session
-async fn unsolicited_over_a_small_duplex(
-) -> (Handles, DuplexStream, tokio::task::JoinHandle<RunError>) {
+async fn unsolicited_over_a_small_duplex()
+-> (Handles, DuplexStream, tokio::task::JoinHandle<RunError>) {
     let (mut task, handle) = new_task(true, NullApplication);
     handle.outstation.transaction(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());

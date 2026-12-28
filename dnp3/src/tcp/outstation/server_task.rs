@@ -16,7 +16,7 @@ use crate::outstation::session::task::OutstationRunner;
 use crate::outstation::{ConnectionState, OutstationApplication};
 use crate::phys::PhysLayer;
 use crate::session::RoleSession;
-use crate::tcp::session_slot::{session_slot, SessionInbox, SessionOffer};
+use crate::tcp::session_slot::{SessionInbox, SessionOffer, session_slot};
 use crate::util::lifecycle::{RunError, StopReason};
 
 /// A connection the server hands to an outstation's [`SessionAdapter`], which ends the session it

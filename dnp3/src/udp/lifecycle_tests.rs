@@ -34,11 +34,11 @@ use crate::outstation::{OutstationChannel, OutstationChannelConfig, OutstationCo
 use crate::udp::factory::UdpFactory;
 use crate::udp::task::UdpTask;
 use crate::udp::{OutstationUdpConfig, UdpEndpoint, UdpSocketMode};
-use crate::util::test_support::{null, NullApplication, NullHandler};
 use crate::util::test_support::{
-    outstation_builder, outstation_config, spawn_null_outstation, watchdog, MASTER_REPLY,
-    MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
+    MASTER_REPLY, MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
+    outstation_builder, outstation_config, spawn_null_outstation, watchdog,
 };
+use crate::util::test_support::{NullApplication, NullHandler, null};
 
 const fn secs(x: u64) -> Duration {
     Duration::from_secs(x)

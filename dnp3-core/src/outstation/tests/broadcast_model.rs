@@ -424,11 +424,7 @@ impl Model {
             (false, _) => self.last_solicited,
             (true, _) => self.last_unsolicited,
         };
-        if stale {
-            (seq + 15) % 16
-        } else {
-            seq
-        }
+        if stale { (seq + 15) % 16 } else { seq }
     }
 
     /// The next time the outstation acts without input, if any

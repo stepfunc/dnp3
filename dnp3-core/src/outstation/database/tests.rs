@@ -10,9 +10,9 @@ use super::*;
 use crate::app::attr::AttrSet;
 use crate::app::measurement::*;
 use crate::app::{EventClasses, Timestamp};
+use crate::outstation::ClassCount;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::read_log::Tracing;
-use crate::outstation::ClassCount;
 
 // catches an attribute definition error classified as the wrong kind, which the FFI reports
 #[test]

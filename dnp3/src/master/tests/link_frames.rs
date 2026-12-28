@@ -14,10 +14,10 @@ use tokio::time::Instant;
 
 use crate::link::LinkErrorMode;
 use crate::master::tests::harness::link::{
-    fragment, header_only, master_config, segment, LinkHarness, LINK_STATUS, OUTSTATION,
+    LINK_STATUS, LinkHarness, OUTSTATION, fragment, header_only, master_config, segment,
 };
 use crate::master::tests::harness::requests::empty_response;
-use crate::master::tests::harness::{barrier, ended_by, TestApp};
+use crate::master::tests::harness::{TestApp, barrier, ended_by};
 use crate::master::{AssociationHandle, Classes, ReadRequest, TaskError, TaskErrorKind};
 use crate::util::lifecycle::RunError;
 use crate::util::test_support::watchdog;

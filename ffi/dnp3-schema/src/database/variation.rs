@@ -16,7 +16,7 @@
 // This file is auto-generated. Do not edit manually
 //
 
-use oo_bindgen::model::{doc, BackTraced, EnumHandle, LibraryBuilder};
+use oo_bindgen::model::{BackTraced, EnumHandle, LibraryBuilder, doc};
 
 /// Defines the static and event variation enums of the binary input points
 pub(crate) fn define_binary_input_variations(

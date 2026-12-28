@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::future::{pending, ready, Future};
+use std::future::{Future, pending, ready};
 
 use dnp3_core::outstation::{Outstation, OutstationSetup, OutstationTransport};
 

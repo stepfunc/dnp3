@@ -6,7 +6,7 @@
 
 use crate::shared::{SharedDefinitions, TIMEOUT_VALUE};
 use crate::transport::{
-    define_get_local_port, TransportDefinitions, COPIED_SETTINGS, START_ERRORS,
+    COPIED_SETTINGS, START_ERRORS, TransportDefinitions, define_get_local_port,
 };
 use oo_bindgen::model::*;
 

@@ -5,18 +5,17 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use oo_bindgen::model::{
-    doc, AsynchronousInterface, BackTraced, DurationType, DurationValue, LibraryBuilder, Primitive,
-    StringType,
+    AsynchronousInterface, BackTraced, DurationType, DurationValue, LibraryBuilder, Primitive,
+    StringType, doc,
 };
 
 use crate::shared::{
-    connect_timeout_doc, CONNECT_TIMEOUT_VALUE, HOST_VALUE, INVALID_HOST, INVALID_IP_ADDRESS,
-    LOCAL_ADDRESS_VALUE, LOCAL_PORT_VALUE,
+    CONNECT_TIMEOUT_VALUE, HOST_VALUE, INVALID_HOST, INVALID_IP_ADDRESS, LOCAL_ADDRESS_VALUE,
+    LOCAL_PORT_VALUE, connect_timeout_doc,
 };
 
 /// The value doc of the host name in each callback about a connection to an address
-const HOSTNAME_VALUE: &str =
-    "Host name of the endpoint, without the port. Empty for an IP address, except an IPv6 address with a scope, such as fe80::1%eth0, which is looked up like a name.";
+const HOSTNAME_VALUE: &str = "Host name of the endpoint, without the port. Empty for an IP address, except an IPv6 address with a scope, such as fe80::1%eth0, which is looked up like a name.";
 
 pub(crate) fn define(
     lib: &mut LibraryBuilder,

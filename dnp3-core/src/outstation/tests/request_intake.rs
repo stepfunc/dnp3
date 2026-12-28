@@ -9,15 +9,15 @@
 
 use core::time::Duration;
 
-use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::FunctionCode;
+use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::link::header::BroadcastConfirmMode;
+use crate::outstation::PointType;
 use crate::outstation::database::{
     Add, BinaryInputConfig, Database, EventClass, Update, UpdateOptions,
 };
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};
-use crate::outstation::PointType;
 use crate::util::test_support::named_case;
 
 const fn unknown_function(seq: u8) -> [u8; 2] {
@@ -284,8 +284,8 @@ fn malformed_no_response_request_between_select_and_operate_ends_the_selection()
 /// and asks for a confirm. Catches a malformed no-response request in the unsolicited confirm
 /// wait that leaves the expected solicited confirm in place
 #[test]
-fn malformed_no_response_request_in_the_unsolicited_confirm_wait_ends_the_wait_for_a_solicited_confirm(
-) {
+fn malformed_no_response_request_in_the_unsolicited_confirm_wait_ends_the_wait_for_a_solicited_confirm()
+ {
     let mut outstation = TestOutstation::new(get_default_unsolicited_config());
     let mut harness = outstation.begin();
     enter_unsolicited_confirm_wait(&mut harness);
@@ -694,8 +694,8 @@ fn confirms_in_idle_are_ignored_and_keep_the_repeat_history() {
 /// The IIN2.0 reply reports a mandatory broadcast during the unsolicited confirm wait, but it
 /// isn't the response to a valid request, so its confirm doesn't clear the broadcast
 #[test]
-fn solicited_confirm_of_an_unknown_function_reply_in_the_unsolicited_confirm_wait_does_not_clear_a_reported_broadcast(
-) {
+fn solicited_confirm_of_an_unknown_function_reply_in_the_unsolicited_confirm_wait_does_not_clear_a_reported_broadcast()
+ {
     let mut outstation = TestOutstation::new(get_default_unsolicited_config());
     let mut harness = outstation.begin();
     enter_unsolicited_confirm_wait(&mut harness);
@@ -892,8 +892,8 @@ fn select_retry_in_the_unsolicited_confirm_wait_keeps_the_selection() {
 /// a deferred READ ends the selection, and a retry of the SELECT after it repeats the SELECT's
 /// response without selecting again
 #[test]
-fn select_retry_after_a_deferred_read_in_the_unsolicited_confirm_wait_does_not_restore_the_selection(
-) {
+fn select_retry_after_a_deferred_read_in_the_unsolicited_confirm_wait_does_not_restore_the_selection()
+ {
     let mut outstation =
         TestOutstation::with_database(get_default_unsolicited_config(), default_database());
     let mut harness = outstation.begin_unsolicited();
@@ -1495,8 +1495,8 @@ fn new_request_in_the_solicited_confirm_wait_is_answered_before_a_due_unsolicite
 }
 
 #[test]
-fn disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_unsolicited_response(
-) {
+fn disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_unsolicited_response()
+ {
     let mut outstation = TestOutstation::new(without_keep_alive(get_default_unsolicited_config()));
     let mut harness = solicited_confirm_wait_with_unsolicited_due(&mut outstation);
 
@@ -1550,8 +1550,8 @@ fn reads_in_the_solicited_confirm_wait_are_answered_before_a_due_unsolicited_res
 }
 
 #[test]
-fn broadcast_disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_unsolicited_response(
-) {
+fn broadcast_disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_unsolicited_response()
+ {
     let mut outstation = TestOutstation::new(without_keep_alive(get_default_unsolicited_config()));
     let mut harness = solicited_confirm_wait_with_unsolicited_due(&mut outstation);
 
@@ -1582,8 +1582,8 @@ fn broadcast_disable_unsolicited_in_the_solicited_confirm_wait_is_processed_befo
 /// The solicited confirm wait of a deferred READ ends, and the session returns to idle, where it
 /// answers the new request before the due unsolicited response
 #[test]
-fn request_in_the_solicited_confirm_wait_of_a_deferred_read_is_answered_before_a_due_unsolicited_response(
-) {
+fn request_in_the_solicited_confirm_wait_of_a_deferred_read_is_answered_before_a_due_unsolicited_response()
+ {
     let mut outstation = TestOutstation::new(without_keep_alive(get_default_unsolicited_config()));
     let mut harness = outstation.begin();
     harness.confirm_null_unsolicited();

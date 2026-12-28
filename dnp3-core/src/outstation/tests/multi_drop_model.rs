@@ -85,10 +85,10 @@ use core::time::Duration;
 use proptest::prelude::*;
 
 use super::session_model::{
-    add_points, advance_choice, broadcast_mode, class_1_events, class_1_read, config,
-    confirm_choice, database, function, probe, read_every_class, read_function, setup,
-    solicited_only, unsolicited_with_retries, update_each, update_op, AdvanceChoice, ConfirmChoice,
-    Function, Input, Model, Op, Request, Setup,
+    AdvanceChoice, ConfirmChoice, Function, Input, Model, Op, Request, Setup, add_points,
+    advance_choice, broadcast_mode, class_1_events, class_1_read, config, confirm_choice, database,
+    function, probe, read_every_class, read_function, setup, solicited_only,
+    unsolicited_with_retries, update_each, update_op,
 };
 use crate::app::Period;
 use crate::link::header::BroadcastConfirmMode;

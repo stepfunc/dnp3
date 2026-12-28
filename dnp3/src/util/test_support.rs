@@ -15,7 +15,7 @@
 use std::fmt::Debug;
 use std::future::Future;
 use std::io::Write;
-use std::pin::{pin, Pin};
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
@@ -225,7 +225,7 @@ pub(crate) mod tls {
     use tokio::io::DuplexStream;
     use tokio_rustls::rustls;
     use tokio_rustls::rustls::pki_types::{IpAddr, ServerName};
-    use tokio_rustls::{client, server, TlsAcceptor, TlsConnector};
+    use tokio_rustls::{TlsAcceptor, TlsConnector, client, server};
 
     use crate::tcp::tls::{MinTlsVersion, TlsClientConfig, TlsIdentityFiles, TlsServerConfig};
 

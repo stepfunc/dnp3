@@ -20,14 +20,14 @@ use crate::link::LinkErrorMode;
 use crate::master::promise::Promise;
 use crate::master::session::task::MasterRunner;
 use crate::master::tests::harness::link::{
-    endpoint, fragment, master_config, LinkHarness, OTHER, OUTSTATION,
+    LinkHarness, OTHER, OUTSTATION, endpoint, fragment, master_config,
 };
 use crate::master::tests::harness::requests::{
     class_0, class_0_request, crob, empty_response, response, with_con,
 };
 use crate::master::tests::harness::{
-    barrier, ended_by, AssocInfoEvent, AssocInfoEventQueue, ReadEventHandler, ReaderEvent,
-    RecordingReader, TestApp, TestFileReader, TestTime,
+    AssocInfoEvent, AssocInfoEventQueue, ReadEventHandler, ReaderEvent, RecordingReader, TestApp,
+    TestFileReader, TestTime, barrier, ended_by,
 };
 use crate::master::{
     AssociationErrorKind, AssociationHandle, AuthKey, BlockNumber, CommandError, CommandMode,

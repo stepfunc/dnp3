@@ -4,14 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::{
-    is_reserved_variation, AnyAttribute, AttrDataType, AttrItem, AttrProp, AttrSet, Attribute,
-    OwnedAttribute, TypeError,
-};
 use crate::app::Iin2;
+use crate::app::attr::{
+    AnyAttribute, AttrDataType, AttrItem, AttrProp, AttrSet, Attribute, OwnedAttribute, TypeError,
+    is_reserved_variation,
+};
 use crate::outstation::database::AttrDefErrorDetail;
-use alloc::collections::btree_map::Entry;
 use alloc::collections::BTreeMap;
+use alloc::collections::btree_map::Entry;
 
 /// restricted to non-reserved attribute variations
 #[derive(Copy, Clone, PartialOrd, Ord, PartialEq, Eq)]

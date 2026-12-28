@@ -7,8 +7,8 @@
 use crate::app::Period;
 use crate::link::EndpointAddress;
 use crate::phys::PhysLayer;
-use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::RoleSession;
+use crate::session::connection::{Connection, OpenError, run_connection};
 use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::{
     ChannelLoggingMode, ClientState, ConnectError, ConnectionInfo, Endpoint, TcpClient,
@@ -23,7 +23,7 @@ use tokio::net::{TcpSocket, TcpStream};
 #[cfg(test)]
 use tests::connect;
 #[cfg(test)]
-pub(crate) use tests::{canned, lookup_host, BLACK_HOLE};
+pub(crate) use tests::{BLACK_HOLE, canned, lookup_host};
 
 #[cfg(not(test))]
 fn connect(
@@ -296,8 +296,8 @@ mod tests {
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
     use crate::tcp::{ClientConnectionHandler, PostConnectionHandler};
     use crate::util::lifecycle::StopReason;
-    use crate::util::test_support::watchdog;
     use crate::util::test_support::NullHandler;
+    use crate::util::test_support::watchdog;
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
     /// Connect as `task` does when it opens, without the session around it

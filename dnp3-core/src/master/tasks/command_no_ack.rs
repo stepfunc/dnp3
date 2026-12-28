@@ -4,13 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::format::write::HeaderWriter;
 use crate::app::FunctionCode;
+use crate::app::format::write::HeaderWriter;
+use crate::master::MasterApplication;
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{TaskError, TaskErrorDetail};
 use crate::master::request::CommandHeaders;
 use crate::master::tasks::{RequestWriter, Task, TaskSink};
-use crate::master::MasterApplication;
 
 /// Command sent with `DIRECT_OPERATE_NO_ACK`, which the outstation never responds to, whose result
 /// goes to `done`

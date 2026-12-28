@@ -10,9 +10,9 @@ use crate::app::parse::traits::{FixedSizeVariation, Index};
 use crate::app::variations::Variation;
 use crate::app::{FunctionCode, QualifierCode};
 
+use crate::app::format::WriteError;
 use crate::app::format::free_format::FreeFormat;
 use crate::app::format::prefix::PrefixWriter;
-use crate::app::format::WriteError;
 use scursor::WriteCursor;
 
 pub(crate) struct HeaderWriter<'a, 'b> {

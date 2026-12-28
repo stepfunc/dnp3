@@ -337,7 +337,7 @@ mod tests {
 
     use super::*;
     use crate::app::control::Group41Var2;
-    use crate::master::tests::harness::link::{endpoint, OUTSTATION};
+    use crate::master::tests::harness::link::{OUTSTATION, endpoint};
     use crate::master::tests::harness::{TestApp, TestFileReader};
     use crate::master::{
         CommandBuilder, CommandErrorKind, CommandSupport, FileErrorKind, MasterChannel,

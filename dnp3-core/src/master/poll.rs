@@ -7,8 +7,8 @@
 use alloc::collections::BTreeMap;
 use core::time::Duration;
 
-use crate::app::format::write::HeaderWriter;
 use crate::app::Period;
+use crate::app::format::write::HeaderWriter;
 use crate::link::EndpointAddress;
 use crate::master::association::Next;
 use crate::master::error::TaskErrorDetail;

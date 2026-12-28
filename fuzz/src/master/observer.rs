@@ -7,11 +7,11 @@
 //! The checks of what the master sends, against what the harness's outstations sent it
 
 use super::answer::Request;
-use super::case::{MasterCase, MASTER, SOURCES, STATIONS};
+use super::case::{MASTER, MasterCase, SOURCES, STATIONS};
 use super::parse::check_objects;
 use crate::wire::{
-    Control, Frame, Reassembly, Secondary, Segmenter, CONFIRM, DIR, DIRECT_OPERATE_NR, OPERATE,
-    OUTSTATION_USER_DATA, PRM, RESPONSE, SELECT, UNSOLICITED_RESPONSE,
+    CONFIRM, Control, DIR, DIRECT_OPERATE_NR, Frame, OPERATE, OUTSTATION_USER_DATA, PRM, RESPONSE,
+    Reassembly, SELECT, Secondary, Segmenter, UNSOLICITED_RESPONSE,
 };
 
 /// What passed between the master and one of the harness's outstations

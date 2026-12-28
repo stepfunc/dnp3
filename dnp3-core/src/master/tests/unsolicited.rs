@@ -10,9 +10,10 @@
 
 use crate::app::{ControlField, Iin, Sequence};
 use crate::driver::PhysAddr;
+use crate::master::ReadType;
 use crate::master::association::AssociationConfig;
 use crate::master::session::core_harness::{
-    create_association, response_frames, MasterHarness, TestMaster,
+    MasterHarness, TestMaster, create_association, response_frames,
 };
 use crate::master::test_objects::{RELATIVE_TIME_EVENT, SYNCHRONIZED_CTO, TRUNCATED_ANALOG_EVENT};
 use crate::master::tests::harness::requests::{
@@ -21,7 +22,6 @@ use crate::master::tests::harness::requests::{
 };
 use crate::master::tests::harness::{AssocInfoEvent, ReadEvent};
 use crate::master::tests::outcomes::OUTSTATION;
-use crate::master::ReadType;
 use crate::transport::sequence::Sequence as TransportSequence;
 use crate::util::test_support::named_case;
 

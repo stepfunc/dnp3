@@ -25,7 +25,7 @@ use crate::tcp::task_pool::TaskPool;
 use crate::tcp::{AddressFilter, FilterError, ServerHandle, TcpServer};
 use crate::util::lifecycle::StopReason;
 use crate::util::run_state::RunObserver;
-use crate::util::shutdown::{shutdown_signal, ShutdownListener, ShutdownSignal};
+use crate::util::shutdown::{ShutdownListener, ShutdownSignal, shutdown_signal};
 
 /// How many TLS handshakes a server runs at once, unless [`Server::max_handshakes`] says otherwise
 const DEFAULT_MAX_HANDSHAKES: NonZeroUsize = NonZeroUsize::new(16).unwrap();
@@ -374,11 +374,11 @@ mod tests {
         OutstationApplication, OutstationChannel, OutstationConfig, OutstationHandle,
         OutstationTask,
     };
-    use crate::tcp::accept::test_util::{FaultyListener, Peers, LOOPBACK, UNKNOWN};
     use crate::tcp::accept::ACCEPT_ERROR_DELAY;
+    use crate::tcp::accept::test_util::{FaultyListener, LOOPBACK, Peers, UNKNOWN};
     use crate::util::test_support::{
-        self, outstation_builder, single_outstation, watchdog, NullApplication, MASTER_REQUEST,
-        OUTSTATION_REPLY,
+        self, MASTER_REQUEST, NullApplication, OUTSTATION_REPLY, outstation_builder,
+        single_outstation, watchdog,
     };
     use std::time::Duration;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -462,7 +462,7 @@ mod tests {
         use super::*;
         use crate::tcp::tls::MinTlsVersion;
         use crate::util::test_support::tls::{rustls_client, server_config};
-        use crate::util::test_support::{Timeline, NULL_UNSOLICITED_HEADER};
+        use crate::util::test_support::{NULL_UNSOLICITED_HEADER, Timeline};
         use std::num::NonZeroUsize;
         use std::sync::Arc;
         use tokio::net::TcpStream;
@@ -1140,7 +1140,7 @@ mod tests {
         use super::*;
         use crate::tcp::accept::test_util::assert_closed;
         use crate::util::test_support::{
-            segment_frame, transport_header, Timeline, MASTER_USER_DATA, OUTSTATION_USER_DATA,
+            MASTER_USER_DATA, OUTSTATION_USER_DATA, Timeline, segment_frame, transport_header,
         };
         use tokio::sync::oneshot;
         use tokio::task::JoinHandle;

@@ -6,7 +6,7 @@
 
 use core::hint::black_box;
 
-use super::{input, Source};
+use super::{Source, input};
 
 /// RFC 3339 UTC formatting for any `u64` millisecond timestamp
 #[no_panic::no_panic]

@@ -10,8 +10,8 @@
 
 use core::time::Duration;
 
-use crate::app::measurement::*;
 use crate::app::FunctionCode;
+use crate::app::measurement::*;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::header::ALL_BINARY;
 use crate::outstation::tests::harness::*;

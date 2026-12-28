@@ -14,8 +14,8 @@ use super::assembly::Delivery;
 use super::case::{KnownFunction, STATIONS};
 use super::links::Owed;
 use crate::wire::{
-    iin1, iin2, reads_only_events, walk_events, Control, Frame, Iin, Reassembly, Response, CONFIRM,
-    NO_RESPONSE, READ, RESPONSE_HEADER_LENGTH,
+    CONFIRM, Control, Frame, Iin, NO_RESPONSE, READ, RESPONSE_HEADER_LENGTH, Reassembly, Response,
+    iin1, iin2, reads_only_events, walk_events,
 };
 
 /// The IIN1 bit of each class of events

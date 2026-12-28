@@ -17,23 +17,6 @@ use crate::app::FileStatus;
 use crate::app::FileType;
 use crate::app::Group70Var7;
 use crate::app::Timestamp;
-use crate::master::request::CommandSupport;
-use crate::master::tests::file::auth_response;
-use crate::master::tests::file::file_status_response;
-use crate::master::tests::file::file_transport_response;
-use crate::master::tests::file::file_transport_status_response;
-use crate::master::tests::file::last_block;
-use crate::master::tests::harness::requests::{
-    close_file_request, credentials, free_format_response, get_file_info_request,
-    latch_on_3_request, open_file_request, write_file_block_request, OpenFields, AUTH_REQUEST,
-};
-use crate::master::tests::harness::AssocInfoEvent;
-use crate::master::tests::harness::Entry;
-use crate::master::tests::harness::Log;
-use crate::master::tests::harness::ReadEvent;
-use crate::master::tests::harness::TestApp;
-use crate::master::tests::harness::TestTime;
-use crate::master::tests::harness::OTHER;
 use crate::master::AuthKey;
 use crate::master::BlockNumber;
 use crate::master::Classes;
@@ -57,12 +40,29 @@ use crate::master::TaskError;
 use crate::master::TaskType;
 use crate::master::TimeSyncError;
 use crate::master::TimeSyncProcedure;
+use crate::master::request::CommandSupport;
+use crate::master::tests::file::auth_response;
+use crate::master::tests::file::file_status_response;
+use crate::master::tests::file::file_transport_response;
+use crate::master::tests::file::file_transport_status_response;
+use crate::master::tests::file::last_block;
+use crate::master::tests::harness::AssocInfoEvent;
+use crate::master::tests::harness::Entry;
+use crate::master::tests::harness::Log;
+use crate::master::tests::harness::OTHER;
+use crate::master::tests::harness::ReadEvent;
+use crate::master::tests::harness::TestApp;
+use crate::master::tests::harness::TestTime;
+use crate::master::tests::harness::requests::{
+    AUTH_REQUEST, OpenFields, close_file_request, credentials, free_format_response,
+    get_file_info_request, latch_on_3_request, open_file_request, write_file_block_request,
+};
 use crate::util::clock::MonotonicTime;
-use crate::util::test_support::named_case;
 use crate::util::test_support::Sent;
+use crate::util::test_support::named_case;
 use core::time::Duration;
 
-use crate::app::attr::{var, AttrSet, BadAttribute, OwnedAttrValue, OwnedAttribute};
+use crate::app::attr::{AttrSet, BadAttribute, OwnedAttrValue, OwnedAttribute, var};
 use crate::app::control::{CommandStatus, Group12Var1, OpType};
 use crate::app::{
     BufferSize, ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Period,
@@ -76,8 +76,8 @@ use crate::master::error::{
 };
 use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::{
-    create_association, create_association_as_configured, create_association_with_master,
-    create_association_with_time, master, MasterHarness, TestMaster, Transmission,
+    MasterHarness, TestMaster, Transmission, create_association, create_association_as_configured,
+    create_association_with_master, create_association_with_time, master,
 };
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};

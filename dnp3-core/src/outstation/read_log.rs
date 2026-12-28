@@ -7,7 +7,7 @@
 use crate::app::attr::BadAttribute;
 use crate::app::{QualifierCode, Variation};
 use crate::outstation::database::details::attrs;
-use crate::outstation::database::details::event::log::{log_unsendable, UnsendableEvent};
+use crate::outstation::database::details::event::log::{UnsendableEvent, log_unsendable};
 use crate::outstation::session::queued;
 use crate::outstation::target::{self, Unsupported};
 use crate::util::skipped::Count;

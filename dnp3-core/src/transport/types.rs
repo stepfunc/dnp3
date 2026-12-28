@@ -5,8 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::driver::PhysAddr;
-use crate::link::header::Destination;
 use crate::link::EndpointAddress;
+use crate::link::header::Destination;
 
 /// What a sans-I/O core wants its I/O loop to transmit
 #[derive(Copy, Clone, Debug)]

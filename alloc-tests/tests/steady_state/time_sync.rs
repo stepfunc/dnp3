@@ -7,7 +7,7 @@
 use dnp3_alloc_tests::Counts;
 use dnp3_core::master::TimeSyncProcedure;
 
-use crate::fixture::{Cores, Frames, Pair, Setup, Tally, CYCLES};
+use crate::fixture::{CYCLES, Cores, Frames, Pair, Setup, Tally};
 use crate::polls::event_poll;
 
 /// The automatic LAN time synchronization, which the outstation asks for in its response to each

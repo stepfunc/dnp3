@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::ffi::CString;
-use std::future::{ready, Future};
+use std::future::{Future, ready};
 
 use dnp3::app::attr::*;
 use dnp3::app::measurement::*;

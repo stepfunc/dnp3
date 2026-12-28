@@ -13,9 +13,9 @@ use core::time::Duration;
 
 use crate::app::FunctionCode;
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
+use crate::link::EndpointAddress;
 use crate::link::header::{AnyAddress, BroadcastConfirmMode, ControlField, Header};
 use crate::link::test_data;
-use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::session::core_harness::request_frames;
 use crate::outstation::traits::{BroadcastAction, OperateType};
@@ -632,8 +632,8 @@ fn link_status_request_from_the_master_postpones_the_link_status_request() {
 }
 
 #[test]
-fn link_status_request_from_the_master_in_the_solicited_confirm_wait_postpones_the_link_status_request(
-) {
+fn link_status_request_from_the_master_in_the_solicited_confirm_wait_postpones_the_link_status_request()
+ {
     let mut outstation = TestOutstation::logging(
         with_keep_alive(get_default_config(), KEEP_ALIVE_PERIOD),
         DecodeLevel::default(),
@@ -653,8 +653,8 @@ fn link_status_request_from_the_master_in_the_solicited_confirm_wait_postpones_t
 /// the null unsolicited response is sent again every 5 seconds, and the link status request is
 /// only checked between the waits
 #[test]
-fn link_status_request_from_the_master_in_the_unsolicited_confirm_wait_postpones_the_link_status_request(
-) {
+fn link_status_request_from_the_master_in_the_unsolicited_confirm_wait_postpones_the_link_status_request()
+ {
     let mut outstation = TestOutstation::logging(
         with_keep_alive(get_default_unsolicited_config(), KEEP_ALIVE_PERIOD),
         DecodeLevel::default(),

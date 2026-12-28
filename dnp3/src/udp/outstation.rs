@@ -8,8 +8,8 @@ use std::net::SocketAddr;
 
 use crate::app::RetryStrategy;
 use crate::link::LinkReadMode;
-use crate::udp::factory::UdpFactory;
 use crate::udp::UdpSocketMode;
+use crate::udp::factory::UdpFactory;
 use dnp3_core::outstation::OutstationTransport;
 
 /// The UDP socket of an outstation

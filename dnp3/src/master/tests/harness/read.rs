@@ -6,8 +6,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::app::measurement::AnalogInput;
 use crate::app::ResponseHeader;
+use crate::app::measurement::AnalogInput;
 use crate::master::{HeaderInfo, ReadAction, ReadHandler, ReadType};
 
 /// A ReadHandler callback, in the order the handler received it

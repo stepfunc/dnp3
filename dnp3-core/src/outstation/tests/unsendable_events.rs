@@ -16,8 +16,8 @@
 
 use core::time::Duration;
 
-use crate::app::measurement::OctetString;
 use crate::app::EventClasses;
+use crate::app::measurement::OctetString;
 use crate::app::{BufferSize, FunctionCode};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;

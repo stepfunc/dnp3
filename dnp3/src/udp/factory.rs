@@ -8,7 +8,7 @@
 
 use std::net::SocketAddr;
 
-use crate::phys::{udp::UdpLayer, PhysLayer};
+use crate::phys::{PhysLayer, udp::UdpLayer};
 
 /// Opens the socket of a UDP channel
 pub(crate) enum UdpFactory {

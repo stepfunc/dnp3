@@ -51,8 +51,8 @@ use std::sync::{Arc, Mutex};
 use super::core::{Outstation, Session};
 use crate::app::control::CommandStatus;
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
-use crate::driver::token::{commit, Action, Input};
 use crate::driver::PhysAddr;
+use crate::driver::token::{Action, Input, commit};
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::BroadcastConfirmMode;
 use crate::link::{EndpointAddress, LinkErrorMode, LinkRole};
@@ -60,18 +60,19 @@ use crate::outstation::config::{ChannelConfig, OutstationConfig, OutstationTrans
 use crate::outstation::database::{Database, DatabaseAccess, DatabaseConfig};
 use crate::outstation::setup::OutstationSetup;
 use crate::outstation::tests::harness::{
-    add_binary_event, confirm, default_database, empty_response, event_handlers, g2v1_events, iin1,
-    null_unsolicited, unsolicited, unsolicited_confirm, ApplicationData, ControlStatuses, Event,
-    EventReceiver, MockOutstationApplication, Remaining, TestClock, ENABLE_UNSOLICITED_SEQ_0,
+    ApplicationData, ControlStatuses, ENABLE_UNSOLICITED_SEQ_0, Event, EventReceiver,
+    MockOutstationApplication, Remaining, TestClock, add_binary_event, confirm, default_database,
+    empty_response, event_handlers, g2v1_events, iin1, null_unsolicited, unsolicited,
+    unsolicited_confirm,
 };
 use crate::outstation::traits::OutstationApplication;
-use crate::transport::sequence::Sequence;
 use crate::transport::FragmentAddr;
+use crate::transport::sequence::Sequence;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
 use crate::util::test_support::fragment_frames;
 use crate::util::test_support::{
-    feed, fill, is_reply, poll_once, FrameCollector, Progress, Sent, WallClockBound,
+    FrameCollector, Progress, Sent, WallClockBound, feed, fill, is_reply, poll_once,
 };
 
 /// the decode level the core logs at: requests and responses in the most detail, frames not at all

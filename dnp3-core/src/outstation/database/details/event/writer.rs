@@ -4,15 +4,15 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::QualifierCode;
 use crate::app::format::patch::Patch;
 use crate::app::format::write::HeaderWriter;
 use crate::app::measurement::*;
 use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::{Group51Var1, Group51Var2, Variation};
-use crate::app::QualifierCode;
 use crate::outstation::database::details::event::traits::{Encoder, EventVariation};
 use crate::outstation::database::details::event::write_fn::{
-    write_cto, write_cto_first, write_fixed_size, write_octet_string, Continue, ToVariationCto,
+    Continue, ToVariationCto, write_cto, write_cto_first, write_fixed_size, write_octet_string,
 };
 
 use crate::util::BadWrite;
@@ -342,9 +342,11 @@ mod tests {
         let bytes = written(9, |writer| {
             write_g2v1(writer, 6);
             // not enough space to write analog header
-            assert!(writer
-                .write(&analog, 7, EventAnalogInputVariation::Group32Var1)
-                .is_err());
+            assert!(
+                writer
+                    .write(&analog, 7, EventAnalogInputVariation::Group32Var1)
+                    .is_err()
+            );
         });
         // written data should be the g2v1 event alone
         assert_eq!(

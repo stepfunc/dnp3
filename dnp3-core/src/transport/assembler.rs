@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::link::header::FrameInfo;
 use crate::link::EndpointAddress;
+use crate::link::header::FrameInfo;
 use crate::transport::header::Header;
 use crate::transport::{Fragment, FragmentAddr, FragmentInfo};
 use crate::util::buffer::copy_at;
@@ -85,14 +85,20 @@ impl core::fmt::Display for Discard {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::NewSeries { len, source } => {
-                write!(f, "received FIR - dropping {len} assembled bytes from {source}")
+                write!(
+                    f,
+                    "received FIR - dropping {len} assembled bytes from {source}"
+                )
             }
             Self::BroadcastSeries { fir, fin } => write!(
                 f,
                 "ignoring broadcast frame with transport header fir: {fir} and fin: {fin}"
             ),
             Self::NoSeries { source } => {
-                write!(f, "ignoring non-FIR segment from {source} with no previous FIR")
+                write!(
+                    f,
+                    "ignoring non-FIR segment from {source} with no previous FIR"
+                )
             }
             Self::ConflictingAddress { previous, received } => write!(
                 f,
@@ -283,8 +289,8 @@ impl Assembler {
 mod tests {
     use super::*;
     use crate::driver::PhysAddr;
-    use crate::link::header::{BroadcastConfirmMode, Destination, FrameType};
     use crate::link::EndpointAddress;
+    use crate::link::header::{BroadcastConfirmMode, Destination, FrameType};
 
     const MAX: usize = 8;
 

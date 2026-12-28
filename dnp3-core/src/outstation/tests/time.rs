@@ -10,8 +10,8 @@
 use core::time::Duration;
 
 use crate::app::Timestamp;
-use crate::outstation::tests::harness::*;
 use crate::outstation::RequestError;
+use crate::outstation::tests::harness::*;
 use crate::util::test_support::named_case;
 
 /// a WRITE of g50 with `variation`, the qualifier and count `count`, and `objects` objects of

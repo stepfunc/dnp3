@@ -15,12 +15,12 @@
 
 use core::ops::Range;
 
+use crate::app::BufferSize;
 use crate::app::attr::*;
 use crate::app::measurement::*;
-use crate::app::BufferSize;
+use crate::outstation::PointType;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::*;
-use crate::outstation::PointType;
 use crate::util::test_support::named_case;
 
 /// g110v0 (all static octet strings)

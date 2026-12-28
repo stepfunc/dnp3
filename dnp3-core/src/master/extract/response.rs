@@ -168,9 +168,9 @@ mod test {
     use crate::app::attr::*;
     use crate::app::control::CommandStatus;
     use crate::app::*;
-    use crate::master::extract_recorder::{extract, Call, Kind, Recorder, Value};
-    use crate::master::test_objects::{RELATIVE_TIME_EVENT, TRUNCATED_ANALOG_EVENT};
     use crate::master::HeaderInfo;
+    use crate::master::extract_recorder::{Call, Kind, Recorder, Value, extract};
+    use crate::master::test_objects::{RELATIVE_TIME_EVENT, TRUNCATED_ANALOG_EVENT};
 
     use super::*;
 

@@ -17,10 +17,10 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{ObjectHeader, ParsedFragment};
 use crate::app::{BufferSize, FunctionCode, Timestamp};
 use crate::link::header::BroadcastConfirmMode;
+use crate::outstation::PointType;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::BroadcastAction;
-use crate::outstation::PointType;
 use crate::util::test_support::named_case;
 
 /// the default confirm timeout

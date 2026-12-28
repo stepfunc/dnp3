@@ -29,11 +29,11 @@ use crate::decode::{
 use crate::link::LinkErrorMode;
 use crate::master::messages::Message;
 use crate::master::promise::Promise;
-use crate::master::tests::harness::link::{endpoint, request_segment, MASTER, OUTSTATION};
+use crate::master::tests::harness::link::{MASTER, OUTSTATION, endpoint, request_segment};
 use crate::master::tests::harness::requests::{
     class_0, class_0_request, disable_unsol_request, forty_crobs, forty_crobs_request,
 };
-use crate::master::tests::harness::{call_task, NOBODY};
+use crate::master::tests::harness::{NOBODY, call_task};
 use crate::master::{
     AssociationConfig, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig,
     PollErrorKind, ReadRequest, TaskError, TaskErrorKind,
@@ -42,8 +42,8 @@ use crate::phys::PhysLayer;
 use crate::util::channel::RequestSender;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{
-    link_frame, null, poll_once, quiet, sees_close, segment_frame, transport_header, watchdog,
-    NullHandler, ACK_FROM_OUTSTATION, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
+    ACK_FROM_OUTSTATION, MASTER_REPLY, MASTER_REQUEST, NullHandler, OUTSTATION_REQUEST, link_frame,
+    null, poll_once, quiet, sees_close, segment_frame, transport_header, watchdog,
 };
 use dnp3_core::master::UserRequest;
 

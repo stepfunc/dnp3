@@ -51,12 +51,12 @@ use core::time::Duration;
 use super::core::{Master, Session};
 use crate::app::{BufferSize, Period, Sequence, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
-use crate::driver::token::{commit, Action, Input};
 use crate::driver::PhysAddr;
+use crate::driver::token::{Action, Input, commit};
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::error::{FrameError, LinkFault, ParseError};
 use crate::link::header::{ControlField, Header};
-use crate::link::{test_data, EndpointAddress, LinkRole};
+use crate::link::{EndpointAddress, LinkRole, test_data};
 use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
@@ -67,8 +67,8 @@ use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
 };
 use crate::master::tests::harness::{
-    startup_events, AssocInfoEventQueue, ReadEvent, ReadEventHandler, ReadEventQueue, TestApp,
-    TestFileReader, TestTime,
+    AssocInfoEventQueue, ReadEvent, ReadEventHandler, ReadEventQueue, TestApp, TestFileReader,
+    TestTime, startup_events,
 };
 use crate::master::{
     AuthKey, BlockNumber, CommandError, CommandHeaders, CommandMode, DeadBandHeader,
@@ -84,7 +84,7 @@ use crate::util::end::EndReason;
 use crate::util::end::IoFault;
 use crate::util::test_support::fragment_frames;
 use crate::util::test_support::{
-    feed, fill, is_reply, poll_once, FrameCollector, Progress, Sent, WallClockBound,
+    FrameCollector, Progress, Sent, WallClockBound, feed, fill, is_reply, poll_once,
 };
 
 /// The address of the association's outstation

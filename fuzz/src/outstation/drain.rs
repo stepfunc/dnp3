@@ -13,7 +13,7 @@ use super::case::{Header, STATIONS};
 use super::channel::{Channel, ChannelSession};
 use super::harness::{Harness, RunOf};
 use super::observer::SentResponse;
-use crate::wire::{iin1, Control, READ};
+use crate::wire::{Control, READ, iin1};
 
 /// How often the drain reads an outstation's events before it gives up
 const DRAIN_ROUNDS: usize = 4;

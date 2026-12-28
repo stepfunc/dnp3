@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::parse::count::{CountIterator, CountSequence};
 use crate::app::QualifierCode;
+use crate::app::parse::count::{CountIterator, CountSequence};
 
 /// The indices of a header that names points by an index list, qualifier 0x17 or 0x28, without
 /// values: an ASSIGN_CLASS of points (IEEE 1815-2012 4.4.14)

@@ -4,13 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::FunctionCode;
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::parser::Response;
-use crate::app::FunctionCode;
+use crate::master::MasterApplication;
 use crate::master::completion::Completions;
 use crate::master::error::{BadEncoding, TaskError, TaskErrorDetail};
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
-use crate::master::MasterApplication;
 use crate::master::{DeadBandHeader, Request, TaskType};
 use alloc::vec::Vec;
 

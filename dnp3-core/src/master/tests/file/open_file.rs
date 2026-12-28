@@ -9,7 +9,7 @@ use crate::master::OpenMode;
 
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
-use crate::master::tests::harness::requests::{open_file_request, OpenFields};
+use crate::master::tests::harness::requests::{OpenFields, open_file_request};
 use crate::master::{AuthKey, FileHandle, OpenFile, OpenFileRequest, TaskType};
 
 // catches a request that misplaces any of its fields, and an open file taken from the wrong fields
