@@ -25,6 +25,47 @@ use crate::udp::OutstationUdpConfig;
 /// database and application, sharing one connection to their master
 ///
 /// Every outstation of the channel has an application of type `A`.
+///
+/// ```no_run
+/// use std::time::SystemTime;
+///
+/// use dnp3::app::measurement::{BinaryInput, Flags, Time};
+/// use dnp3::app::{NullListener, Timestamp};
+/// use dnp3::link::{EndpointAddress, LinkErrorMode};
+/// use dnp3::outstation::database::*;
+/// use dnp3::outstation::*;
+/// use dnp3::tcp::{AddressFilter, Server, TcpServer};
+///
+/// /// Handles the master's requests: by default, controls are refused
+/// struct App;
+///
+/// impl OutstationApplication for App {}
+///
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(100)));
+/// database.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+///
+/// let (mut builder, channel) = OutstationBuilder::new(OutstationChannelConfig::default());
+/// let config = OutstationConfig::new(EndpointAddress::try_new(1024)?);
+/// let outstation = builder.add_outstation(config, database, App)?;
+///
+/// // listen for a master, which may have any address
+/// let mut server = Server::new(TcpServer::new("0.0.0.0:20000".parse()?), LinkErrorMode::Close);
+/// let channel_task = server.add_channel(builder, AddressFilter::Any, NullListener)?;
+/// let (server_handle, server_task) = server.bind().await?;
+/// tokio::spawn(channel_task.run());
+/// tokio::spawn(server_task.run());
+/// channel.enable();
+///
+/// // later, when the point changes: this also records an event
+/// let now = Timestamp::try_from_system_time(SystemTime::now()).ok_or("clock before 1970")?;
+/// outstation.transaction(|db| {
+///     let value = BinaryInput::new(true, Flags::ONLINE, Time::Synchronized(now));
+///     db.update(0, &value, UpdateOptions::detect_event())
+/// });
+/// # Ok(())
+/// # }
+/// ```
 pub struct OutstationBuilder<A: OutstationApplication> {
     setup: ChannelSetup<A>,
     /// the channel each outstation's handle keeps running
