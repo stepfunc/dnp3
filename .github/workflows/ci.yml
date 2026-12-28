@@ -184,6 +184,10 @@ jobs:
   # raise them together
   semver:
     runs-on: ubuntu-latest
+    env:
+      # cargo-semver-checks resolves without Cargo.lock, which .cargo/config.toml would refuse while
+      # a manifest requires a version of ours that is less than two weeks old
+      CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE: allow
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -716,6 +720,8 @@ jobs:
         run: cargo publish -p dnp3
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          # the dnp3-core it requires may be minutes old, which .cargo/config.toml would refuse
+          CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE: allow
 
   release-docs:
     needs: [release-check]
