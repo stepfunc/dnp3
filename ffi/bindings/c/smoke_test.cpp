@@ -16,6 +16,7 @@
 #include <exception>
 #include <iostream>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 
 namespace {
@@ -40,6 +41,7 @@ struct State {
     double analog_value = 0.0;
     Result read_result = Result::pending;
     Result command_result = Result::pending;
+    dnp3::CommandError command_error = dnp3::CommandError::ok;
     bool control_received = false;
     uint16_t control_index = 0;
     dnp3::OpType control_op_type = dnp3::OpType::nul;
@@ -75,7 +77,7 @@ void check(bool condition, const std::string &what)
 
 // ---- outstation ----
 
-// keeps every default but the CROB operate
+// keeps every default but the CROB operate, and two selects that throw
 class OutstationApplication : public dnp3::OutstationApplication {
 public:
     explicit OutstationApplication(State &state) : state(state) {}
@@ -97,6 +99,13 @@ private:
         });
         return dnp3::CommandStatus::success;
     }
+
+    // one throws an exception, the other a value of another type, which the bindings catch apart
+    dnp3::CommandStatus select_g12v1(const dnp3::Group12Var1 &control, uint16_t index, dnp3::DatabaseHandle &database) override
+    {
+        throw std::runtime_error("the select fails");
+    }
+    dnp3::CommandStatus select_g41v2(int16_t value, uint16_t index, dnp3::DatabaseHandle &database) override { throw 42; }
 };
 
 // ---- master ----
@@ -172,8 +181,10 @@ private:
 
     void on_failure(dnp3::CommandError error) override
     {
-        std::cerr << "command failed: " << dnp3::to_string(error) << std::endl;
-        state.update([&]() { state.command_result = Result::failure; });
+        state.update([&]() {
+            state.command_result = Result::failure;
+            state.command_error = error;
+        });
     }
 };
 
@@ -245,14 +256,36 @@ void run(State &state)
         check(state.analog_received && state.analog_value == 42.0, "analog input 0 is read as 42.0");
     }
 
+    const auto operate = [&](dnp3::CommandMode mode, dnp3::CommandSet &commands) {
+        state.update([&]() { state.command_result = Result::pending; });
+        channel.operate(association, mode, commands, std::make_unique<CommandTaskCallback>(state));
+        state.wait_for([&]() { return state.command_result != Result::pending; }, "the operate");
+    };
+    const auto check_bad_status = [&](const std::string &what) {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        check(state.command_result == Result::failure, what);
+        check(state.command_error == dnp3::CommandError::bad_status, what + " with bad_status, not " + dnp3::to_string(state.command_error));
+    };
+
+    // a select that throws answers a failure without IIN2.2 (HARDWARE_ERROR), and the operate below
+    // shows that the session goes on: catches a throw that ends the process, or that answers SUCCESS or
+    // the default of NOT_SUPPORTED, which the master reports as an IIN error
+    dnp3::CommandSet throws_exception;
+    throws_exception.add_g12_v1_u16(0, dnp3::Group12Var1(dnp3::ControlCode(dnp3::TripCloseCode::nul, false, dnp3::OpType::latch_on), 1, 1000, 2000));
+    operate(dnp3::CommandMode::select_before_operate, throws_exception);
+    check_bad_status("a select that throws an exception fails");
+    dnp3::CommandSet throws_int;
+    throws_int.add_g41_v2_u16(0, 5);
+    operate(dnp3::CommandMode::select_before_operate, throws_int);
+    check_bad_status("a select that throws an int fails");
+
     // a direct operate reaches the outstation's control handler
     dnp3::CommandSet commands;
     commands.add_g12_v1_u16(0, dnp3::Group12Var1(dnp3::ControlCode(dnp3::TripCloseCode::nul, false, dnp3::OpType::latch_on), 1, 1000, 2000));
-    channel.operate(association, dnp3::CommandMode::direct_operate, commands, std::make_unique<CommandTaskCallback>(state));
-    state.wait_for([&]() { return state.command_result != Result::pending; }, "the operate");
+    operate(dnp3::CommandMode::direct_operate, commands);
     {
         std::lock_guard<std::mutex> lock(state.mutex);
-        check(state.command_result == Result::success, "the operate succeeds");
+        check(state.command_result == Result::success, std::string("the operate succeeds, not: ") + dnp3::to_string(state.command_error));
         check(state.control_received, "the outstation receives the control");
         check(state.control_index == 0, "the control is for index 0");
         check(state.control_op_type == dnp3::OpType::latch_on, "the control is latch on");

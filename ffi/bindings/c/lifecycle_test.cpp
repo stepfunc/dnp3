@@ -6,7 +6,7 @@
 
 // Lifetime of a master channel that a ConnectionHandler receives, through the C++ bindings: the
 // channel passed to `start` is move-constructed into an owner of the application's and then used
-// from another thread. Each wait is bounded.
+// from another thread. Then the library destroys the callbacks once both channels stop. Each wait is bounded.
 
 #include "dnp3.hpp"
 
@@ -90,12 +90,16 @@ private:
     void start_with_link_id(const char *remote_addr, uint16_t source, uint16_t destination, dnp3::MasterChannel &channel) override {}
 };
 
+// the callbacks each hold a token, which shows when the library has destroyed them all
+using Token = std::shared_ptr<int>;
+
 class ReadHandler : public dnp3::ReadHandler {
 public:
-    explicit ReadHandler(State &state) : state(state) {}
+    ReadHandler(State &state, Token token) : state(state), token(std::move(token)) {}
 
 private:
     State &state;
+    Token token;
 
     void handle_binary_input(const dnp3::HeaderInfo &info, dnp3::BinaryInputIterator &it) override
     {
@@ -108,7 +112,21 @@ private:
     }
 };
 
+class OutstationApplication : public dnp3::OutstationApplication {
+public:
+    explicit OutstationApplication(Token token) : token(std::move(token)) {}
+
+private:
+    Token token;
+};
+
 class MasterApplication : public dnp3::MasterApplication {
+public:
+    explicit MasterApplication(Token token) : token(std::move(token)) {}
+
+private:
+    Token token;
+
     dnp3::UtcTimestamp get_current_time() override { return dnp3::UtcTimestamp::invalid(); }
 };
 
@@ -134,7 +152,8 @@ private:
     }
 };
 
-// catches a bridge or server that still owns, stops or frees the channel once `start` returns
+// catches a bridge or server that still owns, stops or frees the channel once `start` returns, and
+// callbacks that are never destroyed once their channels stop
 void run(State &state)
 {
     // declared first so it's destroyed last
@@ -151,7 +170,9 @@ void run(State &state)
     dnp3::OutstationConfig outstation_config(outstation_address, master_address);
     dnp3::DatabaseConfig database_config(dnp3::EventBufferConfig::no_events());
     dnp3::OutstationChannelBuilder builder;
-    auto outstation = builder.add_outstation(outstation_config, database_config, std::make_unique<dnp3::OutstationApplication>());
+    auto token = std::make_shared<int>(0);
+    const std::weak_ptr<int> callbacks = token;
+    auto outstation = builder.add_outstation(outstation_config, database_config, std::make_unique<OutstationApplication>(token));
     auto add_points = dnp3::functional::database_transaction([](dnp3::Database &db) {
         db.add_binary_input(0, dnp3::EventClass::none, dnp3::BinaryInputConfig());
         db.update_binary_input(dnp3::BinaryInput(0, true, dnp3::Flags(dnp3::flag::online), dnp3::Timestamp::invalid_timestamp()),
@@ -173,8 +194,8 @@ void run(State &state)
             config.set_disable_unsol_classes(dnp3::EventClasses::none());
             config.set_enable_unsol_classes(dnp3::EventClasses::none());
             config.set_startup_integrity_classes(dnp3::Classes::none());
-            auto association = channel.add_association(outstation_address, config, std::make_unique<ReadHandler>(state),
-                                                       std::make_unique<MasterApplication>());
+            auto association = channel.add_association(outstation_address, config, std::make_unique<ReadHandler>(state, token),
+                                                       std::make_unique<MasterApplication>(token));
             channel.enable();
             dnp3::ReadRequest request;
             request.add_classes(true, false, false, false);
@@ -190,9 +211,22 @@ void run(State &state)
     }
 
     state.wait_for([&]() { return state.read_done; }, "the read");
-    std::lock_guard<std::mutex> lock(state.mutex);
-    check(state.read_succeeded && state.binary_value, "the outstation answers the read on the moved channel");
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        check(state.read_succeeded && state.binary_value, "the outstation answers the read on the moved channel");
+    }
+
+    // both channels and the outstation are still held here, so only the end of their tasks destroys
+    // the callbacks
+    token.reset();
+    check(!callbacks.expired(), "running channels hold their callbacks");
     state.channel->shutdown();
+    outstation_channel.shutdown();
+    const auto deadline = std::chrono::steady_clock::now() + wait_timeout;
+    while (!callbacks.expired()) {
+        check(std::chrono::steady_clock::now() < deadline, "stopped channels release their callbacks");
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 }
 
 } // namespace
