@@ -19,3 +19,4 @@ tracing-subscriber = "0.3"
 tracing = "0.1"
 
 [lints]
+workspace = true

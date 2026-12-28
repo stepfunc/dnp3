@@ -254,7 +254,9 @@ fn define_frozen_counter_config(lib: &mut LibraryBuilder) -> BackTraced<Function
     Ok(config)
 }
 
-pub fn define_analog_config(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStructHandle> {
+pub(crate) fn define_analog_config(
+    lib: &mut LibraryBuilder,
+) -> BackTraced<FunctionArgStructHandle> {
     let (analog_static_variation, analog_event_variation) =
         variation::define_analog_input_variations(lib)?;
 

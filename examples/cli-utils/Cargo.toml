@@ -12,3 +12,4 @@ tracing = "0.1"
 clap = { version = "4.0", features = ["derive"] }
 
 [lints]
+workspace = true

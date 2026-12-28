@@ -145,7 +145,9 @@ void run_tcp_client(Runtime &runtime, const std::string &endpoint)
 // a TCP client whose connection handler chooses the endpoints and the delays between attempts
 void run_tcp_client_with_connection_handler(Runtime &runtime)
 {
-    TcpHandlerConfig client("custom-outstation" /* span name for logging */);
+    // MSVC's default mode doesn't accept a string literal here
+    const std::string span_name("custom-outstation"); // for logging
+    TcpHandlerConfig client(span_name);
 
     OutstationChannelBuilder builder;
     auto outstation = add_outstation(builder);
