@@ -134,7 +134,7 @@ fn define_channel_logging_mode(lib: &mut LibraryBuilder) -> BackTraced<EnumHandl
     let mode = lib
         .define_enum("channel_logging_mode")?
         .push("verbose", "Log each failed attempt at the WARN level, with its cause. It repeats for as long as the endpoint can't be reached, as often as the client tries.")?
-        .push("state_changes", "Log each failed attempt at the DEBUG level. This keeps a long outage out of the log, but the reason that an endpoint can't be reached, such as a wrong host name or a bad certificate, is then logged only at the DEBUG level. The client's listener is told that an attempt failed, but not why.")?
+        .push("state_changes", "Log each failed attempt at the DEBUG level. This keeps a long outage out of the log, but the reason that an endpoint can't be reached, such as a wrong host name or a bad certificate, is then logged only at the DEBUG level. The client's listener doesn't get the reason either.")?
         .doc(
             doc("How a TCP or TLS client logs its failed attempts to connect")
                 .details("Changes of state are logged the same way in both modes: a new connection at the INFO level, and a lost one at the WARN level.")

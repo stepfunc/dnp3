@@ -22,6 +22,6 @@ pub enum ChannelLoggingMode {
     ///
     /// This keeps a long outage out of the log, but the reason that an endpoint can't be reached,
     /// such as a wrong host name or a bad certificate, is then logged only at the DEBUG level. The
-    /// client's listener is told that an attempt failed, but not why.
+    /// client's listener doesn't get the reason either.
     StateChanges,
 }
