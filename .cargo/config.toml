@@ -1,0 +1,5 @@
+# Resolve only to versions of dependencies that have been published for two weeks, so that a bad or
+# malicious release has time to be found. A version already in Cargo.lock stays. RELEASE.md says how
+# to let a newer version in.
+[registry]
+global-min-publish-age = "14 days"
