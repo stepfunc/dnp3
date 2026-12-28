@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -20,13 +21,13 @@ namespace dnp3_tests
     [TestClass]
     public class LifecycleTest
     {
-        const ushort OutstationAddress = 1024;
+        internal const ushort OutstationAddress = 1024;
         const ushort MasterAddress = 1;
-        static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(10);
+        internal static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(10);
         // nothing listens here, so a channel to it stays disconnected
         const ushort UnusedPort = 20139;
 
-        static Runtime CreateRuntime() => new Runtime(new RuntimeConfig { NumCoreThreads = 2 });
+        internal static Runtime CreateRuntime() => new Runtime(new RuntimeConfig { NumCoreThreads = 2 });
 
         const string Host = "127.0.0.1";
 
@@ -35,29 +36,29 @@ namespace dnp3_tests
             SmokeTest.QuietAssociation();
 
         // a builder with one outstation at `address`, and the outstation
-        static (OutstationChannelBuilder Builder, Outstation Outstation) CreateBuilder(ushort address)
+        static (OutstationChannelBuilder Builder, Outstation Outstation) CreateBuilder(ushort address, IOutstationApplication application = null)
         {
             var builder = new OutstationChannelBuilder();
-            return (builder, AddOutstation(builder, address));
+            return (builder, AddOutstation(builder, address, application));
         }
 
-        static Outstation AddOutstation(OutstationChannelBuilder builder, ushort address) =>
+        static Outstation AddOutstation(OutstationChannelBuilder builder, ushort address, IOutstationApplication application = null) =>
             builder.AddOutstation(
                 new OutstationConfig(address, MasterAddress),
                 new DatabaseConfig(EventBufferConfig.NoEvents()),
-                new SmokeTest.OutstationApplication());
+                application ?? new SmokeTest.OutstationApplication());
 
         // a channel of one outstation, added to `serverBuilder` and enabled: one starts disabled
-        static (OutstationChannel Channel, Outstation Outstation) AddChannel(OutstationServerBuilder serverBuilder, ushort address)
+        internal static (OutstationChannel Channel, Outstation Outstation) AddChannel(OutstationServerBuilder serverBuilder, ushort address, IOutstationApplication application = null)
         {
-            var (builder, outstation) = CreateBuilder(address);
+            var (builder, outstation) = CreateBuilder(address, application);
             var channel = serverBuilder.AddChannel(builder, AddressFilter.Any(), dnp3.functional.ConnectionStateListener.create(state => { }));
             channel.Enable();
             return (channel, outstation);
         }
 
         // a builder of a server on a port the OS assigns
-        static OutstationServerBuilder ServerBuilder() =>
+        internal static OutstationServerBuilder ServerBuilder() =>
             new OutstationServerBuilder(new TcpServerConfig(Host, 0), LinkErrorMode.Close);
 
         static void AddBinaryInput(Outstation outstation) =>
@@ -67,16 +68,19 @@ namespace dnp3_tests
                 db.UpdateBinaryInput(new BinaryInput(0, true, new Flags(Flag.Online), Timestamp.InvalidTimestamp()), UpdateOptions.DetectEvent());
             });
 
-        static MasterChannel CreateChannel(Runtime runtime, ushort port, Action<ClientState> listener)
+        static MasterChannel CreateChannel(Runtime runtime, ushort port, Action<ClientState> listener) =>
+            CreateChannel(runtime, port, dnp3.functional.ClientStateListener.create(listener));
+
+        internal static MasterChannel CreateChannel(Runtime runtime, ushort port, IClientStateListener listener)
         {
             return MasterChannel.CreateTcpClient(
                 runtime,
                 new TcpClientConfig(new EndpointList(Host, port)),
                 new MasterChannelConfig(MasterAddress),
-                dnp3.functional.ClientStateListener.create(listener));
+                listener);
         }
 
-        static AssociationId AddAssociation(MasterChannel channel, ushort address, IReadHandler handler) =>
+        internal static AssociationId AddAssociation(MasterChannel channel, ushort address, IReadHandler handler) =>
             channel.AddAssociation(
                 address,
                 AssociationConfig(),
@@ -337,6 +341,100 @@ namespace dnp3_tests
                 Assert.AreEqual(masterPort, masterServer.GetLocalPort());
                 await AwaitPortReleased(outstationPort);
                 await AwaitPortReleased(masterPort);
+            }
+            finally
+            {
+                runtime.Shutdown();
+            }
+        }
+
+        internal class Connected : IClientStateListener
+        {
+            readonly ManualResetEventSlim connected = new ManualResetEventSlim();
+
+            public void OnChange(ClientState state)
+            {
+                if (state == ClientState.Connected) connected.Set();
+            }
+
+            public void Wait() => Assert.IsTrue(connected.Wait(WaitTimeout), "the master didn't connect");
+        }
+
+        // what a program holds of a connected master and outstation, and the callbacks it gave them,
+        // which only native code holds
+        class Connection
+        {
+            public MasterChannel Master;
+            public OutstationServer Server;
+            public (OutstationChannel Channel, Outstation Outstation) Station;
+            public WeakReference[] Callbacks;
+        }
+
+        // not inlined, so that no local of the test's keeps a callback alive
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static Connection Connect(Runtime runtime)
+        {
+            var application = new SmokeTest.OutstationApplication();
+            var readHandler = new SmokeTest.ReadHandler();
+            var masterApplication = new SmokeTest.MasterApplication();
+            var listener = new Connected();
+
+            var serverBuilder = ServerBuilder();
+            var station = AddChannel(serverBuilder, OutstationAddress, application);
+            var server = OutstationServer.StartTcp(runtime, serverBuilder);
+            var channel = CreateChannel(runtime, server.GetLocalPort(), listener);
+            channel.AddAssociation(OutstationAddress, AssociationConfig(), readHandler, masterApplication);
+            channel.Enable();
+            listener.Wait();
+
+            return new Connection
+            {
+                Master = channel,
+                Server = server,
+                Station = station,
+                Callbacks = new[] { new WeakReference(application), new WeakReference(readHandler), new WeakReference(masterApplication), new WeakReference(listener) }
+            };
+        }
+
+        // catches a stopped channel, server or outstation that keeps the callbacks: in an application they
+        // may refer to it, and then none would ever be collected
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        [Timeout(60000)]
+        public void StoppedChannelsReleaseTheirCallbacks(bool stopRuntime)
+        {
+            var runtime = CreateRuntime();
+            try
+            {
+                var connection = Connect(runtime);
+                if (stopRuntime)
+                {
+                    runtime.Shutdown();
+                }
+                else
+                {
+                    connection.Master.Shutdown();
+                    connection.Server.Shutdown();
+                }
+
+                var deadline = DateTime.UtcNow + WaitTimeout;
+                foreach (var callback in connection.Callbacks)
+                {
+                    while (callback.IsAlive)
+                    {
+                        if (DateTime.UtcNow > deadline) Assert.Fail($"a {callback.Target?.GetType().Name} is still held");
+                        GC.Collect();
+                        GC.WaitForPendingFinalizers();
+                        Thread.Sleep(10);
+                    }
+                }
+
+                // these were held all along, and still work
+                AddBinaryInput(connection.Station.Outstation);
+                connection.Station.Channel.Shutdown();
+                connection.Master.Shutdown();
+                connection.Server.Shutdown();
             }
             finally
             {

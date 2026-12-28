@@ -52,6 +52,13 @@ namespace dnp3_tests
             }
         }
 
+        // names the interface again, so that its select replaces the interface's default
+        class ThrowingSelectApplication : OutstationApplication, IOutstationApplication
+        {
+            public CommandStatus SelectG12v1(Group12Var1 value, ushort index, DatabaseHandle databaseHandle) =>
+                throw new InvalidOperationException("the select fails");
+        }
+
         // records binary input 0 and analog input 0, and ends each fragment with EndAction; the read
         // completes after the handler runs
         internal class ReadHandler : IReadHandler
@@ -159,7 +166,7 @@ namespace dnp3_tests
             try
             {
                 var serverBuilder = new OutstationServerBuilder(new TcpServerConfig(Host, Port), LinkErrorMode.Close);
-                var application = new OutstationApplication();
+                var application = new ThrowingSelectApplication();
                 var builder = new OutstationChannelBuilder();
                 builder.SetWriteTimeout(TimeSpan.FromSeconds(10));
                 AddOutstation(builder, OutstationAddress, application, true, 42.0);
@@ -224,6 +231,14 @@ namespace dnp3_tests
                 await channel.Read(association, Class0()).WaitAsync(WaitTimeout);
                 Assert.AreEqual(true, readHandler.BinaryValue);
                 Assert.AreEqual(42.0, readHandler.AnalogValue);
+
+                // a select that throws answers a failure without IIN2.2 (HARDWARE_ERROR), and the operate
+                // below shows that the session goes on: catches a throw that answers SUCCESS, or the
+                // default of NOT_SUPPORTED, which the master reports as an IIN error
+                var failed = await Assert.ThrowsExceptionAsync<CommandException>(
+                    () => channel.Operate(association, CommandMode.SelectBeforeOperate, LatchOn()).WaitAsync(WaitTimeout)
+                );
+                Assert.AreEqual(CommandError.BadStatus, failed.error);
 
                 // a direct operate reaches the outstation's application
                 await channel.Operate(association, CommandMode.DirectOperate, LatchOn()).WaitAsync(WaitTimeout);
@@ -340,7 +355,7 @@ namespace dnp3_tests
             return request;
         }
 
-        // a direct operate of a latch on at index 0
+        // a latch on at index 0
         static CommandSet LatchOn()
         {
             var commands = new CommandSet();

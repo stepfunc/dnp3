@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import io.stepfunc.dnp3.*;
 import io.stepfunc.dnp3.Runtime;
+import java.lang.ref.WeakReference;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -395,6 +396,98 @@ class LifecycleTest {
       // a shutdown that waited for the call could only return once the handler gave up
       assertTrue(released.get(WAIT_SECONDS, TimeUnit.SECONDS));
       server.shutdown();
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  // what a program holds of a connected master and outstation, and the callbacks it gave them:
+  // only native code holds those
+  static class Connection {
+    final MasterChannel master;
+    final OutstationServer server;
+    final Station station;
+    final List<WeakReference<Object>> callbacks;
+
+    Connection(Runtime runtime) throws Exception {
+      OutstationApplication application = new SmokeTest.TestOutstationApplication();
+      ReadHandler readHandler = new SmokeTest.TestReadHandler();
+      // not a method reference, which could be one object for the whole run
+      MasterApplication masterApplication = new InvalidTime();
+      Connected listener = new Connected();
+
+      OutstationServerBuilder serverBuilder = serverBuilder();
+      station =
+          addChannel(
+              serverBuilder,
+              new OutstationConfig(OUTSTATION_ADDRESS, MASTER_ADDRESS),
+              application,
+              AddressFilter.any());
+      server = OutstationServer.startTcp(runtime, serverBuilder);
+      master = channel(runtime, server.getLocalPort(), listener);
+      master.addAssociation(
+          OUTSTATION_ADDRESS, associationConfig(), readHandler, masterApplication);
+      master.enable();
+      listener.await();
+
+      callbacks =
+          List.of(
+              new WeakReference<>(application),
+              new WeakReference<>(readHandler),
+              new WeakReference<>(masterApplication),
+              new WeakReference<>(listener));
+    }
+
+    void awaitRelease() throws Exception {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+      for (WeakReference<Object> callback : callbacks) {
+        while (callback.get() != null) {
+          if (System.nanoTime() > deadline) {
+            fail("still held: " + callback.get());
+          }
+          System.gc();
+          Thread.sleep(10);
+        }
+      }
+      // these were held all along, and still work
+      addBinaryInput(station.outstation);
+      station.channel.shutdown();
+      master.shutdown();
+      server.shutdown();
+    }
+  }
+
+  static class InvalidTime implements MasterApplication {
+    @Override
+    public UtcTimestamp getCurrentTime() {
+      return UtcTimestamp.invalid();
+    }
+  }
+
+  // both catch a stopped channel, server or outstation that keeps the callbacks: in an application
+  // they may refer to it, and then none would ever be collected
+  @Test
+  @Timeout(60)
+  void channelsReleaseTheirCallbacksAfterTheirShutdown() throws Exception {
+    Runtime runtime = runtime(2);
+    try {
+      Connection connection = new Connection(runtime);
+      connection.master.shutdown();
+      connection.server.shutdown();
+      connection.awaitRelease();
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  @Test
+  @Timeout(60)
+  void channelsReleaseTheirCallbacksAfterARuntimeShutdown() throws Exception {
+    Runtime runtime = runtime(2);
+    try {
+      Connection connection = new Connection(runtime);
+      runtime.shutdown();
+      connection.awaitRelease();
     } finally {
       runtime.shutdown();
     }
