@@ -497,30 +497,30 @@ impl Model {
         }
 
         // a repeat of the last request gets its response again, byte for byte, and only a retry of the selection's SELECT keeps the selection (Table 4-9, row 1)
-        if let Some(last) = &self.last_request {
-            if last.bytes == bytes {
-                if self
-                    .selection
-                    .as_ref()
-                    .is_some_and(|selection| selection.request != bytes)
-                {
-                    next.selection = None;
-                }
-                let outcome = match &last.response {
-                    Some(response) => Outcome::response(response.clone()),
-                    None => Outcome::nothing(),
-                };
-                return vec![(outcome, next)];
+        if let Some(last) = &self.last_request
+            && last.bytes == bytes
+        {
+            if self
+                .selection
+                .as_ref()
+                .is_some_and(|selection| selection.request != bytes)
+            {
+                next.selection = None;
             }
+            let outcome = match &last.response {
+                Some(response) => Outcome::response(response.clone()),
+                None => Outcome::nothing(),
+            };
+            return vec![(outcome, next)];
         }
 
         let selected_seq = self.selection.as_ref().map(|selection| selection.seq);
 
         // Table 4-9, row 2: a different SELECT with the selection's sequence number is discarded
-        if let Request::Select(_, seq) = request {
-            if selected_seq == Some(seq) {
-                return vec![(Outcome::nothing(), next)];
-            }
+        if let Request::Select(_, seq) = request
+            && selected_seq == Some(seq)
+        {
+            return vec![(Outcome::nothing(), next)];
         }
 
         let mut alternatives = Vec::new();

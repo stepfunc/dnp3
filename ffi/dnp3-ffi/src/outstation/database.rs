@@ -69,7 +69,7 @@ macro_rules! implement_database_point_operations {
             point_class: ffi::EventClass,
             config: $ffi_config_type,
         ) -> bool {
-            let Some(database) = database.as_mut() else {
+            let Some(database) = (unsafe { database.as_mut() }) else {
                 return false;
             };
             match <$lib_config_type>::try_from(config) {
@@ -82,7 +82,7 @@ macro_rules! implement_database_point_operations {
         }
 
         pub(crate) unsafe fn $remove_name(database: *mut Database, index: u16) -> bool {
-            if let Some(database) = database.as_mut() {
+            if let Some(database) = unsafe { database.as_mut() } {
                 return Remove::<$lib_point_type>::remove(database, index);
             }
             false
@@ -93,7 +93,7 @@ macro_rules! implement_database_point_operations {
             value: $ffi_point_type,
             options: ffi::UpdateOptions,
         ) -> ffi::UpdateInfo {
-            if let Some(database) = database.as_mut() {
+            if let Some(database) = unsafe { database.as_mut() } {
                 return database
                     .update(value.index, &<$lib_point_type>::from(value), options.into())
                     .into();
@@ -105,7 +105,7 @@ macro_rules! implement_database_point_operations {
             database: *mut Database,
             index: u16,
         ) -> Result<$ffi_point_type, ffi::ParamError> {
-            let database = database.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+            let database = unsafe { database.as_mut() }.ok_or(ffi::ParamError::NullParameter)?;
 
             if let Some(point) = Get::<$lib_point_type>::get(database, index) {
                 Ok(<$ffi_point_type>::new(index, point))
@@ -120,7 +120,7 @@ pub(crate) unsafe fn database_discard_unselected_events(
     instance: *mut crate::Database,
     classes: ffi::EventClasses,
 ) -> ffi::ClassCount {
-    let db = match instance.as_mut() {
+    let db = match unsafe { instance.as_mut() } {
         None => return dnp3::outstation::ClassCount::default().into(),
         Some(db) => db,
     };
@@ -141,7 +141,7 @@ pub(crate) unsafe fn database_update_flags(
     time: ffi::Timestamp,
     options: ffi::UpdateOptions,
 ) -> ffi::UpdateInfo {
-    let db = match instance.as_mut() {
+    let db = match unsafe { instance.as_mut() } {
         None => return ffi::UpdateInfoFields::default().into(),
         Some(db) => db,
     };
@@ -252,14 +252,14 @@ pub(crate) unsafe fn database_add_octet_string(
     index: u16,
     point_class: ffi::EventClass,
 ) -> bool {
-    if let Some(database) = database.as_mut() {
+    if let Some(database) = unsafe { database.as_mut() } {
         return database.add(index, point_class.into(), OctetStringConfig::default());
     }
     false
 }
 
 pub(crate) unsafe fn database_remove_octet_string(database: *mut Database, index: u16) -> bool {
-    if let Some(database) = database.as_mut() {
+    if let Some(database) = unsafe { database.as_mut() } {
         return Remove::<OctetString>::remove(database, index);
     }
     false
@@ -271,10 +271,10 @@ pub(crate) unsafe fn database_update_octet_string(
     value: *mut crate::OctetStringValue,
     options: ffi::UpdateOptions,
 ) -> ffi::UpdateInfo {
-    let Some(database) = database.as_mut() else {
+    let Some(database) = (unsafe { database.as_mut() }) else {
         return ffi::UpdateInfoFields::default().into();
     };
-    let Some(value) = value.as_ref().and_then(OctetStringValue::into) else {
+    let Some(value) = unsafe { value.as_ref() }.and_then(OctetStringValue::into) else {
         return ffi::UpdateInfoFields {
             result: ffi::UpdateResult::BadValue,
             ..Default::default()
@@ -294,9 +294,11 @@ pub(crate) unsafe fn database_define_string_attr(
     let Ok(value) = value.to_str() else {
         return ffi::AttrDefError::BadValue;
     };
-    define_any_attr(instance, set, writable, variation, || {
-        OwnedAttrValue::VisibleString(value.to_string())
-    })
+    unsafe {
+        define_any_attr(instance, set, writable, variation, || {
+            OwnedAttrValue::VisibleString(value.to_string())
+        })
+    }
 }
 
 pub(crate) unsafe fn database_define_uint_attr(
@@ -306,9 +308,11 @@ pub(crate) unsafe fn database_define_uint_attr(
     variation: u8,
     value: u32,
 ) -> ffi::AttrDefError {
-    define_any_attr(instance, set, writable, variation, || {
-        OwnedAttrValue::UnsignedInt(value)
-    })
+    unsafe {
+        define_any_attr(instance, set, writable, variation, || {
+            OwnedAttrValue::UnsignedInt(value)
+        })
+    }
 }
 
 pub(crate) unsafe fn database_define_int_attr(
@@ -318,9 +322,11 @@ pub(crate) unsafe fn database_define_int_attr(
     variation: u8,
     value: i32,
 ) -> ffi::AttrDefError {
-    define_any_attr(instance, set, writable, variation, || {
-        OwnedAttrValue::SignedInt(value)
-    })
+    unsafe {
+        define_any_attr(instance, set, writable, variation, || {
+            OwnedAttrValue::SignedInt(value)
+        })
+    }
 }
 
 pub(crate) unsafe fn database_define_time_attr(
@@ -330,9 +336,11 @@ pub(crate) unsafe fn database_define_time_attr(
     variation: u8,
     value: u64,
 ) -> ffi::AttrDefError {
-    define_any_attr(instance, set, writable, variation, || {
-        OwnedAttrValue::Dnp3Time(Timestamp::new(value))
-    })
+    unsafe {
+        define_any_attr(instance, set, writable, variation, || {
+            OwnedAttrValue::Dnp3Time(Timestamp::new(value))
+        })
+    }
 }
 
 pub(crate) unsafe fn database_define_bool_attr(
@@ -342,9 +350,11 @@ pub(crate) unsafe fn database_define_bool_attr(
     variation: u8,
     value: bool,
 ) -> ffi::AttrDefError {
-    define_any_attr(instance, set, writable, variation, || {
-        OwnedAttrValue::SignedInt(value.into())
-    })
+    unsafe {
+        define_any_attr(instance, set, writable, variation, || {
+            OwnedAttrValue::SignedInt(value.into())
+        })
+    }
 }
 
 pub(crate) unsafe fn database_define_float_attr(
@@ -354,9 +364,11 @@ pub(crate) unsafe fn database_define_float_attr(
     variation: u8,
     value: f32,
 ) -> ffi::AttrDefError {
-    define_any_attr(instance, set, writable, variation, || {
-        OwnedAttrValue::FloatingPoint(FloatType::F32(value))
-    })
+    unsafe {
+        define_any_attr(instance, set, writable, variation, || {
+            OwnedAttrValue::FloatingPoint(FloatType::F32(value))
+        })
+    }
 }
 
 pub(crate) unsafe fn database_define_double_attr(
@@ -366,9 +378,11 @@ pub(crate) unsafe fn database_define_double_attr(
     variation: u8,
     value: f64,
 ) -> ffi::AttrDefError {
-    define_any_attr(instance, set, writable, variation, || {
-        OwnedAttrValue::FloatingPoint(FloatType::F64(value))
-    })
+    unsafe {
+        define_any_attr(instance, set, writable, variation, || {
+            OwnedAttrValue::FloatingPoint(FloatType::F64(value))
+        })
+    }
 }
 
 unsafe fn define_any_attr<F>(
@@ -381,7 +395,7 @@ unsafe fn define_any_attr<F>(
 where
     F: FnOnce() -> OwnedAttrValue,
 {
-    let db = match instance.as_mut() {
+    let db = match unsafe { instance.as_mut() } {
         None => return ffi::AttrDefError::BadValue,
         Some(x) => x,
     };
@@ -435,12 +449,12 @@ pub(crate) unsafe fn octet_string_value_create() -> *mut OctetStringValue {
 
 pub(crate) unsafe fn octet_string_value_destroy(octet_string: *mut OctetStringValue) {
     if !octet_string.is_null() {
-        drop(Box::from_raw(octet_string));
+        drop(unsafe { Box::from_raw(octet_string) });
     }
 }
 
 pub(crate) unsafe fn octet_string_value_add(octet_string: *mut OctetStringValue, value: u8) {
-    if let Some(octet_string) = octet_string.as_mut() {
+    if let Some(octet_string) = unsafe { octet_string.as_mut() } {
         octet_string.inner.push(value);
     }
 }
@@ -634,7 +648,7 @@ pub(crate) unsafe fn database_handle_transaction(
     instance: *mut crate::DatabaseHandle,
     callback: crate::ffi::DatabaseTransaction,
 ) {
-    if let Some(db) = instance.as_mut() {
+    if let Some(db) = unsafe { instance.as_mut() } {
         db.transaction(|db| callback.execute(db))
     }
 }

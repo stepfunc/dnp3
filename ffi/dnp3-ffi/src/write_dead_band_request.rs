@@ -63,7 +63,7 @@ pub(crate) fn write_dead_band_request_create() -> *mut crate::WriteDeadBandReque
 
 pub(crate) unsafe fn write_dead_band_request_destroy(instance: *mut crate::WriteDeadBandRequest) {
     if !instance.is_null() {
-        drop(Box::from_raw(instance));
+        drop(unsafe { Box::from_raw(instance) });
     }
 }
 
@@ -72,7 +72,7 @@ pub(crate) unsafe fn write_dead_band_request_add_g34v1_u8(
     index: u8,
     dead_band: u16,
 ) {
-    add(instance, (index, dead_band))
+    unsafe { add(instance, (index, dead_band)) }
 }
 
 pub(crate) unsafe fn write_dead_band_request_add_g34v1_u16(
@@ -80,7 +80,7 @@ pub(crate) unsafe fn write_dead_band_request_add_g34v1_u16(
     index: u16,
     dead_band: u16,
 ) {
-    add(instance, (index, dead_band))
+    unsafe { add(instance, (index, dead_band)) }
 }
 
 pub(crate) unsafe fn write_dead_band_request_add_g34v2_u8(
@@ -88,7 +88,7 @@ pub(crate) unsafe fn write_dead_band_request_add_g34v2_u8(
     index: u8,
     dead_band: u32,
 ) {
-    add(instance, (index, dead_band))
+    unsafe { add(instance, (index, dead_band)) }
 }
 
 pub(crate) unsafe fn write_dead_band_request_add_g34v2_u16(
@@ -96,7 +96,7 @@ pub(crate) unsafe fn write_dead_band_request_add_g34v2_u16(
     index: u16,
     dead_band: u32,
 ) {
-    add(instance, (index, dead_band))
+    unsafe { add(instance, (index, dead_band)) }
 }
 
 pub(crate) unsafe fn write_dead_band_request_add_g34v3_u8(
@@ -104,7 +104,7 @@ pub(crate) unsafe fn write_dead_band_request_add_g34v3_u8(
     index: u8,
     dead_band: f32,
 ) {
-    add(instance, (index, dead_band))
+    unsafe { add(instance, (index, dead_band)) }
 }
 
 pub(crate) unsafe fn write_dead_band_request_add_g34v3_u16(
@@ -112,19 +112,19 @@ pub(crate) unsafe fn write_dead_band_request_add_g34v3_u16(
     index: u16,
     dead_band: f32,
 ) {
-    add(instance, (index, dead_band))
+    unsafe { add(instance, (index, dead_band)) }
 }
 
 pub(crate) unsafe fn write_dead_band_request_finish_header(
     instance: *mut crate::WriteDeadBandRequest,
 ) {
-    if let Some(instance) = instance.as_mut() {
+    if let Some(instance) = unsafe { instance.as_mut() } {
         instance.finished = true;
     }
 }
 
 unsafe fn add<T: DeadBand>(instance: *mut crate::WriteDeadBandRequest, item: T) {
-    if let Some(instance) = instance.as_mut() {
+    if let Some(instance) = unsafe { instance.as_mut() } {
         instance.add(item);
     }
 }

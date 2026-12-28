@@ -8,7 +8,7 @@ use core::future::Future;
 
 use crate::app::control::*;
 use crate::app::format::prefix::PrefixWriter;
-use crate::app::gen::prefixed::PrefixedVariation;
+use crate::app::generated::prefixed::PrefixedVariation;
 use crate::app::parse::count::CountSequence;
 use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::parse::prefix::Prefix;

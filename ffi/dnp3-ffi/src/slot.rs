@@ -26,7 +26,7 @@ impl<T> Slot<T> {
     /// Free an instance, or its shell
     pub(crate) unsafe fn destroy(instance: *mut Self) {
         if !instance.is_null() {
-            drop(Box::from_raw(instance));
+            drop(unsafe { Box::from_raw(instance) });
         }
     }
 
@@ -39,9 +39,9 @@ impl<T> Slot<T> {
         instance: *mut Self,
         change: F,
     ) -> Result<R, ParamError> {
-        let mut value = Self::take_from(instance)?;
+        let mut value = unsafe { Self::take_from(instance) }?;
         let result = change(&mut value);
-        if let Some(slot) = instance.as_mut() {
+        if let Some(slot) = unsafe { instance.as_mut() } {
             slot.0 = Some(value);
         }
         Ok(result)
@@ -49,7 +49,7 @@ impl<T> Slot<T> {
 
     /// Take the value, leaving a shell
     pub(crate) unsafe fn take_from(instance: *mut Self) -> Result<T, ParamError> {
-        let slot = instance.as_mut().ok_or(ParamError::NullParameter)?;
+        let slot = unsafe { instance.as_mut() }.ok_or(ParamError::NullParameter)?;
         slot.0.take().ok_or(ParamError::Consumed)
     }
 }
@@ -65,7 +65,7 @@ impl<T: Clone> Config<T> {
     /// Free an instance
     pub(crate) unsafe fn destroy(instance: *mut Self) {
         if !instance.is_null() {
-            drop(Box::from_raw(instance));
+            drop(unsafe { Box::from_raw(instance) });
         }
     }
 
@@ -74,7 +74,7 @@ impl<T: Clone> Config<T> {
         instance: *mut Self,
         change: impl FnOnce(T) -> T,
     ) -> Result<(), ParamError> {
-        let config = instance.as_mut().ok_or(ParamError::NullParameter)?;
+        let config = unsafe { instance.as_mut() }.ok_or(ParamError::NullParameter)?;
         config.0 = change(config.0.clone());
         Ok(())
     }
@@ -82,12 +82,12 @@ impl<T: Clone> Config<T> {
     /// Replace the value as [`Self::update`] does, for a setter that returns nothing: a null instance
     /// is ignored
     pub(crate) unsafe fn set<F: FnOnce(T) -> T>(instance: *mut Self, change: F) {
-        let _ = Self::update(instance, change);
+        let _ = unsafe { Self::update(instance, change) };
     }
 
     /// A copy of the value, for whatever it configures
     pub(crate) unsafe fn copy(instance: *const Self) -> Result<T, ParamError> {
-        let config = instance.as_ref().ok_or(ParamError::NullParameter)?;
+        let config = unsafe { instance.as_ref() }.ok_or(ParamError::NullParameter)?;
         Ok(config.0.clone())
     }
 }

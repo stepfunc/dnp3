@@ -61,7 +61,7 @@ impl FileInfoIterator {
 pub(crate) unsafe fn file_info_iterator_next<'a>(
     iter: *mut crate::FileInfoIterator,
 ) -> Option<&'a ffi::FileInfo> {
-    iter.as_mut()?.next()
+    unsafe { iter.as_mut() }?.next()
 }
 
 pub struct MasterChannel {
@@ -102,7 +102,7 @@ pub(crate) unsafe fn master_channel_config_create(
 }
 
 pub(crate) unsafe fn master_channel_config_destroy(instance: *mut crate::MasterChannelConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn master_channel_config_set_decode_level(
@@ -110,7 +110,7 @@ pub(crate) unsafe fn master_channel_config_set_decode_level(
     value: ffi::DecodeLevel,
 ) {
     let value = value.into();
-    Config::set(instance, |x| x.decode_level(value));
+    unsafe { Config::set(instance, |x| x.decode_level(value)) };
 }
 
 pub(crate) unsafe fn master_channel_config_set_tx_buffer_size(
@@ -118,9 +118,11 @@ pub(crate) unsafe fn master_channel_config_set_tx_buffer_size(
     value: u16,
 ) {
     let size = BufferSize::saturating(value.into());
-    Config::set(instance, |x| {
-        update_master_config(x, |m| m.tx_buffer_size(size))
-    });
+    unsafe {
+        Config::set(instance, |x| {
+            update_master_config(x, |m| m.tx_buffer_size(size))
+        })
+    };
 }
 
 pub(crate) unsafe fn master_channel_config_set_rx_buffer_size(
@@ -128,9 +130,11 @@ pub(crate) unsafe fn master_channel_config_set_rx_buffer_size(
     value: u16,
 ) {
     let size = BufferSize::saturating(value.into());
-    Config::set(instance, |x| {
-        update_master_config(x, |m| m.rx_buffer_size(size))
-    });
+    unsafe {
+        Config::set(instance, |x| {
+            update_master_config(x, |m| m.rx_buffer_size(size))
+        })
+    };
 }
 
 pub(crate) unsafe fn master_channel_config_set_max_queued_requests(
@@ -138,7 +142,7 @@ pub(crate) unsafe fn master_channel_config_set_max_queued_requests(
     value: u16,
 ) {
     let size = NonZeroUsize::new(value.into()).unwrap_or(NonZeroUsize::MIN);
-    Config::set(instance, |x| x.request_queue_size(size));
+    unsafe { Config::set(instance, |x| x.request_queue_size(size)) };
 }
 
 pub(crate) unsafe fn master_channel_config_set_write_timeout(
@@ -146,16 +150,18 @@ pub(crate) unsafe fn master_channel_config_set_write_timeout(
     value: Duration,
 ) {
     let timeout = Period::saturating(value);
-    Config::set(instance, |x| x.write_timeout(timeout));
+    unsafe { Config::set(instance, |x| x.write_timeout(timeout)) };
 }
 
 pub(crate) unsafe fn master_channel_config_set_parse_zero_length_strings(
     instance: *mut crate::MasterChannelConfig,
     value: bool,
 ) {
-    Config::set(instance, |x| {
-        update_master_config(x, |m| m.parse_zero_length_strings(value))
-    });
+    unsafe {
+        Config::set(instance, |x| {
+            update_master_config(x, |m| m.parse_zero_length_strings(value))
+        })
+    };
 }
 
 pub(crate) unsafe fn master_channel_create_tcp_client(
@@ -164,9 +170,9 @@ pub(crate) unsafe fn master_channel_create_tcp_client(
     config: *mut crate::MasterChannelConfig,
     listener: ffi::ClientStateListener,
 ) -> Result<*mut MasterChannel, ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
-    let client = Config::copy(client)?.client(listener);
-    let config = Config::copy(config)?;
+    let runtime = unsafe { crate::runtime_handle(runtime) }?;
+    let client = unsafe { Config::copy(client) }?.client(listener);
+    let config = unsafe { Config::copy(config) }?;
     spawn_stream_master(runtime, config, |builder| builder.tcp_client(client))
 }
 
@@ -177,9 +183,11 @@ pub(crate) unsafe fn master_channel_create_tls_client(
     config: *mut crate::MasterChannelConfig,
     listener: ffi::ClientStateListener,
 ) -> Result<*mut MasterChannel, ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
-    let client = with_tls(Config::copy(client)?.client(listener), Config::copy(tls)?);
-    let config = Config::copy(config)?;
+    let runtime = unsafe { crate::runtime_handle(runtime) }?;
+    let client = with_tls(unsafe { Config::copy(client) }?.client(listener), unsafe {
+        Config::copy(tls)
+    }?);
+    let config = unsafe { Config::copy(config) }?;
     spawn_stream_master(runtime, config, |builder| builder.tcp_client(client))
 }
 
@@ -189,9 +197,9 @@ pub(crate) unsafe fn master_channel_create_serial(
     config: *mut crate::MasterChannelConfig,
     listener: ffi::PortStateListener,
 ) -> Result<*mut MasterChannel, ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
-    let port = Config::copy(port)?;
-    let config = Config::copy(config)?;
+    let runtime = unsafe { crate::runtime_handle(runtime) }?;
+    let port = unsafe { Config::copy(port) }?;
+    let config = unsafe { Config::copy(config) }?;
     spawn_stream_master(runtime, config, |builder| port.master(builder, listener))
 }
 
@@ -200,9 +208,9 @@ pub(crate) unsafe fn master_channel_create_udp(
     udp: *mut crate::MasterUdpConfig,
     config: *mut crate::MasterChannelConfig,
 ) -> Result<*mut MasterChannel, ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
-    let udp = Config::copy(udp)?;
-    let config = Config::copy(config)?;
+    let runtime = unsafe { crate::runtime_handle(runtime) }?;
+    let udp = unsafe { Config::copy(udp) }?;
+    let config = unsafe { Config::copy(config) }?;
     let (builder, channel) = UdpMasterBuilder::new(config);
     runtime.spawn(builder.udp(udp).run())?;
     Ok(MasterChannel::create(runtime, MasterHandle::Udp(channel)))
@@ -210,26 +218,26 @@ pub(crate) unsafe fn master_channel_create_udp(
 
 pub(crate) unsafe fn master_channel_destroy(channel: *mut MasterChannel) {
     if !channel.is_null() {
-        let channel = Box::from_raw(channel);
+        let channel = unsafe { Box::from_raw(channel) };
         // stop the master even if something else still holds a handle to it
         channel.handle.shutdown();
     }
 }
 
 pub(crate) unsafe fn master_channel_shutdown(channel: *mut MasterChannel) {
-    if let Some(channel) = channel.as_ref() {
+    if let Some(channel) = unsafe { channel.as_ref() } {
         channel.handle.shutdown();
     }
 }
 
 pub(crate) unsafe fn master_channel_enable(channel: *mut crate::MasterChannel) {
-    if let Some(channel) = channel.as_ref() {
+    if let Some(channel) = unsafe { channel.as_ref() } {
         channel.handle.enable();
     }
 }
 
 pub(crate) unsafe fn master_channel_disable(channel: *mut crate::MasterChannel) {
-    if let Some(channel) = channel.as_ref() {
+    if let Some(channel) = unsafe { channel.as_ref() } {
         channel.handle.disable();
     }
 }
@@ -241,9 +249,9 @@ pub(crate) unsafe fn master_channel_add_association(
     read_handler: ffi::ReadHandler,
     master_application: ffi::MasterApplication,
 ) -> Result<ffi::AssociationId, ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(address)?;
-    let config = Config::copy(config)?;
+    let config = unsafe { Config::copy(config) }?;
 
     let MasterHandle::Stream(stream) = &channel.handle else {
         return Err(ffi::ParamError::WrongChannelType);
@@ -266,9 +274,9 @@ pub(crate) unsafe fn master_channel_add_udp_association(
     read_handler: ffi::ReadHandler,
     master_application: ffi::MasterApplication,
 ) -> Result<ffi::AssociationId, ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(address)?;
-    let config = Config::copy(config)?;
+    let config = unsafe { Config::copy(config) }?;
     let destination = crate::transport::socket_addr(destination_address, destination_port)?;
 
     let MasterHandle::Udp(udp) = &channel.handle else {
@@ -288,7 +296,7 @@ pub(crate) fn association_config_create() -> *mut crate::AssociationConfig {
 }
 
 pub(crate) unsafe fn association_config_destroy(instance: *mut crate::AssociationConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn association_config_set_response_timeout(
@@ -296,75 +304,87 @@ pub(crate) unsafe fn association_config_set_response_timeout(
     value: Duration,
 ) {
     let timeout = Period::saturating(value);
-    Config::set(instance, |x| x.response_timeout(timeout));
+    unsafe { Config::set(instance, |x| x.response_timeout(timeout)) };
 }
 
 pub(crate) unsafe fn association_config_set_disable_unsol_classes(
     instance: *mut crate::AssociationConfig,
     value: ffi::EventClasses,
 ) {
-    Config::set(instance, |x| {
-        x.disable_unsol_classes(convert_event_classes(&value))
-    });
+    unsafe {
+        Config::set(instance, |x| {
+            x.disable_unsol_classes(convert_event_classes(&value))
+        })
+    };
 }
 
 pub(crate) unsafe fn association_config_set_enable_unsol_classes(
     instance: *mut crate::AssociationConfig,
     value: ffi::EventClasses,
 ) {
-    Config::set(instance, |x| {
-        x.enable_unsol_classes(convert_event_classes(&value))
-    });
+    unsafe {
+        Config::set(instance, |x| {
+            x.enable_unsol_classes(convert_event_classes(&value))
+        })
+    };
 }
 
 pub(crate) unsafe fn association_config_set_startup_integrity_classes(
     instance: *mut crate::AssociationConfig,
     value: ffi::Classes,
 ) {
-    Config::set(instance, |x| {
-        x.startup_integrity_classes(convert_classes(&value))
-    });
+    unsafe {
+        Config::set(instance, |x| {
+            x.startup_integrity_classes(convert_classes(&value))
+        })
+    };
 }
 
 pub(crate) unsafe fn association_config_set_auto_time_sync(
     instance: *mut crate::AssociationConfig,
     value: ffi::AutoTimeSync,
 ) {
-    Config::set(instance, |x| {
-        x.auto_time_sync(convert_auto_time_sync(&value))
-    });
+    unsafe {
+        Config::set(instance, |x| {
+            x.auto_time_sync(convert_auto_time_sync(&value))
+        })
+    };
 }
 
 pub(crate) unsafe fn association_config_set_auto_tasks_retry_strategy(
     instance: *mut crate::AssociationConfig,
     value: ffi::RetryStrategy,
 ) {
-    Config::set(instance, |x| x.auto_tasks_retry_strategy(value.into()));
+    unsafe { Config::set(instance, |x| x.auto_tasks_retry_strategy(value.into())) };
 }
 
 pub(crate) unsafe fn association_config_set_keep_alive(
     instance: *mut crate::AssociationConfig,
     value: Duration,
 ) {
-    Config::set(instance, |x| x.keep_alive(crate::optional_period(value)));
+    unsafe { Config::set(instance, |x| x.keep_alive(crate::optional_period(value))) };
 }
 
 pub(crate) unsafe fn association_config_set_auto_integrity_scan_on_buffer_overflow(
     instance: *mut crate::AssociationConfig,
     value: bool,
 ) {
-    Config::set(instance, |x| {
-        x.auto_integrity_scan_on_buffer_overflow(value)
-    });
+    unsafe {
+        Config::set(instance, |x| {
+            x.auto_integrity_scan_on_buffer_overflow(value)
+        })
+    };
 }
 
 pub(crate) unsafe fn association_config_set_event_scan_on_events_available(
     instance: *mut crate::AssociationConfig,
     value: ffi::EventClasses,
 ) {
-    Config::set(instance, |x| {
-        x.event_scan_on_events_available(convert_event_classes(&value))
-    });
+    unsafe {
+        Config::set(instance, |x| {
+            x.event_scan_on_events_available(convert_event_classes(&value))
+        })
+    };
 }
 
 pub(crate) unsafe fn association_config_set_max_queued_user_requests(
@@ -374,14 +394,14 @@ pub(crate) unsafe fn association_config_set_max_queued_user_requests(
     // a limit of 0 can't be represented, so it's clamped to 1, as the channel's request queue
     // size is
     let value = NonZeroU16::new(value).unwrap_or(NonZeroU16::MIN);
-    Config::set(instance, |x| x.max_queued_user_requests(value));
+    unsafe { Config::set(instance, |x| x.max_queued_user_requests(value)) };
 }
 
 pub(crate) unsafe fn master_channel_remove_association(
     channel: *mut crate::MasterChannel,
     id: ffi::AssociationId,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let endpoint = EndpointAddress::try_new(id.address)?;
 
     channel
@@ -397,9 +417,9 @@ pub(crate) unsafe fn master_channel_add_poll(
     request: *mut crate::ReadRequest,
     period: std::time::Duration,
 ) -> Result<ffi::PollId, ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(id.address)?;
-    let request = request.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let request = unsafe { request.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
 
     let association = dnp3::ffi::association(address, &channel.handle);
     let handle = channel
@@ -416,7 +436,7 @@ pub(crate) unsafe fn master_channel_remove_poll(
     channel: *mut crate::MasterChannel,
     poll: ffi::PollId,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let endpoint = EndpointAddress::try_new(poll.association_id)?;
 
     let poll = dnp3::ffi::poll(endpoint, poll.id, &channel.handle);
@@ -430,7 +450,7 @@ pub(crate) unsafe fn master_channel_demand_poll(
     channel: *mut crate::MasterChannel,
     poll: ffi::PollId,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let endpoint = EndpointAddress::try_new(poll.association_id)?;
 
     requests::demand_poll(&channel.handle, endpoint, poll.id)?;
@@ -444,10 +464,9 @@ pub(crate) unsafe fn master_channel_read(
     request: *mut crate::ReadRequest,
     callback: ffi::ReadTaskCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let request = request
-        .as_ref()
+    let request = unsafe { request.as_ref() }
         .ok_or(ffi::ParamError::NullParameter)?
         .clone_inner();
 
@@ -463,9 +482,9 @@ pub(crate) unsafe fn master_channel_write_dead_bands(
     request: *mut crate::WriteDeadBandRequest,
     callback: ffi::EmptyResponseCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let request = request.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let request = unsafe { request.as_mut() }.ok_or(ffi::ParamError::NullParameter)?;
     requests::write_dead_bands(
         &channel.handle,
         address,
@@ -482,11 +501,10 @@ pub(crate) unsafe fn master_channel_send_and_expect_empty_response(
     request: *mut crate::Request,
     callback: ffi::EmptyResponseCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let function: dnp3::app::FunctionCode = function.into();
-    let request = request
-        .as_ref()
+    let request = unsafe { request.as_ref() }
         .ok_or(ffi::ParamError::NullParameter)?
         .clone_inner();
     requests::send_and_expect_empty_response(
@@ -506,10 +524,9 @@ pub(crate) unsafe fn master_channel_read_with_handler(
     handler: ffi::ReadHandler,
     callback: ffi::ReadTaskCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let request = request
-        .as_ref()
+    let request = unsafe { request.as_ref() }
         .ok_or(ffi::ParamError::NullParameter)?
         .clone_inner();
 
@@ -526,10 +543,9 @@ pub(crate) unsafe fn master_channel_operate(
     commands: *mut crate::CommandSet,
     callback: ffi::CommandTaskCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let headers = commands
-        .as_ref()
+    let headers = unsafe { commands.as_ref() }
         .ok_or(ffi::ParamError::NullParameter)?
         .clone()
         .build();
@@ -546,10 +562,9 @@ pub(crate) unsafe fn master_channel_operate_no_ack(
     commands: *mut crate::CommandSet,
     callback: ffi::CommandTaskCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let headers = commands
-        .as_ref()
+    let headers = unsafe { commands.as_ref() }
         .ok_or(ffi::ParamError::NullParameter)?
         .clone()
         .build();
@@ -592,7 +607,7 @@ pub(crate) unsafe fn master_channel_synchronize_time(
     mode: ffi::TimeSyncMode,
     callback: ffi::TimeSyncTaskCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
     requests::synchronize_time(&channel.handle, address, mode.into(), |result| {
@@ -606,7 +621,7 @@ pub(crate) unsafe fn master_channel_cold_restart(
     association: ffi::AssociationId,
     callback: ffi::RestartTaskCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
     requests::cold_restart(&channel.handle, address, |result| callback.complete(result))?;
@@ -618,7 +633,7 @@ pub(crate) unsafe fn master_channel_warm_restart(
     association: ffi::AssociationId,
     callback: ffi::RestartTaskCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
     requests::warm_restart(&channel.handle, address, |result| callback.complete(result))?;
@@ -639,7 +654,16 @@ pub(crate) unsafe fn master_channel_read_file(
     config: ffi::FileReadConfig,
     reader: ffi::FileReader,
 ) -> Result<(), ffi::ParamError> {
-    master_channel_read_file_internal(channel, association, remote_file_path, config, reader, None)
+    unsafe {
+        master_channel_read_file_internal(
+            channel,
+            association,
+            remote_file_path,
+            config,
+            reader,
+            None,
+        )
+    }
 }
 
 pub(crate) unsafe fn master_channel_read_file_with_auth(
@@ -653,14 +677,16 @@ pub(crate) unsafe fn master_channel_read_file_with_auth(
 ) -> Result<(), ffi::ParamError> {
     let credentials = credentials(user_name, password)?;
 
-    master_channel_read_file_internal(
-        channel,
-        association,
-        remote_file_path,
-        config,
-        reader,
-        Some(credentials),
-    )
+    unsafe {
+        master_channel_read_file_internal(
+            channel,
+            association,
+            remote_file_path,
+            config,
+            reader,
+            Some(credentials),
+        )
+    }
 }
 
 unsafe fn master_channel_read_file_internal(
@@ -671,7 +697,7 @@ unsafe fn master_channel_read_file_internal(
     reader: ffi::FileReader,
     credentials: Option<dnp3::master::FileCredentials>,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let remote_file_path = remote_file_path.to_str()?.to_string();
     let config: FileReadConfig = config.into();
@@ -693,7 +719,16 @@ pub(crate) unsafe fn master_channel_read_directory(
     config: ffi::DirReadConfig,
     callback: ffi::ReadDirectoryCallback,
 ) -> Result<(), ffi::ParamError> {
-    master_channel_read_directory_generic(channel, association, dir_path, config, callback, None)
+    unsafe {
+        master_channel_read_directory_generic(
+            channel,
+            association,
+            dir_path,
+            config,
+            callback,
+            None,
+        )
+    }
 }
 
 pub(crate) unsafe fn master_channel_read_directory_with_auth(
@@ -707,14 +742,16 @@ pub(crate) unsafe fn master_channel_read_directory_with_auth(
 ) -> Result<(), ffi::ParamError> {
     let credentials = credentials(user_name, password)?;
 
-    master_channel_read_directory_generic(
-        channel,
-        association,
-        dir_path,
-        config,
-        callback,
-        Some(credentials),
-    )
+    unsafe {
+        master_channel_read_directory_generic(
+            channel,
+            association,
+            dir_path,
+            config,
+            callback,
+            Some(credentials),
+        )
+    }
 }
 
 unsafe fn master_channel_read_directory_generic(
@@ -725,7 +762,7 @@ unsafe fn master_channel_read_directory_generic(
     callback: ffi::ReadDirectoryCallback,
     credentials: Option<FileCredentials>,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let dir_path = dir_path.to_str()?.to_string();
 
@@ -747,7 +784,7 @@ pub(crate) unsafe fn master_channel_get_file_info(
     file_name: &CStr,
     callback: ffi::FileInfoCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let file_name = file_name.to_str()?.to_string();
 
@@ -764,7 +801,7 @@ pub(crate) unsafe fn master_channel_get_file_auth_key(
     password: &CStr,
     callback: ffi::FileAuthCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
     let credentials = credentials(user_name, password)?;
@@ -789,35 +826,35 @@ pub(crate) unsafe fn open_file_request_create(
 }
 
 pub(crate) unsafe fn open_file_request_destroy(instance: *mut crate::OpenFileRequest) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn open_file_request_set_auth_key(
     instance: *mut crate::OpenFileRequest,
     value: u32,
 ) {
-    Config::set(instance, |x| x.auth_key(AuthKey::new(value)));
+    unsafe { Config::set(instance, |x| x.auth_key(AuthKey::new(value))) };
 }
 
 pub(crate) unsafe fn open_file_request_set_file_size(
     instance: *mut crate::OpenFileRequest,
     value: u32,
 ) {
-    Config::set(instance, |x| x.file_size(value));
+    unsafe { Config::set(instance, |x| x.file_size(value)) };
 }
 
 pub(crate) unsafe fn open_file_request_set_time_created(
     instance: *mut crate::OpenFileRequest,
     value: u64,
 ) {
-    Config::set(instance, |x| x.time_created(Timestamp::new(value)));
+    unsafe { Config::set(instance, |x| x.time_created(Timestamp::new(value))) };
 }
 
 pub(crate) unsafe fn open_file_request_set_max_block_size(
     instance: *mut crate::OpenFileRequest,
     value: u16,
 ) {
-    Config::set(instance, |x| x.max_block_size(value));
+    unsafe { Config::set(instance, |x| x.max_block_size(value)) };
 }
 
 pub(crate) unsafe fn master_channel_open_file(
@@ -826,9 +863,9 @@ pub(crate) unsafe fn master_channel_open_file(
     request: *mut crate::OpenFileRequest,
     callback: ffi::FileOpenCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let request = Config::copy(request)?;
+    let request = unsafe { Config::copy(request) }?;
     requests::open_file(&channel.handle, address, request, |result| {
         callback.complete(result)
     })?;
@@ -844,10 +881,9 @@ pub(crate) unsafe fn master_channel_write_file_block(
     block_data: *const crate::ByteCollection,
     callback: ffi::FileOperationCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let block_data = &block_data
-        .as_ref()
+    let block_data = &unsafe { block_data.as_ref() }
         .ok_or(ffi::ParamError::NullParameter)?
         .inner;
     let mut block_num = BlockNumber::from_raw(block_number);
@@ -872,7 +908,7 @@ pub(crate) unsafe fn master_channel_close_file(
     file_handle: u32,
     callback: ffi::FileOperationCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let handle = FileHandle::new(file_handle);
     requests::close_file(&channel.handle, address, handle, |result| {
@@ -886,7 +922,7 @@ pub(crate) unsafe fn master_channel_check_link_status(
     association: ffi::AssociationId,
     callback: ffi::LinkStatusCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
     requests::check_link_status(&channel.handle, address, |result| callback.complete(result))?;
@@ -897,7 +933,7 @@ pub(crate) unsafe fn master_channel_set_decode_level(
     channel: *mut MasterChannel,
     level: ffi::DecodeLevel,
 ) {
-    if let Some(channel) = channel.as_ref() {
+    if let Some(channel) = unsafe { channel.as_ref() } {
         channel.handle.set_decode_level(level.into());
     }
 }

@@ -818,12 +818,12 @@ mod lifecycle {
 
     impl Listener<ClientState> for GatedListener {
         async fn update(&mut self, state: ClientState) {
-            if state == ClientState::Shutdown {
-                if let Some(mut request) = self.request.lock().unwrap().take() {
-                    let result = request.try_recv().expect("the request wasn't completed");
-                    let failed = result.is_err_and(|err| err.kind() == TaskErrorKind::Shutdown);
-                    self.log.lock().unwrap().push(Seen::RequestFailed(failed));
-                }
+            if state == ClientState::Shutdown
+                && let Some(mut request) = self.request.lock().unwrap().take()
+            {
+                let result = request.try_recv().expect("the request wasn't completed");
+                let failed = result.is_err_and(|err| err.kind() == TaskErrorKind::Shutdown);
+                self.log.lock().unwrap().push(Seen::RequestFailed(failed));
             }
             self.log.lock().unwrap().push(Seen::State(state));
             if state == self.held {

@@ -105,10 +105,10 @@ impl PhysLayer {
             return Err(ErrorKind::UnexpectedEof.into());
         }
 
-        if level.enabled() {
-            if let Some(x) = buffer.get(0..length) {
-                tracing::info!("PHYS RX - {}", display_phys(level, x))
-            }
+        if level.enabled()
+            && let Some(x) = buffer.get(0..length)
+        {
+            tracing::info!("PHYS RX - {}", display_phys(level, x))
         }
 
         Ok((length, addr))

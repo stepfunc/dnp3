@@ -115,10 +115,10 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
     /// Fail a read whose request can't be formatted. A periodic poll's never will be, so it's
     /// disabled
     pub(super) fn fail_format(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
-        if let ReadTask::PeriodicPoll(poll) = &self.task {
-            if let Ok(assoc) = associations.get_mut(self.meta.dest.link) {
-                assoc.disable_poll(poll.run());
-            }
+        if let ReadTask::PeriodicPoll(poll) = &self.task
+            && let Ok(assoc) = associations.get_mut(self.meta.dest.link)
+        {
+            assoc.disable_poll(poll.run());
         }
         self.fail(associations, err);
     }

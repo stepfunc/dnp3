@@ -17,12 +17,12 @@ pub(crate) fn byte_collection_create(reserve_size: u32) -> *mut ByteCollection {
 
 pub(crate) unsafe fn byte_collection_destroy(bytes: *mut ByteCollection) {
     if !bytes.is_null() {
-        drop(Box::from_raw(bytes));
+        drop(unsafe { Box::from_raw(bytes) });
     }
 }
 
 pub(crate) unsafe fn byte_collection_add(instance: *mut ByteCollection, value: u8) {
-    if let Some(instance) = instance.as_mut() {
+    if let Some(instance) = unsafe { instance.as_mut() } {
         instance.inner.push(value)
     }
 }
@@ -46,7 +46,7 @@ impl<'a> ByteIterator<'a> {
 }
 
 pub(crate) unsafe fn byte_iterator_next(it: *mut ByteIterator) -> *const u8 {
-    let it = it.as_mut();
+    let it = unsafe { it.as_mut() };
     match it {
         None => std::ptr::null(),
         Some(x) => {

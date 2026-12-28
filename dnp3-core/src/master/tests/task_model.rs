@@ -703,11 +703,11 @@ impl Model {
     /// Wait, ending the task if its deadline passes
     fn advance(&mut self, wait: u64) {
         let until = self.now.saturating_add(wait);
-        if let Some(deadline) = self.deadline() {
-            if deadline <= until {
-                self.now = deadline;
-                self.end(End::failure(TaskErrorDetail::ResponseTimeout));
-            }
+        if let Some(deadline) = self.deadline()
+            && deadline <= until
+        {
+            self.now = deadline;
+            self.end(End::failure(TaskErrorDetail::ResponseTimeout));
         }
         self.now = until;
     }

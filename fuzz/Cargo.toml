@@ -4,7 +4,7 @@ version = "0.0.0"
 publish = false
 authors = ["Step Function I/O LLC <info@stepfunc.io>"]
 description = "Fuzz targets for the sans-I/O cores of dnp3-core"
-edition = "2021"
+edition = "2024"
 rust-version = "1.100"
 license-file = "../LICENSE.txt"
 

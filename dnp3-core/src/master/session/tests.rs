@@ -34,7 +34,7 @@ use super::core_harness::{
     link_status_from, read_input, response_frames, session_ends, write_transmission,
 };
 use crate::app::control::{Group12Var1, OpType};
-use crate::app::gen::count::CountVariation;
+use crate::app::generated::count::CountVariation;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::app::{

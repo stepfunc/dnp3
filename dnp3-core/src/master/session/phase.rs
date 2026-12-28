@@ -136,10 +136,10 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         source: EndpointAddress,
         associations: &mut AssociationMap<A, S>,
     ) -> PollOutcome {
-        if self.takes_input() {
-            if let Some(outcome) = self.span().in_scope(|| PollOutcome::received(stack)) {
-                return outcome;
-            }
+        if self.takes_input()
+            && let Some(outcome) = self.span().in_scope(|| PollOutcome::received(stack))
+        {
+            return outcome;
         }
         let (staged, span) = match self.take() {
             State::Idle => match start(stack, associations) {
@@ -240,11 +240,11 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     /// transmission continues; after its last frame, commits the post-send transition. The
     /// transmit token's borrow keeps the transmission in the phase until then.
     pub(super) fn written(&mut self, associations: &mut AssociationMap<A, S>, now: Now) -> bool {
-        if let State::Sending(sending, _) = &mut self.state {
-            if let Some(next) = sending.frames.written() {
-                sending.frames = next;
-                return true;
-            }
+        if let State::Sending(sending, _) = &mut self.state
+            && let Some(next) = sending.frames.written()
+        {
+            sending.frames = next;
+            return true;
         }
         match self.take() {
             State::Sending(sending, span) => {

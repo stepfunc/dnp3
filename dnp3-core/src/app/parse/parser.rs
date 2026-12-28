@@ -9,9 +9,9 @@ use core::fmt::{Debug, Formatter};
 use xxhash_rust::xxh64::xxh64;
 
 use crate::app::attr::{AttrParseError, AttrSet};
-use crate::app::gen::count::CountVariation;
-use crate::app::gen::prefixed::PrefixedVariation;
-use crate::app::gen::ranged::RangedVariation;
+use crate::app::generated::count::CountVariation;
+use crate::app::generated::prefixed::PrefixedVariation;
+use crate::app::generated::ranged::RangedVariation;
 use crate::app::header::{ControlField, Iin, RequestHeader, ResponseFunction, ResponseHeader};
 use crate::app::measurement::Time;
 use crate::app::parse::prefix::Prefix;

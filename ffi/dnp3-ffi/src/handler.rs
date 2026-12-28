@@ -35,7 +35,7 @@ impl<'a> AttrItemIter<'a> {
 pub(crate) unsafe fn attr_item_iter_next(
     iter: *mut crate::AttrItemIter<'_>,
 ) -> Option<&ffi::AttrItem> {
-    let iter = iter.as_mut()?;
+    let iter = unsafe { iter.as_mut() }?;
 
     iter.current = iter.inner.next().map(|x| x.into());
 
@@ -768,7 +768,7 @@ macro_rules! implement_iterator {
         }
 
         pub(crate) unsafe fn $ffi_func_name(it: *mut $it_name<'_>) -> Option<&$ffi_type> {
-            let it = it.as_mut();
+            let it = unsafe { it.as_mut() };
             it.map(|it| {
                 it.next();
                 it.next.as_ref()
@@ -1037,7 +1037,7 @@ impl<'a> OctetStringIterator<'a> {
 pub(crate) unsafe fn octet_string_iterator_next(
     it: *mut OctetStringIterator<'_>,
 ) -> Option<&ffi::OctetString<'_>> {
-    let it = it.as_mut();
+    let it = unsafe { it.as_mut() };
     it.and_then(|it| {
         it.next();
         it.next.as_ref()

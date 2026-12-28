@@ -12,8 +12,8 @@ import dev.gridio.dnp3.codegen.render.given_Conversion_String_RenderString
 
 object MasterExtractModule extends Module {
   override def lines(implicit indent: Indentation): Iterator[String] = {
-    "use crate::app::gen::prefixed::PrefixedVariation;".eol ++
-    "use crate::app::gen::ranged::RangedVariation;".eol ++
+    "use crate::app::generated::prefixed::PrefixedVariation;".eol ++
+    "use crate::app::generated::ranged::RangedVariation;".eol ++
     "use crate::app::measurement::Time;".eol ++
     "use crate::app::parse::traits::Index;".eol ++
     "use crate::app::QualifierCode;".eol ++

@@ -1,0 +1,5 @@
+# Commits that only change formatting. GitHub skips them in blame; locally, run
+# git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# Format with the 2024 style (#1283)
+f2bee675c511f22856b7ffd8e5fb5a563ddefd23

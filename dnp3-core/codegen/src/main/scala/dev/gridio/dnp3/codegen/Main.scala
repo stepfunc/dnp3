@@ -17,7 +17,7 @@ import dev.gridio.dnp3.codegen.writeTo
 object Main {
 
   private val appPath: Path = FileSystems.getDefault.getPath("../src/app/")
-  private val implPath: Path = appPath.resolve("gen");
+  private val implPath: Path = appPath.resolve("generated");
   private val controlPath: Path = appPath.resolve("control");
   private val databasePath: Path = FileSystems.getDefault.getPath("../src/outstation/database/")
   private val ffiPath: Path = FileSystems.getDefault.getPath("../../ffi/")

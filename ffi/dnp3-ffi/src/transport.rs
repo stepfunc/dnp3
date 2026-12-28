@@ -139,7 +139,7 @@ pub(crate) unsafe fn endpoint_list_create(
 }
 
 pub(crate) unsafe fn endpoint_list_destroy(list: *mut EndpointList) {
-    Config::destroy(list)
+    unsafe { Config::destroy(list) }
 }
 
 pub(crate) unsafe fn endpoint_list_add(
@@ -148,14 +148,14 @@ pub(crate) unsafe fn endpoint_list_add(
     port: u16,
 ) -> Result<(), ParamError> {
     let endpoint = Endpoint::new(host.to_str()?, port)?;
-    Config::update(list, |x| x.add_endpoint(endpoint))
+    unsafe { Config::update(list, |x| x.add_endpoint(endpoint)) }
 }
 
 pub(crate) unsafe fn endpoint_list_set_connect_strategy(
     list: *mut EndpointList,
     value: ffi::ConnectStrategy,
 ) {
-    Config::set(list, |x| x.connect_strategy(value.into()));
+    unsafe { Config::set(list, |x| x.connect_strategy(value.into())) };
 }
 
 pub(crate) unsafe fn endpoint_list_set_local_endpoint(
@@ -164,52 +164,58 @@ pub(crate) unsafe fn endpoint_list_set_local_endpoint(
     port: u16,
 ) -> Result<(), ParamError> {
     let addr = socket_addr(address, port)?;
-    Config::update(list, |x| x.local_endpoint(addr))
+    unsafe { Config::update(list, |x| x.local_endpoint(addr)) }
 }
 
 pub(crate) unsafe fn endpoint_list_set_connect_timeout(list: *mut EndpointList, timeout: Duration) {
     let timeout = crate::optional_period(timeout);
-    Config::set(list, |x| dnp3::ffi::set_connect_timeout(x, timeout));
+    unsafe { Config::set(list, |x| dnp3::ffi::set_connect_timeout(x, timeout)) };
 }
 
 pub(crate) unsafe fn tcp_client_config_create(
     endpoints: *mut EndpointList,
 ) -> Result<*mut TcpClientConfig, ParamError> {
     Ok(Config::create(TcpClientSettings {
-        endpoints: Config::copy(endpoints)?,
+        endpoints: unsafe { Config::copy(endpoints) }?,
         options: TcpOptions::default(),
     }))
 }
 
 pub(crate) unsafe fn tcp_client_config_destroy(instance: *mut TcpClientConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn tcp_client_config_set_link_error_mode(
     instance: *mut TcpClientConfig,
     value: ffi::LinkErrorMode,
 ) {
-    Config::set(instance, |mut x| {
-        x.options.link_error_mode = Some(value.into());
-        x
-    });
+    unsafe {
+        Config::set(instance, |mut x| {
+            x.options.link_error_mode = Some(value.into());
+            x
+        })
+    };
 }
 
 pub(crate) unsafe fn tcp_client_config_set_no_delay(instance: *mut TcpClientConfig, value: bool) {
-    Config::set(instance, |mut x| {
-        x.options.no_delay = Some(value);
-        x
-    });
+    unsafe {
+        Config::set(instance, |mut x| {
+            x.options.no_delay = Some(value);
+            x
+        })
+    };
 }
 
 pub(crate) unsafe fn tcp_client_config_set_channel_logging(
     instance: *mut TcpClientConfig,
     value: ffi::ChannelLoggingMode,
 ) {
-    Config::set(instance, |mut x| {
-        x.options.channel_logging = Some(value.into());
-        x
-    });
+    unsafe {
+        Config::set(instance, |mut x| {
+            x.options.channel_logging = Some(value.into());
+            x
+        })
+    };
 }
 
 pub(crate) unsafe fn tcp_handler_config_create(
@@ -222,34 +228,40 @@ pub(crate) unsafe fn tcp_handler_config_create(
 }
 
 pub(crate) unsafe fn tcp_handler_config_destroy(instance: *mut TcpHandlerConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn tcp_handler_config_set_link_error_mode(
     instance: *mut TcpHandlerConfig,
     value: ffi::LinkErrorMode,
 ) {
-    Config::set(instance, |mut x| {
-        x.options.link_error_mode = Some(value.into());
-        x
-    });
+    unsafe {
+        Config::set(instance, |mut x| {
+            x.options.link_error_mode = Some(value.into());
+            x
+        })
+    };
 }
 
 pub(crate) unsafe fn tcp_handler_config_set_no_delay(instance: *mut TcpHandlerConfig, value: bool) {
-    Config::set(instance, |mut x| {
-        x.options.no_delay = Some(value);
-        x
-    });
+    unsafe {
+        Config::set(instance, |mut x| {
+            x.options.no_delay = Some(value);
+            x
+        })
+    };
 }
 
 pub(crate) unsafe fn tcp_handler_config_set_channel_logging(
     instance: *mut TcpHandlerConfig,
     value: ffi::ChannelLoggingMode,
 ) {
-    Config::set(instance, |mut x| {
-        x.options.channel_logging = Some(value.into());
-        x
-    });
+    unsafe {
+        Config::set(instance, |mut x| {
+            x.options.channel_logging = Some(value.into());
+            x
+        })
+    };
 }
 
 pub(crate) unsafe fn tcp_server_config_create(
@@ -263,23 +275,25 @@ pub(crate) unsafe fn tcp_server_config_create(
 }
 
 pub(crate) unsafe fn tcp_server_config_destroy(instance: *mut TcpServerConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn tcp_server_config_set_no_delay(instance: *mut TcpServerConfig, value: bool) {
-    Config::set(instance, |x| TcpServerSettings {
-        no_delay: Some(value),
-        ..x
-    });
+    unsafe {
+        Config::set(instance, |x| TcpServerSettings {
+            no_delay: Some(value),
+            ..x
+        })
+    };
 }
 
 // the factories are in `tls.rs`, or `no_tls.rs` in a library built without TLS
 pub(crate) unsafe fn tls_client_config_destroy(instance: *mut crate::TlsClientConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn tls_server_config_destroy(instance: *mut crate::TlsServerConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn serial_port_config_create(
@@ -291,14 +305,14 @@ pub(crate) unsafe fn serial_port_config_create(
 }
 
 pub(crate) unsafe fn serial_port_config_destroy(instance: *mut SerialPortConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn serial_port_config_set_retry_strategy(
     instance: *mut SerialPortConfig,
     value: ffi::RetryStrategy,
 ) {
-    Config::set(instance, |x| x.retry_strategy(value));
+    unsafe { Config::set(instance, |x| x.retry_strategy(value)) };
 }
 
 pub(crate) unsafe fn master_udp_config_create(
@@ -310,19 +324,19 @@ pub(crate) unsafe fn master_udp_config_create(
 }
 
 pub(crate) unsafe fn master_udp_config_destroy(instance: *mut MasterUdpConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn master_udp_config_set_read_mode(
     instance: *mut MasterUdpConfig,
     value: ffi::LinkReadMode,
 ) {
-    Config::set(instance, |x| x.read_mode(value.into()));
+    unsafe { Config::set(instance, |x| x.read_mode(value.into())) };
 }
 
 pub(crate) unsafe fn master_udp_config_set_retry_strategy(
     instance: *mut MasterUdpConfig,
     value: ffi::RetryStrategy,
 ) {
-    Config::set(instance, |x| x.retry(value.into()));
+    unsafe { Config::set(instance, |x| x.retry(value.into())) };
 }

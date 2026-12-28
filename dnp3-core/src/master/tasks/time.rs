@@ -9,7 +9,7 @@ use core::time::Duration;
 use crate::app::FunctionCode;
 use crate::app::Timestamp;
 use crate::app::format::write::HeaderWriter;
-use crate::app::gen::count::CountVariation;
+use crate::app::generated::count::CountVariation;
 use crate::app::parse::parser::Response;
 use crate::app::variations::{Group50Var1, Group50Var3};
 use crate::master::association::Association;

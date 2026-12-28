@@ -130,10 +130,11 @@ impl PollMap {
     /// Schedule the poll after `run` completes: one period later, or at once if it was demanded
     /// while it ran, unless it's disabled
     pub(crate) fn complete(&mut self, run: PollRun, now: MonotonicTime) {
-        if let Some(x) = self.polls.get_mut(&run.serial) {
-            if x.demands == run.demands && !x.disabled {
-                x.next = after(x.period, now);
-            }
+        if let Some(x) = self.polls.get_mut(&run.serial)
+            && x.demands == run.demands
+            && !x.disabled
+        {
+            x.next = after(x.period, now);
         }
     }
 

@@ -150,10 +150,11 @@ impl Observer {
 
     /// The harness sent the master a frame with `control` and no user data from `source`
     pub(crate) fn sent_link_frame(&mut self, control: u8, source: u16) {
-        if self.whole_frames && control & (DIR | PRM) == PRM {
-            if let Some(reply) = self.link.read(control, source) {
-                self.replies.push((source, reply.function));
-            }
+        if self.whole_frames
+            && control & (DIR | PRM) == PRM
+            && let Some(reply) = self.link.read(control, source)
+        {
+            self.replies.push((source, reply.function));
         }
     }
 
@@ -357,10 +358,10 @@ impl Observer {
     /// first frame it offered keeps its sequence
     fn begun(&mut self, destination: u16, begun: &[u8]) {
         let station = STATIONS.iter().position(|x| *x == destination);
-        if let (Some(station), [control, function, ..]) = (station, begun) {
-            if *function != CONFIRM {
-                self.request(station, Control::from_byte(*control), *function, None);
-            }
+        if let (Some(station), [control, function, ..]) = (station, begun)
+            && *function != CONFIRM
+        {
+            self.request(station, Control::from_byte(*control), *function, None);
         }
     }
 

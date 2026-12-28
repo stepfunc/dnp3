@@ -275,7 +275,7 @@ mod round_trip {
 
     use super::*;
     use crate::app::EventClasses;
-    use crate::app::gen::count::CountVariation;
+    use crate::app::generated::count::CountVariation;
     use crate::app::parse::header_identity_tests::{ReadKind, read_accepts};
     use crate::app::parse::parser::{HeaderOnlyQualifier, Width};
     use crate::app::{ObjectParseError, QualifierCode};

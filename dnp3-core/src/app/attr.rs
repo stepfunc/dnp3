@@ -2219,7 +2219,7 @@ mod test {
         use super::*;
         use crate::app::FunctionCode;
         use crate::app::format::write::HeaderWriter;
-        use crate::app::gen::ranged::RangedVariation;
+        use crate::app::generated::ranged::RangedVariation;
         use crate::app::parse::options::ParseOptions;
         use crate::app::parse::parser::{HeaderCollection, ObjectHeader, Width};
         use crate::master::Request;

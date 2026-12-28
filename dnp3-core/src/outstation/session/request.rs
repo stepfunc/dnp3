@@ -40,15 +40,15 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         keep_alive: &mut KeepAlive,
         app_decode_level: AppDecodeLevel,
     ) -> Option<Intake<'a>> {
-        if let Some(required_master_addr) = self.required_master_address() {
-            if fragment.info.addr.link != required_master_addr {
-                warn!(
-                    "Discarding ASDU from master address: {} (configured address == {})",
-                    fragment.info.addr.link.raw_value(),
-                    required_master_addr.raw_value()
-                );
-                return None;
-            }
+        if let Some(required_master_addr) = self.required_master_address()
+            && fragment.info.addr.link != required_master_addr
+        {
+            warn!(
+                "Discarding ASDU from master address: {} (configured address == {})",
+                fragment.info.addr.link.raw_value(),
+                required_master_addr.raw_value()
+            );
+            return None;
         }
 
         keep_alive.on_activity(self.now);

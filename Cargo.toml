@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 
 members = [
     "dnp3",
@@ -35,7 +35,7 @@ codegen-units = 1
 
 [workspace.package]
 rust-version = "1.100"
-edition = "2021"
+edition = "2024"
 license-file = "LICENSE.txt"
 homepage = "https://stepfunc.io/products/libraries/dnp3/"
 repository = "https://github.com/stepfunc/dnp3"

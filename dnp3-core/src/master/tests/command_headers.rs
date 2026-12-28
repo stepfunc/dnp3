@@ -366,7 +366,7 @@ fn echo_with_another_command_type_or_width_is_a_header_type_mismatch() {
 /// The properties, and the examples among their cases that are kept as fixed cases
 mod property {
     use super::*;
-    use crate::app::gen::prefixed::PrefixedVariation;
+    use crate::app::generated::prefixed::PrefixedVariation;
     use crate::app::parse::parser::ObjectHeader;
     use crate::app::parse::traits::Index;
     use crate::master::error::BadEncoding;
