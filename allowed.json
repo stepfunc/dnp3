@@ -20,7 +20,6 @@
     "colorchoice",
     "dunce",
     "find-msvc-tools",
-    "fs_extra",
     "gimli",
     "heck",
     "is_terminal_polyfill",
