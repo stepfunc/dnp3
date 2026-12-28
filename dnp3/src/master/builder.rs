@@ -39,6 +39,40 @@ use crate::util::clock::TokioClock;
 /// The master shuts down once the channel and every handle made from it, including association
 /// and poll handles, have been dropped, so keep at least one of them for as long as the master
 /// should run.
+///
+/// ```no_run
+/// use dnp3::app::Period;
+/// use dnp3::link::EndpointAddress;
+/// use dnp3::master::*;
+/// use dnp3::tcp::{Endpoint, EndpointList, TcpClient};
+///
+/// /// Receives the outstation's measurements: implement the methods of the types you want
+/// struct App;
+///
+/// impl ReadHandler for App {}
+///
+/// impl MasterApplication for App {
+///     type RequestReader = NoReader;
+///     type FileReader = NoReader;
+/// }
+///
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// let config = MasterChannelConfig::new(MasterConfig::new(EndpointAddress::try_new(1)?));
+/// let (mut builder, channel) = MasterBuilder::new(config);
+///
+/// // read the events of the outstation at link address 1024 every 5 seconds
+/// let address = EndpointAddress::try_new(1024)?;
+/// let mut association = builder.add_association(address, AssociationConfig::default(), App)?;
+/// let events = ReadRequest::new().add_classes(Classes::class123());
+/// association.add_poll(events, Period::from_secs(5));
+///
+/// let endpoint = Endpoint::new("outstation.local", 20000)?;
+/// let client = TcpClient::new(EndpointList::new(endpoint));
+/// tokio::spawn(builder.tcp_client(client).run());
+/// channel.enable();
+/// # Ok(())
+/// # }
+/// ```
 pub struct MasterBuilder<A: MasterApplication> {
     channel: MasterChannel<A>,
     setup: Setup<A>,
