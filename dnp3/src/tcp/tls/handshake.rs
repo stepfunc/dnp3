@@ -11,16 +11,18 @@ use tokio::time::Sleep;
 pub(crate) const TLS_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Why a TLS handshake didn't produce a session
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum HandshakeError {
     /// The peer didn't complete the handshake within [`TLS_HANDSHAKE_TIMEOUT`]
+    #[error("the TLS handshake didn't complete within {} seconds", TLS_HANDSHAKE_TIMEOUT.as_secs())]
     Timeout,
     /// The handshake failed
+    #[error("the TLS handshake failed: {0}")]
     Failed(std::io::Error),
 }
 
 impl HandshakeError {
-    /// Log why the handshake with `peer` didn't produce a session
+    /// Log why a server's handshake with `peer` didn't produce a session
     pub(crate) fn log(&self, peer: std::net::SocketAddr) {
         match self {
             Self::Timeout => tracing::warn!(

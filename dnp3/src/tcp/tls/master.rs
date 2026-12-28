@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -150,12 +150,8 @@ impl TlsClientConfig {
     pub(crate) async fn handle_connection<S: Socket>(
         &self,
         socket: S,
-        endpoint: &SocketAddr,
     ) -> Result<PhysLayer, HandshakeError> {
-        let stream = self
-            .connect(socket)
-            .await
-            .inspect_err(|err| err.log(*endpoint))?;
+        let stream = self.connect(socket).await?;
         Ok(S::into_tls_phys(tokio_rustls::TlsStream::from(stream)))
     }
 
@@ -205,7 +201,7 @@ mod tests {
             let _server = listener.accept().await.unwrap();
 
             let start = tokio::time::Instant::now();
-            let result = config.handle_connection(socket, &endpoint).await;
+            let result = config.handle_connection(socket).await;
             assert_matches!(result, Err(HandshakeError::Timeout));
             assert_eq!(start.elapsed(), TLS_HANDSHAKE_TIMEOUT);
         })
