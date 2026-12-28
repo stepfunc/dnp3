@@ -17,7 +17,7 @@ crate-type = ["rlib"]
 [dependencies]
 tracing = { workspace = true, features = ["std"] }
 tracing-core = "0.1"
-tracing-subscriber = { workspace = true , features = ["chrono", "json"] }
+tracing-subscriber = { workspace = true , features = ["json"] }
 dnp3 = { path = "../../dnp3", default-features = false, features = ["ffi"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 num_cpus = "1"
