@@ -5,18 +5,18 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use super::*;
+use crate::app::FunctionCode;
 use crate::app::file::*;
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::free_format::FreeFormatVariation;
 use crate::app::parse::parser::ObjectHeader;
 use crate::app::parse::parser::Response;
-use crate::app::FunctionCode;
+use crate::master::TaskType;
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::{BlockNumber, FileErrorDetail};
 use crate::master::tasks::file::directory::{DirectoryReader, DirectoryResult};
 use crate::master::tasks::{NonReadTask, ResponseTask, SolicitedTask, Step, Task};
-use crate::master::TaskType;
 use crate::master::{AuthKey, FileCredentials, FileHandle};
 use crate::master::{FileAction, FileReadConfig, FileReader, MasterApplication};
 use alloc::boxed::Box;
@@ -437,8 +437,8 @@ mod tests {
     use crate::app::parse::options::ParseOptions;
     use crate::app::parse::parser::ParsedFragment;
     use crate::app::{FileType, Group70Var4, Group70Var5, Group70Var7, Timestamp};
-    use crate::master::test_fixtures::test_result;
     use crate::master::NoReader;
+    use crate::master::test_fixtures::test_result;
     use crate::util::test_support::ready_now;
 
     const HANDLE: u32 = 7;

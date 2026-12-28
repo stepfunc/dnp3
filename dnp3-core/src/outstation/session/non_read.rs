@@ -8,17 +8,17 @@ use super::admission::Admitted;
 use super::context::SessionContext;
 use super::response::{Prepared, ResponseSlot};
 use super::state::{ControlRequest, LastValidRequest, UnsolicitedState};
+use crate::app::FreezeInterval;
 use crate::app::format::write::HeaderWriter;
 use crate::app::gen::count::CountVariation;
 use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::{Group52Var1, Group52Var2};
-use crate::app::FreezeInterval;
 use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence, Variation};
 use crate::outstation::control::select::Selection;
-use crate::outstation::database::assign::Assignments;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::database::EventClass;
+use crate::outstation::database::assign::Assignments;
 use crate::outstation::target::{FreezeTarget, Refusal, Selector};
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::traits::{FreezeType, RestartDelay};
@@ -126,7 +126,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     fn handle_unsolicited_classes(&mut self, object_headers: HeaderCollection) -> Iin2 {
         let function = object_headers.function();
         if self.state.unsolicited == UnsolicitedState::Disabled {
-            warn!("received {function:?} request, but unsolicited support is disabled by configuration");
+            warn!(
+                "received {function:?} request, but unsolicited support is disabled by configuration"
+            );
             return Iin2::NO_FUNC_CODE_SUPPORT;
         }
 

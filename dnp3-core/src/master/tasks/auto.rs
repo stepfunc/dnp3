@@ -4,10 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::format::write::HeaderWriter;
-use crate::app::parse::parser::Response;
 use crate::app::EventClasses;
 use crate::app::FunctionCode;
+use crate::app::format::write::HeaderWriter;
+use crate::app::parse::parser::Response;
 use crate::master::association::{Association, Reschedule};
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
@@ -83,7 +83,11 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         match result {
             Ok(()) => self.on_auto_task_success(&task),
             Err(TaskErrorDetail::RejectedByIin2(iin)) => {
-                warn!("Auto task '{}' rejected by outstation IIN.2: {}. Check your outstation configuration?", task.description(), iin.iin2);
+                warn!(
+                    "Auto task '{}' rejected by outstation IIN.2: {}. Check your outstation configuration?",
+                    task.description(),
+                    iin.iin2
+                );
                 // a rejection still answers the task, unless the restart bit is still set
                 if matches!(task, AutoTask::ClearRestartBit) && iin.iin1.device_restart() {
                     warn!("device failed to clear restart IIN bit");

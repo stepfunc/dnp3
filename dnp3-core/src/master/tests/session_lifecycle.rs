@@ -27,17 +27,17 @@ use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::request::CommandSupport;
 use crate::master::session::core_harness::{
-    create_association, link_status_request_from, session_ends, MasterHarness, TestMaster,
-    Transmission,
+    MasterHarness, TestMaster, Transmission, create_association, link_status_request_from,
+    session_ends,
 };
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::*;
-use crate::master::tests::harness::{AssocInfoEventQueue, ReadEventQueue, TestApp, OTHER};
+use crate::master::tests::harness::{AssocInfoEventQueue, OTHER, ReadEventQueue, TestApp};
 use crate::master::tests::outcomes::OUTSTATION;
 use crate::master::{CommandBuilder, CommandHeaders, CommandMode, TaskError};
 use crate::util::clock::MonotonicTime;
 use crate::util::end::EndReason;
-use crate::util::test_support::{named_case, proptest_config, Sent};
+use crate::util::test_support::{Sent, named_case, proptest_config};
 
 // catches a removal that leaves the removed association's read waiting: the response to it would
 // complete it successfully, and reach the application added at that address since, which never

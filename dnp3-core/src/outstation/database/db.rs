@@ -6,14 +6,14 @@
 
 use scursor::WriteCursor;
 
-use super::details::attrs::map::SetMap;
+use super::details::WriteProgress;
 use super::details::attrs::AttrHandler;
+use super::details::attrs::map::SetMap;
 use super::details::event::buffer::{EventBuffer, InsertError};
 use super::details::family::{Family, UpdatableFlags};
 use super::details::range::static_db::{
     Deadband, FlagsDetector, OctetStringDetector, PointConfig, StaticDatabase, StaticUpdate,
 };
-use super::details::WriteProgress;
 use super::{
     Add, AnalogInputConfig, AnalogOutputStatusConfig, AttrDefError, BinaryInputConfig,
     BinaryOutputStatusConfig, ClassZeroConfig, CounterConfig, DatabaseConfig,

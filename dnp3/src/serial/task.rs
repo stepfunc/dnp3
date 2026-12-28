@@ -14,8 +14,8 @@ use tokio_serial::SerialStream;
 
 use crate::phys::PhysLayer;
 use crate::serial::{PortState, SerialPort, SerialSettings};
-use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::RoleSession;
+use crate::session::connection::{Connection, OpenError, run_connection};
 use crate::util::lifecycle::RunError;
 
 pub(crate) struct SerialTask<S> {

@@ -15,13 +15,13 @@ use crate::app::measurement::OctetString;
 use crate::app::{BufferSize, Period};
 use crate::driver::token::Action;
 use crate::link::EndpointAddress;
+use crate::outstation::PointType;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
     Add, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass,
     OctetStringConfig, Update, UpdateOptions,
 };
 use crate::outstation::tests::harness::*;
-use crate::outstation::PointType;
 
 /// the hold of most tests
 const HOLD: Duration = Duration::from_secs(2);

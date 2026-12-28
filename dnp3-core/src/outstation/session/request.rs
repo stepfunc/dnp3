@@ -13,7 +13,7 @@ use super::context::SessionContext;
 use super::phase::{Answer, SolTx};
 use super::response::ResponseSlot;
 use super::state::{FragmentType, Intake, KeepAlive, LastValidRequest, Received, SessionState};
-use crate::app::parse::parser::{parse_fragment, HeaderCollection, Request};
+use crate::app::parse::parser::{HeaderCollection, Request, parse_fragment};
 use crate::app::{
     ControlField, FunctionCode, HeaderParseError, Iin, Iin2, ObjectParseError, RequestHeader,
     ResponseFunction, ResponseHeader, Sequence,
@@ -375,7 +375,9 @@ impl SessionState {
         if request.header.function == FunctionCode::Select
             && matches!(self.selection, Selection::Active(select) if select.seq() == request.header.control.seq)
         {
-            warn!("discarding SELECT that repeats the selection's sequence number with different contents");
+            warn!(
+                "discarding SELECT that repeats the selection's sequence number with different contents"
+            );
             return None;
         }
 

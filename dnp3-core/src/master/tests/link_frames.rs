@@ -18,17 +18,17 @@ use crate::app::{FunctionCode, Sequence};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::driver::PhysAddr;
 use crate::link::header::{ControlField, Header};
-use crate::link::{test_data, EndpointAddress};
+use crate::link::{EndpointAddress, test_data};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::session::core_harness::{
-    create_association, link_status_from, response_frames, MasterHarness, TestMaster,
+    MasterHarness, TestMaster, create_association, link_status_from, response_frames,
 };
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::{
     class_0, class_0_request, empty_response, unsol_confirm, unsol_null, unsol_with_data,
 };
-use crate::master::tests::harness::{AssocInfoEvent, ReadEvent, TestApp, OTHER};
+use crate::master::tests::harness::{AssocInfoEvent, OTHER, ReadEvent, TestApp};
 use crate::master::{ReadType, TaskError, TaskType};
 use crate::transport::sequence::Sequence as TransportSequence;
 use crate::util::test_support::named_case;

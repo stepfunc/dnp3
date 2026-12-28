@@ -14,13 +14,13 @@ use super::read::ReadOutcome;
 use super::started::{LinkCheck, Started, TaskMeta};
 use crate::app::format::write;
 use crate::app::parse::options::ParseOptions;
-use crate::app::parse::parser::{parse_fragment, Response};
+use crate::app::parse::parser::{Response, parse_fragment};
 use crate::app::{ControlField, FunctionCode, Period, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
 use crate::fmt::{Instrument, Span};
-use crate::link::error::{LinkFault, LogicError};
 use crate::link::EndpointAddress;
+use crate::link::error::{LinkFault, LogicError};
 use crate::master::association::{AssociationMap, Next as Scheduled};
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
@@ -28,7 +28,7 @@ use crate::master::extract::ProcessableResponse;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::time::{PendingTimeSync, TimeSyncSink};
 use crate::master::tasks::{
-    respond, AssociationTask, NonReadTask, ReadTask, RequestWriter, SolicitedTask, Task, TaskSink,
+    AssociationTask, NonReadTask, ReadTask, RequestWriter, SolicitedTask, Task, TaskSink, respond,
 };
 use crate::master::{MasterApplication, TaskType};
 use crate::transport::reader::{Frame, Receiver, Stack};

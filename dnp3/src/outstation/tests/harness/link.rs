@@ -11,8 +11,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dnp3_core::outstation::database::Database;
 use dnp3_core::outstation::OutstationTransport;
+use dnp3_core::outstation::database::Database;
 use tokio::task::JoinHandle;
 
 use super::application::{Event, EventReceiver, RecordingApplication};
@@ -25,7 +25,7 @@ use crate::phys::PhysLayer;
 use crate::session::RoleSession;
 use crate::util::lifecycle::RunError;
 use crate::util::test_support::{
-    segment_frame, transport_header, MASTER_USER_DATA, OUTSTATION_USER_DATA,
+    MASTER_USER_DATA, OUTSTATION_USER_DATA, segment_frame, transport_header,
 };
 
 /// the addresses of [`config`]

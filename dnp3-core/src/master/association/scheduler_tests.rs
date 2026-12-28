@@ -60,18 +60,19 @@ use proptest::prelude::*;
 use super::associations::*;
 
 use super::AssociationConfig;
-use crate::app::parse::options::ParseOptions;
-use crate::app::parse::parser::ParsedFragment;
-use crate::app::parse::parser::Response;
 use crate::app::EventClasses;
 use crate::app::Iin;
 use crate::app::ResponseHeader;
 use crate::app::RetryStrategy;
 use crate::app::Sequence;
 use crate::app::Timestamp;
+use crate::app::parse::options::ParseOptions;
+use crate::app::parse::parser::ParsedFragment;
+use crate::app::parse::parser::Response;
 use crate::app::{Iin1, Iin2, Period};
 use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
+use crate::master::MasterApplication;
 use crate::master::completion::Complete;
 use crate::master::error::PollErrorDetail;
 use crate::master::error::{TaskError, TaskErrorDetail, TimeSyncError};
@@ -86,7 +87,6 @@ use crate::master::tasks::time::PendingTimeSync;
 use crate::master::tasks::{AssociationTask, ReadTask, Task};
 use crate::master::tasks::{NonReadTask, SolicitedTask};
 use crate::master::test_fixtures::{Slot, TestCompletions, TestSink};
-use crate::master::MasterApplication;
 use crate::master::{NoReader, ReadAction, ReadHandler};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::test_support::WallClockBound;
@@ -461,7 +461,7 @@ impl ModelAssociation {
                 Auto::Retry { at, .. } if work == Work::TimeSync => time_sync_retry = Some(at),
                 // it holds up everything after it
                 Auto::Retry { at, .. } => {
-                    return AssocNext::Sleep(earliest(Some(at), time_sync_retry))
+                    return AssocNext::Sleep(earliest(Some(at), time_sync_retry));
                 }
             }
         }

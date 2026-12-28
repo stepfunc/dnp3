@@ -7,8 +7,8 @@
 use core::fmt::Formatter;
 use core::ops::{BitOr, BitOrAssign};
 
-use crate::app::sequence::Sequence;
 use crate::app::FunctionCode;
+use crate::app::sequence::Sequence;
 
 use scursor::*;
 

@@ -9,8 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use dnp3_core::outstation::database::{EventMode, UpdateInfo};
 use dnp3_core::outstation::ClassCount;
+use dnp3_core::outstation::database::{EventMode, UpdateInfo};
 
 use crate::wire::EventObject;
 

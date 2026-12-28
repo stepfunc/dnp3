@@ -86,7 +86,9 @@ impl<A: MasterApplication> RoleSession for MasterRunner<A> {
     }
 
     fn set_master_address(&mut self, _: EndpointAddress) {
-        tracing::warn!("Attempted to change master address on a master session. This feature is only supported for outstation clients.");
+        tracing::warn!(
+            "Attempted to change master address on a master session. This feature is only supported for outstation clients."
+        );
     }
 
     fn run(&mut self, io: PhysLayer) -> impl Future<Output = RunError> {

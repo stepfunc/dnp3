@@ -86,7 +86,9 @@ fn define_add_method(
         _ => unimplemented!(),
     };
 
-    let desc = format!("Add a {variation} ({var_doc}) dead-band with {num_index_bits}-bit indexing  to the request");
+    let desc = format!(
+        "Add a {variation} ({var_doc}) dead-band with {num_index_bits}-bit indexing  to the request"
+    );
 
     let method = lib
         .define_method(format!("add_{variation}_{index}"), request)?

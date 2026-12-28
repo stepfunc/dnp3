@@ -8,11 +8,11 @@
 //! automatic one retries, and what it holds up
 
 use crate::app::EventClasses;
-use crate::master::tests::harness::TestApp;
-use crate::master::tests::outcomes::OUTSTATION;
 use crate::master::ReadRequest;
 use crate::master::TaskType;
 use crate::master::TimeSyncProcedure;
+use crate::master::tests::harness::TestApp;
+use crate::master::tests::outcomes::OUTSTATION;
 use crate::util::test_support::named_case;
 use alloc::sync::Arc;
 use core::time::Duration;
@@ -24,7 +24,7 @@ use crate::app::{FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Sequence, Time
 use crate::master::association::AssociationConfig;
 use crate::master::error::{TaskErrorDetail, TimeSyncErrorDetail};
 use crate::master::session::core_harness::{
-    create_association_with_time, MasterHarness, TestMaster,
+    MasterHarness, TestMaster, create_association_with_time,
 };
 
 pub(super) const NEED_TIME: Iin = Iin::new(Iin1::new(0x10), Iin2::new(0x00));

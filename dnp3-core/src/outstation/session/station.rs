@@ -11,15 +11,15 @@ use super::phase::Phase;
 use super::response::Slots;
 use super::state::{ConfirmWaitInfo, KeepAlive};
 use crate::decode::AppDecodeLevel;
-use crate::driver::token::PollOutcome;
 use crate::driver::PhysAddr;
+use crate::driver::token::PollOutcome;
 use crate::fmt::Span;
 use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
-use crate::transport::reader::Stack;
 use crate::transport::Fragment;
+use crate::transport::reader::Stack;
 use crate::util::clock::MonotonicTime;
 
 /// One outstation of a channel: its phase, response slots, session state, database and

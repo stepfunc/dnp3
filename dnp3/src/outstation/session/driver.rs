@@ -13,8 +13,8 @@ use dnp3_core::driver::{Action, Input, Now};
 use tokio::task::coop::consume_budget;
 
 use super::task::{Core, Session};
-use crate::outstation::handle::ChannelObserver;
 use crate::outstation::OutstationApplication;
+use crate::outstation::handle::ChannelObserver;
 use crate::phys::{PhysLayer, PhysSettings};
 use crate::session::io::{transmit, wait};
 use crate::util::clock::TokioClock;

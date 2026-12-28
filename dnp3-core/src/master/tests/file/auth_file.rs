@@ -5,10 +5,10 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::{FileStatus, FunctionCode};
+use crate::master::TaskType;
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
-use crate::master::tests::harness::requests::{credentials, AUTH_REQUEST};
-use crate::master::TaskType;
+use crate::master::tests::harness::requests::{AUTH_REQUEST, credentials};
 
 // catches a request that misplaces the credentials, an auth key of zero taken for permission, and
 // a response of another variation taken for an auth key

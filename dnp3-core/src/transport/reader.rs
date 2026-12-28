@@ -317,15 +317,15 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
 
+    use crate::link::LinkConfig;
     use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
     use crate::link::header::Destination;
     use crate::link::layer::Local;
     use crate::link::test_data;
-    use crate::link::LinkConfig;
     use crate::link::{EndpointAddress, LinkReadMode, LinkRole};
+    use crate::transport::TransportData;
     use crate::transport::reader::{ReceiveStep, Receiver, Stack};
     use crate::transport::test_support::*;
-    use crate::transport::TransportData;
 
     impl Stack {
         /// The transport sequence number the next data frame takes

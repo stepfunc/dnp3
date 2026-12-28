@@ -12,8 +12,8 @@ use super::context::SessionContext;
 use super::phase::SolTx;
 use crate::app::*;
 use crate::outstation::config::OutstationConfig;
-use crate::outstation::database::read::{DeviceValues, ReadHeader};
 use crate::outstation::database::DatabaseAccess;
+use crate::outstation::database::read::{DeviceValues, ReadHeader};
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::FragmentAddr;
 
@@ -287,9 +287,11 @@ mod tests {
     #[test]
     fn the_unsolicited_slot_has_space_only_when_unsolicited_responses_are_on() {
         let config = get_library_default_config();
-        assert!(Slots::new(&config.support_unsolicited(false))
-            .unsol
-            .is_none());
+        assert!(
+            Slots::new(&config.support_unsolicited(false))
+                .unsol
+                .is_none()
+        );
         assert_eq!(
             Slots::new(&config.support_unsolicited(true))
                 .unsol

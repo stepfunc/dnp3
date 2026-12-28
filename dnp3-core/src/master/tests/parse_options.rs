@@ -7,10 +7,10 @@
 //! The master's own parse options decide how its responses parse
 
 use crate::app::{ObjectParseError, Sequence};
+use crate::master::TaskError;
 use crate::master::association::AssociationConfig;
 use crate::master::session::core_harness::{create_association_with_master, master};
 use crate::master::tests::harness::requests::{class_0, class_0_request};
-use crate::master::TaskError;
 use crate::util::test_support::named_case;
 
 /// A response with sequence `seq` holding a zero-length octet string, as g110v0 with indexes 0

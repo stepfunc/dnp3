@@ -15,7 +15,7 @@ use crate::app::{FunctionCode, Iin, Iin1, Iin2, Period, RetryStrategy, Sequence}
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::request::Classes;
-use crate::master::session::core_harness::{create_association, MasterHarness};
+use crate::master::session::core_harness::{MasterHarness, create_association};
 use crate::master::tests::harness::requests::*;
 use crate::master::tests::harness::{AssocInfoEvent, ReadEvent};
 use crate::master::{ReadRequest, TaskType};

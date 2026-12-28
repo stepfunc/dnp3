@@ -11,9 +11,9 @@
 //! else, at once or when the wait ends. A held READ that selects nothing is still answered, with
 //! its error
 
+use crate::app::FunctionCode;
 use crate::app::attr::*;
 use crate::app::measurement::*;
-use crate::app::FunctionCode;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::*;
 use crate::util::test_support::named_case;

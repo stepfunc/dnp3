@@ -15,11 +15,11 @@ use crate::outstation::{
     OutstationApplication, OutstationChannel, OutstationChannelConfig, OutstationConfig,
     OutstationError, OutstationHandle,
 };
+use crate::tcp::TcpClient;
 use crate::tcp::client::ClientTask;
 use crate::tcp::server_task::ServerRoute;
-use crate::tcp::TcpClient;
-use crate::udp::task::UdpTask;
 use crate::udp::OutstationUdpConfig;
+use crate::udp::task::UdpTask;
 
 /// Builds an outstation channel: one or more outstations, each with its own link address,
 /// database and application, sharing one connection to their master
@@ -284,8 +284,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::app::measurement::{BinaryInput, Flags, Time};
     use crate::app::Period;
+    use crate::app::measurement::{BinaryInput, Flags, Time};
     use crate::link::LinkErrorMode;
     use crate::outstation::database::{
         Add, BinaryInputConfig, DatabaseConfig, EventBufferConfig, Update, UpdateInfo,
@@ -294,7 +294,7 @@ mod tests {
     use crate::phys::PhysLayer;
     use crate::session::RoleSession;
     use crate::util::lifecycle::{RunError, StopReason};
-    use crate::util::test_support::{outstation_config, watchdog, NullApplication};
+    use crate::util::test_support::{NullApplication, outstation_config, watchdog};
 
     fn udp() -> OutstationUdpConfig {
         OutstationUdpConfig::new(

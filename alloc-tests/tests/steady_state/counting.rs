@@ -4,9 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::alloc::{alloc, alloc_zeroed, dealloc, realloc, Layout};
+use std::alloc::{Layout, alloc, alloc_zeroed, dealloc, realloc};
 
-use dnp3_alloc_tests::{allocations_in, Counts};
+use dnp3_alloc_tests::{Counts, allocations_in};
 
 /// Catches a counter that doesn't count each of the calls it should, such as an allocator that
 /// isn't the one this binary uses, which would let every other test pass whatever the cores

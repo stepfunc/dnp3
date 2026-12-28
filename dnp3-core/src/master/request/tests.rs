@@ -108,7 +108,7 @@ fn echo_with_the_other_signed_zero_is_an_object_value_mismatch() {
 
 #[test]
 fn attribute_with_a_variation_that_cannot_carry_a_value_leaves_the_cursor_untouched() {
-    use crate::app::attr::{var, BadAttribute, OwnedAttrValue};
+    use crate::app::attr::{BadAttribute, OwnedAttrValue, var};
 
     let request = |variation| {
         Request::new()
@@ -274,10 +274,10 @@ mod round_trip {
     //! longer than the write buffer.
 
     use super::*;
-    use crate::app::gen::count::CountVariation;
-    use crate::app::parse::header_identity_tests::{read_accepts, ReadKind};
-    use crate::app::parse::parser::{HeaderOnlyQualifier, Width};
     use crate::app::EventClasses;
+    use crate::app::gen::count::CountVariation;
+    use crate::app::parse::header_identity_tests::{ReadKind, read_accepts};
+    use crate::app::parse::parser::{HeaderOnlyQualifier, Width};
     use crate::app::{ObjectParseError, QualifierCode};
 
     use proptest::prelude::*;

@@ -9,7 +9,7 @@ use scursor::WriteCursor;
 use crate::link::constant::{
     CRC_LENGTH, LINK_HEADER_LENGTH, MAX_BLOCK_SIZE_WITH_CRC, MAX_LINK_FRAME_LENGTH,
 };
-use crate::link::format::{format_data_frame, format_header_only, Payload};
+use crate::link::format::{Payload, format_data_frame, format_header_only};
 use crate::link::function::Function;
 use crate::link::header::{AnyAddress, ControlField, Header};
 use crate::transport::header as transport;

@@ -20,11 +20,11 @@ use super::session::task::MasterRunner;
 use super::{AssociationConfig, AssociationError, MasterApplication, ReadRequest};
 use crate::app::Period;
 use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
-use crate::tcp::client::ClientTask;
 use crate::tcp::TcpClient;
+use crate::tcp::client::ClientTask;
+use crate::udp::UdpEndpoint;
 use crate::udp::factory::UdpFactory;
 use crate::udp::task::UdpTask;
-use crate::udp::UdpEndpoint;
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 
@@ -371,24 +371,24 @@ mod tests {
     use std::marker::PhantomData;
 
     use tokio::net::TcpListener;
-    use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
     use super::*;
     use std::time::Duration;
 
     use crate::app::{FunctionCode, Period, Sequence, Shutdown};
     use crate::link::LinkReadMode;
+    use crate::master::PollErrorKind;
     use crate::master::messages::Message;
     use crate::master::tests::harness::call_task;
-    use crate::master::tests::harness::link::{fragment, request_segment, OUTSTATION};
+    use crate::master::tests::harness::link::{OUTSTATION, fragment, request_segment};
     use crate::master::tests::harness::requests::{disable_unsol_request, empty_response};
-    use crate::master::PollErrorKind;
     use crate::master::{
         AssociationErrorKind, Classes, EventClasses, NoReader, ReadHandler, TaskType,
     };
     use crate::tcp::{ClientConnectionHandler, EndpointList};
     use crate::util::test_support::{
-        null, quiet, user_data, watchdog, NullHandler, ACK_FROM_OUTSTATION,
+        ACK_FROM_OUTSTATION, NullHandler, null, quiet, user_data, watchdog,
     };
     use dnp3_core::master::PollId;
 

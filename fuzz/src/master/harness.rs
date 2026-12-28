@@ -18,11 +18,11 @@ use dnp3_core::driver::{Action, EndReason, MonotonicTime, Now, PhysAddr, Transmi
 use dnp3_core::link::LinkErrorMode;
 use dnp3_core::master::{Management, Master, MasterConfig, MasterSetup, PollId, Session};
 
-use super::answer::{answer, Request};
+use super::answer::{Request, answer};
 use super::app::{FuzzApp, Sinks};
 use super::case::{
-    Body, Case, LinkControl, LogCase, Manage, MasterCase, Op, Part, Reason, Respond, Source, To,
-    Unsolicited, MASTER, SOURCES, STATIONS, UNKNOWN,
+    Body, Case, LinkControl, LogCase, MASTER, Manage, MasterCase, Op, Part, Reason, Respond,
+    SOURCES, STATIONS, Source, To, UNKNOWN, Unsolicited,
 };
 use super::ledger::{Block, Fragment, Header};
 use super::log;
@@ -30,9 +30,9 @@ use super::objects::encode;
 use super::record::Record;
 use super::requests::{association, endpoint, poll, submit};
 use crate::wire::{
-    block_on, could_begin_frame, encode_frame, read_from, Control, Frame, ACK, CONFIRMED_USER_DATA,
-    FCB, FCV, LINK_STATUS, MAX_SEGMENT_DATA, NACK, NOT_SUPPORTED, PRM, REQUEST_LINK_STATUS,
-    RESET_LINK_STATES, RESPONSE, TEST_LINK_STATES, UNSOLICITED_RESPONSE,
+    ACK, CONFIRMED_USER_DATA, Control, FCB, FCV, Frame, LINK_STATUS, MAX_SEGMENT_DATA, NACK,
+    NOT_SUPPORTED, PRM, REQUEST_LINK_STATUS, RESET_LINK_STATES, RESPONSE, TEST_LINK_STATES,
+    UNSOLICITED_RESPONSE, block_on, could_begin_frame, encode_frame, read_from,
 };
 
 type FuzzMaster = Master<FuzzApp, Sinks>;

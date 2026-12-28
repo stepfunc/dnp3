@@ -6,15 +6,15 @@
 
 use core::time::Duration;
 
+use crate::app::FunctionCode;
 use crate::app::format::write::HeaderWriter;
 use crate::app::gen::count::CountVariation;
 use crate::app::parse::parser::Response;
-use crate::app::FunctionCode;
+use crate::master::MasterApplication;
+use crate::master::TaskType;
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
-use crate::master::MasterApplication;
-use crate::master::TaskType;
 
 /// Type of restart to request
 pub(crate) enum RestartType {

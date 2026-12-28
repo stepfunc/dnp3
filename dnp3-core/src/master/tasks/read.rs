@@ -5,11 +5,11 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::format::write::HeaderWriter;
+use crate::master::MasterApplication;
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{TaskError, TaskErrorDetail};
 use crate::master::request::ReadRequest;
 use crate::master::tasks::{ReadTask, Task, TaskSink};
-use crate::master::MasterApplication;
 use alloc::boxed::Box;
 
 /// A read the user requested, and where its measurements and its result go

@@ -4,10 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::link::LinkErrorMode;
 use crate::link::constant;
 use crate::link::error::*;
 use crate::link::header::{AnyAddress, ControlField, Header};
-use crate::link::LinkErrorMode;
 use crate::util::buffer::copy_at;
 
 use scursor::{ReadCursor, ReadError};
@@ -267,7 +267,7 @@ impl Parser {
 mod test {
     use super::super::test_data::*;
     use super::*;
-    use crate::util::test_support::{named_case, OUTSTATION_REQUEST};
+    use crate::util::test_support::{OUTSTATION_REQUEST, named_case};
 
     // catches identities read from the wrong bytes or in the wrong byte order, which would route
     // the connection to another master, and addresses outside the range of endpoints that aren't

@@ -12,7 +12,7 @@ use dnp3::ffi::DatabaseHandle;
 use dnp3::outstation::database::{DatabaseAccess, EventClass};
 use dnp3::outstation::*;
 use std::ffi::CString;
-use std::future::{ready, Future};
+use std::future::{Future, ready};
 
 use crate::ffi;
 

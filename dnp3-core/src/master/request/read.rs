@@ -8,10 +8,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Deref;
 
+use crate::app::Variation::Group0;
 use crate::app::attr::AttrSet;
 use crate::app::format::write::HeaderWriter;
 use crate::app::variations::*;
-use crate::app::Variation::Group0;
 use crate::master::error::{BadEncoding, TaskErrorDetail};
 
 use super::classes::Classes;

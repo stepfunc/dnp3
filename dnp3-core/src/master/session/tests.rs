@@ -7,11 +7,11 @@
 //! Checks that run the master core directly, without dnp3's Tokio I/O loop
 
 use crate::driver::token::commit;
-use crate::link::parser::LinkIdentity;
 use crate::link::LinkReadMode;
+use crate::link::parser::LinkIdentity;
+use crate::master::MasterSetup;
 use crate::master::session::core_harness::link_status_request_from;
 use crate::master::session::core_harness::stream_master;
-use crate::master::MasterSetup;
 use alloc::rc::Rc;
 use core::assert_matches;
 use core::cell::Cell;
@@ -41,10 +41,10 @@ use crate::app::{
     BufferSize, EventClasses, FileStatus, FunctionCode, Group70Var4, Group70Var5, Iin, Iin1, Iin2,
     Period, ResponseHeader, RetryStrategy, Sequence, Timestamp, Variation,
 };
-use crate::driver::token::Action;
 use crate::driver::PhysAddr;
+use crate::driver::token::Action;
 use crate::link::header::{ControlField, Header};
-use crate::link::{test_data, EndpointAddress, LinkErrorMode};
+use crate::link::{EndpointAddress, LinkErrorMode, test_data};
 use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
 use crate::master::error::{
@@ -56,7 +56,7 @@ use crate::master::request::{
     TimeSyncProcedure,
 };
 use crate::master::tasks::file::directory::DirectoryResult;
-use crate::master::test_fixtures::{null, test_result, NullHandler, TestCompletions, TestSink};
+use crate::master::test_fixtures::{NullHandler, TestCompletions, TestSink, null, test_result};
 use crate::master::tests::harness::requests::{
     class_0_request, delay_measure_response, empty_response, free_format_response, unsol_confirm,
     unsol_null, with_con,
@@ -70,8 +70,8 @@ use crate::transport::writer::{Chunk, Transmission};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
 use crate::util::test_support::{
-    feed, fill, named_case, poll_once, proptest_config, Sent, WallClockBound, MASTER_REPLY,
-    MASTER_REQUEST, OUTSTATION_REQUEST,
+    MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST, Sent, WallClockBound, feed, fill, named_case,
+    poll_once, proptest_config,
 };
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);

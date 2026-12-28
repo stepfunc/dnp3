@@ -22,13 +22,13 @@ use crate::link::layer::{Layer, Local};
 use crate::link::parser::{FramePayload, LinkIdentity, Parser};
 use crate::link::reader::{Reader, Step};
 use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode, LinkReadMode, LinkRole};
-use crate::master::extract::{extract_header, Extracted, ProcessableResponse};
+use crate::master::extract::{Extracted, ProcessableResponse, extract_header};
 use crate::master::{HeaderInfo, ReadHandler};
 use crate::transport::assembler::Assembler;
 use crate::transport::header::Header;
 use crate::transport::reader::{ReceiveStep, Receiver};
 
-use super::{input, Source};
+use super::{Source, input};
 
 /// a handler that reads every value it's given
 struct Drain;

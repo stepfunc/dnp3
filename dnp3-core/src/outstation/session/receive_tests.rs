@@ -19,18 +19,18 @@ use crate::outstation::session::core_harness::request_frames;
 use crate::outstation::{OutstationSetup, OutstationTransport};
 use crate::transport::header as transport;
 use crate::transport::sequence::Sequence;
-use crate::util::test_support::fill;
-use crate::util::test_support::poll_once;
 use crate::util::test_support::NullApplication;
 use crate::util::test_support::WallClockBound;
+use crate::util::test_support::fill;
+use crate::util::test_support::poll_once;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::time::Duration;
 
 use crate::app::Period;
-use crate::driver::token::{commit, Action};
+use crate::driver::token::{Action, commit};
 use crate::link::header::{ControlField, Header};
-use crate::link::{test_data, EndpointAddress, LinkReadMode};
+use crate::link::{EndpointAddress, LinkReadMode, test_data};
 use crate::outstation::config::{ChannelConfig, OutstationConfig};
 use crate::outstation::database::{
     Add, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass,

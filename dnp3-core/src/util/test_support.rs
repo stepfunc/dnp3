@@ -24,12 +24,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use scursor::WriteCursor;
 
-use crate::app::parse::parser::HeaderCollection;
 use crate::app::Iin2;
-use crate::driver::token::{Action, Core, Input, Read};
+use crate::app::parse::parser::HeaderCollection;
 use crate::driver::PhysAddr;
+use crate::driver::token::{Action, Core, Input, Read};
 use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
-use crate::link::{test_data, EndpointAddress, LinkRole};
+use crate::link::{EndpointAddress, LinkRole, test_data};
 use crate::master::completion::Completions;
 use crate::master::{self, Master, MasterApplication};
 use crate::outstation::database::read::{DeviceValues, ReadHeaders};
@@ -37,7 +37,7 @@ use crate::outstation::database::{Database, DatabaseAccess};
 use crate::outstation::read_log::Tracing;
 use crate::outstation::{self, Outstation, OutstationApplication};
 use crate::transport::sequence::Sequence;
-use crate::transport::writer::{format_segment, Position};
+use crate::transport::writer::{Position, format_segment};
 use crate::util::clock::{MonotonicTime, Now};
 
 /// request link status from outstation 1024 to master 1, and the master's reply

@@ -7,8 +7,8 @@
 //! The IIN bits of requests the outstation can't or won't process, and the bits the application
 //! sets
 
-use crate::app::parse::header_identity_tests::DATALESS_COUNT_VARIATIONS;
 use crate::app::Timestamp;
+use crate::app::parse::header_identity_tests::DATALESS_COUNT_VARIATIONS;
 use crate::outstation::tests::harness::*;
 use crate::outstation::{ApplicationIin, RequestError};
 use crate::util::test_support::named_case;

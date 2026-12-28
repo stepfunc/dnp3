@@ -31,7 +31,7 @@ use crate::master::{
     FileReadConfig, OpenFile, OpenFileRequest, Request,
 };
 use crate::phys::DEFAULT_WRITE_TIMEOUT;
-use crate::util::channel::{request_queue, RequestReceiver, RequestSender};
+use crate::util::channel::{RequestReceiver, RequestSender, request_queue};
 
 /// Handle to a master task on a stream-based channel (TCP, TLS or serial)
 ///

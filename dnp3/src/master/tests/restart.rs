@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
+use crate::master::tests::harness::link::{LinkHarness, OUTSTATION, fragment};
 use crate::master::tests::harness::requests::response;
 use crate::util::test_support::watchdog;
 

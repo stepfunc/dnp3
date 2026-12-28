@@ -4,14 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::future::{ready, Future};
+use std::future::{Future, ready};
 use std::num::NonZeroUsize;
 
 use tokio::sync::watch;
 
 use crate::app::Shutdown;
 use crate::decode::DecodeLevel;
-use crate::util::run_state::{run_state, RunControl, RunObserver};
+use crate::util::run_state::{RunControl, RunObserver, run_state};
 
 /// How many requests a queue holds unless configured otherwise
 pub(crate) const DEFAULT_QUEUE_SIZE: NonZeroUsize = NonZeroUsize::new(16).unwrap();
@@ -197,7 +197,7 @@ impl<T> RequestReceiver<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::test_support::{poll_once, watchdog, WallClockBound};
+    use crate::util::test_support::{WallClockBound, poll_once, watchdog};
     use std::future::pending;
     use std::pin::pin;
     use std::task::Poll;

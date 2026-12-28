@@ -8,11 +8,11 @@ use core::future::Future;
 use core::mem::DropGuard;
 
 use super::phase::Phase;
-use crate::app::parse::options::ParseOptions;
 use crate::app::Period;
+use crate::app::parse::options::ParseOptions;
 use crate::decode::DecodeLevel;
-use crate::driver::token::{self, Action, Core, CoreOps, Input, PollOutcome};
 use crate::driver::PhysAddr;
+use crate::driver::token::{self, Action, Core, CoreOps, Input, PollOutcome};
 use crate::fmt::Span;
 use crate::link::layer::Local;
 use crate::link::parser::LinkIdentity;

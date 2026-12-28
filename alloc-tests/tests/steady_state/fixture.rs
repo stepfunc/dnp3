@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use dnp3_alloc_tests::{allocations_in, Counts};
+use dnp3_alloc_tests::{Counts, allocations_in};
 use dnp3_core::app::measurement::{AnalogInput, Flags, Time};
 use dnp3_core::app::{EventClasses, FunctionCode, Period, Sequence, Timestamp};
 use dnp3_core::driver::{Action, Core, Input, MonotonicTime, Now, PhysAddr, Read};

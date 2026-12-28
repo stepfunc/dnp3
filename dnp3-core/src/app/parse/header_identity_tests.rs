@@ -292,12 +292,12 @@ fn expected(
         (Q::AllObjects, 110 | 111) => var == 0,
         (Q::Range8 | Q::Range16, 0) => true,
         (Q::Range8 | Q::Range16, 110) if var == 0 && !zero_length => {
-            return Err(E::ZeroLengthOctetData)
+            return Err(E::ZeroLengthOctetData);
         }
         (Q::Range8 | Q::Range16, 110) => true,
         (Q::CountAndPrefix8 | Q::CountAndPrefix16, 0) => var != 254,
         (Q::CountAndPrefix8 | Q::CountAndPrefix16, 111) if var == 0 && !zero_length => {
-            return Err(E::ZeroLengthOctetData)
+            return Err(E::ZeroLengthOctetData);
         }
         (Q::CountAndPrefix8 | Q::CountAndPrefix16, 111) => true,
         (_, 0 | 110 | 111) => false,

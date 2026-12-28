@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use super::{PhysAddr, PhysSettings, Socket, DEFAULT_WRITE_TIMEOUT};
+use super::{DEFAULT_WRITE_TIMEOUT, PhysAddr, PhysSettings, Socket};
 use crate::app::Period;
 use crate::decode::PhysDecodeLevel;
 use crate::util::test_support::LINK_HEADER_LENGTH;
@@ -18,7 +18,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 use crate::util::test_support::tls::bounded_duplex;
-use crate::util::test_support::{poll_once, watchdog, MASTER_REPLY};
+use crate::util::test_support::{MASTER_REPLY, poll_once, watchdog};
 
 // a frame whose ciphertext doesn't fit the duplex
 const FRAME: [u8; 292] = [0xAB; 292];

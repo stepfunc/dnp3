@@ -11,11 +11,11 @@ use arbitrary::{Arbitrary, Unstructured};
 
 use super::case::{
     Answer, AssociationCase, Body, Case, ClassesCase, Command, CommandCase, FileAnswer,
-    FileReadCase, LinkControl, Manage, Object, Op, Part, ReadHeader, Reason, Respond, Source,
-    Station, To, Unsolicited, UserRequest, MASTER, STATIONS,
+    FileReadCase, LinkControl, MASTER, Manage, Object, Op, Part, ReadHeader, Reason, Respond,
+    STATIONS, Source, Station, To, Unsolicited, UserRequest,
 };
 use super::harness::run;
-use crate::wire::{encode_frame, PRM, REQUEST_LINK_STATUS};
+use crate::wire::{PRM, REQUEST_LINK_STATUS, encode_frame};
 
 /// What no input decodes to: every choice the well-formed one, every number 0
 fn plain<T: for<'a> Arbitrary<'a>>() -> T {

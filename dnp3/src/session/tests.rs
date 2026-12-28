@@ -13,7 +13,7 @@ use crate::master::tests::harness::call_task;
 use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig, PollErrorKind};
 use crate::session::wait_for_retry;
 use crate::util::lifecycle::StopReason;
-use crate::util::test_support::{watchdog, NullHandler};
+use crate::util::test_support::{NullHandler, watchdog};
 
 /// An enabled master with no associations, and the channel that controls it
 fn master() -> (MasterChannel<NullHandler>, MasterRunner<NullHandler>) {

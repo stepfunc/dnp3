@@ -9,7 +9,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use super::{wait_for_enabled, wait_for_retry, RoleSession};
+use super::{RoleSession, wait_for_enabled, wait_for_retry};
 use crate::phys::PhysLayer;
 use crate::util::lifecycle::{RunError, StopReason};
 

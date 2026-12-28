@@ -11,8 +11,8 @@ use core::time::Duration;
 
 use crate::app::types::Timestamp;
 use crate::app::variations::{
-    Group102Var1, Group13Var1, Group13Var2, Group34Var1, Group34Var2, Group34Var3, Group43Var1,
-    Group43Var2, Group43Var3, Group43Var4, Group43Var5, Group43Var6, Group43Var7, Group43Var8,
+    Group13Var1, Group13Var2, Group34Var1, Group34Var2, Group34Var3, Group43Var1, Group43Var2,
+    Group43Var3, Group43Var4, Group43Var5, Group43Var6, Group43Var7, Group43Var8, Group102Var1,
 };
 
 /// Enumeration modeling two stable states and an in-transit state
@@ -1132,7 +1132,7 @@ mod tests {
     #[test]
     fn each_flag_family_names_its_bits_in_the_decoded_log() {
         use crate::app::variations::{
-            Group10Var2, Group1Var2, Group20Var1, Group30Var1, Group3Var2,
+            Group1Var2, Group3Var2, Group10Var2, Group20Var1, Group30Var1,
         };
 
         let cases = [
@@ -1159,15 +1159,27 @@ mod tests {
                 "flags: 0x00 [] value: 7",
             ),
             (
-                Group20Var1 { flags: 0xFF, value: 7 }.to_string(),
+                Group20Var1 {
+                    flags: 0xFF,
+                    value: 7,
+                }
+                .to_string(),
                 "flags: 0xFF [ONLINE, RESTART, COMM_LOST, REMOTE_FORCED, LOCAL_FORCED, ROLLOVER, DISCONTINUITY, RESERVED(7)] value: 7",
             ),
             (
-                Group30Var1 { flags: 0, value: -3 }.to_string(),
+                Group30Var1 {
+                    flags: 0,
+                    value: -3,
+                }
+                .to_string(),
                 "flags: 0x00 [] value: -3",
             ),
             (
-                Group30Var1 { flags: 0xFF, value: -3 }.to_string(),
+                Group30Var1 {
+                    flags: 0xFF,
+                    value: -3,
+                }
+                .to_string(),
                 "flags: 0xFF [ONLINE, RESTART, COMM_LOST, REMOTE_FORCED, LOCAL_FORCED, OVER_RANGE, REFERENCE_ERR, RESERVED(7)] value: -3",
             ),
         ];

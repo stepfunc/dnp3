@@ -5,10 +5,10 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::database::DatabaseTypes;
-use crate::shared::{SharedDefinitions, KEEP_ALIVE_VALUE, TIMEOUT_VALUE};
+use crate::shared::{KEEP_ALIVE_VALUE, SharedDefinitions, TIMEOUT_VALUE};
 use crate::transport::{
-    define_create_channel, define_get_local_port, TransportDefinitions, CLIENT_LISTENER,
-    COPIED_SETTINGS, PORT_LISTENER, START_ERRORS, TLS_CONFIG,
+    CLIENT_LISTENER, COPIED_SETTINGS, PORT_LISTENER, START_ERRORS, TLS_CONFIG,
+    TransportDefinitions, define_create_channel, define_get_local_port,
 };
 use oo_bindgen::model::*;
 
@@ -362,12 +362,16 @@ fn define_create_methods(
         create(
             "create_tcp_client_with_handler",
             vec![handler_client(), builder(), handler(), listener()],
-            docs("Create an outstation channel that connects over TCP to the masters a handler chooses"),
+            docs(
+                "Create an outstation channel that connects over TCP to the masters a handler chooses",
+            ),
         )?,
         create(
             "create_tls_client_with_handler",
             vec![handler_client(), tls(), builder(), handler(), listener()],
-            docs("Create an outstation channel that connects over TLS to the masters a handler chooses"),
+            docs(
+                "Create an outstation channel that connects over TLS to the masters a handler chooses",
+            ),
         )?,
         create(
             "create_serial",
@@ -625,9 +629,33 @@ fn define_outstation_config(
         doc("Set the size of the buffer of unsolicited responses (default: 2048)")
             .details("An event that can't fit an empty unsolicited response fragment is dropped when an unsolicited response meets it, as {class:outstation_config.set_solicited_buffer_size()} describes."),
     )?;
-    let set_confirm_timeout = setter(lib, "set_confirm_timeout", DurationType::Milliseconds.into(), TIMEOUT_VALUE, doc("Set the timeout for confirmations of solicited and unsolicited responses (default: 5 seconds)"))?;
-    let set_select_timeout = setter(lib, "set_select_timeout", DurationType::Milliseconds.into(), TIMEOUT_VALUE, doc("Set the time after which an OPERATE that matches a SELECT fails with a timeout (default: 5 seconds)"))?;
-    let set_respond_to_self_address = setter(lib, "set_respond_to_self_address", Primitive::Bool.into(), "Whether to respond", doc("Set whether the outstation responds to requests sent to the self address (default: false)"))?;
+    let set_confirm_timeout = setter(
+        lib,
+        "set_confirm_timeout",
+        DurationType::Milliseconds.into(),
+        TIMEOUT_VALUE,
+        doc(
+            "Set the timeout for confirmations of solicited and unsolicited responses (default: 5 seconds)",
+        ),
+    )?;
+    let set_select_timeout = setter(
+        lib,
+        "set_select_timeout",
+        DurationType::Milliseconds.into(),
+        TIMEOUT_VALUE,
+        doc(
+            "Set the time after which an OPERATE that matches a SELECT fails with a timeout (default: 5 seconds)",
+        ),
+    )?;
+    let set_respond_to_self_address = setter(
+        lib,
+        "set_respond_to_self_address",
+        Primitive::Bool.into(),
+        "Whether to respond",
+        doc(
+            "Set whether the outstation responds to requests sent to the self address (default: false)",
+        ),
+    )?;
     let set_process_broadcast = setter(
         lib,
         "set_process_broadcast",
@@ -644,7 +672,15 @@ fn define_outstation_config(
         "Number of retries, or the maximum value for no limit",
         doc("Set the number of non-regenerated unsolicited retries (default: no limit)"),
     )?;
-    let set_unsolicited_retry_delay = setter(lib, "set_unsolicited_retry_delay", DurationType::Milliseconds.into(), "Delay", doc("Set how long to wait after a failed series of unsolicited responses before starting another (default: 5 seconds)"))?;
+    let set_unsolicited_retry_delay = setter(
+        lib,
+        "set_unsolicited_retry_delay",
+        DurationType::Milliseconds.into(),
+        "Delay",
+        doc(
+            "Set how long to wait after a failed series of unsolicited responses before starting another (default: 5 seconds)",
+        ),
+    )?;
     let set_unsolicited_hold = lib
         .define_method("set_unsolicited_hold", config.clone())?
         .param(

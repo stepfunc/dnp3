@@ -7,8 +7,8 @@
 //! Wire values of the generated enums in `app_enums.rs` and `control/enums.rs`, and the table
 //! check that the enums with a catch-all variant share
 
-use crate::app::control::CommandStatus;
 use crate::app::FunctionCode;
+use crate::app::control::CommandStatus;
 
 const COMMAND_STATUS: &[(CommandStatus, u8)] = &[
     (CommandStatus::Success, 0),

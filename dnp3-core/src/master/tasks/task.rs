@@ -6,18 +6,18 @@
 
 use core::future::Future;
 
-use crate::app::format::write::HeaderWriter;
-use crate::app::parse::parser::Response;
 use crate::app::EventClasses;
 use crate::app::FunctionCode;
 use crate::app::ResponseHeader;
+use crate::app::format::write::HeaderWriter;
+use crate::app::parse::parser::Response;
 use crate::master::association::{Association, Reschedule};
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{
     CommandError, CommandErrorDetail, CommandResponseError, TaskError, TaskErrorDetail,
     TimeSyncError, TimeSyncErrorDetail,
 };
-use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
+use crate::master::extract::{Delivered, ProcessableResponse, extract_measurements};
 use crate::master::file::{FileError, FileErrorDetail};
 use crate::master::poll::ActivePoll;
 use crate::master::request::Classes;

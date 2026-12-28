@@ -10,10 +10,10 @@ pub(crate) mod request;
 pub(crate) mod server;
 pub(crate) mod write_dead_band_request;
 
-use crate::shared::{SharedDefinitions, INVALID_IP_ADDRESS, KEEP_ALIVE_VALUE, TIMEOUT_VALUE};
+use crate::shared::{INVALID_IP_ADDRESS, KEEP_ALIVE_VALUE, SharedDefinitions, TIMEOUT_VALUE};
 use crate::transport::{
-    define_create_channel, TransportDefinitions, CLIENT_LISTENER, COPIED_SETTINGS, PORT_LISTENER,
-    TLS_CONFIG,
+    CLIENT_LISTENER, COPIED_SETTINGS, PORT_LISTENER, TLS_CONFIG, TransportDefinitions,
+    define_create_channel,
 };
 use oo_bindgen::model::*;
 
@@ -789,7 +789,15 @@ fn define_association_config(
         "Classes",
         doc("Set the classes read automatically when the outstation reports events in them"),
     )?;
-    let set_max_queued_user_requests = setter(lib, "set_max_queued_user_requests", Primitive::U16.into(), "Number of requests (0 is treated as 1)", doc("Set how many user requests, such as commands and reads, are queued before more are refused (default: 16)"))?;
+    let set_max_queued_user_requests = setter(
+        lib,
+        "set_max_queued_user_requests",
+        Primitive::U16.into(),
+        "Number of requests (0 is treated as 1)",
+        doc(
+            "Set how many user requests, such as commands and reads, are queued before more are refused (default: 16)",
+        ),
+    )?;
 
     let association_config = lib
         .define_class(&association_config)?
@@ -1208,7 +1216,10 @@ const TASK_ERRORS: &[(&str, &str)] = &[
         "the channel had no connection (or open serial port) for the request: it was disabled, connecting, or waiting to retry",
     ),
     ("shutdown", "master was shutdown"),
-    ("association_removed", "association was removed, or doesn't exist"),
+    (
+        "association_removed",
+        "association was removed, or doesn't exist",
+    ),
     ("bad_encoding", "request data could not be encoded"),
     // appended rather than placed next to bad_response so that the values before them keep their
     // numbers in the enums these errors start

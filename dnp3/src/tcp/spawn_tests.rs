@@ -20,16 +20,16 @@ use crate::master::{
     MasterChannelConfig, MasterConfig, NoReader, ReadHandler,
 };
 use crate::outstation::{OutstationChannel, OutstationConfig};
-use crate::phys::{PhysAddr, PhysLayer, PhysSettings, DEFAULT_WRITE_TIMEOUT};
-use crate::tcp::client::{canned, BLACK_HOLE};
+use crate::phys::{DEFAULT_WRITE_TIMEOUT, PhysAddr, PhysLayer, PhysSettings};
+use crate::tcp::client::{BLACK_HOLE, canned};
 #[cfg(feature = "tls")]
 use crate::tcp::tls::MinTlsVersion;
 use crate::tcp::{
     ClientConnectionHandler, ClientState, ConnectionInfo, Endpoint, EndpointList, TcpClient,
 };
 use crate::util::test_support::{
-    self, outstation_builder, spawn_null_outstation, watchdog, Timeline, MASTER_REPLY,
-    MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
+    self, MASTER_REPLY, MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY,
+    OUTSTATION_REQUEST, Timeline, outstation_builder, spawn_null_outstation, watchdog,
 };
 
 const MASTER: u16 = 1;
@@ -242,7 +242,7 @@ impl ClientConnectionHandler for ScriptedHandler {
 /// The link header of unconfirmed user data from the outstation to `master` with the length field
 /// `length` (the header fields plus the user data)
 fn header_to(master: u16, length: u8) -> [u8; 10] {
-    use crate::util::test_support::{link_frame, OUTSTATION_USER_DATA};
+    use crate::util::test_support::{OUTSTATION_USER_DATA, link_frame};
     // a frame of `length - 5` bytes of user data starts with the header to check
     let body = vec![0; usize::from(length).checked_sub(5).unwrap()];
     let frame = link_frame(OUTSTATION_USER_DATA, master, OUTSTATION, &body);
@@ -255,7 +255,7 @@ const CLASS_0_READ_SEQ_2: [u8; 5] = [0xC2, 0x01, 0x3C, 0x01, 0x06];
 
 /// A frame from `master` carrying a whole application fragment
 fn request(master: u16, fragment: &[u8]) -> Vec<u8> {
-    use crate::util::test_support::{segment_frame, transport_header, MASTER_USER_DATA};
+    use crate::util::test_support::{MASTER_USER_DATA, segment_frame, transport_header};
     segment_frame(
         MASTER_USER_DATA,
         OUTSTATION,
@@ -903,11 +903,13 @@ mod lifecycle {
                 .await
                 .unwrap();
             gated.channel.shutdown();
-            assert!(tokio::time::timeout(secs(1), request)
-                .await
-                .unwrap()
-                .unwrap()
-                .is_err());
+            assert!(
+                tokio::time::timeout(secs(1), request)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .is_err()
+            );
             seen_through_shutdown(&gated.log).await;
         })
         .await;

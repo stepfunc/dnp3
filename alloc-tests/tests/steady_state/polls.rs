@@ -8,7 +8,7 @@ use dnp3_alloc_tests::Counts;
 use dnp3_core::app::Variation;
 use dnp3_core::master::{Classes, ReadRequest};
 
-use crate::fixture::{Cores, Frames, Pair, Setup, Tally, ANALOG_INPUTS, CHANGED_PER_CYCLE, CYCLES};
+use crate::fixture::{ANALOG_INPUTS, CHANGED_PER_CYCLE, CYCLES, Cores, Frames, Pair, Setup, Tally};
 
 /// An integrity poll of class 1, 2 and 3 events and class 0, whose response of 128 analog inputs
 /// spans three link frames.

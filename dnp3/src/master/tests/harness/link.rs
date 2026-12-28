@@ -20,12 +20,12 @@ use crate::master::{
     AssociationConfig, AssociationHandle, MasterChannel, MasterChannelConfig, MasterConfig,
 };
 use crate::phys::PhysLayer;
-use crate::session::wait_for_enabled;
 use crate::session::RoleSession;
+use crate::session::wait_for_enabled;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{
-    link_frame, quiet, segment_frame, transport_header, user_data, MASTER_USER_DATA,
-    OUTSTATION_USER_DATA,
+    MASTER_USER_DATA, OUTSTATION_USER_DATA, link_frame, quiet, segment_frame, transport_header,
+    user_data,
 };
 
 pub(crate) const MASTER: u16 = 1;

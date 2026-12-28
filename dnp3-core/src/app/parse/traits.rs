@@ -6,9 +6,9 @@
 
 use core::fmt::Display;
 
+use crate::app::QualifierCode;
 use crate::app::parse::parser::Width;
 use crate::app::variations::Variation;
-use crate::app::QualifierCode;
 
 use scursor::*;
 

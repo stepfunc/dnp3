@@ -63,8 +63,8 @@ use proptest::prelude::*;
 use proptest::sample::Index;
 
 use super::{
-    auth_response, file_status_response, file_transport_response, file_transport_status_response,
-    quiet_association, task_events, ReaderEvent, RecordingReader,
+    ReaderEvent, RecordingReader, auth_response, file_status_response, file_transport_response,
+    file_transport_status_response, quiet_association, task_events,
 };
 use crate::app::{FileStatus, FunctionCode, ObjectParseError};
 use crate::master::error::TaskErrorDetail;
@@ -73,8 +73,8 @@ use crate::master::session::core_harness::MasterHarness;
 use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::{
-    close_file_request, credentials, open_file_request, read_file_block_request, OpenFields,
-    AUTH_REQUEST,
+    AUTH_REQUEST, OpenFields, close_file_request, credentials, open_file_request,
+    read_file_block_request,
 };
 use crate::master::{FileAction, FileError, FileReadConfig, TaskError, TaskType};
 use crate::util::test_support::proptest_config;

@@ -10,8 +10,8 @@ use crate::app::format;
 use crate::app::parse::parser::SingleHeaderError;
 use crate::app::{FreezeInterval, FunctionCode};
 use crate::app::{Iin, ObjectParseError, ParseErrorCause, Shutdown, Variation};
-use crate::link::error::{LinkFault, ParseError};
 use crate::link::EndpointAddress;
+use crate::link::error::{LinkFault, ParseError};
 use crate::master::association::NoAssociation;
 use crate::master::poll::PollId;
 use crate::util::end::{EndReason, IoFault};
@@ -603,9 +603,9 @@ impl From<Shutdown> for PollError {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::app::variations::Variation;
     use crate::app::FileStatus;
     use crate::app::QualifierCode;
+    use crate::app::variations::Variation;
     use crate::link::error::{FrameError, LogicError};
     use crate::master::file::FileErrorDetail;
     use crate::master::{FileError, FileErrorKind};

@@ -6,8 +6,8 @@
 
 //! Time syncs through the handle, and automatic ones that keep failing while handles make requests
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use sfio_tokio_mock_io::Event;
@@ -17,7 +17,7 @@ use crate::link::LinkErrorMode;
 use crate::master::session::task::MasterRunner;
 use crate::master::tests::harness::call_task;
 use crate::master::tests::harness::link::{
-    endpoint, fragment, LinkHarness, MASTER, OTHER, OUTSTATION,
+    LinkHarness, MASTER, OTHER, OUTSTATION, endpoint, fragment,
 };
 use crate::master::tests::harness::requests::{delay_measure, response};
 use crate::master::{

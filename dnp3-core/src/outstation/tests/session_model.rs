@@ -233,7 +233,15 @@ struct EventObject {
 fn decode_events(mut bytes: &[u8]) -> Result<Vec<EventObject>, String> {
     let mut objects = Vec::new();
     while !bytes.is_empty() {
-        let [group, variation, qualifier, count_low, count_high, rest @ ..] = bytes else {
+        let [
+            group,
+            variation,
+            qualifier,
+            count_low,
+            count_high,
+            rest @ ..,
+        ] = bytes
+        else {
             return Err(format!("the header is cut off: {bytes:02X?}"));
         };
         let kind = match (*group, *variation) {

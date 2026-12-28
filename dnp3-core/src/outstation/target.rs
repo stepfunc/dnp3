@@ -17,8 +17,8 @@ use crate::app::parse::range::RangedSequence;
 use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::{Group34Var1, Group34Var2, Group34Var3, Group50Var1, Group50Var3};
 use crate::app::{FunctionCode, Iin2, QualifierCode, Variation};
-use crate::outstation::database::details::attrs::map::AttrError;
 use crate::outstation::database::EventClass;
+use crate::outstation::database::details::attrs::map::AttrError;
 use crate::outstation::{PointIndices, PointType};
 use crate::util::skipped::{Count, Skipped};
 

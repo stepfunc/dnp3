@@ -4,9 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::Variation;
 use crate::app::attr::{AttrDataType, AttrItem, AttrSet, AttrWriteError, OwnedAttribute};
 use crate::app::format::write::HeaderWriter;
-use crate::app::Variation;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::read_log::ReadLog;
 use scursor::WriteCursor;

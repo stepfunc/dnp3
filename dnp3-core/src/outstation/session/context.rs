@@ -5,8 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use super::state::SessionState;
-use crate::app::parse::options::ParseOptions;
 use crate::app::RequestHeader;
+use crate::app::parse::options::ParseOptions;
 use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::outstation::config::{OutstationConfig, SessionConfig};

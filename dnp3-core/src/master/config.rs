@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::parse::options::ParseOptions;
 use crate::app::BufferSize;
+use crate::app::parse::options::ParseOptions;
 use crate::link::EndpointAddress;
 
 /// Protocol settings of a master: its address, buffer sizes and parsing options

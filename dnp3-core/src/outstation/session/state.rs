@@ -7,13 +7,13 @@
 //! State shared by the outstation protocol state machine.
 
 use super::queued::QueuedRead;
-use crate::app::parse::parser::HeaderCollection;
 use crate::app::EventClasses;
+use crate::app::parse::parser::HeaderCollection;
 use crate::app::{
     Iin1, ObjectParseError, Period, RequestHeader, ResponseFunction, ResponseHeader, Sequence,
 };
-use crate::link::header::BroadcastConfirmMode;
 use crate::link::EndpointAddress;
+use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::control::select::Selection;
 use crate::transport::FragmentAddr;
 use crate::util::clock::MonotonicTime;

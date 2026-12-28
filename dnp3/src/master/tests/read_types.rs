@@ -6,10 +6,10 @@
 
 //! A read with its own handler, requested through the handle
 
-use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
+use crate::master::ReadType;
+use crate::master::tests::harness::link::{LinkHarness, OUTSTATION, fragment};
 use crate::master::tests::harness::requests::{class_0, class_0_request, response_with_data};
 use crate::master::tests::harness::{ReadEvent, ReadEventHandler, TestApp};
-use crate::master::ReadType;
 use crate::util::test_support::{quiet, watchdog};
 
 // catches a read with its own handler whose response also, or only, reaches the association's

@@ -11,11 +11,11 @@
 
 use crate::app::{BufferSize, FunctionCode, Timestamp};
 use crate::link::header::BroadcastConfirmMode;
+use crate::outstation::FreezeType;
+use crate::outstation::PointIndices;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{ApplicationIin, BroadcastAction};
-use crate::outstation::FreezeType;
-use crate::outstation::PointIndices;
 use crate::util::test_support::named_case;
 
 /// the time the application reports, and its six bytes on the wire

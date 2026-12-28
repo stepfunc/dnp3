@@ -403,8 +403,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> ControlVisitor for Respond<'_,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::parse::options::ParseOptions;
     use crate::app::FunctionCode;
+    use crate::app::parse::options::ParseOptions;
 
     const G12V1: [u8; 11] = [0x01, 0x01, 0x64, 0, 0, 0, 0xC8, 0, 0, 0, 0x00];
     const G41V1: [u8; 5] = [0x01, 0x02, 0x03, 0x04, 0x00];

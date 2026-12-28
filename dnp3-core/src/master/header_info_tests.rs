@@ -10,9 +10,9 @@
 use crate::app::parse::header_identity_tests::accepted_headers;
 use crate::app::parse::options::ParseOptions;
 use crate::app::{FunctionCode, QualifierCode, Variation};
-use crate::master::extract::Delivered;
-use crate::master::extract_recorder::{extract_with_options, Kind, Value};
 use crate::master::HeaderInfo;
+use crate::master::extract::Delivered;
+use crate::master::extract_recorder::{Kind, Value, extract_with_options};
 
 use QualifierCode as Q;
 

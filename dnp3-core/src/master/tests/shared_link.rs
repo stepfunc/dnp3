@@ -11,13 +11,13 @@ use crate::master::tests::harness::OTHER;
 use core::time::Duration;
 
 use crate::app::{Period, Sequence};
+use crate::master::TaskError;
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
-use crate::master::session::core_harness::{create_association, Transmission};
-use crate::master::tests::harness::requests::{class_0, class_0_request, empty_response};
+use crate::master::session::core_harness::{Transmission, create_association};
 use crate::master::tests::harness::TestApp;
-use crate::master::TaskError;
-use crate::util::test_support::{named_case, Sent};
+use crate::master::tests::harness::requests::{class_0, class_0_request, empty_response};
+use crate::util::test_support::{Sent, named_case};
 
 const COLD_RESTART: u8 = 0x0D;
 

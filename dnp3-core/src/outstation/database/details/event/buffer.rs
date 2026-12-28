@@ -7,8 +7,8 @@
 use alloc::boxed::Box;
 use core::fmt::Debug;
 
-use crate::app::measurement::{self};
 use crate::app::EventClasses;
+use crate::app::measurement::{self};
 use crate::outstation::database::config::*;
 use crate::outstation::database::variations::*;
 use crate::outstation::database::{EventBufferConfig, EventClass};
@@ -18,8 +18,8 @@ use crate::util::BadWrite;
 use super::records::{EventRecord, EventState, Events};
 use super::writer::EventWriter;
 
-use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::WriteProgress;
+use crate::outstation::database::details::family::Family;
 use crate::outstation::read_log::ReadLog;
 use crate::outstation::{BufferState, ClassCount, PointType};
 use scursor::WriteCursor;

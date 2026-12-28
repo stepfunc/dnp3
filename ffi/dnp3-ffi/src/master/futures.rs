@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::{ffi, FileInfoIterator};
+use crate::{FileInfoIterator, ffi};
 use dnp3::master::FileErrorKind;
 use dnp3::master::*;
 use std::ffi::CString;

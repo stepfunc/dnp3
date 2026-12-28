@@ -8,7 +8,7 @@ use super::test_support::*;
 use super::writer::FrameFormatter;
 use crate::driver::PhysAddr;
 use crate::link::header::AnyAddress;
-use crate::link::{test_data, EndpointAddress, LinkRole};
+use crate::link::{EndpointAddress, LinkRole, test_data};
 use crate::transport::TransportData;
 
 /// a data frame carrying a whole fragment in one segment

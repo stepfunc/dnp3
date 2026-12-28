@@ -25,8 +25,8 @@ use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};
 use crate::master::tests::harness::requests::{
-    close_file_request, credentials, empty_response, empty_response_custom_iin, open_file_request,
-    read_file_block_request, OpenFields, AUTH_REQUEST,
+    AUTH_REQUEST, OpenFields, close_file_request, credentials, empty_response,
+    empty_response_custom_iin, open_file_request, read_file_block_request,
 };
 use crate::util::end::EndReason;
 

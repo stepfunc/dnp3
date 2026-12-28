@@ -8,8 +8,8 @@
 //! PARAMETER_ERROR for indices that aren't installed, each alongside the data it can report, and
 //! the event READs that select no events without an error
 
-use crate::app::measurement::*;
 use crate::app::BufferSize;
+use crate::app::measurement::*;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::*;
 use crate::util::test_support::named_case;

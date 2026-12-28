@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::variations::Group50Var2;
 use crate::app::Timestamp;
+use crate::app::variations::Group50Var2;
 
 /// This object maps to the fields of g50v2
 ///

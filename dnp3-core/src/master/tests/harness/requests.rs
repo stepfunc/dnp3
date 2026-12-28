@@ -12,11 +12,11 @@
 
 use scursor::WriteCursor;
 
+use crate::app::EventClasses;
 use crate::app::format::free_format::FreeFormat;
 use crate::app::format::write::HeaderWriter;
-use crate::app::EventClasses;
 use crate::app::{ControlField, FunctionCode, Iin, Iin1, Iin2, Sequence};
-use crate::master::test_fixtures::{g50_count_of_one, SYSTEM_TIME};
+use crate::master::test_fixtures::{SYSTEM_TIME, g50_count_of_one};
 use crate::master::{Classes, FileCredentials, ReadRequest};
 
 /// A request from the master with sequence `seq`, in one fragment, with `function` and `objects`

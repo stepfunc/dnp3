@@ -9,7 +9,7 @@
 
 use scursor::WriteCursor;
 
-use super::buffer::{decrement, increment, Event};
+use super::buffer::{Event, decrement, increment};
 use super::list::{VecList, Visit};
 use super::log::UnsendableEvent;
 use super::writer::EventWriter;

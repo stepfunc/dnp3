@@ -8,8 +8,8 @@
 //! written byte for byte. Sequence numbers are their values: FIR, FIN, CON and UNS take the top
 //! four bits of the control octet.
 
-use crate::app::control::{Group12Var1, OpType};
 use crate::app::FunctionCode;
+use crate::app::control::{Group12Var1, OpType};
 use crate::master::{Classes, CommandBuilder, CommandHeaders, ReadRequest};
 use dnp3_core::master::CommandSupport;
 

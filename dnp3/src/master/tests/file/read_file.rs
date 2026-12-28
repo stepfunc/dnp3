@@ -15,10 +15,10 @@ use tokio::spawn;
 use tokio::sync::oneshot;
 
 use crate::app::Shutdown;
-use crate::master::tests::harness::link::{endpoint, fragment, LinkHarness, OUTSTATION};
+use crate::master::tests::harness::link::{LinkHarness, OUTSTATION, endpoint, fragment};
 use crate::master::tests::harness::requests::{
-    close_request, file_status_response, file_transport_response, open_request, read_block_request,
-    AUTH_REQUEST,
+    AUTH_REQUEST, close_request, file_status_response, file_transport_response, open_request,
+    read_block_request,
 };
 use crate::master::tests::harness::{ReaderEvent, RecordingReader, TestApp, TestFileReader};
 use crate::master::{

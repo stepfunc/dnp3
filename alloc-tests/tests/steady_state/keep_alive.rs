@@ -7,7 +7,7 @@
 use dnp3_alloc_tests::Counts;
 use dnp3_core::app::Period;
 
-use crate::fixture::{Cores, Frames, Setup, Tally, CYCLE, CYCLES};
+use crate::fixture::{CYCLE, CYCLES, Cores, Frames, Setup, Tally};
 
 /// The master's keep-alive: a REQUEST_LINK_STATUS after a cycle with nothing received, and the
 /// outstation's LINK_STATUS reply.

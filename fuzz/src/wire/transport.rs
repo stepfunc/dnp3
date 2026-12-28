@@ -7,7 +7,7 @@
 //! Transport segments: splitting the fragments the harness sends into frames, and reassembling
 //! the fragments a core sends
 
-use super::frame::{encode_frame, Frame, MASTER_USER_DATA};
+use super::frame::{Frame, MASTER_USER_DATA, encode_frame};
 
 /// The application bytes of a segment, which leave room in a frame for the transport header
 pub(crate) const MAX_SEGMENT_DATA: usize = 249;

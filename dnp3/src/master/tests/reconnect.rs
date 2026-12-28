@@ -20,12 +20,12 @@ use tokio::io::AsyncReadExt;
 use crate::app::Shutdown;
 use crate::master::promise::Promise;
 use crate::master::session::task::MasterRunner;
-use crate::master::tests::harness::link::{endpoint, fragment, LinkHarness, OUTSTATION};
+use crate::master::tests::harness::link::{LinkHarness, OUTSTATION, endpoint, fragment};
 use crate::master::tests::harness::requests::{
     class_0, disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
     unsol_confirm, unsol_with_data,
 };
-use crate::master::tests::harness::{barrier, startup_events, AssocInfoEvent, ReadEvent, TestApp};
+use crate::master::tests::harness::{AssocInfoEvent, ReadEvent, TestApp, barrier, startup_events};
 use crate::master::{
     AssociationConfig, MasterChannel, MasterChannelConfig, MasterConfig, ReadType, TaskError,
 };

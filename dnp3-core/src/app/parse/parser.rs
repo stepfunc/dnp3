@@ -105,7 +105,7 @@ impl<'a> ParsedFragment<'a> {
         let function = match self.kind {
             FragmentKind::Request(function) => function,
             FragmentKind::Response(function, _) => {
-                return Err(RequestValidationError::UnexpectedFunction(function.into()))
+                return Err(RequestValidationError::UnexpectedFunction(function.into()));
             }
         };
 
@@ -129,7 +129,7 @@ impl<'a> ParsedFragment<'a> {
         let (function, iin) = match self.kind {
             FragmentKind::Response(function, iin) => (function, iin),
             FragmentKind::Request(function) => {
-                return Err(ResponseValidationError::UnexpectedFunction(function))
+                return Err(ResponseValidationError::UnexpectedFunction(function));
             }
         };
 

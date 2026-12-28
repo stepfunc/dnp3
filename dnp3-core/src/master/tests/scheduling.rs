@@ -52,7 +52,7 @@ use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::poll::PollId;
 use crate::master::session::core_harness::{
-    create_association_as_configured, MasterHarness, TestMaster,
+    MasterHarness, TestMaster, create_association_as_configured,
 };
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::{

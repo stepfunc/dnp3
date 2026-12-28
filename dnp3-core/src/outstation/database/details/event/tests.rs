@@ -44,14 +44,14 @@
 use proptest::prelude::*;
 use scursor::WriteCursor;
 
-use crate::app::measurement::*;
 use crate::app::EventClasses;
+use crate::app::measurement::*;
+use crate::outstation::ClassCount;
 use crate::outstation::database::config::*;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::variations::*;
 use crate::outstation::database::{EventBufferConfig, EventClass};
 use crate::outstation::read_log::Tracing;
-use crate::outstation::ClassCount;
 use crate::util::test_support::remove_at;
 
 use super::buffer::{EventBuffer, InsertError};

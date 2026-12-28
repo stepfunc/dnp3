@@ -1038,7 +1038,9 @@ pub(crate) enum BadAttribute {
     BadLength(usize),
     /// variation can't be written as an attribute value: 0 doesn't exist, 254 is the request for
     /// all attributes and 255 is the list of attribute variations, which only an outstation sends
-    #[error("Variation {0} can not be written as a device attribute value (0, 254 and 255 are reserved)")]
+    #[error(
+        "Variation {0} can not be written as a device attribute value (0, 254 and 255 are reserved)"
+    )]
     BadVariation(u8),
 }
 
@@ -2215,13 +2217,13 @@ mod test {
         //! private 0 sets and the reserved variations deterministically.
 
         use super::*;
+        use crate::app::FunctionCode;
         use crate::app::format::write::HeaderWriter;
         use crate::app::gen::ranged::RangedVariation;
         use crate::app::parse::options::ParseOptions;
         use crate::app::parse::parser::{HeaderCollection, ObjectHeader, Width};
-        use crate::app::FunctionCode;
-        use crate::master::error::TaskErrorDetail;
         use crate::master::Request;
+        use crate::master::error::TaskErrorDetail;
         use proptest::prelude::*;
 
         /// group, variation, qualifier, start and stop

@@ -23,13 +23,13 @@ use proptest::prelude::*;
 
 use crate::app::measurement::*;
 use crate::app::{QualifierCode, Timestamp, Variation};
+use crate::master::HeaderInfo;
 use crate::master::extract::{Delivered, InvalidResponse};
-use crate::master::extract_recorder::{extract, extract_each_header, Call, Kind, Value};
+use crate::master::extract_recorder::{Call, Kind, Value, extract, extract_each_header};
 use crate::master::test_objects::{
     CTOS_WITH_A_COUNT_OTHER_THAN_ONE, OTHER_RELATIVE_TIME_EVENTS, RELATIVE_TIME_EVENT,
     SYNCHRONIZED_CTO,
 };
-use crate::master::HeaderInfo;
 
 /// One object header of a generated response fragment
 #[derive(Clone, Debug)]
@@ -84,11 +84,7 @@ fn prefix_qualifier(wide: bool) -> QualifierCode {
 
 /// the index an object is encoded with: the low byte with a 1-byte prefix
 fn prefix_index(wide: bool, index: u16) -> u16 {
-    if wide {
-        index
-    } else {
-        index & 0xFF
-    }
+    if wide { index } else { index & 0xFF }
 }
 
 /// the indices of a range of `count` points starting at `start`

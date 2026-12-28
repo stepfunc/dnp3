@@ -11,12 +11,12 @@ use std::collections::VecDeque;
 
 use crate::decode::DecodeLevel;
 use crate::driver::PhysAddr;
+use crate::link::LinkConfig;
+use crate::link::LinkErrorMode;
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{AnyAddress, ControlField, Header};
 use crate::link::layer::Local;
 use crate::link::test_data;
-use crate::link::LinkConfig;
-use crate::link::LinkErrorMode;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::transport::reader::{ReceiveStep, Receiver};
 use crate::transport::writer::{FrameFormatter, Transmission};
@@ -250,11 +250,7 @@ impl Harness {
     /// queue the frames, then read until something is available
     pub(super) fn deliver(&mut self, frames: &[Vec<u8>]) -> Option<Item> {
         self.queue(frames);
-        if self.read() {
-            self.pop()
-        } else {
-            None
-        }
+        if self.read() { self.pop() } else { None }
     }
 
     /// the replies written since the last call

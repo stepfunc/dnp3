@@ -19,7 +19,7 @@ use crate::link::LinkErrorMode;
 use crate::master::session::task::MasterRunner;
 use crate::master::{MasterApplication, MasterChannel, MasterChannelConfig};
 use crate::phys::{PhysLayer, Socket};
-use crate::session::{wait_for_enabled, RoleSession};
+use crate::session::{RoleSession, wait_for_enabled};
 use crate::tcp::accept::{Acceptor, Listen, ServerEvent};
 use crate::tcp::task_pool::TaskPool;
 use crate::tcp::{ServerHandle, TcpServer};
@@ -663,13 +663,13 @@ mod tests {
     use crate::link::EndpointAddress;
     use crate::master::promise::Promise;
     use crate::master::tests::harness::call_task;
-    use crate::master::tests::harness::link::{fragment, request_segment, MASTER, OUTSTATION};
+    use crate::master::tests::harness::link::{MASTER, OUTSTATION, fragment, request_segment};
     use crate::master::{AssociationError, PollErrorKind, TaskError, TaskErrorKind};
-    use crate::tcp::accept::test_util::{assert_closed, Fault, FaultyListener, LOOPBACK, RESET};
+    use crate::tcp::accept::test_util::{Fault, FaultyListener, LOOPBACK, RESET, assert_closed};
     use crate::util::shutdown::ShutdownSignal;
     use crate::util::test_support::{
-        link_frame, null, quiet, sees_close, watchdog, NullHandler, MASTER_REPLY,
-        NULL_UNSOLICITED_HEADER, OUTSTATION_REQUEST,
+        MASTER_REPLY, NULL_UNSOLICITED_HEADER, NullHandler, OUTSTATION_REQUEST, link_frame, null,
+        quiet, sees_close, watchdog,
     };
     use dnp3_core::master::UserRequest;
 

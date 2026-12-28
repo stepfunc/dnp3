@@ -30,9 +30,9 @@ impl<'a> Group70Var8<'a> {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::app::format::free_format::FreeFormat;
-    use crate::app::format::WriteError;
     use crate::app::Variation;
+    use crate::app::format::WriteError;
+    use crate::app::format::free_format::FreeFormat;
     use scursor::WriteCursor;
 
     impl FreeFormat for Group70Var8<'_> {

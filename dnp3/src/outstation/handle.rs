@@ -7,13 +7,13 @@
 use std::sync::Arc;
 
 use dnp3_core::outstation::ChannelConfig;
-use tokio::sync::{watch, Notify};
+use tokio::sync::{Notify, watch};
 
 use crate::app::{BufferSize, Period};
 use crate::decode::DecodeLevel;
 use crate::outstation::database::{Database, DatabaseAccess, SharedDatabase};
 use crate::phys::DEFAULT_WRITE_TIMEOUT;
-use crate::util::run_state::{run_state, RunControl, RunObserver};
+use crate::util::run_state::{RunControl, RunObserver, run_state};
 
 /// Settings that the outstations of a channel share
 ///

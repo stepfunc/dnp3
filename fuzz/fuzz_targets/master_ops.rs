@@ -7,7 +7,7 @@
 //! Runs `master_ops`; see `dnp3_core_fuzz::master`
 #![no_main]
 
-use dnp3_core_fuzz::master::{run, Case};
+use dnp3_core_fuzz::master::{Case, run};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|case: Case| run(&case));

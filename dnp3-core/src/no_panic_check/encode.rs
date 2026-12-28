@@ -51,15 +51,16 @@ use crate::app::control::{
     CommandStatus, ControlCode, Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4,
     OpType, TripCloseCode,
 };
-use crate::app::format::write::{start_request, HeaderWriter};
+use crate::app::format::write::{HeaderWriter, start_request};
 use crate::app::variations::{Group50Var1, Group50Var3};
 use crate::app::{
     ControlField as AppControlField, FunctionCode, PermissionSet, Permissions, Timestamp, Variation,
 };
 use crate::app::{EventClasses, FreezeInterval};
-use crate::link::format::{format_data_frame, format_header_only, Payload};
+use crate::link::format::{Payload, format_data_frame, format_header_only};
 use crate::link::header::{AnyAddress, ControlField, Header as LinkHeader};
 use crate::link::{EndpointAddress, LinkRole};
+use crate::master::tasks::OneShotRequest;
 use crate::master::tasks::auto::AutoTask;
 use crate::master::tasks::empty_response::EmptyResponseRequest;
 use crate::master::tasks::file::authenticate::AuthFileRequest;
@@ -69,7 +70,6 @@ use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::tasks::file::write_block::WriteBlockRequest;
 use crate::master::tasks::file::{write_auth, write_close, write_open_read, write_read};
 use crate::master::tasks::restart::RestartType;
-use crate::master::tasks::OneShotRequest;
 use crate::master::{
     AuthKey, BlockNumber, Classes, CommandBuilder, CommandHeaders, CommandSupport, DeadBandHeader,
     EmptyResponseFunction, FileCredentials, FileHandle, OpenMode, ReadRequest, Request,
