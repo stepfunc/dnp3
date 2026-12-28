@@ -20,7 +20,7 @@ members = [
 [workspace.dependencies]
 sfio-tokio-ffi = "0.10"
 sfio-tracing-ffi = "0.10"
-oo-bindgen = "0.9"
+oo-bindgen = "0.9.1"
 log = { version = "0.4", default-features = false }
 tracing = { version = "0.1", default-features = false }
 tracing-subscriber = "0.3"

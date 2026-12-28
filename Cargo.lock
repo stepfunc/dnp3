@@ -1107,9 +1107,9 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oo-bindgen"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a0bc5adddeebcce67a392749ce317a9b22ebd65128a1da0509d4e90a8fab043"
+checksum = "3fbc40b74abb71bc5ff06d1a22af6fa73bcb9c8e83fbfcec7bcdd5904ffb0765"
 dependencies = [
  "anyhow",
  "backtrace",
