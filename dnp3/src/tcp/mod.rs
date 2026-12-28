@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+pub use channel_logging::*;
 pub use client_state::*;
 pub(crate) use connect::*;
 pub use connector::*;
@@ -20,6 +21,7 @@ pub use transport::*;
 pub mod tls;
 
 mod accept;
+mod channel_logging;
 mod client_state;
 mod connect;
 mod connector;

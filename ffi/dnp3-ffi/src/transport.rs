@@ -12,7 +12,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use dnp3::link::LinkErrorMode;
-use dnp3::tcp::{Endpoint, InvalidEndpoint, TcpClient, TcpServer};
+use dnp3::tcp::{ChannelLoggingMode, Endpoint, InvalidEndpoint, TcpClient, TcpServer};
 use dnp3::udp::UdpEndpoint;
 
 use crate::client_connection_handler::ClientConnectionHandlerAdapter;
@@ -69,12 +69,14 @@ impl TcpHandlerSettings {
 struct TcpOptions {
     link_error_mode: Option<LinkErrorMode>,
     no_delay: Option<bool>,
+    channel_logging: Option<ChannelLoggingMode>,
 }
 
 impl TcpOptions {
     fn apply(self, client: TcpClient) -> TcpClient {
         let client = set(client, self.link_error_mode, TcpClient::link_error_mode);
-        set(client, self.no_delay, TcpClient::no_delay)
+        let client = set(client, self.no_delay, TcpClient::no_delay);
+        set(client, self.channel_logging, TcpClient::channel_logging)
     }
 }
 
@@ -110,6 +112,15 @@ pub(crate) fn socket_addr(address: &CStr, port: u16) -> Result<SocketAddr, Param
         Ok(ip) => Ok(SocketAddr::new(ip, port)),
         // the scope of an IPv6 address, as in fe80::1%3, parses only as part of a socket address
         Err(_) => Ok(format!("[{address}]:{port}").parse()?),
+    }
+}
+
+impl From<ffi::ChannelLoggingMode> for ChannelLoggingMode {
+    fn from(from: ffi::ChannelLoggingMode) -> Self {
+        match from {
+            ffi::ChannelLoggingMode::Verbose => ChannelLoggingMode::Verbose,
+            ffi::ChannelLoggingMode::StateChanges => ChannelLoggingMode::StateChanges,
+        }
     }
 }
 
@@ -191,6 +202,16 @@ pub(crate) unsafe fn tcp_client_config_set_no_delay(instance: *mut TcpClientConf
     });
 }
 
+pub(crate) unsafe fn tcp_client_config_set_channel_logging(
+    instance: *mut TcpClientConfig,
+    value: ffi::ChannelLoggingMode,
+) {
+    Config::set(instance, |mut x| {
+        x.options.channel_logging = Some(value.into());
+        x
+    });
+}
+
 pub(crate) unsafe fn tcp_handler_config_create(
     name: &CStr,
 ) -> Result<*mut TcpHandlerConfig, ParamError> {
@@ -217,6 +238,16 @@ pub(crate) unsafe fn tcp_handler_config_set_link_error_mode(
 pub(crate) unsafe fn tcp_handler_config_set_no_delay(instance: *mut TcpHandlerConfig, value: bool) {
     Config::set(instance, |mut x| {
         x.options.no_delay = Some(value);
+        x
+    });
+}
+
+pub(crate) unsafe fn tcp_handler_config_set_channel_logging(
+    instance: *mut TcpHandlerConfig,
+    value: ffi::ChannelLoggingMode,
+) {
+    Config::set(instance, |mut x| {
+        x.options.channel_logging = Some(value.into());
         x
     });
 }

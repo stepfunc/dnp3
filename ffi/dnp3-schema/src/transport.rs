@@ -46,11 +46,13 @@ pub(crate) fn define(
     shared: &SharedDefinitions,
 ) -> BackTraced<TransportDefinitions> {
     let (tls_client_config, tls_server_config) = crate::tls::define(lib, shared)?;
+    let channel_logging_mode = define_channel_logging_mode(lib)?;
 
     Ok(TransportDefinitions {
         tcp_client_config: define_tcp_config(
             lib,
             shared,
+            &channel_logging_mode,
             "tcp_client_config",
             (
                 "endpoints",
@@ -62,6 +64,7 @@ pub(crate) fn define(
         tcp_handler_config: define_tcp_config(
             lib,
             shared,
+            &channel_logging_mode,
             "tcp_handler_config",
             (
                 "name",
@@ -127,10 +130,26 @@ pub(crate) fn define_get_local_port(
     Ok(method)
 }
 
+fn define_channel_logging_mode(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
+    let mode = lib
+        .define_enum("channel_logging_mode")?
+        .push("verbose", "Log each failed attempt at the WARN level, with its cause. It repeats for as long as the endpoint can't be reached, as often as the client tries.")?
+        .push("state_changes", "Log each failed attempt at the DEBUG level. This keeps a long outage out of the log, but the reason that an endpoint can't be reached, such as a wrong host name or a bad certificate, is then logged only at the DEBUG level. The client's listener is told that an attempt failed, but not why.")?
+        .doc(
+            doc("How a TCP or TLS client logs its failed attempts to connect")
+                .details("Changes of state are logged the same way in both modes: a new connection at the INFO level, and a lost one at the WARN level.")
+                .details("With TLS 1.3, a server that refuses the client's certificate does so after the client's handshake completes, so it shows as a connection that is made and then lost, again and again, in both modes."),
+        )?
+        .build()?;
+
+    Ok(mode)
+}
+
 /// Define the settings class `name` of a TCP client, created with `param`
 fn define_tcp_config(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
+    channel_logging_mode: &EnumHandle,
     name: &str,
     param: (&str, FunctionArgument, &str),
     summary: &str,
@@ -167,12 +186,19 @@ fn define_tcp_config(
         )?
         .build()?;
 
+    let set_channel_logging = lib
+        .define_method("set_channel_logging", config.clone())?
+        .param("value", channel_logging_mode.clone(), "Logging mode")?
+        .doc("Set how the client logs its failed attempts to connect (default: {enum:channel_logging_mode.verbose})")?
+        .build()?;
+
     let config = lib
         .define_class(&config)?
         .constructor(constructor)?
         .destructor(destructor)?
         .method(set_link_error_mode)?
         .method(set_no_delay)?
+        .method(set_channel_logging)?
         .doc(
             doc(summary)
                 .details("It can be used for any number of channels. Each one copies it, so later changes don't affect that channel. Use it from one thread at a time."),

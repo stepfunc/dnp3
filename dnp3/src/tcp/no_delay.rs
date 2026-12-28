@@ -8,6 +8,6 @@ use crate::phys::Socket;
 
 pub(crate) fn configure_no_delay<S: Socket>(value: bool, stream: &S) {
     if let Err(err) = stream.set_nodelay(value) {
-        tracing::info!("Unable to set TCP_NODELAY to {}: {}", value, err);
+        tracing::warn!("Unable to set TCP_NODELAY to {}: {}", value, err);
     }
 }

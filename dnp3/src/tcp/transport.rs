@@ -10,7 +10,9 @@ use tokio::net::TcpListener;
 
 use crate::app::{BoxedListener, Listener, NullListener};
 use crate::link::LinkErrorMode;
-use crate::tcp::{ClientConnectionHandler, ClientState, EndpointList, PostConnectionHandler};
+use crate::tcp::{
+    ChannelLoggingMode, ClientConnectionHandler, ClientState, EndpointList, PostConnectionHandler,
+};
 
 /// A TCP or TLS client: where it connects, and how it treats the connection
 ///
@@ -20,6 +22,7 @@ pub struct TcpClient {
     pub(crate) handler: Box<dyn ClientConnectionHandler>,
     pub(crate) link_error_mode: LinkErrorMode,
     pub(crate) no_delay: bool,
+    pub(crate) channel_logging: ChannelLoggingMode,
     pub(crate) listener: Box<dyn BoxedListener<ClientState>>,
     pub(crate) post_connection: PostConnectionHandler,
 }
@@ -30,6 +33,7 @@ impl std::fmt::Debug for TcpClient {
             .field("endpoint", &self.handler.endpoint_span_name())
             .field("link_error_mode", &self.link_error_mode)
             .field("no_delay", &self.no_delay)
+            .field("channel_logging", &self.channel_logging)
             .finish_non_exhaustive()
     }
 }
@@ -46,6 +50,7 @@ impl TcpClient {
             handler,
             link_error_mode: LinkErrorMode::Close,
             no_delay: true,
+            channel_logging: ChannelLoggingMode::default(),
             listener: Box::new(NullListener),
             post_connection: PostConnectionHandler::Tcp,
         }
@@ -69,6 +74,15 @@ impl TcpClient {
     pub fn no_delay(self, value: bool) -> Self {
         Self {
             no_delay: value,
+            ..self
+        }
+    }
+
+    /// How the client logs its failed attempts to connect (default: [`ChannelLoggingMode::Verbose`])
+    #[must_use]
+    pub fn channel_logging(self, value: ChannelLoggingMode) -> Self {
+        Self {
+            channel_logging: value,
             ..self
         }
     }

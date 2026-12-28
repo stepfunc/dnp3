@@ -10,7 +10,9 @@ use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::RoleSession;
 use crate::tcp::no_delay::configure_no_delay;
-use crate::tcp::{ClientState, ConnectionInfo, Endpoint, TcpClient};
+use crate::tcp::{
+    ChannelLoggingMode, ClientState, ConnectError, ConnectionInfo, Endpoint, TcpClient,
+};
 use crate::util::deadline;
 use crate::util::lifecycle::RunError;
 use std::future::Future;
@@ -65,6 +67,17 @@ impl<S: RoleSession> ClientTask<S> {
     }
 }
 
+// here and not beside the type, since the module is the log's target
+impl ChannelLoggingMode {
+    /// Log a failed attempt to connect, whose cause nothing else reports
+    fn log_failed_attempt(self, args: std::fmt::Arguments<'_>) {
+        match self {
+            Self::Verbose => tracing::warn!("{args}"),
+            Self::StateChanges => tracing::debug!("{args}"),
+        }
+    }
+}
+
 impl TcpClient {
     /// Connect to the first endpoint of the handler's that accepts, or fail with the delay the
     /// handler asks for once it has none left to try. Its caller cancels it for a stop
@@ -94,7 +107,8 @@ impl TcpClient {
         let addrs = match info.endpoint.resolve().await {
             Ok(addrs) => addrs,
             Err(err) => {
-                tracing::warn!("Unable to resolve: '{}', err: {err}", info.endpoint);
+                self.channel_logging
+                    .log_failed_attempt(format_args!("unable to resolve {}: {err}", info.endpoint));
                 if let Some(name) = info.endpoint.host_name() {
                     self.handler.resolution_failed(name);
                 }
@@ -116,18 +130,26 @@ impl TcpClient {
     ) -> Option<PhysLayer> {
         let hostname = info.endpoint.host_name();
         match hostname {
-            None => tracing::info!("connecting to {addr}"),
-            Some(_) => tracing::info!("connecting to {addr} ({})", info.endpoint),
+            None => tracing::debug!("connecting to {addr}"),
+            Some(_) => tracing::debug!("connecting to {addr} ({})", info.endpoint),
         }
         self.handler.connecting(addr, hostname);
 
-        let phys = self
+        match self
             .connect_socket(addr, info.timeout, info.local_endpoint)
-            .await;
-        if phys.is_none() {
-            self.handler.connect_failed(addr, hostname);
+            .await
+        {
+            Ok(phys) => {
+                tracing::info!("connected to {addr}");
+                Some(phys)
+            }
+            Err(err) => {
+                self.channel_logging
+                    .log_failed_attempt(format_args!("failed to connect to {addr}: {err}"));
+                self.handler.connect_failed(addr, hostname);
+                None
+            }
         }
-        phys
     }
 
     async fn connect_socket(
@@ -135,59 +157,37 @@ impl TcpClient {
         addr: SocketAddr,
         timeout: Option<Period>,
         local_endpoint: Option<SocketAddr>,
-    ) -> Option<PhysLayer> {
+    ) -> Result<PhysLayer, ConnectError> {
         let socket = open_socket(addr, local_endpoint)?;
         let fut = connect(socket, addr);
         let result = match timeout {
             None => fut.await,
-            Some(timeout) => match deadline::timeout(timeout, fut).await {
-                Ok(x) => x,
-                Err(_) => {
-                    tracing::warn!("unable to connect to {addr} within timeout of {timeout}");
-                    return None;
-                }
-            },
+            Some(timeout) => deadline::timeout(timeout, fut)
+                .await
+                .map_err(|_| ConnectError::Timeout(timeout))?,
         };
-
-        let stream = match result {
-            Ok(x) => x,
-            Err(err) => {
-                tracing::warn!("failed to connect to {}: {}", addr, err);
-                return None;
-            }
-        };
+        let stream = result.map_err(ConnectError::Connect)?;
 
         configure_no_delay(self.no_delay, &stream);
 
-        let phys = self.post_connection.post_connect(stream, &addr).await?;
-
-        tracing::info!("connected to {}", addr);
-
-        Some(phys)
+        self.post_connection.post_connect(stream).await
     }
 }
 
-/// A socket to connect to `addr` with, bound to `local` if it's set. A failure is logged
-fn open_socket(addr: SocketAddr, local: Option<SocketAddr>) -> Option<TcpSocket> {
-    let result = if addr.is_ipv4() {
+/// A socket to connect to `addr` with, bound to `local` if it's set
+fn open_socket(addr: SocketAddr, local: Option<SocketAddr>) -> Result<TcpSocket, ConnectError> {
+    let socket = if addr.is_ipv4() {
         TcpSocket::new_v4()
     } else {
         TcpSocket::new_v6()
-    };
-    let socket = match result {
-        Ok(x) => x,
-        Err(err) => {
-            tracing::warn!("unable to create socket: {}", err);
-            return None;
-        }
-    };
-    if let Some(local) = local {
-        if let Err(err) = socket.bind(local) {
-            tracing::warn!("unable to bind socket to {}: {}", local, err);
-            return None;
-        }
     }
-    Some(socket)
+    .map_err(ConnectError::Socket)?;
+    if let Some(local) = local {
+        socket
+            .bind(local)
+            .map_err(|err| ConnectError::Bind(local, err))?;
+    }
+    Ok(socket)
 }
 
 impl<S: RoleSession> Connection for ClientTask<S> {
@@ -258,7 +258,7 @@ impl TcpClient {
             }
             Err(OpenError::Stop(reason)) => Err(OpenError::Stop(reason)),
             Err(OpenError::Retry(delay)) => {
-                tracing::info!("waiting {} ms to retry connection", delay.as_millis());
+                tracing::debug!("waiting {} ms to retry connection", delay.as_millis());
                 self.listener
                     .update_boxed(ClientState::WaitAfterFailedConnect(delay))
                     .await;
@@ -280,7 +280,7 @@ impl TcpClient {
             .await;
 
         if !reconnect_delay.is_zero() {
-            tracing::warn!("waiting {reconnect_delay:?} to reconnect");
+            tracing::debug!("waiting {reconnect_delay:?} to reconnect");
         }
         reconnect_delay
     }
