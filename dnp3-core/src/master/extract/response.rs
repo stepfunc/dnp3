@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::gen::count::CountVariation;
+use crate::app::generated::count::CountVariation;
 use crate::app::measurement::*;
 use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::variations::*;

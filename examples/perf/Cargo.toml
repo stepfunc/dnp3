@@ -1,7 +1,7 @@
 [package]
 name = "perf-tests"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 authors = ["Step Function I/O LLC <info@stepfunc.io>"]
 description = "DNP3 Performance test application"
 license-file = "../../LICENSE.txt"

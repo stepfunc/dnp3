@@ -84,8 +84,7 @@ pub type OutstationServerBuilder = slot::Slot<outstation::ServerBuilder>;
 pub(crate) unsafe fn runtime_handle(
     runtime: *mut Runtime,
 ) -> Result<RuntimeHandle, ffi::ParamError> {
-    Ok(runtime
-        .as_ref()
+    Ok(unsafe { runtime.as_ref() }
         .ok_or(ffi::ParamError::NullParameter)?
         .handle()?)
 }

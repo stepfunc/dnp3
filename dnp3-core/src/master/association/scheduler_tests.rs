@@ -467,17 +467,17 @@ impl ModelAssociation {
         }
 
         for (index, poll) in self.polls.iter().enumerate() {
-            if let Some(poll) = poll {
-                if poll.next <= now {
-                    return AssocNext::Run(Work::Poll(index));
-                }
+            if let Some(poll) = poll
+                && poll.next <= now
+            {
+                return AssocNext::Run(Work::Poll(index));
             }
         }
 
-        if let Some(at) = self.keep_alive_at {
-            if at <= now {
-                return AssocNext::Run(Work::KeepAlive);
-            }
+        if let Some(at) = self.keep_alive_at
+            && at <= now
+        {
+            return AssocNext::Run(Work::KeepAlive);
         }
 
         let mut wake = earliest(time_sync_retry, self.keep_alive_at);
@@ -1093,10 +1093,11 @@ fn apply(model: &mut Model, system: &mut System, mut running: Option<&mut Runnin
                     association.received(now.monotonic);
                     association.observe_iin(iin);
                 }
-                if let Some(running) = running.as_deref_mut() {
-                    if running.assoc == index && iin.restart {
-                        running.restart_seen = true;
-                    }
+                if let Some(running) = running.as_deref_mut()
+                    && running.assoc == index
+                    && iin.restart
+                {
+                    running.restart_seen = true;
                 }
                 let association = system.association(index);
                 association.on_link_activity(now);
@@ -1137,10 +1138,11 @@ fn apply(model: &mut Model, system: &mut System, mut running: Option<&mut Runnin
                 model.association(index).and_then(|x| x.polls.get_mut(poll))
             {
                 model_poll.next = now.monotonic;
-                if let Some(running) = running {
-                    if running.assoc == index && running.work == Work::Poll(poll) {
-                        running.poll_demanded = true;
-                    }
+                if let Some(running) = running
+                    && running.assoc == index
+                    && running.work == Work::Poll(poll)
+                {
+                    running.poll_demanded = true;
                 }
             }
             // a removed poll isn't found
@@ -1244,10 +1246,10 @@ fn run(case: Case) -> Result<(), TestCaseError> {
             }
             Op::Event(event) => apply(&mut model, &mut system, None, *event),
             Op::Sleep => {
-                if let Some(at) = wake.take() {
-                    if at > system.time {
-                        system.time = at;
-                    }
+                if let Some(at) = wake.take()
+                    && at > system.time
+                {
+                    system.time = at;
                 }
             }
             Op::Reconnect => {

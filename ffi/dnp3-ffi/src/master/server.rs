@@ -32,18 +32,16 @@ pub struct IdentifiedLinkHandler {
 
 pub(crate) unsafe fn master_server_destroy(instance: *mut MasterServer) {
     if !instance.is_null() {
-        drop(Box::from_raw(instance));
+        drop(unsafe { Box::from_raw(instance) });
     }
 }
 
 pub(crate) unsafe fn master_server_get_local_port(instance: *mut MasterServer) -> u16 {
-    instance
-        .as_ref()
-        .map_or(0, |server| server.local_addr().port())
+    unsafe { instance.as_ref() }.map_or(0, |server| server.local_addr().port())
 }
 
 pub(crate) unsafe fn master_server_shutdown(instance: *mut MasterServer) {
-    if let Some(server) = instance.as_ref() {
+    if let Some(server) = unsafe { instance.as_ref() } {
         server.shutdown();
     }
 }
@@ -54,9 +52,9 @@ pub(crate) unsafe fn master_server_start_tcp(
     link_id_config: *mut crate::LinkIdConfig,
     connection_handler: ffi::ConnectionHandler,
 ) -> Result<*mut MasterServer, ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
-    let tcp = Config::copy(tcp)?.server();
-    let server = dnp3::tcp::MasterServer::new(tcp, Config::copy(link_id_config)?);
+    let runtime = unsafe { crate::runtime_handle(runtime) }?;
+    let tcp = unsafe { Config::copy(tcp) }?.server();
+    let server = dnp3::tcp::MasterServer::new(tcp, unsafe { Config::copy(link_id_config) }?);
     let (handle, task) = runtime.block_on(server.bind())??;
     runtime.spawn(task.run(connection_handler))?;
     Ok(Box::into_raw(Box::new(handle)))
@@ -67,12 +65,12 @@ pub(crate) fn link_id_config_create() -> *mut crate::LinkIdConfig {
 }
 
 pub(crate) unsafe fn link_id_config_destroy(instance: *mut crate::LinkIdConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn link_id_config_set_max_tasks(instance: *mut crate::LinkIdConfig, value: u16) {
     let value = NonZeroUsize::new(value.into()).unwrap_or(NonZeroUsize::MIN);
-    Config::set(instance, |x| x.max_tasks(value));
+    unsafe { Config::set(instance, |x| x.max_tasks(value)) };
 }
 
 pub(crate) unsafe fn link_id_config_set_timeout(
@@ -80,14 +78,14 @@ pub(crate) unsafe fn link_id_config_set_timeout(
     value: Duration,
 ) {
     let value = Period::saturating(value);
-    Config::set(instance, |x| x.timeout(value));
+    unsafe { Config::set(instance, |x| x.timeout(value)) };
 }
 
 pub(crate) unsafe fn link_id_config_set_decode_level(
     instance: *mut crate::LinkIdConfig,
     value: ffi::PhysDecodeLevel,
 ) {
-    Config::set(instance, |x| x.decode_level(value.into()));
+    unsafe { Config::set(instance, |x| x.decode_level(value.into())) };
 }
 
 pub(crate) unsafe fn accept_handler_accept(
@@ -95,9 +93,9 @@ pub(crate) unsafe fn accept_handler_accept(
     error_mode: ffi::LinkErrorMode,
     config: *mut crate::MasterChannelConfig,
 ) -> Result<(), ParamError> {
-    let handler = instance.as_mut().ok_or(ParamError::NullParameter)?;
+    let handler = unsafe { instance.as_mut() }.ok_or(ParamError::NullParameter)?;
     handler.action = Some(AcceptAction::Accept(
-        AcceptConfig::new(Config::copy(config)?).link_error_mode(error_mode.into()),
+        AcceptConfig::new(unsafe { Config::copy(config) }?).link_error_mode(error_mode.into()),
     ));
     Ok(())
 }
@@ -107,16 +105,17 @@ pub(crate) unsafe fn identified_link_handler_accept(
     error_mode: ffi::LinkErrorMode,
     config: *mut crate::MasterChannelConfig,
 ) -> Result<(), ParamError> {
-    let handler = instance.as_mut().ok_or(ParamError::NullParameter)?;
-    handler.action =
-        Some(AcceptConfig::new(Config::copy(config)?).link_error_mode(error_mode.into()));
+    let handler = unsafe { instance.as_mut() }.ok_or(ParamError::NullParameter)?;
+    handler.action = Some(
+        AcceptConfig::new(unsafe { Config::copy(config) }?).link_error_mode(error_mode.into()),
+    );
     Ok(())
 }
 
 pub(crate) unsafe fn accept_handler_get_link_identity(
     instance: *mut AcceptHandler,
 ) -> Result<(), ParamError> {
-    let handler = instance.as_mut().ok_or(ParamError::NullParameter)?;
+    let handler = unsafe { instance.as_mut() }.ok_or(ParamError::NullParameter)?;
     handler.action = Some(AcceptAction::GetLinkIdentity);
     Ok(())
 }

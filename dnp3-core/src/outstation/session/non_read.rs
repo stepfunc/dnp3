@@ -10,7 +10,7 @@ use super::response::{Prepared, ResponseSlot};
 use super::state::{ControlRequest, LastValidRequest, UnsolicitedState};
 use crate::app::FreezeInterval;
 use crate::app::format::write::HeaderWriter;
-use crate::app::gen::count::CountVariation;
+use crate::app::generated::count::CountVariation;
 use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::{Group52Var1, Group52Var2};

@@ -108,10 +108,12 @@ pub(crate) unsafe fn tls_server_config_set_max_handshakes(
     max: u16,
 ) {
     let max = NonZeroUsize::new(max.into()).unwrap_or(NonZeroUsize::MIN);
-    Config::set(instance, |x| TlsServerSettings {
-        max_handshakes: Some(max),
-        ..x
-    });
+    unsafe {
+        Config::set(instance, |x| TlsServerSettings {
+            max_handshakes: Some(max),
+            ..x
+        })
+    };
 }
 
 /// `client`, with its connections secured by TLS

@@ -337,7 +337,7 @@ fn handshake<S: Socket>(
     stream: S,
     id: u64,
     addr: SocketAddr,
-) -> impl Future<Output = Handshake> {
+) -> impl Future<Output = Handshake> + use<S> {
     // boxed because the `async` block would hold it twice, about 1,700 more bytes
     let handshake = Box::pin(config.handle_connection(stream));
     // a disabled outstation still takes its connections, to close them, so only a shutdown counts
@@ -410,7 +410,7 @@ mod tests {
         application: A,
         listener: L,
         filter: AddressFilter,
-    ) -> Result<(OutstationChannel, impl Future<Output = ()>), FilterError> {
+    ) -> Result<(OutstationChannel, impl Future<Output = ()> + use<A, L>), FilterError> {
         let (builder, channel, _) = single_outstation(config, application);
         let task = server.add_channel(builder, filter, listener)?;
         channel.enable();
@@ -1324,10 +1324,10 @@ mod tests {
 
         impl Listener<ConnectionState> for HoldsDisconnected {
             async fn update(&mut self, state: ConnectionState) {
-                if state == ConnectionState::Disconnected {
-                    if let Some(released) = self.0.take() {
-                        released.await.unwrap();
-                    }
+                if state == ConnectionState::Disconnected
+                    && let Some(released) = self.0.take()
+                {
+                    released.await.unwrap();
                 }
             }
         }

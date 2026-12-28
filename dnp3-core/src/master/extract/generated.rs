@@ -16,8 +16,8 @@
 // This file is auto-generated. Do not edit manually
 //
 
-use crate::app::gen::prefixed::PrefixedVariation;
-use crate::app::gen::ranged::RangedVariation;
+use crate::app::generated::prefixed::PrefixedVariation;
+use crate::app::generated::ranged::RangedVariation;
 use crate::app::measurement::Time;
 use crate::app::parse::traits::Index;
 use crate::app::QualifierCode;

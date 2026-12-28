@@ -47,7 +47,7 @@ pub(crate) mod format;
 mod parse_error;
 
 #[rustfmt::skip]
-pub(crate) mod gen;
+pub(crate) mod generated;
 
 #[cfg(test)]
 mod variation_tests;

@@ -913,11 +913,10 @@ impl LifecycleModel {
             deadline,
             ..
         } = self.phase
+            && running == slot
         {
-            if running == slot {
-                self.complete(id, Err(err));
-                self.phase = Phase::Unanswered { slot, deadline };
-            }
+            self.complete(id, Err(err));
+            self.phase = Phase::Unanswered { slot, deadline };
         }
         for request in assoc.queue {
             self.complete(request.id, Err(err));

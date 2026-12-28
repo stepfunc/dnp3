@@ -257,10 +257,10 @@ struct MasterApp(Rc<Observed>);
 
 impl MasterApp {
     fn fold<I: Iterator<Item = (u16, u64, Flags)>>(&self, info: HeaderInfo, values: I) {
-        if let Some(variations) = self.0.variations.borrow_mut().as_mut() {
-            if !variations.contains(&info.variation) {
-                variations.push(info.variation);
-            }
+        if let Some(variations) = self.0.variations.borrow_mut().as_mut()
+            && !variations.contains(&info.variation)
+        {
+            variations.push(info.variation);
         }
         let fold = values.fold(self.0.fold.get(), Fold::add);
         self.0.fold.set(black_box(fold));

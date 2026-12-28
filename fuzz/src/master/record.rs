@@ -192,10 +192,11 @@ impl Record {
         header: Header,
         values: &[Observed],
     ) {
-        if read_type != ReadType::Unsolicited && self.abort {
-            if let Some(running) = &mut self.running {
-                running.aborted = true;
-            }
+        if read_type != ReadType::Unsolicited
+            && self.abort
+            && let Some(running) = &mut self.running
+        {
+            running.aborted = true;
         }
         if self.observer.whole_frames {
             self.ledger.see(station, header, values);

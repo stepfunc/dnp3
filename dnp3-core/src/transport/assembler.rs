@@ -796,13 +796,13 @@ mod tests {
                 };
 
                 let mut discards = Vec::new();
-                if segment.fir {
-                    if let Some((bytes, last)) = &series {
-                        discards.push(Discard::NewSeries {
-                            len: bytes.len(),
-                            source: last.info.source,
-                        });
-                    }
+                if segment.fir
+                    && let Some((bytes, last)) = &series
+                {
+                    discards.push(Discard::NewSeries {
+                        len: bytes.len(),
+                        source: last.info.source,
+                    });
                 }
 
                 let broadcast = segment.info.destination.broadcast().is_some();

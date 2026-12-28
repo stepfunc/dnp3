@@ -11,7 +11,7 @@
 
 use core::time::Duration;
 
-use crate::app::gen::prefixed::PrefixedVariation;
+use crate::app::generated::prefixed::PrefixedVariation;
 use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{ObjectHeader, ParsedFragment};

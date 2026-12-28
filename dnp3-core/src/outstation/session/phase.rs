@@ -505,10 +505,10 @@ impl Active {
             return Self::stage_idle(IdleTx::LinkStatus);
         }
 
-        if let Some(unsol) = &mut slots.unsol {
-            if let Some((seq, kind)) = ctx.stage_unsolicited(unsol) {
-                return Self::stage_idle(IdleTx::Unsolicited { seq, kind });
-            }
+        if let Some(unsol) = &mut slots.unsol
+            && let Some((seq, kind)) = ctx.stage_unsolicited(unsol)
+        {
+            return Self::stage_idle(IdleTx::Unsolicited { seq, kind });
         }
 
         Self::idle()

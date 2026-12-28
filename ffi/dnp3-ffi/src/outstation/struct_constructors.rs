@@ -52,9 +52,8 @@ pub(crate) unsafe fn address_filter_add(
     address_filter: *mut AddressFilter,
     address: &CStr,
 ) -> Result<(), ffi::ParamError> {
-    let address_filter = address_filter
-        .as_mut()
-        .ok_or(ffi::ParamError::NullParameter)?;
+    let address_filter =
+        unsafe { address_filter.as_mut() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = address.to_str()?.parse()?;
 
     match address_filter {
@@ -75,7 +74,7 @@ pub(crate) unsafe fn address_filter_add(
 
 pub(crate) unsafe fn address_filter_destroy(address_filter: *mut AddressFilter) {
     if !address_filter.is_null() {
-        drop(Box::from_raw(address_filter));
+        drop(unsafe { Box::from_raw(address_filter) });
     }
 }
 

@@ -11,7 +11,7 @@ use crate::app::control::{
     CommandObject, CommandStatus, Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4,
 };
 use crate::app::format::write::HeaderWriter;
-use crate::app::gen::prefixed::PrefixedVariation;
+use crate::app::generated::prefixed::PrefixedVariation;
 use crate::app::parse::count::CountSequence;
 use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::parse::prefix::Prefix;

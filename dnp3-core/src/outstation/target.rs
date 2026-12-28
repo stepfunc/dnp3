@@ -5,9 +5,9 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::attr::{AttrSet, Attribute};
-use crate::app::gen::count::CountVariation;
-use crate::app::gen::prefixed::PrefixedVariation;
-use crate::app::gen::ranged::RangedVariation;
+use crate::app::generated::count::CountVariation;
+use crate::app::generated::prefixed::PrefixedVariation;
+use crate::app::generated::ranged::RangedVariation;
 use crate::app::parse::bit::BitSequence;
 use crate::app::parse::count::CountSequence;
 use crate::app::parse::index_list::IndexList;

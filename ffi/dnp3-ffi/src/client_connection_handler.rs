@@ -23,12 +23,12 @@ pub(crate) unsafe fn connection_info_create(
 }
 
 pub(crate) unsafe fn connection_info_destroy(instance: *mut ConnectionInfo) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn connection_info_set_timeout(instance: *mut ConnectionInfo, timeout: Duration) {
     let timeout = crate::optional_period(timeout);
-    Config::set(instance, |x| dnp3::ffi::set_connection_timeout(x, timeout));
+    unsafe { Config::set(instance, |x| dnp3::ffi::set_connection_timeout(x, timeout)) };
 }
 
 pub(crate) unsafe fn connection_info_set_local_endpoint(
@@ -37,7 +37,7 @@ pub(crate) unsafe fn connection_info_set_local_endpoint(
     port: u16,
 ) -> Result<(), ParamError> {
     let local = crate::transport::socket_addr(address, port)?;
-    Config::update(instance, |x| x.local_endpoint(local))
+    unsafe { Config::update(instance, |x| x.local_endpoint(local)) }
 }
 
 pub(crate) unsafe fn connection_info_set_master_address(
@@ -45,7 +45,7 @@ pub(crate) unsafe fn connection_info_set_master_address(
     address: u16,
 ) -> Result<(), ParamError> {
     let address = EndpointAddress::try_new(address)?;
-    Config::update(instance, |x| x.master_address(address))
+    unsafe { Config::update(instance, |x| x.master_address(address)) }
 }
 
 pub struct NextEndpointAction {
@@ -66,8 +66,8 @@ pub(crate) unsafe fn next_endpoint_action_connect_to(
     instance: *mut NextEndpointAction,
     info: *const ConnectionInfo,
 ) -> Result<(), ParamError> {
-    let action = instance.as_mut().ok_or(ParamError::NullParameter)?;
-    action.action = Ok(Config::copy(info)?);
+    let action = unsafe { instance.as_mut() }.ok_or(ParamError::NullParameter)?;
+    action.action = Ok(unsafe { Config::copy(info) }?);
     Ok(())
 }
 
@@ -75,7 +75,7 @@ pub(crate) unsafe fn next_endpoint_action_sleep_for(
     instance: *mut NextEndpointAction,
     duration: Duration,
 ) -> Result<(), ParamError> {
-    let action = instance.as_mut().ok_or(ParamError::NullParameter)?;
+    let action = unsafe { instance.as_mut() }.ok_or(ParamError::NullParameter)?;
 
     if duration.is_zero() {
         tracing::warn!("next_endpoint_action_sleep_for called with zero duration");

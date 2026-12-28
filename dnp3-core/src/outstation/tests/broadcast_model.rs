@@ -505,10 +505,10 @@ impl Model {
                     kind: UnsolicitedKind::Event(retries),
                     ..
                 } = &mut self.phase
+                    && function == FunctionCode::DisableUnsolicited
+                    && ran
                 {
-                    if function == FunctionCode::DisableUnsolicited && ran {
-                        *retries = Some(0);
-                    }
+                    *retries = Some(0);
                 }
             }
             Phase::Idle => {

@@ -72,7 +72,7 @@ pub(crate) unsafe fn outstation_server_builder_create(
     tcp: *mut crate::TcpServerConfig,
     link_error_mode: ffi::LinkErrorMode,
 ) -> Result<*mut crate::OutstationServerBuilder, ffi::ParamError> {
-    let tcp = Config::copy(tcp)?.server();
+    let tcp = unsafe { Config::copy(tcp) }?.server();
     Ok(Slot::create(ServerBuilder {
         server: Server::new(tcp, link_error_mode.into()),
         channels: Vec::new(),
@@ -82,7 +82,7 @@ pub(crate) unsafe fn outstation_server_builder_create(
 pub(crate) unsafe fn outstation_server_builder_destroy(
     instance: *mut crate::OutstationServerBuilder,
 ) {
-    Slot::destroy(instance)
+    unsafe { Slot::destroy(instance) }
 }
 
 pub(crate) unsafe fn outstation_server_builder_add_channel(
@@ -91,16 +91,17 @@ pub(crate) unsafe fn outstation_server_builder_add_channel(
     filter: *mut AddressFilter,
     listener: ffi::ConnectionStateListener,
 ) -> Result<*mut OutstationChannel, ffi::ParamError> {
-    let ChannelBuilder { builder, channel } = Slot::take_from(builder)?;
-    let filter = filter
-        .as_ref()
+    let ChannelBuilder { builder, channel } = unsafe { Slot::take_from(builder) }?;
+    let filter = unsafe { filter.as_ref() }
         .ok_or(ffi::ParamError::NullParameter)?
         .into();
-    Slot::with(instance, |x| {
-        let task = x.server.add_channel(builder, filter, listener)?;
-        x.channels.push(task);
-        Ok::<_, FilterError>(())
-    })??;
+    unsafe {
+        Slot::with(instance, |x| {
+            let task = x.server.add_channel(builder, filter, listener)?;
+            x.channels.push(task);
+            Ok::<_, FilterError>(())
+        })
+    }??;
     Ok(Box::into_raw(Box::new(channel)))
 }
 
@@ -108,8 +109,8 @@ pub(crate) unsafe fn outstation_server_start_tcp(
     runtime: *mut Runtime,
     builder: *mut crate::OutstationServerBuilder,
 ) -> Result<*mut OutstationServer, ffi::ParamError> {
-    let builder = Slot::take_from(builder)?;
-    start_server(runtime, builder)
+    let builder = unsafe { Slot::take_from(builder) }?;
+    unsafe { start_server(runtime, builder) }
 }
 
 pub(crate) unsafe fn outstation_server_start_tls(
@@ -117,9 +118,9 @@ pub(crate) unsafe fn outstation_server_start_tls(
     builder: *mut crate::OutstationServerBuilder,
     tls: *mut crate::TlsServerConfig,
 ) -> Result<*mut OutstationServer, ffi::ParamError> {
-    let mut builder = Slot::take_from(builder)?;
-    set_server_tls(&mut builder.server, Config::copy(tls)?);
-    start_server(runtime, builder)
+    let mut builder = unsafe { Slot::take_from(builder) }?;
+    set_server_tls(&mut builder.server, unsafe { Config::copy(tls) }?);
+    unsafe { start_server(runtime, builder) }
 }
 
 /// Bind the server, then spawn its channels and the task that accepts their connections
@@ -127,7 +128,7 @@ unsafe fn start_server(
     runtime: *mut Runtime,
     builder: ServerBuilder,
 ) -> Result<*mut OutstationServer, ffi::ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
+    let runtime = unsafe { crate::runtime_handle(runtime) }?;
     let ServerBuilder { server, channels } = builder;
     let (handle, task) = runtime.block_on(server.bind())??;
     for channel in channels {
@@ -139,25 +140,23 @@ unsafe fn start_server(
 
 pub(crate) unsafe fn outstation_server_destroy(server: *mut OutstationServer) {
     if !server.is_null() {
-        drop(Box::from_raw(server));
+        drop(unsafe { Box::from_raw(server) });
     }
 }
 
 pub(crate) unsafe fn outstation_server_get_local_port(server: *mut OutstationServer) -> u16 {
-    server
-        .as_ref()
-        .map_or(0, |server| server.local_addr().port())
+    unsafe { server.as_ref() }.map_or(0, |server| server.local_addr().port())
 }
 
 pub(crate) unsafe fn outstation_server_shutdown(server: *mut OutstationServer) {
-    if let Some(server) = server.as_ref() {
+    if let Some(server) = unsafe { server.as_ref() } {
         server.shutdown();
     }
 }
 
 pub(crate) unsafe fn outstation_destroy(outstation: *mut Outstation) {
     if !outstation.is_null() {
-        drop(Box::from_raw(outstation));
+        drop(unsafe { Box::from_raw(outstation) });
     }
 }
 
@@ -165,7 +164,7 @@ pub(crate) unsafe fn outstation_transaction(
     outstation: *mut Outstation,
     callback: ffi::DatabaseTransaction,
 ) {
-    if let Some(outstation) = outstation.as_ref() {
+    if let Some(outstation) = unsafe { outstation.as_ref() } {
         outstation.transaction(|database| {
             callback.execute(database as *mut _);
         });
@@ -178,10 +177,12 @@ pub(crate) unsafe fn outstation_channel_create_tcp_client(
     builder: *mut crate::OutstationChannelBuilder,
     listener: ffi::ClientStateListener,
 ) -> Result<*mut OutstationChannel, ffi::ParamError> {
-    create_channel(runtime, builder, |builder| {
-        let client = Config::copy(client)?.client(listener);
-        Ok(builder.tcp_client(client))
-    })
+    unsafe {
+        create_channel(runtime, builder, |builder| {
+            let client = Config::copy(client)?.client(listener);
+            Ok(builder.tcp_client(client))
+        })
+    }
 }
 
 pub(crate) unsafe fn outstation_channel_create_tls_client(
@@ -191,10 +192,12 @@ pub(crate) unsafe fn outstation_channel_create_tls_client(
     builder: *mut crate::OutstationChannelBuilder,
     listener: ffi::ClientStateListener,
 ) -> Result<*mut OutstationChannel, ffi::ParamError> {
-    create_channel(runtime, builder, |builder| {
-        let client = with_tls(Config::copy(client)?.client(listener), Config::copy(tls)?);
-        Ok(builder.tcp_client(client))
-    })
+    unsafe {
+        create_channel(runtime, builder, |builder| {
+            let client = with_tls(Config::copy(client)?.client(listener), Config::copy(tls)?);
+            Ok(builder.tcp_client(client))
+        })
+    }
 }
 
 pub(crate) unsafe fn outstation_channel_create_tcp_client_with_handler(
@@ -204,10 +207,12 @@ pub(crate) unsafe fn outstation_channel_create_tcp_client_with_handler(
     handler: ffi::ClientConnectionHandler,
     listener: ffi::ClientStateListener,
 ) -> Result<*mut OutstationChannel, ffi::ParamError> {
-    create_channel(runtime, builder, |builder| {
-        let client = Config::copy(client)?.client(handler, listener);
-        Ok(builder.tcp_client(client))
-    })
+    unsafe {
+        create_channel(runtime, builder, |builder| {
+            let client = Config::copy(client)?.client(handler, listener);
+            Ok(builder.tcp_client(client))
+        })
+    }
 }
 
 pub(crate) unsafe fn outstation_channel_create_tls_client_with_handler(
@@ -218,13 +223,15 @@ pub(crate) unsafe fn outstation_channel_create_tls_client_with_handler(
     handler: ffi::ClientConnectionHandler,
     listener: ffi::ClientStateListener,
 ) -> Result<*mut OutstationChannel, ffi::ParamError> {
-    create_channel(runtime, builder, |builder| {
-        let client = with_tls(
-            Config::copy(client)?.client(handler, listener),
-            Config::copy(tls)?,
-        );
-        Ok(builder.tcp_client(client))
-    })
+    unsafe {
+        create_channel(runtime, builder, |builder| {
+            let client = with_tls(
+                Config::copy(client)?.client(handler, listener),
+                Config::copy(tls)?,
+            );
+            Ok(builder.tcp_client(client))
+        })
+    }
 }
 
 pub(crate) unsafe fn outstation_channel_create_serial(
@@ -233,10 +240,12 @@ pub(crate) unsafe fn outstation_channel_create_serial(
     builder: *mut crate::OutstationChannelBuilder,
     listener: ffi::PortStateListener,
 ) -> Result<*mut OutstationChannel, ffi::ParamError> {
-    create_channel(runtime, builder, |builder| {
-        let port = Config::copy(port)?;
-        Ok(port.outstation(builder, listener))
-    })
+    unsafe {
+        create_channel(runtime, builder, |builder| {
+            let port = Config::copy(port)?;
+            Ok(port.outstation(builder, listener))
+        })
+    }
 }
 
 pub(crate) unsafe fn outstation_channel_create_udp(
@@ -244,20 +253,22 @@ pub(crate) unsafe fn outstation_channel_create_udp(
     udp: *mut crate::OutstationUdpConfig,
     builder: *mut crate::OutstationChannelBuilder,
 ) -> Result<*mut OutstationChannel, ffi::ParamError> {
-    create_channel(runtime, builder, |builder| {
-        let udp = Config::copy(udp)?;
-        Ok(builder.udp(udp))
-    })
+    unsafe {
+        create_channel(runtime, builder, |builder| {
+            let udp = Config::copy(udp)?;
+            Ok(builder.udp(udp))
+        })
+    }
 }
 
 pub(crate) unsafe fn outstation_channel_destroy(channel: *mut OutstationChannel) {
     if !channel.is_null() {
-        drop(Box::from_raw(channel));
+        drop(unsafe { Box::from_raw(channel) });
     }
 }
 
 pub(crate) unsafe fn outstation_channel_shutdown(channel: *mut OutstationChannel) {
-    if let Some(channel) = channel.as_ref() {
+    if let Some(channel) = unsafe { channel.as_ref() } {
         channel.shutdown();
     }
 }
@@ -266,19 +277,19 @@ pub(crate) unsafe fn outstation_channel_set_decode_level(
     channel: *mut OutstationChannel,
     level: ffi::DecodeLevel,
 ) {
-    if let Some(channel) = channel.as_ref() {
+    if let Some(channel) = unsafe { channel.as_ref() } {
         channel.set_decode_level(level.into());
     }
 }
 
 pub(crate) unsafe fn outstation_channel_enable(channel: *mut OutstationChannel) {
-    if let Some(channel) = channel.as_ref() {
+    if let Some(channel) = unsafe { channel.as_ref() } {
         channel.enable();
     }
 }
 
 pub(crate) unsafe fn outstation_channel_disable(channel: *mut OutstationChannel) {
-    if let Some(channel) = channel.as_ref() {
+    if let Some(channel) = unsafe { channel.as_ref() } {
         channel.disable();
     }
 }
@@ -296,8 +307,8 @@ where
         OutstationBuilder<adapters::Application>,
     ) -> Result<OutstationTask<adapters::Application>, ffi::ParamError>,
 {
-    let ChannelBuilder { builder, channel } = Slot::take_from(builder)?;
-    let runtime = crate::runtime_handle(runtime)?;
+    let ChannelBuilder { builder, channel } = unsafe { Slot::take_from(builder) }?;
+    let runtime = unsafe { crate::runtime_handle(runtime) }?;
     runtime.spawn(connect(builder)?.run())?;
     Ok(Box::into_raw(Box::new(channel)))
 }
@@ -309,7 +320,7 @@ pub(crate) unsafe fn outstation_channel_builder_create() -> *mut crate::Outstati
 pub(crate) unsafe fn outstation_channel_builder_destroy(
     instance: *mut crate::OutstationChannelBuilder,
 ) {
-    Slot::destroy(instance)
+    unsafe { Slot::destroy(instance) }
 }
 
 pub(crate) unsafe fn outstation_channel_builder_set_decode_level(
@@ -318,7 +329,7 @@ pub(crate) unsafe fn outstation_channel_builder_set_decode_level(
 ) {
     let value = value.into();
     // returns nothing, so a null or used-up builder is ignored, here and in the other setters
-    let _ = Slot::with(instance, |x| x.channel.set_decode_level(value));
+    let _ = unsafe { Slot::with(instance, |x| x.channel.set_decode_level(value)) };
 }
 
 pub(crate) unsafe fn outstation_channel_builder_set_write_timeout(
@@ -326,7 +337,7 @@ pub(crate) unsafe fn outstation_channel_builder_set_write_timeout(
     value: Duration,
 ) {
     let timeout = Period::saturating(value);
-    let _ = Slot::with(instance, |x| x.update_config(|c| c.write_timeout(timeout)));
+    let _ = unsafe { Slot::with(instance, |x| x.update_config(|c| c.write_timeout(timeout))) };
 }
 
 pub(crate) unsafe fn outstation_channel_builder_set_rx_buffer_size(
@@ -334,7 +345,7 @@ pub(crate) unsafe fn outstation_channel_builder_set_rx_buffer_size(
     value: u16,
 ) {
     let size = BufferSize::saturating(value.into());
-    let _ = Slot::with(instance, |x| x.update_config(|c| c.rx_buffer_size(size)));
+    let _ = unsafe { Slot::with(instance, |x| x.update_config(|c| c.rx_buffer_size(size))) };
 }
 
 pub(crate) unsafe fn outstation_channel_builder_set_keep_alive(
@@ -342,7 +353,7 @@ pub(crate) unsafe fn outstation_channel_builder_set_keep_alive(
     value: Duration,
 ) {
     let keep_alive = crate::optional_period(value);
-    let _ = Slot::with(instance, |x| x.update_config(|c| c.keep_alive(keep_alive)));
+    let _ = unsafe { Slot::with(instance, |x| x.update_config(|c| c.keep_alive(keep_alive))) };
 }
 
 pub(crate) unsafe fn outstation_channel_builder_add_outstation(
@@ -354,13 +365,15 @@ pub(crate) unsafe fn outstation_channel_builder_add_outstation(
     // the builder is checked first, so a consumed one reports that before a bad argument does.
     // It is out of its class while the callbacks of a refused outstation drop, which runs foreign
     // code
-    let handle = Slot::with(instance, |x| {
-        let config = Config::copy(config)?;
-        let database = DatabaseHandle::new(Database::new(Config::copy(database)?));
-        let application = adapters::Application::new(application, database.clone());
-        let handle = dnp3::ffi::add_outstation(&mut x.builder, config, database, application)?;
-        Ok::<_, ffi::ParamError>(handle)
-    })??;
+    let handle = unsafe {
+        Slot::with(instance, |x| {
+            let config = Config::copy(config)?;
+            let database = DatabaseHandle::new(Database::new(Config::copy(database)?));
+            let application = adapters::Application::new(application, database.clone());
+            let handle = dnp3::ffi::add_outstation(&mut x.builder, config, database, application)?;
+            Ok::<_, ffi::ParamError>(handle)
+        })
+    }??;
     Ok(Box::into_raw(Box::new(handle)))
 }
 
@@ -376,28 +389,28 @@ pub(crate) unsafe fn outstation_udp_config_create(
 }
 
 pub(crate) unsafe fn outstation_udp_config_destroy(instance: *mut crate::OutstationUdpConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn outstation_udp_config_set_socket_mode(
     instance: *mut crate::OutstationUdpConfig,
     value: ffi::UdpSocketMode,
 ) {
-    Config::set(instance, |x| x.socket_mode(value.into()));
+    unsafe { Config::set(instance, |x| x.socket_mode(value.into())) };
 }
 
 pub(crate) unsafe fn outstation_udp_config_set_read_mode(
     instance: *mut crate::OutstationUdpConfig,
     value: ffi::LinkReadMode,
 ) {
-    Config::set(instance, |x| x.read_mode(value.into()));
+    unsafe { Config::set(instance, |x| x.read_mode(value.into())) };
 }
 
 pub(crate) unsafe fn outstation_udp_config_set_retry_strategy(
     instance: *mut crate::OutstationUdpConfig,
     value: ffi::RetryStrategy,
 ) {
-    Config::set(instance, |x| x.retry(value.into()));
+    unsafe { Config::set(instance, |x| x.retry(value.into())) };
 }
 
 pub(crate) unsafe fn outstation_config_create(
@@ -412,7 +425,7 @@ pub(crate) unsafe fn outstation_config_create(
 }
 
 pub(crate) unsafe fn outstation_config_destroy(instance: *mut crate::OutstationConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn outstation_config_set_solicited_buffer_size(
@@ -420,7 +433,7 @@ pub(crate) unsafe fn outstation_config_set_solicited_buffer_size(
     value: u16,
 ) {
     let size = BufferSize::saturating(value.into());
-    Config::set(instance, |x| x.solicited_buffer_size(size));
+    unsafe { Config::set(instance, |x| x.solicited_buffer_size(size)) };
 }
 
 pub(crate) unsafe fn outstation_config_set_unsolicited_buffer_size(
@@ -428,7 +441,7 @@ pub(crate) unsafe fn outstation_config_set_unsolicited_buffer_size(
     value: u16,
 ) {
     let size = BufferSize::saturating(value.into());
-    Config::set(instance, |x| x.unsolicited_buffer_size(size));
+    unsafe { Config::set(instance, |x| x.unsolicited_buffer_size(size)) };
 }
 
 pub(crate) unsafe fn outstation_config_set_confirm_timeout(
@@ -436,7 +449,7 @@ pub(crate) unsafe fn outstation_config_set_confirm_timeout(
     value: Duration,
 ) {
     let timeout = Period::saturating(value);
-    Config::set(instance, |x| x.confirm_timeout(timeout));
+    unsafe { Config::set(instance, |x| x.confirm_timeout(timeout)) };
 }
 
 pub(crate) unsafe fn outstation_config_set_select_timeout(
@@ -444,35 +457,35 @@ pub(crate) unsafe fn outstation_config_set_select_timeout(
     value: Duration,
 ) {
     let timeout = Period::saturating(value);
-    Config::set(instance, |x| x.select_timeout(timeout));
+    unsafe { Config::set(instance, |x| x.select_timeout(timeout)) };
 }
 
 pub(crate) unsafe fn outstation_config_set_respond_to_self_address(
     instance: *mut crate::OutstationConfig,
     value: bool,
 ) {
-    Config::set(instance, |x| x.respond_to_self_address(value));
+    unsafe { Config::set(instance, |x| x.respond_to_self_address(value)) };
 }
 
 pub(crate) unsafe fn outstation_config_set_process_broadcast(
     instance: *mut crate::OutstationConfig,
     value: bool,
 ) {
-    Config::set(instance, |x| x.process_broadcast(value));
+    unsafe { Config::set(instance, |x| x.process_broadcast(value)) };
 }
 
 pub(crate) unsafe fn outstation_config_set_support_unsolicited(
     instance: *mut crate::OutstationConfig,
     value: bool,
 ) {
-    Config::set(instance, |x| x.support_unsolicited(value));
+    unsafe { Config::set(instance, |x| x.support_unsolicited(value)) };
 }
 
 pub(crate) unsafe fn outstation_config_set_respond_to_any_master(
     instance: *mut crate::OutstationConfig,
     value: bool,
 ) {
-    Config::set(instance, |x| x.respond_to_any_master(value));
+    unsafe { Config::set(instance, |x| x.respond_to_any_master(value)) };
 }
 
 pub(crate) unsafe fn outstation_config_set_max_unsolicited_retries(
@@ -481,7 +494,7 @@ pub(crate) unsafe fn outstation_config_set_max_unsolicited_retries(
 ) {
     // the maximum means no limit, as it did when this was a struct field
     let value = (value != u32::MAX).then(|| usize::try_from(value).unwrap_or(usize::MAX));
-    Config::set(instance, |x| x.max_unsolicited_retries(value));
+    unsafe { Config::set(instance, |x| x.max_unsolicited_retries(value)) };
 }
 
 pub(crate) unsafe fn outstation_config_set_unsolicited_retry_delay(
@@ -489,9 +502,11 @@ pub(crate) unsafe fn outstation_config_set_unsolicited_retry_delay(
     value: Duration,
 ) {
     // a delay shorter than a period's minimum is raised to it
-    Config::set(instance, |x| {
-        x.unsolicited_retry_delay(Period::saturating(value))
-    });
+    unsafe {
+        Config::set(instance, |x| {
+            x.unsolicited_retry_delay(Period::saturating(value))
+        })
+    };
 }
 
 pub(crate) unsafe fn outstation_config_set_unsolicited_hold(
@@ -508,7 +523,7 @@ pub(crate) unsafe fn outstation_config_set_unsolicited_hold(
             None => hold,
         }
     });
-    Config::set(instance, |x| x.unsolicited_hold(hold));
+    unsafe { Config::set(instance, |x| x.unsolicited_hold(hold)) };
 }
 
 pub(crate) unsafe fn outstation_config_set_max_controls_per_request(
@@ -517,21 +532,21 @@ pub(crate) unsafe fn outstation_config_set_max_controls_per_request(
 ) {
     // the maximum means no limit, as it did when this was a struct field
     let value = (value != u16::MAX).then_some(value);
-    Config::set(instance, |x| x.max_controls_per_request(value));
+    unsafe { Config::set(instance, |x| x.max_controls_per_request(value)) };
 }
 
 pub(crate) unsafe fn outstation_config_set_max_non_read_headers(
     instance: *mut crate::OutstationConfig,
     value: u16,
 ) {
-    Config::set(instance, |x| x.max_non_read_headers(value));
+    unsafe { Config::set(instance, |x| x.max_non_read_headers(value)) };
 }
 
 pub(crate) unsafe fn outstation_config_set_parse_zero_length_strings(
     instance: *mut crate::OutstationConfig,
     value: bool,
 ) {
-    Config::set(instance, |x| x.parse_zero_length_strings(value));
+    unsafe { Config::set(instance, |x| x.parse_zero_length_strings(value)) };
 }
 
 pub(crate) unsafe fn database_config_create(
@@ -541,21 +556,21 @@ pub(crate) unsafe fn database_config_create(
 }
 
 pub(crate) unsafe fn database_config_destroy(instance: *mut crate::DatabaseConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn database_config_set_class_zero(
     instance: *mut crate::DatabaseConfig,
     value: ffi::ClassZeroConfig,
 ) {
-    Config::set(instance, |x| x.class_zero(value.into()));
+    unsafe { Config::set(instance, |x| x.class_zero(value.into())) };
 }
 
 pub(crate) unsafe fn database_config_set_max_read_selection(
     instance: *mut crate::DatabaseConfig,
     value: u16,
 ) {
-    Config::set(instance, |x| x.max_read_selection(value));
+    unsafe { Config::set(instance, |x| x.max_read_selection(value)) };
 }
 
 impl Listener<ConnectionState> for ffi::ConnectionStateListener {
