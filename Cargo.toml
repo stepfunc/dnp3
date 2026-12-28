@@ -53,6 +53,10 @@ missing_docs = "deny"
 unused = { level = "deny", priority = -1 }
 missing_copy_implementations = "deny"
 
+# `-D warnings` doesn't reach Cargo's own lints
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+
 [workspace.lints.clippy]
 # a future written as `fn .. -> impl Future` with an `async move` block can be smaller than the
 # `async fn` it would be, and each such function says how much

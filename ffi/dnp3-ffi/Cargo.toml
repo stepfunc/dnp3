@@ -33,4 +33,5 @@ oo-bindgen = { workspace = true }
 sfio-tracing-ffi = {  workspace = true  }
 sfio-tokio-ffi = {  workspace = true  }
 
-[lints]
+[lints.cargo]
+unused_dependencies = "deny"

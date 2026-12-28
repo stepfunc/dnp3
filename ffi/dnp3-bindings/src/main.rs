@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+//! Generates the bindings from their schema, and builds and tests them
+
 use std::path::Path;
 
 fn main() -> anyhow::Result<()> {

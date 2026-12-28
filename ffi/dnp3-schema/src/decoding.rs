@@ -15,7 +15,7 @@ pub(crate) struct DecodeLevels {
     pub(crate) phys: EnumHandle,
 }
 
-pub fn define_levels(lib: &mut LibraryBuilder) -> BackTraced<DecodeLevels> {
+pub(crate) fn define_levels(lib: &mut LibraryBuilder) -> BackTraced<DecodeLevels> {
     let app_decode_level_enum = lib
         .define_enum("app_decode_level")?
         .push(NOTHING, "Decode nothing")?
@@ -69,7 +69,7 @@ pub fn define_levels(lib: &mut LibraryBuilder) -> BackTraced<DecodeLevels> {
     })
 }
 
-pub fn define_decode_level_struct(
+pub(crate) fn define_decode_level_struct(
     lib: &mut LibraryBuilder,
     levels: &DecodeLevels,
 ) -> BackTraced<UniversalStructHandle> {

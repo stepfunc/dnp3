@@ -26,3 +26,4 @@ tls = ["dnp3-ffi-impl/tls"]
 serial = ["dnp3-ffi-impl/serial"]
 
 [lints]
+workspace = true

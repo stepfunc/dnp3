@@ -40,11 +40,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Format
         run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy -- -D warnings
-      # the workspace clippy above and the tests skip bench targets
-      - name: Clippy the benchmarks
-        run: cargo clippy -p dnp3-benches --all-targets -- -D warnings
+      - name: Clippy the workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy the core crate and its tests with all features
         run: cargo clippy -p dnp3 --all-targets --features ffi -- -D warnings
       - name: Clippy the no_std crate and its tests without features
@@ -166,6 +163,10 @@ jobs:
       - name: Run the no_std crate's tests with std
         if: matrix.os == 'ubuntu-latest'
         run: cargo test -p dnp3-core --features std
+      # the fuzz crate is outside the workspace, with a lockfile of its own
+      - name: Test the fuzz targets' models
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test --lib --locked --manifest-path fuzz/Cargo.toml --target-dir target/fuzz
       - name: Check that the no_std crate doesn't depend on Tokio, even to build or test
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -378,10 +379,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install NASM
-        run: |
-          choco install nasm
-          echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Install Rust from rust-toolchain.toml
         shell: bash
         env:
