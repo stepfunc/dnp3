@@ -34,7 +34,7 @@
 //!   that decides whether a hold's batch continues
 //! - [`insert`]: `EventBuffer::insert` for every fixed-size type and `insert_event` for octet
 //!   strings, whose bytes are allocated outside the check: the per-class maximum, eviction of the
-//!   oldest event of a full class, and the event list's slots
+//!   oldest event of a full class, and the event queues' slots
 //! - [`confirm`]: `clear_written`, which removes the written events after a confirm and passes
 //!   each id on, recomputes the overflow and returns the counts that remain
 //! - [`discard`]: `remove_unselected_by_class`

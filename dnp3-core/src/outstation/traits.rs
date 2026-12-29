@@ -95,14 +95,6 @@ impl ClassCount {
         self.num_class_1 == 0 && self.num_class_2 == 0 && self.num_class_3 == 0
     }
 
-    pub(crate) fn get(&self, class: EventClass) -> usize {
-        match class {
-            EventClass::Class1 => self.num_class_1,
-            EventClass::Class2 => self.num_class_2,
-            EventClass::Class3 => self.num_class_3,
-        }
-    }
-
     pub(crate) fn get_mut(&mut self, class: EventClass) -> &mut usize {
         match class {
             EventClass::Class1 => &mut self.num_class_1,
