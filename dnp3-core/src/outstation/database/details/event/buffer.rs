@@ -14,7 +14,8 @@
 //! - the fragment's confirm removes it, and without one, a reset returns it to `unselected`.
 //!
 //! Events of several groups are written, cleared, evicted and, with a limit, selected in the order
-//! they were inserted, which [`OldestFirst`] follows.
+//! they were inserted, which is the order of their ids. The oldest event is always the first one of
+//! some queue.
 
 use alloc::boxed::Box;
 
@@ -285,7 +286,9 @@ impl EventBuffer {
 
     /// true if the buffer holds at least one event of the type, whatever its state
     pub(crate) fn has_events(&self, point_type: PointType) -> bool {
-        self.type_count().get(point_type) > 0
+        self.groups
+            .iter()
+            .any(|group| group.point_type == point_type && group.len() > 0)
     }
 
     /// the number of events in each class, whatever their state
@@ -297,7 +300,8 @@ impl EventBuffer {
         count
     }
 
-    fn type_count(&self) -> TypeCount {
+    /// the number of events of each type, whatever their state
+    pub(super) fn type_count(&self) -> TypeCount {
         let mut count = TypeCount::default();
         for group in &self.groups {
             add(count.get_mut(group.point_type), group.len());
@@ -360,7 +364,7 @@ mod tests {
                 .iter()
                 .flat_map(|x| [&x.written, &x.selected, &x.unselected])
                 .collect();
-            self.slots.check(&queues);
+            self.slots.check(&queues, self.config.capacity());
 
             for group in &self.groups {
                 let written = group.written.values(&self.slots);
@@ -377,11 +381,6 @@ mod tests {
                 let mut types = events.iter().map(|x| x.event.point_type());
                 assert!(types.all(|x| x == group.point_type));
             }
-        }
-
-        /// the number of events of each type
-        pub(in super::super) fn types(&self) -> TypeCount {
-            self.type_count()
         }
     }
 }

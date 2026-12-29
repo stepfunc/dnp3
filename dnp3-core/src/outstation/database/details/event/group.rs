@@ -94,7 +94,7 @@ impl Group {
 
     /// select every unselected event, in the variation `target` asks for, if any
     pub(super) fn select_all(&mut self, target: EventTarget, slots: &mut Slots<Record>) {
-        if target.has_variation() {
+        if target.has_variation() && !self.unselected.is_empty() {
             self.has_overrides = true;
             self.unselected
                 .for_each(slots, |record| record.event.select_variation(target));

@@ -502,7 +502,7 @@ impl Model {
             let unwritten = self.records.iter().filter(is_unwritten).count();
             assert_eq!(buffer.unwritten_events(class.into()), unwritten);
         }
-        let types = buffer.types();
+        let types = buffer.type_count();
         for kind in KINDS {
             let count = self.records.iter().filter(|r| r.kind == kind).count();
             assert_eq!(types.get(kind.point_type()), count, "{kind:?}");
@@ -693,10 +693,8 @@ fn a_type_read_changes_the_variation_within_a_group() {
     model.check(&buffer);
 }
 
-/// Evicting a selected event that is older than a written one of its class leaves the written
-/// one counted, so the confirm clears it. Catches an eviction that uncounts a selected event as a
-/// written one, which would leave the written event uncleared. The property reaches this order,
-/// a newer event written before an older one is selected, in only some runs.
+/// Evicting a selected event that is older than a written one of its class leaves the written one
+/// for the confirm to clear. Catches an eviction that takes a class's written events first
 #[test]
 fn evicting_a_selected_event_leaves_a_written_one_to_clear() {
     let config = EventBufferConfig::all_classes(2);
@@ -717,6 +715,51 @@ fn evicting_a_selected_event_leaves_a_written_one_to_clear() {
         Op::Write(4096),
         Op::ClearWritten,
     ] {
+        model.apply(&mut buffer, op);
+        model.check(&buffer);
+    }
+    assert!(model.records.is_empty());
+}
+
+/// A READ in g2v2 and then a class READ each select one binary event of a class, and after a reset
+/// both go in the default variation. Catches a selection in the default variation that forgets that
+/// an earlier one of the same class and type wasn't, which the property rarely reaches
+#[test]
+fn a_reset_restores_a_variation_that_an_earlier_header_selected() {
+    let config = EventBufferConfig::all_classes(3);
+    let mut buffer = EventBuffer::new(config);
+    let mut model = Model::new(config);
+    for op in [
+        Op::Insert(Kind::Binary, 0, EventClass::Class1),
+        Op::Insert(Kind::Binary, 1, EventClass::Class1),
+        Op::Insert(Kind::Binary, 2, EventClass::Class1),
+        Op::SelectType(Kind::Binary, true, Some(1)),
+        Op::SelectClass(EventClass::Class1, Some(1)),
+        Op::Write(4096),
+        Op::Reset,
+        Op::SelectClasses(EventClasses::all()),
+        Op::Write(4096),
+    ] {
+        model.apply(&mut buffer, op);
+        model.check(&buffer);
+    }
+}
+
+/// Two events of every type in every class, written and cleared in order: the property's classes
+/// are too small for all of the types to have events in all of them at once
+#[test]
+fn every_class_and_type_at_once_keeps_the_order() {
+    let config = EventBufferConfig::all_classes(16);
+    let mut buffer = EventBuffer::new(config);
+    let mut model = Model::new(config);
+    let kinds = KINDS.into_iter().chain(KINDS);
+    let inserts = kinds.flat_map(|kind| CLASSES.map(|class| Op::Insert(kind, 0, class)));
+    let sends = [
+        Op::SelectClasses(EventClasses::all()),
+        Op::Write(4096),
+        Op::ClearWritten,
+    ];
+    for op in inserts.chain(sends) {
         model.apply(&mut buffer, op);
         model.check(&buffer);
     }

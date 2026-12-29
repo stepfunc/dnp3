@@ -212,13 +212,14 @@ mod tests {
 
     impl<T> Slots<T> {
         /// Every slot is in exactly one of `queues`, which are all of them, or free and empty
-        pub(in super::super) fn check(&self, queues: &[&Queue]) {
+        pub(in super::super) fn check(&self, queues: &[&Queue], capacity: usize) {
             let free = self.free.indices(self);
             assert!(free.iter().all(|index| self.slots[*index].value.is_none()));
             let mut all: Vec<_> = queues.iter().flat_map(|x| x.indices(self)).collect();
             all.extend(free);
             all.sort_unstable();
-            assert_eq!(all, (0..self.slots.len()).collect::<Vec<_>>());
+            assert_eq!(all, (0..capacity).collect::<Vec<_>>());
+            assert_eq!(self.slots.len(), capacity);
         }
     }
 }
