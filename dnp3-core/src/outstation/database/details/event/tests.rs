@@ -9,8 +9,8 @@
 //! `behaves_like_a_list_with_per_class_limits` checks the buffer against a list of records in
 //! insertion order, each with its type, class and state (unselected, selected or written), and
 //! per-class limits that evict the oldest record of the class, whatever its type and state. After
-//! every generated op, the buffer's class counts, unwritten classes and per-type presence must
-//! match the model's, and so must the op's result: an insert's id, its eviction
+//! every generated op, the buffer's queues must be consistent, its class and type counts and
+//! unwritten counts and classes must match the model's, and so must the op's result: an insert's id, its eviction
 //! (`Overflow { created, discarded }`) or `ClassMaxIsZero`; selection counts; the written count,
 //! progress and bytes; the cleared ids in order and the class counts a clear returns; discard
 //! counts; and the overflow a published response reports. A write removes each selected record
@@ -31,8 +31,8 @@
 //! class full that a publication reports and ends, or with a class still full; partial writes, in a header and at a new header, and writes resuming after them;
 //! clears and discards with other records in flight; a reported overflow persisting while
 //! another class is full and ending after a clear, a discard or a write, and an unreported one outlasting
-//! them; every class full at once (which fills the list
-//! holding the records) before an insert evicts; and a reset of selected or written records
+//! them; every class full at once (which uses every
+//! slot) before an insert evicts; and a reset of selected or written records
 //! followed by a discard. A new header of the same group in another variation comes up in only
 //! some runs, so a fixed trace through the model below covers it. Another one pins the ids an
 //! insert returns when every class is full.
@@ -46,12 +46,12 @@ use scursor::WriteCursor;
 
 use crate::app::EventClasses;
 use crate::app::measurement::*;
-use crate::outstation::ClassCount;
 use crate::outstation::database::config::*;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::variations::*;
 use crate::outstation::database::{EventBufferConfig, EventClass};
 use crate::outstation::read_log::Tracing;
+use crate::outstation::{ClassCount, PointType};
 use crate::util::test_support::remove_at;
 
 use super::buffer::{EventBuffer, InsertError};
@@ -201,6 +201,19 @@ impl Kind {
                 limit,
             ),
             Kind::OctetString => buffer.select_by_type::<OctetString>(None, limit),
+        }
+    }
+
+    fn point_type(self) -> PointType {
+        match self {
+            Kind::Binary => PointType::BinaryInput,
+            Kind::DoubleBitBinary => PointType::DoubleBitBinaryInput,
+            Kind::BinaryOutputStatus => PointType::BinaryOutputStatus,
+            Kind::Counter => PointType::Counter,
+            Kind::FrozenCounter => PointType::FrozenCounter,
+            Kind::Analog => PointType::AnalogInput,
+            Kind::AnalogOutputStatus => PointType::AnalogOutputStatus,
+            Kind::OctetString => PointType::OctetString,
         }
     }
 
@@ -503,10 +516,18 @@ impl Model {
     fn check(&self, buffer: &EventBuffer) {
         assert_eq!(buffer.class_count(), self.class_count());
         assert_eq!(buffer.unwritten_classes(), self.unwritten_classes());
-        for kind in KINDS {
-            let has_events = self.records.iter().any(|r| r.kind == kind);
-            assert_eq!(kind.has_events(buffer), has_events, "{kind:?}");
+        for class in CLASSES {
+            let is_unwritten = |r: &&Record| r.class == class && r.state != State::Written;
+            let unwritten = self.records.iter().filter(is_unwritten).count();
+            assert_eq!(buffer.unwritten_events(class.into()), unwritten);
         }
+        let types = buffer.types();
+        for kind in KINDS {
+            let count = self.records.iter().filter(|r| r.kind == kind).count();
+            assert_eq!(types.get(kind.point_type()), count, "{kind:?}");
+            assert_eq!(kind.has_events(buffer), count > 0, "{kind:?}");
+        }
+        buffer.check_queues();
     }
 
     fn apply(&mut self, buffer: &mut EventBuffer, op: Op) {
@@ -721,7 +742,7 @@ fn evicting_a_selected_event_leaves_a_written_one_to_clear() {
     assert!(model.records.is_empty());
 }
 
-/// Every class full at once, which fills the list that holds the records, then one more event in
+/// Every class full at once, which uses every slot, then one more event in
 /// each class, which must evict the oldest event of that class, of another type, to make room
 #[test]
 fn each_class_holds_exactly_its_configured_maximum() {
@@ -748,7 +769,7 @@ fn each_class_holds_exactly_its_configured_maximum() {
     }
 
     // each one evicts the oldest event of its class: for the first two, that's neither the oldest
-    // event of the list nor an event of the new one's type
+    // event of the buffer nor an event of the new one's type
     for (kind, class, created, discarded) in [
         (Kind::Analog, EventClass::Class1, 6, 2),
         (Kind::Analog, EventClass::Class2, 7, 1),

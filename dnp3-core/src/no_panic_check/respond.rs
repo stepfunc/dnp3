@@ -78,8 +78,8 @@ use crate::app::{Iin, Iin1, Iin2, QualifierCode, Sequence, Timestamp, Variation}
 use crate::link::EndpointAddress;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::details::attrs::{write_attr_list, write_attribute};
-use crate::outstation::database::details::event::buffer::Event;
 use crate::outstation::database::details::event::log::UnsendableEvent;
+use crate::outstation::database::details::event::record::Event;
 use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::range::static_db::{
     IndexRange, write_iin, write_points, write_time,

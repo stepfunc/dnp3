@@ -8,7 +8,7 @@ use crate::app::measurement::*;
 use crate::outstation::PointType;
 use crate::outstation::database::ClassZeroConfig;
 use crate::outstation::database::config::*;
-use crate::outstation::database::details::event::buffer::{Event, Variation};
+use crate::outstation::database::details::event::record::{Event, Variation};
 use crate::outstation::database::details::range::static_db::{
     Deadband, EventDetector, FlagsDetector, OctetStringDetector, PointMap, StaticDatabase,
 };
