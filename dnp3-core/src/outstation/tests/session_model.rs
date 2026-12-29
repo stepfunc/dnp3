@@ -20,8 +20,8 @@
 //!   events or isn't the last;
 //! - IIN1.1-1.3 report the events that no response has carried since they were last returned to
 //!   the buffer (IEEE 1815-2012 4.5.2-4.5.4), IIN1.7 stays set until the master clears it, and
-//!   IIN2.3 is set by an eviction and cleared by a confirm that leaves room in every class with a
-//!   nonzero limit (4.5.12);
+//!   IIN2.3 is set by an eviction, at least in the next response built, and cleared once every
+//!   class with a nonzero limit has room, by a confirm or before that response (4.5.12);
 //! - only the confirm of a response, with its sequence number and UNS bit, before its timeout,
 //!   deletes the response's events, each reported by `Cleared`, followed by the events left in each
 //!   class and of each type. A timeout, a new request or a lost connection returns them to the
@@ -459,6 +459,8 @@ pub(super) struct Model {
     events: Vec<Buffered>,
     next_id: u64,
     overflow: bool,
+    /// an event was evicted since the last response built
+    unreported_overflow: bool,
     restart: bool,
     classes: [bool; 3],
     unsolicited: UnsolicitedState,
@@ -512,6 +514,7 @@ impl Model {
             events: Vec::new(),
             next_id: 0,
             overflow: false,
+            unreported_overflow: false,
             restart: true,
             classes: [false; 3],
             unsolicited: UnsolicitedState::NullRequired,
@@ -751,6 +754,7 @@ impl Model {
             updates.push(match discarded.map(|discarded| discarded.id) {
                 Some(discarded) => {
                     self.overflow = true;
+                    self.unreported_overflow = true;
                     UpdateInfo::Overflow {
                         created: id,
                         discarded,
@@ -782,9 +786,7 @@ impl Model {
             }
         }
         self.events = kept;
-        if !self.is_any_full() {
-            self.overflow = false;
-        }
+        self.update_overflow();
         let classes = ClassCount {
             num_class_1: self.class_count(0),
             num_class_2: self.class_count(1),
@@ -797,6 +799,13 @@ impl Model {
                 .count()
         });
         self.callbacks.push(Event::EndConfirm(remaining));
+    }
+
+    /// the overflow ends once it's reported and no class is full
+    fn update_overflow(&mut self) {
+        if !self.unreported_overflow && !self.is_any_full() {
+            self.overflow = false;
+        }
     }
 
     // ---- responses ----
@@ -847,6 +856,8 @@ impl Model {
     /// Returns the broadcast this response asks a confirm for.
     fn response_iin(&mut self, iin2: u8) -> ([u8; 2], Option<u64>) {
         let [mut iin1, iin2] = self.iin(iin2);
+        self.unreported_overflow = false;
+        self.update_overflow();
         let mut reported = None;
         if let Some((mandatory, id)) = self.broadcast {
             iin1 |= iin1::BROADCAST;
