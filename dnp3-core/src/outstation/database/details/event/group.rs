@@ -46,9 +46,6 @@ const TYPES: [PointType; 8] = [
     PointType::OctetString,
 ];
 
-/// the number of groups
-pub(super) const GROUPS: usize = CLASSES.len() * TYPES.len();
-
 impl Group {
     /// an empty group for each class and type
     pub(super) fn all() -> Box<[Self]> {
@@ -77,11 +74,16 @@ impl Group {
         self.selected.len().saturating_add(self.unselected.len())
     }
 
-    /// the queue whose first event is the oldest of the group, if it has any
-    pub(super) fn oldest_queue(&mut self) -> Option<&mut Queue> {
-        [&mut self.written, &mut self.selected, &mut self.unselected]
-            .into_iter()
-            .find(|queue| !queue.is_empty())
+    /// the oldest event, whatever its state
+    pub(super) fn oldest<'a>(&self, slots: &'a Slots<Record>) -> Option<&'a Record> {
+        let mut queues = [&self.written, &self.selected, &self.unselected].into_iter();
+        queues.find_map(|queue| queue.first(slots))
+    }
+
+    /// remove the oldest event, whatever its state
+    pub(super) fn pop_oldest(&mut self, slots: &mut Slots<Record>) -> Option<Record> {
+        let queues = [&mut self.written, &mut self.selected, &mut self.unselected];
+        queues.into_iter().find_map(|queue| queue.pop(slots))
     }
 
     /// whether a READ of `target` selects events of this group
@@ -94,7 +96,7 @@ impl Group {
 
     /// select every unselected event, in the variation `target` asks for, if any
     pub(super) fn select_all(&mut self, target: EventTarget, slots: &mut Slots<Record>) {
-        if target.has_variation() && !self.unselected.is_empty() {
+        if target.has_variation() && self.unselected.len() > 0 {
             self.has_overrides = true;
             self.unselected
                 .for_each(slots, |record| record.event.select_variation(target));

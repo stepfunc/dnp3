@@ -10,8 +10,6 @@ pub(crate) mod buffer;
 mod group;
 /// the diagnostic of an event dropped from a response
 pub(crate) mod log;
-/// visits events of several groups in the order they were inserted
-mod oldest_first;
 /// queues that share a fixed number of slots
 mod queue;
 /// an event in the buffer

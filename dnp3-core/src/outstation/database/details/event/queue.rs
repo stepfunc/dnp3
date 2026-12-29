@@ -49,10 +49,6 @@ impl Queue {
         self.len
     }
 
-    pub(super) fn is_empty(&self) -> bool {
-        self.ends.is_none()
-    }
-
     pub(super) fn first<'a, T>(&self, slots: &'a Slots<T>) -> Option<&'a T> {
         slots.slots.get(self.ends?.first.index())?.value.as_ref()
     }

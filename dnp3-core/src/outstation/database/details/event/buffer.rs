@@ -22,7 +22,6 @@ use alloc::boxed::Box;
 use scursor::WriteCursor;
 
 use super::group::{CLASSES, Group};
-use super::oldest_first::OldestFirst;
 use super::queue::Slots;
 use super::record::{Event, Record};
 use super::writer::EventWriter;
@@ -136,17 +135,10 @@ impl EventBuffer {
     /// remove the oldest event of a class, whatever its type and state, returning its id
     #[cold]
     fn evict_oldest(&mut self, class: EventClass) -> Option<u64> {
-        let slots = &self.slots;
-        let (_, queue) = self
-            .groups
-            .iter_mut()
-            .filter(|group| group.class == class)
-            .filter_map(|group| {
-                let queue = group.oldest_queue()?;
-                Some((queue.first(slots)?.id, queue))
-            })
-            .min_by_key(|(id, _)| *id)?;
-        queue.pop(&mut self.slots).map(|record| record.id)
+        let group = oldest(&mut self.groups, |group| {
+            group.oldest(&self.slots).filter(|_| group.class == class)
+        })?;
+        group.pop_oldest(&mut self.slots).map(|record| record.id)
     }
 
     /// select the unselected events of the classes, in their default variations, returning how many
@@ -177,11 +169,12 @@ impl EventBuffer {
     }
 
     fn select_oldest(&mut self, target: EventTarget, limit: usize) {
-        let mut order = OldestFirst::new(&self.groups, &self.slots, |group| {
-            group.is_in(target).then_some(&group.unselected)
-        });
         for _ in 0..limit {
-            if let Some(group) = order.next(&mut self.groups, &self.slots) {
+            let group = oldest(&mut self.groups, |group| {
+                let first = group.unselected.first(&self.slots);
+                first.filter(|_| group.is_in(target))
+            });
+            if let Some(group) = group {
                 group.select_first(target, &mut self.slots);
             }
         }
@@ -212,8 +205,7 @@ impl EventBuffer {
         let available = cursor.remaining();
         let mut writer = EventWriter::new(cursor);
         let mut count: usize = 0;
-        let mut order = OldestFirst::new(&self.groups, &self.slots, |group| Some(&group.selected));
-        while let Some(group) = order.next(&mut self.groups, &self.slots) {
+        while let Some(group) = oldest(&mut self.groups, |x| x.selected.first(&self.slots)) {
             let is_written = group
                 .selected
                 .first(&self.slots)
@@ -235,8 +227,7 @@ impl EventBuffer {
     /// remove the written events, oldest first, passing the id of each one to `cleared`, and
     /// return the events that remain
     pub(crate) fn clear_written<F: FnMut(u64)>(&mut self, mut cleared: F) -> BufferState {
-        let mut order = OldestFirst::new(&self.groups, &self.slots, |group| Some(&group.written));
-        while let Some(group) = order.next(&mut self.groups, &self.slots) {
+        while let Some(group) = oldest(&mut self.groups, |x| x.written.first(&self.slots)) {
             if let Some(record) = group.written.pop(&mut self.slots) {
                 cleared(record.id);
             }
@@ -342,6 +333,17 @@ impl EventBuffer {
             self.overflow = Overflow::Clear;
         }
     }
+}
+
+/// the group with the oldest of the events that `event` returns, if it returns any
+fn oldest<'a, 'b, F>(groups: &'a mut [Group], event: F) -> Option<&'a mut Group>
+where
+    F: Fn(&Group) -> Option<&'b Record>,
+{
+    let events = groups
+        .iter_mut()
+        .filter_map(|group| Some((event(group)?.id, group)));
+    events.min_by_key(|(id, _)| *id).map(|(_, group)| group)
 }
 
 fn add(count: &mut usize, more: usize) {
