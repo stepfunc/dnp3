@@ -458,9 +458,10 @@ pub(super) struct Model {
     now: u64,
     events: Vec<Buffered>,
     next_id: u64,
-    overflow: bool,
     /// an event was evicted since the last response built
-    unreported_overflow: bool,
+    evicted: bool,
+    /// a response has reported an overflow, and a class has been full ever since
+    still_full: bool,
     restart: bool,
     classes: [bool; 3],
     unsolicited: UnsolicitedState,
@@ -513,8 +514,8 @@ impl Model {
             now: 0,
             events: Vec::new(),
             next_id: 0,
-            overflow: false,
-            unreported_overflow: false,
+            evicted: false,
+            still_full: false,
             restart: true,
             classes: [false; 3],
             unsolicited: UnsolicitedState::NullRequired,
@@ -753,8 +754,7 @@ impl Model {
             });
             updates.push(match discarded.map(|discarded| discarded.id) {
                 Some(discarded) => {
-                    self.overflow = true;
-                    self.unreported_overflow = true;
+                    self.evicted = true;
                     UpdateInfo::Overflow {
                         created: id,
                         discarded,
@@ -786,7 +786,7 @@ impl Model {
             }
         }
         self.events = kept;
-        self.update_overflow();
+        self.still_full = self.still_full && self.is_any_full();
         let classes = ClassCount {
             num_class_1: self.class_count(0),
             num_class_2: self.class_count(1),
@@ -799,13 +799,6 @@ impl Model {
                 .count()
         });
         self.callbacks.push(Event::EndConfirm(remaining));
-    }
-
-    /// the overflow ends once it's reported and no class is full
-    fn update_overflow(&mut self) {
-        if !self.unreported_overflow && !self.is_any_full() {
-            self.overflow = false;
-        }
     }
 
     // ---- responses ----
@@ -842,7 +835,7 @@ impl Model {
                 iin1 |= 0x02 << event.class;
             }
         }
-        let overflow = if self.overflow {
+        let overflow = if self.evicted || self.still_full {
             iin2::EVENT_BUFFER_OVERFLOW
         } else {
             0
@@ -856,8 +849,8 @@ impl Model {
     /// Returns the broadcast this response asks a confirm for.
     fn response_iin(&mut self, iin2: u8) -> ([u8; 2], Option<u64>) {
         let [mut iin1, iin2] = self.iin(iin2);
-        self.unreported_overflow = false;
-        self.update_overflow();
+        self.still_full = (self.evicted || self.still_full) && self.is_any_full();
+        self.evicted = false;
         let mut reported = None;
         if let Some((mandatory, id)) = self.broadcast {
             iin1 |= iin1::BROADCAST;

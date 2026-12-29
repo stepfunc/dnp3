@@ -283,7 +283,9 @@ impl EventBuffer {
         &mut self,
         cursor: &mut WriteCursor,
     ) -> (usize, WriteProgress) {
-        self.events.write::<L>(cursor)
+        let result = self.events.write::<L>(cursor);
+        self.end_reported_overflow();
+        result
     }
 
     /// remove the written events, passing the id of each one to `cleared`, and return the events
@@ -330,11 +332,14 @@ impl EventBuffer {
 
     /// a reported overflow ends once no class is full
     fn end_reported_overflow(&mut self) {
+        if self.overflow != Overflow::Reported {
+            return;
+        }
         let is_any_full = [EventClass::Class1, EventClass::Class2, EventClass::Class3]
             .into_iter()
             .any(|class| self.events.is_full(class));
 
-        if self.overflow == Overflow::Reported && !is_any_full {
+        if !is_any_full {
             self.overflow = Overflow::Clear;
         }
     }

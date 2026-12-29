@@ -437,23 +437,25 @@ fn an_event_that_did_not_fit_a_confirmed_unsolicited_response_can_be_discarded()
     assert_eq!(discarded.num_class_1, 1);
 }
 
-/// Catches a discard that ends an overflow no response has reported: the unsolicited build drops
-/// the event left after an eviction, so the buffer has room and there is nothing to discard
+/// Class 1 is still full when a response reports the overflow, and the next READ drops the event that
+/// fills it, so its response no longer reports one. Catches a drop that leaves a reported overflow
+/// for another response
 #[test]
-fn a_discard_leaves_an_unreported_overflow_for_the_next_response() {
-    let mut outstation = outstation(<BufferSize>::default().value(), <BufferSize>::MIN, 1);
-    let mut harness = outstation.begin_unsolicited();
+fn a_dropped_event_that_leaves_room_ends_a_reported_overflow() {
+    let mut outstation = held(min_fragment_config(), 1);
+    let mut harness = outstation.begin();
     harness.transaction(|db| {
         add_binary_event(db);
         add_octet_event(db, 0, 255)
     });
-    harness.expect_silence_for(Duration::from_secs(10));
-
-    let discarded = harness.transaction(|db| db.discard_unselected_events(EventClasses::all()));
-    assert_eq!(discarded, ClassCount::default());
     harness.test_request_response(
-        &read_class_1(1),
-        &empty_response(1, iin2::EVENT_BUFFER_OVERFLOW),
+        &read_class_3(1),
+        &solicited(
+            1,
+            false,
+            iin1::RESTART | iin1::CLASS_1,
+            iin2::EVENT_BUFFER_OVERFLOW,
+        ),
     );
     harness.test_request_response(&read_class_1(2), &empty_response(2, 0));
 }
