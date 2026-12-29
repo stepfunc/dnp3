@@ -28,9 +28,10 @@ use super::writer::EventWriter;
 use crate::app::EventClasses;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::details::family::Family;
+use crate::outstation::database::read::EventTarget;
 use crate::outstation::database::{EventBufferConfig, EventClass};
 use crate::outstation::read_log::ReadLog;
-use crate::outstation::{BufferState, ClassCount, TypeCount};
+use crate::outstation::{BufferState, ClassCount, PointType, TypeCount};
 
 pub(crate) struct EventBuffer {
     // the most events each class holds
@@ -147,70 +148,41 @@ impl EventBuffer {
         queue.pop(&mut self.slots).map(|record| record.id)
     }
 
-    /// select events of the classes in their default variations, returning how many it selected
-    pub(crate) fn select_by_class(&mut self, classes: EventClasses, limit: Option<usize>) -> usize {
-        self.select(
-            |group| classes.matches(group.class),
-            limit,
-            None::<fn(&mut Event)>,
-        )
+    /// select the unselected events of the classes, in their default variations, returning how many
+    /// it selected
+    pub(crate) fn select_classes(&mut self, classes: EventClasses) -> usize {
+        CLASSES
+            .into_iter()
+            .filter(|class| classes.matches(*class))
+            .map(|class| self.select(EventTarget::Class(class), None))
+            .fold(0, usize::saturating_add)
     }
 
-    /// select events of a type, in a specific variation or in their default variations, returning
-    /// how many it selected
-    pub(crate) fn select_by_type<T>(
-        &mut self,
-        specific_variation: Option<T::EventVariation>,
-        limit: Option<usize>,
-    ) -> usize
-    where
-        T: Family,
-    {
-        let set_variation = specific_variation
-            .map(|specific| move |event: &mut Event| set_variation::<T>(event, specific));
-        self.select(
-            |group| group.point_type == T::POINT_TYPE,
-            limit,
-            set_variation,
-        )
-    }
-
-    /// select the unselected events of the groups that match, oldest first, up to the limit, and
-    /// change each one with `set_variation`
-    fn select<M, F>(&mut self, matches: M, limit: Option<usize>, set_variation: Option<F>) -> usize
-    where
-        M: Fn(&Group) -> bool,
-        F: Fn(&mut Event),
-    {
-        let available = self
-            .groups
-            .iter()
-            .filter(|group| matches(group))
+    /// select the unselected events that a READ of `target` names, oldest first, up to the limit,
+    /// returning how many it selected
+    pub(crate) fn select(&mut self, target: EventTarget, limit: Option<usize>) -> usize {
+        let groups = self.groups.iter().filter(|group| group.is_in(target));
+        let available = groups
             .map(|group| group.unselected.len())
             .fold(0, usize::saturating_add);
         if let Some(limit) = limit.filter(|limit| *limit < available) {
-            self.select_oldest(matches, limit, set_variation);
+            self.select_oldest(target, limit);
             return limit;
         }
-        for group in self.groups.iter_mut().filter(|group| matches(group)) {
-            group.select_all(set_variation.as_ref(), &mut self.slots);
+        for group in self.groups.iter_mut().filter(|group| group.is_in(target)) {
+            group.select_all(target, &mut self.slots);
         }
         available
     }
 
-    fn select_oldest<M, F>(&mut self, matches: M, limit: usize, set_variation: Option<F>)
-    where
-        M: Fn(&Group) -> bool,
-        F: Fn(&mut Event),
-    {
+    fn select_oldest(&mut self, target: EventTarget, limit: usize) {
         let mut order = OldestFirst::new(&self.groups, &self.slots, |group| {
-            matches(group).then_some(&group.unselected)
+            group.is_in(target).then_some(&group.unselected)
         });
         for _ in 0..limit {
-            let Some(group) = order.next(&mut self.groups, &self.slots) else {
-                return;
-            };
-            group.select_first(set_variation.as_ref(), &mut self.slots);
+            if let Some(group) = order.next(&mut self.groups, &self.slots) {
+                group.select_first(target, &mut self.slots);
+            }
         }
     }
 
@@ -312,11 +284,8 @@ impl EventBuffer {
     }
 
     /// true if the buffer holds at least one event of the type, whatever its state
-    pub(crate) fn has_events<T>(&self) -> bool
-    where
-        T: Family,
-    {
-        self.type_count().get(T::POINT_TYPE) > 0
+    pub(crate) fn has_events(&self, point_type: PointType) -> bool {
+        self.type_count().get(point_type) > 0
     }
 
     /// the number of events in each class, whatever their state
@@ -368,12 +337,6 @@ impl EventBuffer {
         if self.overflow == Overflow::Reported && !CLASSES.iter().any(|x| self.is_full(*x)) {
             self.overflow = Overflow::Clear;
         }
-    }
-}
-
-fn set_variation<T: Family>(event: &mut Event, specific: T::EventVariation) {
-    if let Some(variation) = T::event_variation(event) {
-        variation.select(specific);
     }
 }
 

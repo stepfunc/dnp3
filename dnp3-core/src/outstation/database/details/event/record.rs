@@ -11,6 +11,7 @@ use alloc::boxed::Box;
 use crate::app::measurement;
 use crate::outstation::PointType;
 use crate::outstation::database::config::*;
+use crate::outstation::database::read::EventTarget;
 use crate::outstation::database::variations::*;
 use crate::util::BadWrite;
 
@@ -42,10 +43,6 @@ where
             default,
             selected: default,
         }
-    }
-
-    pub(super) fn select(&mut self, specific: T) {
-        self.selected = specific;
     }
 
     fn select_default(&mut self) {
@@ -115,6 +112,24 @@ impl Event {
             Event::Analog(_, v) => v.select_default(),
             Event::AnalogOutputStatus(_, v) => v.select_default(),
             Event::OctetString(_, v) => v.select_default(),
+        }
+    }
+
+    /// select the variation that a READ of this type of event asks for, if any
+    pub(super) fn select_variation(&mut self, target: EventTarget) {
+        match (self, target) {
+            (Event::Binary(_, v), EventTarget::Binary(Some(x))) => v.selected = x,
+            (Event::DoubleBitBinary(_, v), EventTarget::DoubleBitBinary(Some(x))) => v.selected = x,
+            (Event::BinaryOutputStatus(_, v), EventTarget::BinaryOutputStatus(Some(x))) => {
+                v.selected = x;
+            }
+            (Event::Counter(_, v), EventTarget::Counter(Some(x))) => v.selected = x,
+            (Event::FrozenCounter(_, v), EventTarget::FrozenCounter(Some(x))) => v.selected = x,
+            (Event::Analog(_, v), EventTarget::Analog(Some(x))) => v.selected = x,
+            (Event::AnalogOutputStatus(_, v), EventTarget::AnalogOutputStatus(Some(x))) => {
+                v.selected = x;
+            }
+            _ => {}
         }
     }
 

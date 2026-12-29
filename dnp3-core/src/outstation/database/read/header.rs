@@ -9,6 +9,7 @@ use crate::app::parse::parser::{
     HeaderCollection, HeaderIterator, HeaderOnlyQualifier, ObjectHeader,
 };
 use crate::app::{FunctionCode, Iin, Iin2, QualifierCode, Timestamp, Variation};
+use crate::outstation::PointType;
 use crate::outstation::database::EventClass;
 use crate::outstation::database::details::range::static_db::IndexRange;
 use crate::outstation::database::variations::*;
@@ -46,6 +47,37 @@ pub(crate) enum EventTarget {
     Analog(Option<EventAnalogInputVariation>),
     AnalogOutputStatus(Option<EventAnalogOutputStatusVariation>),
     OctetString,
+}
+
+impl EventTarget {
+    /// the type of the events, unless they're those of a class
+    pub(crate) fn point_type(self) -> Option<PointType> {
+        match self {
+            Self::Class(_) => None,
+            Self::Binary(_) => Some(PointType::BinaryInput),
+            Self::DoubleBitBinary(_) => Some(PointType::DoubleBitBinaryInput),
+            Self::BinaryOutputStatus(_) => Some(PointType::BinaryOutputStatus),
+            Self::Counter(_) => Some(PointType::Counter),
+            Self::FrozenCounter(_) => Some(PointType::FrozenCounter),
+            Self::Analog(_) => Some(PointType::AnalogInput),
+            Self::AnalogOutputStatus(_) => Some(PointType::AnalogOutputStatus),
+            Self::OctetString => Some(PointType::OctetString),
+        }
+    }
+
+    /// whether it asks for a variation, rather than for the default one of each event
+    pub(crate) fn has_variation(self) -> bool {
+        matches!(
+            self,
+            Self::Binary(Some(_))
+                | Self::DoubleBitBinary(Some(_))
+                | Self::BinaryOutputStatus(Some(_))
+                | Self::Counter(Some(_))
+                | Self::FrozenCounter(Some(_))
+                | Self::Analog(Some(_))
+                | Self::AnalogOutputStatus(Some(_))
+        )
+    }
 }
 
 /// What an attribute header of a READ selects

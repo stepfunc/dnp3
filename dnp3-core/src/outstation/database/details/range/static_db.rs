@@ -638,11 +638,25 @@ impl StaticDatabase {
     }
 
     /// true if at least one point of the type is installed
-    pub(crate) fn has_points<T>(&self) -> bool
+    fn has_points<T>(&self) -> bool
     where
         T: Family,
     {
         !self.get_map::<T>().inner.is_empty()
+    }
+
+    /// true if at least one point of the type is installed
+    pub(crate) fn has_points_of(&self, point_type: PointType) -> bool {
+        match point_type {
+            PointType::BinaryInput => self.has_points::<BinaryInput>(),
+            PointType::DoubleBitBinaryInput => self.has_points::<DoubleBitBinaryInput>(),
+            PointType::BinaryOutputStatus => self.has_points::<BinaryOutputStatus>(),
+            PointType::Counter => self.has_points::<Counter>(),
+            PointType::FrozenCounter => self.has_points::<FrozenCounter>(),
+            PointType::AnalogInput => self.has_points::<AnalogInput>(),
+            PointType::AnalogOutputStatus => self.has_points::<AnalogOutputStatus>(),
+            PointType::OctetString => self.has_points::<OctetString>(),
+        }
     }
 
     fn push_selection(&mut self, selection: Selection) -> Iin2 {

@@ -13,9 +13,10 @@ use alloc::boxed::Box;
 
 use super::log::UnsendableEvent;
 use super::queue::{Queue, Slots};
-use super::record::{Event, Record};
+use super::record::Record;
 use crate::outstation::PointType;
 use crate::outstation::database::EventClass;
+use crate::outstation::database::read::EventTarget;
 
 /// The queue an event is in is its state
 pub(super) struct Group {
@@ -83,29 +84,29 @@ impl Group {
             .find(|queue| !queue.is_empty())
     }
 
-    /// select every unselected event, changing each one with `set_variation`, if any
-    pub(super) fn select_all<F>(&mut self, set_variation: Option<&F>, slots: &mut Slots<Record>)
-    where
-        F: Fn(&mut Event),
-    {
-        if let Some(set_variation) = set_variation {
+    /// whether a READ of `target` selects events of this group
+    pub(super) fn is_in(&self, target: EventTarget) -> bool {
+        match target {
+            EventTarget::Class(class) => self.class == class,
+            _ => target.point_type() == Some(self.point_type),
+        }
+    }
+
+    /// select every unselected event, in the variation `target` asks for, if any
+    pub(super) fn select_all(&mut self, target: EventTarget, slots: &mut Slots<Record>) {
+        if target.has_variation() {
             self.has_overrides = true;
             self.unselected
-                .for_each(slots, |record| set_variation(&mut record.event));
+                .for_each(slots, |record| record.event.select_variation(target));
         }
         self.selected.append(&mut self.unselected, slots);
     }
 
-    /// select the oldest unselected event, changing it with `set_variation`, if any
-    pub(super) fn select_first<F>(&mut self, set_variation: Option<&F>, slots: &mut Slots<Record>)
-    where
-        F: Fn(&mut Event),
-    {
-        if let (Some(set_variation), Some(record)) =
-            (set_variation, self.unselected.first_mut(slots))
-        {
-            self.has_overrides = true;
-            set_variation(&mut record.event);
+    /// select the oldest unselected event, in the variation `target` asks for, if any
+    pub(super) fn select_first(&mut self, target: EventTarget, slots: &mut Slots<Record>) {
+        self.has_overrides |= target.has_variation();
+        if let Some(record) = self.unselected.first_mut(slots) {
+            record.event.select_variation(target);
         }
         self.unselected.move_first_to(&mut self.selected, slots);
     }

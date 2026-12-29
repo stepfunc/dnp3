@@ -48,6 +48,7 @@ use crate::app::EventClasses;
 use crate::app::measurement::*;
 use crate::outstation::database::config::*;
 use crate::outstation::database::details::WriteProgress;
+use crate::outstation::database::read::EventTarget;
 use crate::outstation::database::variations::*;
 use crate::outstation::database::{EventBufferConfig, EventClass};
 use crate::outstation::read_log::Tracing;
@@ -169,38 +170,31 @@ impl Kind {
         }
     }
 
-    /// select the events of this type, in the default variation or a specific one
-    fn select(self, buffer: &mut EventBuffer, specific: bool, limit: Option<usize>) -> usize {
+    /// a READ of this type, in the default variation or a specific one
+    fn target(self, specific: bool) -> EventTarget {
         match self {
-            Kind::Binary => buffer.select_by_type::<BinaryInput>(
-                specific.then_some(EventBinaryInputVariation::Group2Var2),
-                limit,
-            ),
-            Kind::DoubleBitBinary => buffer.select_by_type::<DoubleBitBinaryInput>(
+            Kind::Binary => {
+                EventTarget::Binary(specific.then_some(EventBinaryInputVariation::Group2Var2))
+            }
+            Kind::DoubleBitBinary => EventTarget::DoubleBitBinary(
                 specific.then_some(EventDoubleBitBinaryInputVariation::Group4Var2),
-                limit,
             ),
-            Kind::BinaryOutputStatus => buffer.select_by_type::<BinaryOutputStatus>(
+            Kind::BinaryOutputStatus => EventTarget::BinaryOutputStatus(
                 specific.then_some(EventBinaryOutputStatusVariation::Group11Var2),
-                limit,
             ),
-            Kind::Counter => buffer.select_by_type::<Counter>(
-                specific.then_some(EventCounterVariation::Group22Var5),
-                limit,
-            ),
-            Kind::FrozenCounter => buffer.select_by_type::<FrozenCounter>(
+            Kind::Counter => {
+                EventTarget::Counter(specific.then_some(EventCounterVariation::Group22Var5))
+            }
+            Kind::FrozenCounter => EventTarget::FrozenCounter(
                 specific.then_some(EventFrozenCounterVariation::Group23Var5),
-                limit,
             ),
-            Kind::Analog => buffer.select_by_type::<AnalogInput>(
-                specific.then_some(EventAnalogInputVariation::Group32Var3),
-                limit,
-            ),
-            Kind::AnalogOutputStatus => buffer.select_by_type::<AnalogOutputStatus>(
+            Kind::Analog => {
+                EventTarget::Analog(specific.then_some(EventAnalogInputVariation::Group32Var3))
+            }
+            Kind::AnalogOutputStatus => EventTarget::AnalogOutputStatus(
                 specific.then_some(EventAnalogOutputStatusVariation::Group42Var3),
-                limit,
             ),
-            Kind::OctetString => buffer.select_by_type::<OctetString>(None, limit),
+            Kind::OctetString => EventTarget::OctetString,
         }
     }
 
@@ -214,19 +208,6 @@ impl Kind {
             Kind::Analog => PointType::AnalogInput,
             Kind::AnalogOutputStatus => PointType::AnalogOutputStatus,
             Kind::OctetString => PointType::OctetString,
-        }
-    }
-
-    fn has_events(self, buffer: &EventBuffer) -> bool {
-        match self {
-            Kind::Binary => buffer.has_events::<BinaryInput>(),
-            Kind::DoubleBitBinary => buffer.has_events::<DoubleBitBinaryInput>(),
-            Kind::BinaryOutputStatus => buffer.has_events::<BinaryOutputStatus>(),
-            Kind::Counter => buffer.has_events::<Counter>(),
-            Kind::FrozenCounter => buffer.has_events::<FrozenCounter>(),
-            Kind::Analog => buffer.has_events::<AnalogInput>(),
-            Kind::AnalogOutputStatus => buffer.has_events::<AnalogOutputStatus>(),
-            Kind::OctetString => buffer.has_events::<OctetString>(),
         }
     }
 }
@@ -525,7 +506,7 @@ impl Model {
         for kind in KINDS {
             let count = self.records.iter().filter(|r| r.kind == kind).count();
             assert_eq!(types.get(kind.point_type()), count, "{kind:?}");
-            assert_eq!(kind.has_events(buffer), count > 0, "{kind:?}");
+            assert_eq!(buffer.has_events(kind.point_type()), count > 0, "{kind:?}");
         }
         buffer.check_queues();
     }
@@ -539,18 +520,18 @@ impl Model {
                 );
             }
             Op::SelectClasses(classes) => {
-                let selected = buffer.select_by_class(classes, None);
+                let selected = buffer.select_classes(classes);
                 assert_eq!(
                     selected,
                     self.select(None, false, |r| matches(classes, r.class))
                 );
             }
             Op::SelectClass(class, limit) => {
-                let selected = buffer.select_by_class(class.into(), limit);
+                let selected = buffer.select(EventTarget::Class(class), limit);
                 assert_eq!(selected, self.select(limit, false, |r| r.class == class));
             }
             Op::SelectType(kind, specific, limit) => {
-                let selected = kind.select(buffer, specific, limit);
+                let selected = buffer.select(kind.target(specific), limit);
                 assert_eq!(selected, self.select(limit, specific, |r| r.kind == kind));
             }
             Op::Write(size) => {
@@ -857,7 +838,7 @@ fn can_select_events_by_class_and_write_some() {
 
     // the class 2 events stay unselected
     assert_eq!(
-        buffer.select_by_class(EventClasses::new(true, false, true), None),
+        buffer.select_classes(EventClasses::new(true, false, true)),
         3
     );
 

@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::measurement::*;
-use crate::outstation::PointType;
 use crate::outstation::database::ClassZeroConfig;
 use crate::outstation::database::config::*;
 use crate::outstation::database::details::event::record::{Event, Variation};
@@ -23,12 +22,8 @@ pub(crate) trait Family: Clone + Default {
     type StaticVariation: StaticVariation<Self>;
     type Detector: EventDetector<Self>;
 
-    const POINT_TYPE: PointType;
-
     /// the event for the value, in its default variation
     fn create_event(&self, default_variation: Self::EventVariation) -> Event;
-    /// the variation of the event, if it's of this type
-    fn event_variation(event: &mut Event) -> Option<&mut Variation<Self::EventVariation>>;
 
     fn points(db: &StaticDatabase) -> &PointMap<Self>;
     fn points_mut(db: &mut StaticDatabase) -> &mut PointMap<Self>;
@@ -46,18 +41,8 @@ impl Family for BinaryInput {
     type StaticVariation = StaticBinaryInputVariation;
     type Detector = FlagsDetector;
 
-    const POINT_TYPE: PointType = PointType::BinaryInput;
-
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::Binary(*self, Variation::new(default_variation))
-    }
-
-    fn event_variation(event: &mut Event) -> Option<&mut Variation<Self::EventVariation>> {
-        if let Event::Binary(_, v) = event {
-            Some(v)
-        } else {
-            None
-        }
     }
 
     fn points(db: &StaticDatabase) -> &PointMap<Self> {
@@ -91,18 +76,8 @@ impl Family for DoubleBitBinaryInput {
     type StaticVariation = StaticDoubleBitBinaryInputVariation;
     type Detector = FlagsDetector;
 
-    const POINT_TYPE: PointType = PointType::DoubleBitBinaryInput;
-
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::DoubleBitBinary(*self, Variation::new(default_variation))
-    }
-
-    fn event_variation(event: &mut Event) -> Option<&mut Variation<Self::EventVariation>> {
-        if let Event::DoubleBitBinary(_, v) = event {
-            Some(v)
-        } else {
-            None
-        }
     }
 
     fn points(db: &StaticDatabase) -> &PointMap<Self> {
@@ -142,18 +117,8 @@ impl Family for BinaryOutputStatus {
     type StaticVariation = StaticBinaryOutputStatusVariation;
     type Detector = FlagsDetector;
 
-    const POINT_TYPE: PointType = PointType::BinaryOutputStatus;
-
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::BinaryOutputStatus(*self, Variation::new(default_variation))
-    }
-
-    fn event_variation(event: &mut Event) -> Option<&mut Variation<Self::EventVariation>> {
-        if let Event::BinaryOutputStatus(_, v) = event {
-            Some(v)
-        } else {
-            None
-        }
     }
 
     fn points(db: &StaticDatabase) -> &PointMap<Self> {
@@ -189,18 +154,8 @@ impl Family for Counter {
     type StaticVariation = StaticCounterVariation;
     type Detector = Deadband<u32>;
 
-    const POINT_TYPE: PointType = PointType::Counter;
-
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::Counter(*self, Variation::new(default_variation))
-    }
-
-    fn event_variation(event: &mut Event) -> Option<&mut Variation<Self::EventVariation>> {
-        if let Event::Counter(_, v) = event {
-            Some(v)
-        } else {
-            None
-        }
     }
 
     fn points(db: &StaticDatabase) -> &PointMap<Self> {
@@ -234,18 +189,8 @@ impl Family for FrozenCounter {
     type StaticVariation = StaticFrozenCounterVariation;
     type Detector = Deadband<u32>;
 
-    const POINT_TYPE: PointType = PointType::FrozenCounter;
-
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::FrozenCounter(*self, Variation::new(default_variation))
-    }
-
-    fn event_variation(event: &mut Event) -> Option<&mut Variation<Self::EventVariation>> {
-        if let Event::FrozenCounter(_, v) = event {
-            Some(v)
-        } else {
-            None
-        }
     }
 
     fn points(db: &StaticDatabase) -> &PointMap<Self> {
@@ -281,18 +226,8 @@ impl Family for AnalogInput {
     type StaticVariation = StaticAnalogInputVariation;
     type Detector = Deadband<f64>;
 
-    const POINT_TYPE: PointType = PointType::AnalogInput;
-
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::Analog(*self, Variation::new(default_variation))
-    }
-
-    fn event_variation(event: &mut Event) -> Option<&mut Variation<Self::EventVariation>> {
-        if let Event::Analog(_, v) = event {
-            Some(v)
-        } else {
-            None
-        }
     }
 
     fn points(db: &StaticDatabase) -> &PointMap<Self> {
@@ -326,18 +261,8 @@ impl Family for AnalogOutputStatus {
     type StaticVariation = StaticAnalogOutputStatusVariation;
     type Detector = Deadband<f64>;
 
-    const POINT_TYPE: PointType = PointType::AnalogOutputStatus;
-
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::AnalogOutputStatus(*self, Variation::new(default_variation))
-    }
-
-    fn event_variation(event: &mut Event) -> Option<&mut Variation<Self::EventVariation>> {
-        if let Event::AnalogOutputStatus(_, v) = event {
-            Some(v)
-        } else {
-            None
-        }
     }
 
     fn points(db: &StaticDatabase) -> &PointMap<Self> {
@@ -374,18 +299,8 @@ impl Family for OctetString {
     type StaticVariation = StaticOctetStringVariation;
     type Detector = OctetStringDetector;
 
-    const POINT_TYPE: PointType = PointType::OctetString;
-
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::OctetString(self.as_boxed_slice(), Variation::new(default_variation))
-    }
-
-    fn event_variation(event: &mut Event) -> Option<&mut Variation<Self::EventVariation>> {
-        if let Event::OctetString(_, v) = event {
-            Some(v)
-        } else {
-            None
-        }
     }
 
     fn points(db: &StaticDatabase) -> &PointMap<Self> {
