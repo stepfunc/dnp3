@@ -13,9 +13,33 @@
 //! - writing it in a fragment moves it to `written`;
 //! - the fragment's confirm removes it, and without one, a reset returns it to `unselected`.
 //!
-//! Events of several groups are written, cleared, evicted and, with a limit, selected in the order
-//! they were inserted, which is the order of their ids. The oldest event is always the first one of
-//! some queue.
+//! # Why this layout
+//!
+//! A buffer can hold tens of thousands of events. In a long outage it fills up, and then every
+//! insert evicts. So no operation walks past events that it doesn't change:
+//!
+//! - **A group for each class and type**, because those are what a READ names. It takes whole
+//!   groups and never looks at the others, and an eviction looks only at the groups of its class.
+//! - **A queue for each state**, because events change state oldest first. Taking the next event to
+//!   write or to clear is a pop, and selecting or resetting a whole group appends one queue to
+//!   another, which costs the same for any length. With a state in each event instead, finding the
+//!   next one would mean walking past the others, again for each fragment.
+//! - **One set of slots that every queue links into**, because the configuration limits the events
+//!   of a class, not of a type. Any mix of types fits, and nothing is allocated after startup but
+//!   the bytes of octet strings.
+//!
+//! The cost is that events of different groups have to be put back in order. The standard requires
+//! it for the events of a point (IEEE 1815-2012 5.1.5.1.2) and for binary and double-bit inputs
+//! (5.1.5.1.1, TB2018-001), and we keep one order for all types. Events are written, cleared,
+//! evicted and, with a limit, selected in the order of their ids, which is the order they were
+//! inserted. Each queue is already in order, so the oldest event is the first one of some queue,
+//! and [`oldest`] looks at each group to find it. Keeping those first events sorted between steps
+//! would save about 10 ns per event, for more code and stack.
+//!
+//! Two operations do visit each event they select: a READ with a limit, since a queue can't be split
+//! without walking it, and a READ of a specific variation, which each event has to remember. The
+//! reset after such a READ restores the default variations, so that unselected events always have
+//! theirs, and a READ that names no variation needn't visit them.
 
 use alloc::boxed::Box;
 
