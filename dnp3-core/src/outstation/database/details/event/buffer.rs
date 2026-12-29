@@ -137,9 +137,20 @@ impl Event {
     }
 }
 
+/// Whether the buffer has overflowed, and whether a response has reported it
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Overflow {
+    /// no event was evicted since the last overflow ended
+    Clear,
+    /// an event was evicted, and no response since has reported it: lasts until one does
+    Unreported,
+    /// a response reported it: lasts until no class is full
+    Reported,
+}
+
 pub(crate) struct EventBuffer {
     events: Events,
-    is_overflown: bool,
+    overflow: Overflow,
     next: u64,
 }
 
@@ -153,7 +164,7 @@ impl EventBuffer {
     pub(crate) fn new(config: EventBufferConfig) -> Self {
         Self {
             events: Events::new(config),
-            is_overflown: false,
+            overflow: Overflow::Clear,
             next: 0,
         }
     }
@@ -208,7 +219,7 @@ impl EventBuffer {
 
         match discarded {
             Some(discarded) => {
-                self.is_overflown = true;
+                self.overflow = Overflow::Unreported;
                 Err(InsertError::Overflow {
                     created: id,
                     discarded,
@@ -264,9 +275,7 @@ impl EventBuffer {
     ///
     /// An event that can't fit the cursor before any other is written is removed instead, with
     /// a warning: no fragment of this response could carry it. It's gone without a callback, and
-    /// isn't an overflow. Its removal can leave no class full, but the overflow it leaves stays
-    /// until a response reports it ([`Self::report_overflow`]): it may be a real one that no
-    /// response has carried yet.
+    /// isn't an overflow.
     // out of line: solicited and unsolicited responses share it, and inlining copies the event
     // writer into each
     #[inline(never)]
@@ -274,14 +283,16 @@ impl EventBuffer {
         &mut self,
         cursor: &mut WriteCursor,
     ) -> (usize, WriteProgress) {
-        self.events.write::<L>(cursor)
+        let result = self.events.write::<L>(cursor);
+        self.end_reported_overflow();
+        result
     }
 
     /// remove the written events, passing the id of each one to `cleared`, and return the events
     /// that remain
     pub(crate) fn clear_written<F: FnMut(u64)>(&mut self, mut cleared: F) -> BufferState {
         self.events.remove_written(|record| cleared(record.id()));
-        self.update_overflow();
+        self.end_reported_overflow();
         BufferState::new(self.class_count(), self.events.types())
     }
 
@@ -291,7 +302,7 @@ impl EventBuffer {
             |record| record.state() == EventState::Unselected && classes.matches(record.class()),
             |record| increment(count.get_mut(record.class())),
         );
-        self.update_overflow();
+        self.end_reported_overflow();
         count
     }
 
@@ -306,25 +317,30 @@ impl EventBuffer {
 
     /// whether the buffer has overflowed, without reporting it
     pub(crate) fn is_overflown(&self) -> bool {
-        self.is_overflown
+        self.overflow != Overflow::Clear
     }
 
-    /// whether the buffer has overflowed, for a response that reports it: an overflow that no
-    /// full class sustains, which only a dropped event leaves, ends once reported
+    /// whether the buffer has overflowed, for a response that reports it
     pub(crate) fn report_overflow(&mut self) -> bool {
-        let overflown = self.is_overflown;
-        self.update_overflow();
+        let overflown = self.is_overflown();
+        if overflown {
+            self.overflow = Overflow::Reported;
+            self.end_reported_overflow();
+        }
         overflown
     }
 
-    /// the overflow persists until no class is full
-    fn update_overflow(&mut self) {
+    /// a reported overflow ends once no class is full
+    fn end_reported_overflow(&mut self) {
+        if self.overflow != Overflow::Reported {
+            return;
+        }
         let is_any_full = [EventClass::Class1, EventClass::Class2, EventClass::Class3]
             .into_iter()
             .any(|class| self.events.is_full(class));
 
         if !is_any_full {
-            self.is_overflown = false;
+            self.overflow = Overflow::Clear;
         }
     }
 }

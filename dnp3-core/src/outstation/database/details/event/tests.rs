@@ -14,9 +14,8 @@
 //! (`Overflow { created, discarded }`) or `ClassMaxIsZero`; selection counts; the written count,
 //! progress and bytes; the cleared ids in order and the class counts a clear returns; discard
 //! counts; and the overflow a published response reports. A write removes each selected record
-//! that doesn't fit before any other is written, and goes on, without recomputing the overflow:
-//! an overflow the removal leaves with no class full lasts until a response reports it, or a
-//! clear or discard ends it. A final reset, select, write and clear must leave both empty.
+//! that doesn't fit before any other is written, and goes on. An overflow lasts until a response
+//! published after the last eviction reports it and no class is full. A final reset, select, write and clear must leave both empty.
 //!
 //! The oracle is independent: the model writes the bytes itself, a header for each run of one
 //! group and variation and then a 2-byte index and the data for each event, with a timestamp
@@ -30,8 +29,9 @@
 //! with no room; selects cut by a limit, including 0; writes that remove one or several records,
 //! followed by written ones or not, and by a partial write or not, leaving an overflow with no
 //! class full that a publication reports and ends, or with a class still full; partial writes, in a header and at a new header, and writes resuming after them;
-//! clears and discards with other records in flight; overflow persisting while another class is
-//! full and clearing after a clear or a discard; every class full at once (which fills the list
+//! clears and discards with other records in flight; a reported overflow persisting while
+//! another class is full and ending after a clear, a discard or a write, and an unreported one outlasting
+//! them; every class full at once (which fills the list
 //! holding the records) before an insert evicts; and a reset of selected or written records
 //! followed by a discard. A new header of the same group in another variation comes up in only
 //! some runs, so a fixed trace through the model below covers it. Another one pins the ids an
@@ -285,7 +285,10 @@ struct Record {
 struct Model {
     config: EventBufferConfig,
     records: Vec<Record>,
-    overflown: bool,
+    // an event was evicted since the last published response
+    evicted: bool,
+    // a response has reported an overflow, and a class has been full ever since
+    still_full: bool,
     next: u64,
 }
 
@@ -294,7 +297,8 @@ impl Model {
         Self {
             config,
             records: Vec::new(),
-            overflown: false,
+            evicted: false,
+            still_full: false,
             next: 0,
         }
     }
@@ -322,7 +326,7 @@ impl Model {
         let result = if self.count(class) == max {
             let position = self.records.iter().position(|r| r.class == class).unwrap();
             let discarded = remove_at(&mut self.records, position);
-            self.overflown = true;
+            self.evicted = true;
             Err(InsertError::Overflow {
                 created: id,
                 discarded: discarded.id,
@@ -370,6 +374,7 @@ impl Model {
         let mut dropped = Vec::new();
         let result = self.write_selected(capacity, &mut dropped);
         self.records.retain(|r| !dropped.contains(&r.id));
+        self.update_overflow();
         result
     }
 
@@ -455,18 +460,17 @@ impl Model {
         count
     }
 
-    /// the overflow a published response reports, which ends it if no class is full
+    /// the overflow a published response reports
     fn report_overflow(&mut self) -> bool {
-        let overflown = self.overflown;
-        self.update_overflow();
+        let overflown = self.evicted || self.still_full;
+        self.evicted = false;
+        self.still_full = overflown && self.is_any_full();
         overflown
     }
 
-    /// the overflow persists until no class is full
+    /// after records are removed
     fn update_overflow(&mut self) {
-        if !self.is_any_full() {
-            self.overflown = false;
-        }
+        self.still_full = self.still_full && self.is_any_full();
     }
 
     fn reset(&mut self) {

@@ -4,11 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! The IIN bits of requests the outstation can't or won't process, and the bits the application
-//! sets
+//! The IIN bits of requests the outstation can't or won't process, the bits the application sets,
+//! and an event buffer overflow that a confirm or a discard makes room after
 
-use crate::app::Timestamp;
+use crate::app::measurement::{Counter, Flags, Time};
 use crate::app::parse::header_identity_tests::DATALESS_COUNT_VARIATIONS;
+use crate::app::{EventClasses, Timestamp};
+use crate::outstation::database::*;
 use crate::outstation::tests::harness::*;
 use crate::outstation::{ApplicationIin, RequestError};
 use crate::util::test_support::named_case;
@@ -405,4 +407,60 @@ fn the_next_session_still_advertises_the_last_ones_unconfirmed_events() {
     let response = harness.next_response();
     assert_eq!(response.get(2), Some(&0x82));
     harness.drain_events();
+}
+
+/// A READ takes the newer of two events, and an update in its confirm wait evicts the older one,
+/// which no response carried. The confirm makes room, and the next response still reports the
+/// loss, once. Catches a confirm that ends an overflow the master was never told of
+#[test]
+fn an_overflow_in_a_confirm_wait_is_reported_after_the_confirm_makes_room() {
+    let database = DatabaseConfig::new(EventBufferConfig::all_classes(2));
+    let mut outstation = TestOutstation::with_database(get_default_config(), database);
+    let mut harness = outstation.begin();
+    harness.transaction(|db| {
+        db.add(0, Some(EventClass::Class1), CounterConfig::default());
+        db.update(
+            0,
+            &Counter::new(1, Flags::ONLINE, Time::synchronized(0)),
+            UpdateOptions::default(),
+        );
+        add_binary_event(db);
+    });
+
+    // g2v1, all objects
+    harness.test_request_response(
+        &read(&[&[2, 1, 0x06]]),
+        &g2v1_response(0, iin1::RESTART | iin1::CLASS_1, 0, 0..1),
+    );
+    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
+    harness.transaction(|db| set_binary(db, 0, false));
+    harness.confirm_solicited(0, 1..2, class_1_binaries(1));
+
+    let iin1 = iin1::RESTART | iin1::CLASS_1;
+    harness.test_request_response(
+        &read_class_3(1),
+        &solicited(1, false, iin1, iin2::EVENT_BUFFER_OVERFLOW),
+    );
+    harness.test_request_response(&read_class_3(2), &solicited(2, false, iin1, 0));
+}
+
+/// Catches a discard that ends an overflow no response has reported: the buffer is empty when the
+/// next response is built, and it still reports the loss, once
+#[test]
+fn an_overflow_is_reported_after_a_discard_makes_room() {
+    let database = DatabaseConfig::new(EventBufferConfig::all_classes(1));
+    let mut outstation = TestOutstation::with_database(get_default_config(), database);
+    let mut harness = outstation.begin();
+    let discarded = harness.transaction(|db| {
+        add_binary_event(db);
+        set_binary(db, 0, false);
+        db.discard_unselected_events(EventClasses::all())
+    });
+    assert_eq!(discarded.num_class_1, 1);
+
+    harness.test_request_response(
+        &read_class_1(0),
+        &empty_response(0, iin2::EVENT_BUFFER_OVERFLOW),
+    );
+    harness.test_request_response(&read_class_1(1), &empty_response(1, 0));
 }

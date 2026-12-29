@@ -227,8 +227,8 @@ impl Database {
 
     /// The classes with unwritten events and the overflow, for a response being published
     ///
-    /// Reporting the overflow can end it: a dropped event can leave an overflow with no class
-    /// full, which then lasts until one response carries it.
+    /// An overflow lasts until a response reports it, so reporting it ends it if no class is full
+    /// any more.
     pub(crate) fn events_info_for_response(&mut self) -> EventsInfo {
         EventsInfo {
             unwritten_classes: self.unwritten_classes(),
