@@ -29,12 +29,12 @@
 //!   the bytes of octet strings.
 //!
 //! The cost is that events of different groups have to be put back in order. The standard requires
-//! it for the events of a point (IEEE 1815-2012 5.1.5.1.2) and for binary and double-bit inputs
-//! (5.1.5.1.1, TB2018-001), and we keep one order for all types. Events are written, cleared,
-//! evicted and, with a limit, selected in the order of their ids, which is the order they were
-//! inserted. Each queue is already in order, so the oldest event is the first one of some queue,
-//! and [`oldest`] looks at each group to find it. Keeping those first events sorted between steps
-//! would save about 10 ns per event, for more code and stack.
+//! it for the events of a point and for binary and double-bit inputs, and we keep one order for
+//! all types. Events are written, cleared, evicted and, with a limit, selected in the order of
+//! their ids, which is the order they were inserted. Each queue is already in order, so the oldest
+//! event is the first one of some queue, and [`oldest`] looks at each group to find it. Keeping
+//! those first events sorted between steps would save about 10 ns per event, for more code and
+//! stack.
 //!
 //! Two operations do visit each event they select: a READ with a limit, since a queue can't be split
 //! without walking it, and a READ of a specific variation, which each event has to remember. The
