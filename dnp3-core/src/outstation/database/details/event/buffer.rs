@@ -15,31 +15,23 @@
 //!
 //! # Why this layout
 //!
-//! A buffer can hold tens of thousands of events. In a long outage it fills up, and then every
-//! insert evicts. So no operation walks past events that it doesn't change:
+//! It gives up a little speed when the buffer is small so that nothing gets slow when it's large.
 //!
-//! - **A group for each class and type**, because those are what a READ names. It takes whole
-//!   groups and never looks at the others, and an eviction looks only at the groups of its class.
-//! - **A queue for each state**, because events change state oldest first. Taking the next event to
-//!   write or to clear is a pop, and selecting or resetting a whole group appends one queue to
-//!   another, which costs the same for any length. With a state in each event instead, finding the
-//!   next one would mean walking past the others, again for each fragment.
-//! - **One set of slots that every queue links into**, because the configuration limits the events
-//!   of a class, not of a type. Any mix of types fits, and nothing is allocated after startup but
-//!   the bytes of octet strings.
+//! The simplest layout is one list of events in order, each with its state. It's the fastest for a
+//! few events, but its operations walk past events they don't change, so they get slower as the
+//! buffer fills, which is when the outstation is busiest:
 //!
-//! The cost is that events of different groups have to be put back in order. The standard requires
-//! it for the events of a point and for binary and double-bit inputs, and we keep one order for
-//! all types. Events are written, cleared, evicted and, with a limit, selected in the order of
-//! their ids, which is the order they were inserted. Each queue is already in order, so the oldest
-//! event is the first one of some queue, and [`oldest`] looks at each group to find it. Keeping
-//! those first events sorted between steps would save about 10 ns per event, for more code and
-//! stack.
+//! - an insert into a full class walks past the older events of the other classes to find the one to
+//!   evict, and in a long outage that's every insert;
+//! - each fragment of a response walks the list again to find the next events to write, and its
+//!   confirm to find the ones to remove, so sending a backlog takes time that grows with its square.
 //!
-//! Two operations do visit each event they select: a READ with a limit, since a queue can't be split
-//! without walking it, and a READ of a specific variation, which each event has to remember. The
-//! reset after such a READ restores the default variations, so that unselected events always have
-//! theirs, and a READ that names no variation needn't visit them.
+//! Here, an insert or an eviction takes the same time for any number of events, and sending a backlog
+//! takes time in proportion to it. What that costs:
+//!
+//! - some tens of nanoseconds more for each event, since an insert adds up the queues of its class to
+//!   see whether it's full, and [`oldest`] looks at every group to find the next event in order;
+//! - fixed memory for the groups, which smaller events make up for in all but small buffers.
 
 use alloc::boxed::Box;
 
