@@ -19,10 +19,12 @@
 //!
 //! The simplest layout is one list of events in order, each with its state. It's the fastest for a
 //! few events, but its operations walk past events they don't change, so they get slower as the
-//! buffer fills, which is when the outstation is busiest:
+//! buffer fills. It fills when the outstation loses its master: events are removed only once the
+//! master confirms them, so they pile up until their classes are full. From then on, every new event
+//! evicts an old one, and when the master returns, the whole backlog has to be sent. With one list:
 //!
 //! - an insert into a full class walks past the older events of the other classes to find the one to
-//!   evict, and in a long outage that's every insert;
+//!   evict;
 //! - each fragment of a response walks the list again to find the next events to write, and its
 //!   confirm to find the ones to remove, so sending a backlog takes time that grows with its square.
 //!
