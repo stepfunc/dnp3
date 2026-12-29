@@ -34,7 +34,7 @@
 //!   that decides whether a hold's batch continues
 //! - [`insert`]: `EventBuffer::insert` for every fixed-size type and `insert_event` for octet
 //!   strings, whose bytes are allocated outside the check: the per-class maximum, eviction of the
-//!   oldest event of a full class, and the event list's slots
+//!   oldest event of a full class, and the event queues' slots
 //! - [`confirm`]: `clear_written`, which removes the written events after a confirm and passes
 //!   each id on, recomputes the overflow and returns the counts that remain
 //! - [`discard`]: `remove_unselected_by_class`
@@ -78,8 +78,8 @@ use crate::app::{Iin, Iin1, Iin2, QualifierCode, Sequence, Timestamp, Variation}
 use crate::link::EndpointAddress;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::details::attrs::{write_attr_list, write_attribute};
-use crate::outstation::database::details::event::buffer::Event;
 use crate::outstation::database::details::event::log::UnsendableEvent;
+use crate::outstation::database::details::event::record::Event;
 use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::range::static_db::{
     IndexRange, write_iin, write_points, write_time,

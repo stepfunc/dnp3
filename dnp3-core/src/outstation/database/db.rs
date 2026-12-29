@@ -146,48 +146,19 @@ impl Database {
         }
     }
 
-    /// Select the events a header asks for
-    pub(crate) fn select_events(&mut self, target: EventTarget, limit: Option<usize>) -> Iin2 {
-        match target {
-            EventTarget::Class(class) => {
-                self.event_buffer.select_by_class(class.into(), limit);
-                Iin2::default()
-            }
-            EventTarget::Binary(v) => self.select_events_by_type::<BinaryInput>(v, limit),
-            EventTarget::DoubleBitBinary(v) => {
-                self.select_events_by_type::<DoubleBitBinaryInput>(v, limit)
-            }
-            EventTarget::BinaryOutputStatus(v) => {
-                self.select_events_by_type::<BinaryOutputStatus>(v, limit)
-            }
-            EventTarget::Counter(v) => self.select_events_by_type::<Counter>(v, limit),
-            EventTarget::FrozenCounter(v) => self.select_events_by_type::<FrozenCounter>(v, limit),
-            EventTarget::Analog(v) => self.select_events_by_type::<AnalogInput>(v, limit),
-            EventTarget::AnalogOutputStatus(v) => {
-                self.select_events_by_type::<AnalogOutputStatus>(v, limit)
-            }
-            EventTarget::OctetString => self.select_events_by_type::<OctetString>(None, limit),
-        }
-    }
-
-    /// Select the events of a type, with IIN2.1 if the type has no points (TB2016-001)
+    /// Select the events a header asks for, with IIN2.1 if it names a type that has no points
+    /// (TB2016-001)
     ///
     /// Events buffered for points that have since been removed are still reported,
     /// without an error. This is independent of how many events the header selected,
     /// because an earlier header in the same request may have selected them already.
-    fn select_events_by_type<T>(
-        &mut self,
-        variation: Option<T::EventVariation>,
-        limit: Option<usize>,
-    ) -> Iin2
-    where
-        T: Family,
-    {
-        self.event_buffer.select_by_type::<T>(variation, limit);
-        if !self.static_db.has_points::<T>() && !self.event_buffer.has_events::<T>() {
-            Iin2::OBJECT_UNKNOWN
-        } else {
-            Iin2::default()
+    pub(crate) fn select_events(&mut self, target: EventTarget, limit: Option<usize>) -> Iin2 {
+        self.event_buffer.select(target, limit);
+        match target.point_type() {
+            Some(x) if !self.static_db.has_points_of(x) && !self.event_buffer.has_events(x) => {
+                Iin2::OBJECT_UNKNOWN
+            }
+            _ => Iin2::default(),
         }
     }
 
@@ -213,7 +184,7 @@ impl Database {
         cursor: &mut WriteCursor,
     ) -> (usize, WriteProgress) {
         self.reset();
-        self.event_buffer.select_by_class(classes, None);
+        self.event_buffer.select_classes(classes);
         self.write_events::<L>(cursor)
     }
 

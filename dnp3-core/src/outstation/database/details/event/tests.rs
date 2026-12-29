@@ -9,8 +9,8 @@
 //! `behaves_like_a_list_with_per_class_limits` checks the buffer against a list of records in
 //! insertion order, each with its type, class and state (unselected, selected or written), and
 //! per-class limits that evict the oldest record of the class, whatever its type and state. After
-//! every generated op, the buffer's class counts, unwritten classes and per-type presence must
-//! match the model's, and so must the op's result: an insert's id, its eviction
+//! every generated op, the buffer's queues must be consistent, its class and type counts and
+//! unwritten counts and classes must match the model's, and so must the op's result: an insert's id, its eviction
 //! (`Overflow { created, discarded }`) or `ClassMaxIsZero`; selection counts; the written count,
 //! progress and bytes; the cleared ids in order and the class counts a clear returns; discard
 //! counts; and the overflow a published response reports. A write removes each selected record
@@ -31,8 +31,8 @@
 //! class full that a publication reports and ends, or with a class still full; partial writes, in a header and at a new header, and writes resuming after them;
 //! clears and discards with other records in flight; a reported overflow persisting while
 //! another class is full and ending after a clear, a discard or a write, and an unreported one outlasting
-//! them; every class full at once (which fills the list
-//! holding the records) before an insert evicts; and a reset of selected or written records
+//! them; every class full at once (which uses every
+//! slot) before an insert evicts; and a reset of selected or written records
 //! followed by a discard. A new header of the same group in another variation comes up in only
 //! some runs, so a fixed trace through the model below covers it. Another one pins the ids an
 //! insert returns when every class is full.
@@ -46,12 +46,13 @@ use scursor::WriteCursor;
 
 use crate::app::EventClasses;
 use crate::app::measurement::*;
-use crate::outstation::ClassCount;
 use crate::outstation::database::config::*;
 use crate::outstation::database::details::WriteProgress;
+use crate::outstation::database::read::EventTarget;
 use crate::outstation::database::variations::*;
 use crate::outstation::database::{EventBufferConfig, EventClass};
 use crate::outstation::read_log::Tracing;
+use crate::outstation::{ClassCount, PointType};
 use crate::util::test_support::remove_at;
 
 use super::buffer::{EventBuffer, InsertError};
@@ -169,51 +170,44 @@ impl Kind {
         }
     }
 
-    /// select the events of this type, in the default variation or a specific one
-    fn select(self, buffer: &mut EventBuffer, specific: bool, limit: Option<usize>) -> usize {
+    /// a READ of this type, in the default variation or a specific one
+    fn target(self, specific: bool) -> EventTarget {
         match self {
-            Kind::Binary => buffer.select_by_type::<BinaryInput>(
-                specific.then_some(EventBinaryInputVariation::Group2Var2),
-                limit,
-            ),
-            Kind::DoubleBitBinary => buffer.select_by_type::<DoubleBitBinaryInput>(
+            Kind::Binary => {
+                EventTarget::Binary(specific.then_some(EventBinaryInputVariation::Group2Var2))
+            }
+            Kind::DoubleBitBinary => EventTarget::DoubleBitBinary(
                 specific.then_some(EventDoubleBitBinaryInputVariation::Group4Var2),
-                limit,
             ),
-            Kind::BinaryOutputStatus => buffer.select_by_type::<BinaryOutputStatus>(
+            Kind::BinaryOutputStatus => EventTarget::BinaryOutputStatus(
                 specific.then_some(EventBinaryOutputStatusVariation::Group11Var2),
-                limit,
             ),
-            Kind::Counter => buffer.select_by_type::<Counter>(
-                specific.then_some(EventCounterVariation::Group22Var5),
-                limit,
-            ),
-            Kind::FrozenCounter => buffer.select_by_type::<FrozenCounter>(
+            Kind::Counter => {
+                EventTarget::Counter(specific.then_some(EventCounterVariation::Group22Var5))
+            }
+            Kind::FrozenCounter => EventTarget::FrozenCounter(
                 specific.then_some(EventFrozenCounterVariation::Group23Var5),
-                limit,
             ),
-            Kind::Analog => buffer.select_by_type::<AnalogInput>(
-                specific.then_some(EventAnalogInputVariation::Group32Var3),
-                limit,
-            ),
-            Kind::AnalogOutputStatus => buffer.select_by_type::<AnalogOutputStatus>(
+            Kind::Analog => {
+                EventTarget::Analog(specific.then_some(EventAnalogInputVariation::Group32Var3))
+            }
+            Kind::AnalogOutputStatus => EventTarget::AnalogOutputStatus(
                 specific.then_some(EventAnalogOutputStatusVariation::Group42Var3),
-                limit,
             ),
-            Kind::OctetString => buffer.select_by_type::<OctetString>(None, limit),
+            Kind::OctetString => EventTarget::OctetString,
         }
     }
 
-    fn has_events(self, buffer: &EventBuffer) -> bool {
+    fn point_type(self) -> PointType {
         match self {
-            Kind::Binary => buffer.has_events::<BinaryInput>(),
-            Kind::DoubleBitBinary => buffer.has_events::<DoubleBitBinaryInput>(),
-            Kind::BinaryOutputStatus => buffer.has_events::<BinaryOutputStatus>(),
-            Kind::Counter => buffer.has_events::<Counter>(),
-            Kind::FrozenCounter => buffer.has_events::<FrozenCounter>(),
-            Kind::Analog => buffer.has_events::<AnalogInput>(),
-            Kind::AnalogOutputStatus => buffer.has_events::<AnalogOutputStatus>(),
-            Kind::OctetString => buffer.has_events::<OctetString>(),
+            Kind::Binary => PointType::BinaryInput,
+            Kind::DoubleBitBinary => PointType::DoubleBitBinaryInput,
+            Kind::BinaryOutputStatus => PointType::BinaryOutputStatus,
+            Kind::Counter => PointType::Counter,
+            Kind::FrozenCounter => PointType::FrozenCounter,
+            Kind::Analog => PointType::AnalogInput,
+            Kind::AnalogOutputStatus => PointType::AnalogOutputStatus,
+            Kind::OctetString => PointType::OctetString,
         }
     }
 }
@@ -503,10 +497,18 @@ impl Model {
     fn check(&self, buffer: &EventBuffer) {
         assert_eq!(buffer.class_count(), self.class_count());
         assert_eq!(buffer.unwritten_classes(), self.unwritten_classes());
-        for kind in KINDS {
-            let has_events = self.records.iter().any(|r| r.kind == kind);
-            assert_eq!(kind.has_events(buffer), has_events, "{kind:?}");
+        for class in CLASSES {
+            let is_unwritten = |r: &&Record| r.class == class && r.state != State::Written;
+            let unwritten = self.records.iter().filter(is_unwritten).count();
+            assert_eq!(buffer.unwritten_events(class.into()), unwritten);
         }
+        let types = buffer.type_count();
+        for kind in KINDS {
+            let count = self.records.iter().filter(|r| r.kind == kind).count();
+            assert_eq!(types.get(kind.point_type()), count, "{kind:?}");
+            assert_eq!(buffer.has_events(kind.point_type()), count > 0, "{kind:?}");
+        }
+        buffer.check_queues();
     }
 
     fn apply(&mut self, buffer: &mut EventBuffer, op: Op) {
@@ -518,18 +520,18 @@ impl Model {
                 );
             }
             Op::SelectClasses(classes) => {
-                let selected = buffer.select_by_class(classes, None);
+                let selected = buffer.select_classes(classes);
                 assert_eq!(
                     selected,
                     self.select(None, false, |r| matches(classes, r.class))
                 );
             }
             Op::SelectClass(class, limit) => {
-                let selected = buffer.select_by_class(class.into(), limit);
+                let selected = buffer.select(EventTarget::Class(class), limit);
                 assert_eq!(selected, self.select(limit, false, |r| r.class == class));
             }
             Op::SelectType(kind, specific, limit) => {
-                let selected = kind.select(buffer, specific, limit);
+                let selected = buffer.select(kind.target(specific), limit);
                 assert_eq!(selected, self.select(limit, specific, |r| r.kind == kind));
             }
             Op::Write(size) => {
@@ -691,10 +693,8 @@ fn a_type_read_changes_the_variation_within_a_group() {
     model.check(&buffer);
 }
 
-/// Evicting a selected event that is older than a written one of its class leaves the written
-/// one counted, so the confirm clears it. Catches an eviction that uncounts a selected event as a
-/// written one, which would leave the written event uncleared. The property reaches this order,
-/// a newer event written before an older one is selected, in only some runs.
+/// Evicting a selected event that is older than a written one of its class leaves the written one
+/// for the confirm to clear. Catches an eviction that takes a class's written events first
 #[test]
 fn evicting_a_selected_event_leaves_a_written_one_to_clear() {
     let config = EventBufferConfig::all_classes(2);
@@ -721,7 +721,52 @@ fn evicting_a_selected_event_leaves_a_written_one_to_clear() {
     assert!(model.records.is_empty());
 }
 
-/// Every class full at once, which fills the list that holds the records, then one more event in
+/// A READ in g2v2 and then a class READ each select one binary event of a class, and after a reset
+/// both go in the default variation. Catches a selection in the default variation that forgets that
+/// an earlier one of the same class and type wasn't, which the property rarely reaches
+#[test]
+fn a_reset_restores_a_variation_that_an_earlier_header_selected() {
+    let config = EventBufferConfig::all_classes(3);
+    let mut buffer = EventBuffer::new(config);
+    let mut model = Model::new(config);
+    for op in [
+        Op::Insert(Kind::Binary, 0, EventClass::Class1),
+        Op::Insert(Kind::Binary, 1, EventClass::Class1),
+        Op::Insert(Kind::Binary, 2, EventClass::Class1),
+        Op::SelectType(Kind::Binary, true, Some(1)),
+        Op::SelectClass(EventClass::Class1, Some(1)),
+        Op::Write(4096),
+        Op::Reset,
+        Op::SelectClasses(EventClasses::all()),
+        Op::Write(4096),
+    ] {
+        model.apply(&mut buffer, op);
+        model.check(&buffer);
+    }
+}
+
+/// Two events of every type in every class, written and cleared in order: the property's classes
+/// are too small for all of the types to have events in all of them at once
+#[test]
+fn every_class_and_type_at_once_keeps_the_order() {
+    let config = EventBufferConfig::all_classes(16);
+    let mut buffer = EventBuffer::new(config);
+    let mut model = Model::new(config);
+    let kinds = KINDS.into_iter().chain(KINDS);
+    let inserts = kinds.flat_map(|kind| CLASSES.map(|class| Op::Insert(kind, 0, class)));
+    let sends = [
+        Op::SelectClasses(EventClasses::all()),
+        Op::Write(4096),
+        Op::ClearWritten,
+    ];
+    for op in inserts.chain(sends) {
+        model.apply(&mut buffer, op);
+        model.check(&buffer);
+    }
+    assert!(model.records.is_empty());
+}
+
+/// Every class full at once, which uses every slot, then one more event in
 /// each class, which must evict the oldest event of that class, of another type, to make room
 #[test]
 fn each_class_holds_exactly_its_configured_maximum() {
@@ -748,7 +793,7 @@ fn each_class_holds_exactly_its_configured_maximum() {
     }
 
     // each one evicts the oldest event of its class: for the first two, that's neither the oldest
-    // event of the list nor an event of the new one's type
+    // event of the buffer nor an event of the new one's type
     for (kind, class, created, discarded) in [
         (Kind::Analog, EventClass::Class1, 6, 2),
         (Kind::Analog, EventClass::Class2, 7, 1),
@@ -836,7 +881,7 @@ fn can_select_events_by_class_and_write_some() {
 
     // the class 2 events stay unselected
     assert_eq!(
-        buffer.select_by_class(EventClasses::new(true, false, true), None),
+        buffer.select_classes(EventClasses::new(true, false, true)),
         3
     );
 
