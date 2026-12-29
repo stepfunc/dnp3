@@ -339,7 +339,13 @@ impl EventBuffer {
     /// true if the class holds its maximum, which a class with no room never does
     fn is_full(&self, class: EventClass) -> bool {
         let max = self.config.max(class);
-        max > 0 && self.class_count().get(class) >= max
+        let count = self
+            .groups
+            .iter()
+            .filter(|group| group.class == class)
+            .map(Group::len)
+            .fold(0, usize::saturating_add);
+        max > 0 && count >= max
     }
 
     /// whether the buffer has overflowed, without reporting it
