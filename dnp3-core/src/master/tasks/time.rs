@@ -20,7 +20,7 @@ use crate::master::tasks::empty_response::expect_empty;
 use crate::master::tasks::{NonReadTask, RequestError, Responded, Step, Task};
 use crate::master::{MasterApplication, TaskType};
 
-use crate::util::clock::{MonotonicTime, Now};
+use crate::util::clock::{MonotonicTime, Now, checked_sub};
 
 /// The sink of the family `S` for the result of a time synchronization
 pub(crate) type TimeSyncSink<S> = <S as Completions>::Sink<Result<(), TimeSyncError>>;
@@ -254,7 +254,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             reason = "Duration division by the constant 2 cannot fail"
         )]
         let propagation_delay: Duration =
-            match interval.checked_sub(Duration::from_millis(delay_ms.into())) {
+            match checked_sub(interval, Duration::from_millis(delay_ms.into())) {
                 Some(x) => x / 2,
                 None => {
                     warn!("outstation time delay is larger than the response delay");

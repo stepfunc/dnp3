@@ -260,15 +260,15 @@ fn variation(source: &mut Source) -> Variation {
     Variation::lookup(source.u8(), source.u8()).unwrap_or(Variation::Group0(0))
 }
 
-fn event_classes(source: &mut Source) -> EventClasses {
+pub(super) fn event_classes(source: &mut Source) -> EventClasses {
     EventClasses::new(source.bool(), source.bool(), source.bool())
 }
 
-fn classes(source: &mut Source) -> Classes {
+pub(super) fn classes(source: &mut Source) -> Classes {
     Classes::new(source.bool(), event_classes(source))
 }
 
-fn read(source: &mut Source) -> ReadRequest {
+pub(super) fn read(source: &mut Source) -> ReadRequest {
     let len = source.len();
     (0..len).fold(ReadRequest::new(), |request, _| {
         let variation = variation(source);
@@ -306,7 +306,7 @@ pub(super) fn attribute(source: &mut Source) -> OwnedAttribute {
     OwnedAttribute::new(set, source.u8(), attr_value(source))
 }
 
-fn request(source: &mut Source) -> Request {
+pub(super) fn request(source: &mut Source) -> Request {
     let len = source.len();
     (0..len).fold(Request::new(), |request, _| {
         let variation = variation(source);
@@ -369,7 +369,7 @@ where
     }
 }
 
-fn commands(source: &mut Source) -> CommandHeaders {
+pub(super) fn commands(source: &mut Source) -> CommandHeaders {
     let mut builder = CommandBuilder::new();
     let len = source.len();
     for _ in 0..len {
@@ -418,7 +418,7 @@ fn commands(source: &mut Source) -> CommandHeaders {
     builder.build()
 }
 
-fn dead_band_header(source: &mut Source) -> DeadBandHeader {
+pub(super) fn dead_band_header(source: &mut Source) -> DeadBandHeader {
     match source.u8() % 6 {
         0 => DeadBandHeader::group34_var1_u8(source.many(|x| (x.u8(), x.u16()))),
         1 => DeadBandHeader::group34_var1_u16(source.many(|x| (x.u16(), x.u16()))),
@@ -429,7 +429,7 @@ fn dead_band_header(source: &mut Source) -> DeadBandHeader {
     }
 }
 
-fn credentials(source: &mut Source) -> FileCredentials {
+pub(super) fn credentials(source: &mut Source) -> FileCredentials {
     FileCredentials {
         user_name: source.string(),
         password: source.string(),
@@ -444,7 +444,7 @@ fn permission_set(source: &mut Source) -> PermissionSet {
     }
 }
 
-fn permissions(source: &mut Source) -> Permissions {
+pub(super) fn permissions(source: &mut Source) -> Permissions {
     Permissions {
         world: permission_set(source),
         group: permission_set(source),
@@ -452,18 +452,18 @@ fn permissions(source: &mut Source) -> Permissions {
     }
 }
 
-fn open_mode(source: &mut Source) -> OpenMode {
+pub(super) fn open_mode(source: &mut Source) -> OpenMode {
     match source.u8() % 2 {
         0 => OpenMode::Write,
         _ => OpenMode::Append,
     }
 }
 
-fn file_handle(source: &mut Source) -> FileHandle {
+pub(super) fn file_handle(source: &mut Source) -> FileHandle {
     FileHandle::new(source.u32())
 }
 
-fn block_number(source: &mut Source) -> BlockNumber {
+pub(super) fn block_number(source: &mut Source) -> BlockNumber {
     BlockNumber::from_raw(source.u32())
 }
 

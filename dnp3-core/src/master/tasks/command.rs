@@ -53,6 +53,28 @@ impl<D> CommandTask<D> {
             done,
         }
     }
+
+    /// Check that the response echoes the controls, each with a status of success, and step from
+    /// SELECT to OPERATE
+    pub(crate) fn step(&mut self, response: Response<'_>) -> Result<Step<()>, CommandErrorDetail> {
+        let headers = response
+            .objects
+            .map_err(TaskErrorDetail::MalformedResponse)?;
+
+        self.headers.compare(headers).inspect_err(|err| {
+            if let CommandResponseError::BadStatus(_) = err {
+                warn!("{err}");
+            }
+        })?;
+
+        match self.state {
+            State::Select => {
+                self.state = State::Operate;
+                Ok(Step::Next)
+            }
+            State::Operate | State::DirectOperate => Ok(Step::Done(())),
+        }
+    }
 }
 
 impl<D: Complete<Result<(), CommandError>>> ResponseTask for CommandTask<D> {
@@ -73,29 +95,6 @@ impl<D: Complete<Result<(), CommandError>>> ResponseTask for CommandTask<D> {
 
     fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         self.headers.write(writer)
-    }
-
-    async fn on_response(
-        &mut self,
-        response: Response<'_>,
-    ) -> Result<Step<()>, CommandErrorDetail> {
-        let headers = response
-            .objects
-            .map_err(TaskErrorDetail::MalformedResponse)?;
-
-        self.headers.compare(headers).inspect_err(|err| {
-            if let CommandResponseError::BadStatus(_) = err {
-                warn!("{err}");
-            }
-        })?;
-
-        match self.state {
-            State::Select => {
-                self.state = State::Operate;
-                Ok(Step::Next)
-            }
-            State::Operate | State::DirectOperate => Ok(Step::Done(())),
-        }
     }
 
     fn complete(self, result: Result<(), CommandErrorDetail>) {

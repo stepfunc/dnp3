@@ -28,7 +28,8 @@ use crate::master::extract::ProcessableResponse;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::time::{PendingTimeSync, TimeSyncSink};
 use crate::master::tasks::{
-    AssociationTask, NonReadTask, ReadTask, RequestWriter, SolicitedTask, Task, TaskSink, respond,
+    AssociationTask, NonReadTask, ReadTask, RequestWriter, Responded, SolicitedTask, Task,
+    TaskSink, proceed,
 };
 use crate::master::{MasterApplication, TaskType};
 use crate::transport::reader::{Frame, Receiver, Stack};
@@ -1103,17 +1104,26 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
                 self.read.fail(associations, err);
                 return Next::Idle;
             }
-            let control = response.header.control;
-            let confirm = control.con.then(|| ControlField::request(self.seq));
-            let dest = self.read.meta.dest();
-            // a fragment the handler aborted the read on is confirmed like the final one
-            let then = if control.fin || self.outcome.is_aborted() {
-                Then::FinishRead(self)
-            } else {
-                Then::Assemble(self)
-            };
-            Next::confirm_then(confirm, dest, then, associations)
+            self.after_fragment(associations, response)
         }
+    }
+
+    /// Confirm the fragment just processed if it asks to be, then end the read or go on with it
+    fn after_fragment(
+        self,
+        associations: &mut AssociationMap<A, S>,
+        response: Response<'_>,
+    ) -> Next<A, S> {
+        let control = response.header.control;
+        let confirm = control.con.then(|| ControlField::request(self.seq));
+        let dest = self.read.meta.dest();
+        // a fragment the handler aborted the read on is confirmed like the final one
+        let then = if control.fin || self.outcome.is_aborted() {
+            Then::FinishRead(self)
+        } else {
+            Then::Assemble(self)
+        };
+        Next::confirm_then(confirm, dest, then, associations)
     }
 
     async fn process(
@@ -1197,32 +1207,49 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
                     result.map(|()| None)
                 }
                 T::TimeSync(task) => association.respond_time_sync(now, task, response),
-                T::Command(task) => respond(task, response, T::Command).await,
-                T::Restart(task) => respond(task, response, T::Restart).await,
-                T::EmptyResponseTask(task) => respond(task, response, T::EmptyResponseTask).await,
-                T::FileRead(task) => respond(task, response, T::FileRead).await,
-                T::GetFileInfo(task) => respond(task, response, T::GetFileInfo).await,
-                T::OpenFile(task) => respond(task, response, T::OpenFile).await,
-                T::CloseFile(task) => respond(task, response, T::CloseFile).await,
-                T::WriteFileBlock(task) => respond(task, response, T::WriteFileBlock).await,
-                T::AuthFile(task) => respond(task, response, T::AuthFile).await,
+                T::FileRead(mut task) => {
+                    let step = task.on_response(response).await;
+                    proceed(task, step, T::FileRead)
+                }
+                T::Command(mut task) => {
+                    let step = task.step(response);
+                    proceed(task, step, T::Command)
+                }
+                T::Restart(task) => task.respond(response),
+                T::EmptyResponseTask(task) => task.respond(response),
+                T::GetFileInfo(task) => task.respond(response),
+                T::OpenFile(task) => task.respond(response),
+                T::CloseFile(task) => task.respond(response),
+                T::WriteFileBlock(task) => task.respond(response),
+                T::AuthFile(task) => task.respond(response),
             };
 
-            let meta = self.meta;
-            // a task that ends is reported here, not once the response's confirm is written, so
-            // it keeps its outcome if the confirm never is
-            let then = match result {
-                Ok(Some(task)) => Then::Request(Started { task, meta }),
-                ended => {
-                    meta.notify_end(associations, ended.map(|_| seq));
-                    Then::Idle
-                }
-            };
-            let confirm = (response.header.control.con && response.objects.is_ok())
-                .then(|| ControlField::request(seq));
-            Next::confirm_then(confirm, meta.dest(), then, associations)
+            after_response(self.meta, seq, associations, response, result)
         }
     }
+}
+
+/// Go on with a non-read task after its response, or report how it ended, and confirm the
+/// response if it asks to be
+fn after_response<A: MasterApplication, S: Completions>(
+    meta: TaskMeta,
+    seq: Sequence,
+    associations: &mut AssociationMap<A, S>,
+    response: Response<'_>,
+    result: Responded<A, S>,
+) -> Next<A, S> {
+    // a task that ends is reported here, not once the response's confirm is written, so it keeps
+    // its outcome if the confirm never is
+    let then = match result {
+        Ok(Some(task)) => Then::Request(Started { task, meta }),
+        ended => {
+            meta.notify_end(associations, ended.map(|_| seq));
+            Then::Idle
+        }
+    };
+    let confirm = (response.header.control.con && response.objects.is_ok())
+        .then(|| ControlField::request(seq));
+    Next::confirm_then(confirm, meta.dest(), then, associations)
 }
 
 /// Process an unsolicited response, returning the confirm to send if it needs one, which goes to
@@ -1342,6 +1369,188 @@ impl<'a> Input<'a> {
                 Self::Malformed(source)
             }
         }
+    }
+}
+
+#[cfg(all(test, dnp3_no_panic, not(any(feature = "tracing", feature = "log"))))]
+mod no_panic_steps {
+    //! The functions `Input::handle` calls between the application's callbacks, for the no-panic
+    //! check
+    //!
+    //! The check can't cover `handle` as a whole: every `async fn` checks that it isn't polled again
+    //! once it's done. So [`Phase::run_steps`] takes the input as `handle` does, in whatever state
+    //! the session is, and calls the plain functions that process it. Code written directly in the
+    //! async functions isn't covered, so logic that deserves the check goes in a function that this
+    //! calls too.
+
+    use core::hint::black_box;
+
+    use super::*;
+    use crate::master::ReadAction;
+    use crate::master::association::Unsolicited;
+    use crate::master::extract::Delivered;
+    use crate::master::tasks::NonReadTask as T;
+
+    impl<A: MasterApplication, S: Completions> Phase<A, S> {
+        pub(in crate::master::session) fn run_steps(
+            &mut self,
+            associations: &mut AssociationMap<A, S>,
+            receiver: &mut Receiver,
+            options: ParseOptions,
+        ) {
+            let level = AppDecodeLevel::Nothing;
+            let Some(input) = take_input(associations, receiver, options, level) else {
+                return;
+            };
+            let Some((waiting, span)) = self.take_waiting() else {
+                if let Input::Response(source, response) = input {
+                    self.state =
+                        unsolicited(associations, source, response, Then::Idle).with(Span::none());
+                }
+                return;
+            };
+            let next = match input {
+                Input::Response(source, response) => {
+                    respond(waiting, associations, source, response)
+                }
+                Input::LinkLayerMessage(msg) => waiting.on_link_message(msg),
+                Input::Malformed(source) => waiting.on_malformed(associations, source),
+            };
+            self.state = next.with(span);
+        }
+    }
+
+    fn unsolicited<A: MasterApplication, S: Completions>(
+        associations: &mut AssociationMap<A, S>,
+        source: FragmentAddr,
+        response: Response<'_>,
+        then: Then<A, S>,
+    ) -> Next<A, S> {
+        let mut valid = false;
+        if let Ok(association) = associations.get_mut(source.link) {
+            association.process_iin(response.header.iin);
+            valid = !matches!(
+                association.accept_unsolicited(&response),
+                Unsolicited::Ignored
+            );
+        }
+        let control = response.header.control;
+        let confirm = (valid && control.con).then(|| ControlField::unsolicited(control.seq));
+        Next::confirm_then(confirm, source, then, associations)
+    }
+
+    fn respond<A: MasterApplication, S: Completions>(
+        waiting: Waiting<A, S>,
+        associations: &mut AssociationMap<A, S>,
+        source: FragmentAddr,
+        response: Response<'_>,
+    ) -> Next<A, S> {
+        if response.header.function.is_unsolicited() {
+            return unsolicited(associations, source, response, Then::Wait(waiting));
+        }
+        match waiting {
+            Waiting::AwaitFirst {
+                task: Started { task, meta },
+                seq,
+                deadline,
+            } if is_response_to(meta.dest(), seq, source, response) => match task {
+                SolicitedTask::Read(task) => {
+                    let read = ReadProgress::new(Started { task, meta }, seq, deadline);
+                    fragment(read, associations, response)
+                }
+                SolicitedTask::NonRead(task) => {
+                    non_read(Started { task, meta }, seq, associations, response)
+                }
+            },
+            Waiting::Assembly { read, .. }
+                if is_response_to(read.read.meta.dest(), read.seq, source, response) =>
+            {
+                match read.continued_by(associations, response) {
+                    Some(read) => fragment(read, associations, response),
+                    None => Next::Idle,
+                }
+            }
+            waiting => Next::Waiting(waiting),
+        }
+    }
+
+    /// Process a fragment of a read, without delivering its measurements
+    fn fragment<A: MasterApplication, S: Completions>(
+        mut read: ReadProgress<A, S>,
+        associations: &mut AssociationMap<A, S>,
+        response: Response<'_>,
+    ) -> Next<A, S> {
+        let dest = read.read.meta.dest();
+        if let Ok(association) = associations.get_mut(dest.link) {
+            association.process_iin(response.header.iin);
+        }
+        if let Err(err) = ProcessableResponse::new(response.objects) {
+            read.read.fail(associations, err.into());
+            return Next::Idle;
+        }
+        let action = if black_box(false) {
+            ReadAction::Abort
+        } else {
+            ReadAction::Continue
+        };
+        let delivered = Delivered {
+            values: black_box(false),
+            events: black_box(false),
+        };
+        read.outcome.add(response.header.iin, delivered, action);
+        read.after_fragment(associations, response)
+    }
+
+    fn non_read<A: MasterApplication, S: Completions>(
+        started: Started<NonReadTask<A, S>>,
+        seq: Sequence,
+        associations: &mut AssociationMap<A, S>,
+        response: Response<'_>,
+    ) -> Next<A, S> {
+        let Started { task, meta } = started;
+        let now = associations.now();
+        let association = match associations.get_mut(meta.dest().link) {
+            Ok(association) => association,
+            Err(err) => {
+                Started { task, meta }.fail(associations, err.into());
+                return Next::Idle;
+            }
+        };
+        let iin = response.header.iin;
+        association.process_iin(iin);
+        let result = match task {
+            task if iin.has_bad_request_error() => {
+                let err = TaskErrorDetail::RejectedByIin2(iin);
+                association.fail_non_read(task, err);
+                Err(err)
+            }
+            T::Auto(task) => {
+                let result = task.check_response(response);
+                association.complete_auto_task(task, result);
+                result.map(|()| None)
+            }
+            T::TimeSync(task) => association.respond_time_sync(now, task, response),
+            T::Command(mut task) => {
+                let step = task.step(response);
+                proceed(task, step, T::Command)
+            }
+            T::FileRead(mut task) => {
+                let step = task.run_steps(response);
+                proceed(task, step, T::FileRead)
+            }
+            T::Restart(task) => task.respond(response),
+            T::EmptyResponseTask(task) => task.respond(response),
+            // the information about a file allocates its name
+            task @ T::GetFileInfo(_) => {
+                association.fail_non_read(task, TaskErrorDetail::UnexpectedResponseHeaders);
+                Err(TaskErrorDetail::UnexpectedResponseHeaders)
+            }
+            T::OpenFile(task) => task.respond(response),
+            T::CloseFile(task) => task.respond(response),
+            T::WriteFileBlock(task) => task.respond(response),
+            T::AuthFile(task) => task.respond(response),
+        };
+        after_response(meta, seq, associations, response, result)
     }
 }
 

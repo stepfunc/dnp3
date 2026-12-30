@@ -253,7 +253,7 @@ impl TaskStates {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq)]
-struct LastUnsolFragment {
+pub(crate) struct LastUnsolFragment {
     header: ResponseHeader,
     hash: u64,
 }
@@ -265,6 +265,16 @@ impl LastUnsolFragment {
             hash: xxh64(response.raw_objects, 0),
         }
     }
+}
+
+/// What the master does with an unsolicited response
+pub(crate) enum Unsolicited<'a> {
+    /// neither delivered nor confirmed
+    Ignored,
+    /// a repeat of the last one, confirmed but not delivered again
+    Duplicate,
+    /// delivered, then remembered
+    New(LastUnsolFragment, ProcessableResponse<'a>),
 }
 
 /// A task the schedule chose, before its association builds it
@@ -495,7 +505,8 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             .map(|period| period.deadline(now.monotonic))
     }
 
-    pub(crate) async fn handle_unsolicited_response(&mut self, response: &Response<'_>) -> bool {
+    /// Decide what to do with an unsolicited response, before any callback
+    pub(crate) fn accept_unsolicited<'a>(&self, response: &Response<'a>) -> Unsolicited<'a> {
         // Accept the fragment only if the startup sequence was completed or if it's a null response.
         //
         // Now here's the deal. According to TB2015-002a, we should also ignore null responses without
@@ -508,27 +519,37 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         // lag, each waiting for the other to talk, but end up talking at the same time.
         if !self.is_integrity_complete() && !response.raw_objects.is_empty() {
             warn!("ignoring unsolicited response received before the end of the startup procedure");
-            return false;
+            return Unsolicited::Ignored;
         }
 
         let new_frag = LastUnsolFragment::new(response);
-        let seq = new_frag.header.control.seq;
 
         // Ignore repeat
         if self.last_unsol_frag == Some(new_frag) {
             warn!("ignoring duplicate unsolicited response");
-            self.app.on_unsolicited_response(true, seq);
-            return true; // still want to send confirmation if requested
+            return Unsolicited::Duplicate; // still want to send confirmation if requested
         }
 
         // An invalid response isn't confirmed or remembered, so the outstation's retry isn't
         // taken for a duplicate
-        let objects = match ProcessableResponse::new(response.objects) {
-            Ok(objects) => objects,
+        match ProcessableResponse::new(response.objects) {
+            Ok(objects) => Unsolicited::New(new_frag, objects),
             Err(err) => {
                 warn!("discarding unsolicited response: {err}");
-                return false;
+                Unsolicited::Ignored
             }
+        }
+    }
+
+    pub(crate) async fn handle_unsolicited_response(&mut self, response: &Response<'_>) -> bool {
+        let seq = response.header.control.seq;
+        let (new_frag, objects) = match self.accept_unsolicited(response) {
+            Unsolicited::Ignored => return false,
+            Unsolicited::Duplicate => {
+                self.app.on_unsolicited_response(true, seq);
+                return true;
+            }
+            Unsolicited::New(new_frag, objects) => (new_frag, objects),
         };
 
         // the handler can't end an unsolicited response, so what it would do next is ignored
