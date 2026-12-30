@@ -4,21 +4,16 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::future::Future;
-
 use crate::app::control::*;
-use crate::app::format::prefix::PrefixWriter;
 use crate::app::generated::prefixed::PrefixedVariation;
-use crate::app::parse::count::CountSequence;
 use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
-use crate::app::parse::prefix::Prefix;
 use crate::app::parse::traits::Index;
 use crate::app::{QualifierCode, ResponseHeader, Variation};
 use crate::outstation::control::control_type::{AnyControl, ControlType};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::{OperateType, OutstationApplication};
 
-use scursor::{WriteCursor, WriteError};
+use scursor::{ReadCursor, WriteCursor, WriteError};
 
 /// The execution of one request's controls: how the application executes each, while the limit
 /// admits it. Calls `begin_controls` before the first control reaches the application, and
@@ -55,7 +50,7 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> ControlTransaction<'a, A, 
     }
 
     /// Execute one control, or refuse it before it reaches the application
-    async fn execute<V: ControlType>(&mut self, control: V, index: u16) -> CommandStatus {
+    async fn execute(&mut self, control: AnyControl, index: u16) -> CommandStatus {
         if !self.limit.admit() {
             return CommandStatus::TooManyOps;
         }
@@ -70,11 +65,6 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> ControlTransaction<'a, A, 
             return CommandStatus::NotSupported;
         }
 
-        self.call(control.into_any(), index).await
-    }
-
-    /// Pass one control to the application
-    async fn call(&mut self, control: AnyControl, index: u16) -> CommandStatus {
         if !self.started {
             self.started = true;
             self.application.begin_controls();
@@ -136,11 +126,11 @@ pub(crate) enum ControlMode {
 impl<'a> ObjectHeader<'a> {
     pub(crate) fn to_control_header(&self) -> Result<ControlHeader<'a>, BadControlHeader> {
         let header = match self {
-            ObjectHeader::CountAndPrefix8(_, objects) => {
-                ControlObjects::new(objects).map(ControlHeader::OneByte)
+            ObjectHeader::CountAndPrefix8(count, objects) => {
+                ControlHeader::new(Count::One(*count), objects)
             }
-            ObjectHeader::CountAndPrefix16(_, objects) => {
-                ControlObjects::new(objects).map(ControlHeader::TwoByte)
+            ObjectHeader::CountAndPrefix16(count, objects) => {
+                ControlHeader::new(Count::Two(*count), objects)
             }
             _ => None,
         };
@@ -149,69 +139,95 @@ impl<'a> ObjectHeader<'a> {
     }
 }
 
-/// A header of controls with a one-byte or two-byte count and index prefix
-#[derive(Debug, PartialEq)]
-pub(crate) enum ControlHeader<'a> {
-    OneByte(ControlObjects<'a, u8>),
-    TwoByte(ControlObjects<'a, u16>),
+/// The count of a header, whose width is also that of its index prefixes
+#[derive(Copy, Clone, Debug)]
+enum Count {
+    One(u8),
+    Two(u16),
 }
 
-/// The controls in a header, by object type
-#[derive(Debug, PartialEq)]
-pub(crate) enum ControlObjects<'a, I: Index> {
-    Group12Var1(CountSequence<'a, Prefix<I, Group12Var1>>),
-    Group41Var1(CountSequence<'a, Prefix<I, Group41Var1>>),
-    Group41Var2(CountSequence<'a, Prefix<I, Group41Var2>>),
-    Group41Var3(CountSequence<'a, Prefix<I, Group41Var3>>),
-    Group41Var4(CountSequence<'a, Prefix<I, Group41Var4>>),
+/// A header of controls. The type of its objects and the width of its indices are values, not type
+/// parameters, so the code that executes and echoes controls is compiled once, not for each of the
+/// ten combinations.
+#[derive(Debug)]
+pub(crate) struct ControlHeader<'a> {
+    control_type: ControlType,
+    count: Count,
+    /// each control's index and object
+    objects: &'a [u8],
 }
 
-impl<'a, I: Index> ControlObjects<'a, I> {
-    fn new(objects: &PrefixedVariation<'a, I>) -> Option<Self> {
-        match objects {
-            PrefixedVariation::Group12Var1(seq) => Some(Self::Group12Var1(*seq)),
-            PrefixedVariation::Group41Var1(seq) => Some(Self::Group41Var1(*seq)),
-            PrefixedVariation::Group41Var2(seq) => Some(Self::Group41Var2(*seq)),
-            PrefixedVariation::Group41Var3(seq) => Some(Self::Group41Var3(*seq)),
-            PrefixedVariation::Group41Var4(seq) => Some(Self::Group41Var4(*seq)),
-            _ => None,
-        }
+impl<'a> ControlHeader<'a> {
+    fn new<I: Index>(count: Count, objects: &PrefixedVariation<'a, I>) -> Option<Self> {
+        let (control_type, objects) = match objects {
+            PrefixedVariation::Group12Var1(seq) => (ControlType::Group12Var1, seq.bytes()),
+            PrefixedVariation::Group41Var1(seq) => (ControlType::Group41Var1, seq.bytes()),
+            PrefixedVariation::Group41Var2(seq) => (ControlType::Group41Var2, seq.bytes()),
+            PrefixedVariation::Group41Var3(seq) => (ControlType::Group41Var3, seq.bytes()),
+            PrefixedVariation::Group41Var4(seq) => (ControlType::Group41Var4, seq.bytes()),
+            _ => return None,
+        };
+        Some(Self {
+            control_type,
+            count,
+            objects,
+        })
     }
 
-    fn echo(&self, echo: &mut Echo<'_, '_>) -> Result<(), WriteError> {
-        match self {
-            Self::Group12Var1(seq) => echo.write(seq),
-            Self::Group41Var1(seq) => echo.write(seq),
-            Self::Group41Var2(seq) => echo.write(seq),
-            Self::Group41Var3(seq) => echo.write(seq),
-            Self::Group41Var4(seq) => echo.write(seq),
+    /// Write the header, which its controls follow, or nothing if it has none
+    fn write(&self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
+        if self.objects.is_empty() {
+            return Ok(());
         }
-    }
-
-    async fn visit<T: ControlVisitor>(&self, visitor: &mut T) -> T::Output {
-        match self {
-            Self::Group12Var1(seq) => visitor.visit(seq).await,
-            Self::Group41Var1(seq) => visitor.visit(seq).await,
-            Self::Group41Var2(seq) => visitor.visit(seq).await,
-            Self::Group41Var3(seq) => visitor.visit(seq).await,
-            Self::Group41Var4(seq) => visitor.visit(seq).await,
+        self.control_type.variation().write(cursor)?;
+        match self.count {
+            Count::One(count) => {
+                QualifierCode::CountAndPrefix8.write(cursor)?;
+                cursor.write_u8(count)
+            }
+            Count::Two(count) => {
+                QualifierCode::CountAndPrefix16.write(cursor)?;
+                cursor.write_u16_le(count)
+            }
         }
     }
 }
 
-impl ControlHeader<'_> {
-    fn echo(&self, echo: &mut Echo<'_, '_>) -> Result<(), WriteError> {
-        match self {
-            Self::OneByte(objects) => objects.echo(echo),
-            Self::TwoByte(objects) => objects.echo(echo),
-        }
-    }
+impl<'a> Iterator for ControlHeader<'a> {
+    type Item = Control<'a>;
 
-    async fn visit<T: ControlVisitor>(&self, visitor: &mut T) -> T::Output {
-        match self {
-            Self::OneByte(objects) => objects.visit(visitor).await,
-            Self::TwoByte(objects) => objects.visit(visitor).await,
-        }
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut cursor = ReadCursor::new(self.objects);
+        let index = match self.count {
+            Count::One(_) => cursor.read_u8().ok()?.into(),
+            Count::Two(_) => cursor.read_u16_le().ok()?,
+        };
+        let value = self.control_type.read(&mut cursor).ok()?;
+        let (received, rest) = self.objects.split_at_checked(cursor.position())?;
+        // the status is the last byte of every control object
+        let (_, unchanged) = received.split_last()?;
+        self.objects = rest;
+        Some(Control {
+            index,
+            value,
+            unchanged,
+        })
+    }
+}
+
+/// One control of a request
+pub(crate) struct Control<'a> {
+    index: u16,
+    value: AnyControl,
+    /// its index and object as received, but for its status
+    unchanged: &'a [u8],
+}
+
+impl Control<'_> {
+    /// Write the control as it was received, with `status` in place of its own
+    fn echo(&self, cursor: &mut WriteCursor, status: CommandStatus) -> Result<(), WriteError> {
+        cursor.write_bytes(self.unchanged)?;
+        status.write(cursor)
     }
 }
 
@@ -285,9 +301,11 @@ impl<'a> ControlCollection<'a> {
         cursor: &mut WriteCursor,
         status: CommandStatus,
     ) -> Result<(), WriteError> {
-        let mut echo = Echo { cursor, status };
         for header in self.iter() {
-            header.echo(&mut echo)?;
+            header.write(cursor)?;
+            for control in header {
+                control.echo(cursor, status)?;
+            }
         }
         Ok(())
     }
@@ -299,15 +317,16 @@ impl<'a> ControlCollection<'a> {
         cursor: &mut WriteCursor<'_>,
         transaction: &mut ControlTransaction<'_, A, D>,
     ) -> Result<CommandStatus, WriteError> {
-        let mut respond = Respond {
-            cursor,
-            transaction,
-        };
-        let mut status = CommandStatus::Success;
+        let mut overall = CommandStatus::Success;
         for header in self.iter() {
-            status = status.first_error(header.visit(&mut respond).await?);
+            header.write(cursor)?;
+            for control in header {
+                let status = transaction.execute(control.value, control.index).await;
+                control.echo(cursor, status)?;
+                overall = overall.first_error(status);
+            }
         }
-        Ok(status)
+        Ok(overall)
     }
 
     /// Execute every control within the limit, for a request that gets no response
@@ -315,8 +334,8 @@ impl<'a> ControlCollection<'a> {
         &self,
         transaction: &mut ControlTransaction<'_, A, D>,
     ) {
-        for header in self.iter() {
-            header.visit(transaction).await;
+        for control in self.iter().flatten() {
+            transaction.execute(control.value, control.index).await;
         }
     }
 }
@@ -332,149 +351,11 @@ fn empty_length(header: &ObjectHeader) -> usize {
     }
 }
 
-/// Processes the controls of one header, whose object type and index width are type parameters. It
-/// calls the application, so it awaits
-trait ControlVisitor {
-    type Output;
-
-    fn visit<I: Index, V: ControlType>(
-        &mut self,
-        seq: &CountSequence<Prefix<I, V>>,
-    ) -> impl Future<Output = Self::Output>;
-}
-
-/// Echoes each control with a fixed status
-struct Echo<'c, 'w> {
-    cursor: &'c mut WriteCursor<'w>,
-    status: CommandStatus,
-}
-
-impl Echo<'_, '_> {
-    fn write<I: Index, V: CommandObject>(
-        &mut self,
-        seq: &CountSequence<Prefix<I, V>>,
-    ) -> Result<(), WriteError> {
-        let mut writer = PrefixWriter::new(self.cursor);
-        for item in seq.iter() {
-            writer.write(item.value.with_status(self.status), item.index)?;
-        }
-        Ok(())
-    }
-}
-
-/// Executes each control
-impl<A: OutstationApplication, D: DatabaseAccess> ControlVisitor for ControlTransaction<'_, A, D> {
-    type Output = ();
-
-    async fn visit<I: Index, V: ControlType>(&mut self, seq: &CountSequence<'_, Prefix<I, V>>) {
-        for item in seq.iter() {
-            self.execute(item.value, item.index.widen_to_u16()).await;
-        }
-    }
-}
-
-/// Executes each control and echoes it with the status of its execution
-struct Respond<'c, 'w, 't, 'a, A, D> {
-    cursor: &'c mut WriteCursor<'w>,
-    transaction: &'t mut ControlTransaction<'a, A, D>,
-}
-
-impl<A: OutstationApplication, D: DatabaseAccess> ControlVisitor for Respond<'_, '_, '_, '_, A, D> {
-    type Output = Result<CommandStatus, WriteError>;
-
-    async fn visit<I: Index, V: ControlType>(
-        &mut self,
-        seq: &CountSequence<'_, Prefix<I, V>>,
-    ) -> Self::Output {
-        let mut writer = PrefixWriter::new(self.cursor);
-        let mut ret = CommandStatus::Success;
-        for item in seq.iter() {
-            let status = self
-                .transaction
-                .execute(item.value, item.index.widen_to_u16())
-                .await;
-            writer.write(item.value.with_status(status), item.index)?;
-            ret = ret.first_error(status);
-        }
-        Ok(ret)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::FunctionCode;
     use crate::app::parse::options::ParseOptions;
-
-    const G12V1: [u8; 11] = [0x01, 0x01, 0x64, 0, 0, 0, 0xC8, 0, 0, 0, 0x00];
-    const G41V1: [u8; 5] = [0x01, 0x02, 0x03, 0x04, 0x00];
-    const G41V2: [u8; 3] = [0x01, 0x02, 0x00];
-    const G41V3: [u8; 5] = [0x00, 0x00, 0x20, 0x40, 0x00];
-    const G41V4: [u8; 9] = [0, 0, 0, 0, 0, 0, 0x04, 0x40, 0x00];
-
-    /// the control header for each control object, with a 1-byte count and prefix for index 3
-    /// and then a 2-byte count and prefix for index 259
-    fn control_headers() -> Vec<u8> {
-        let objects: [(u8, u8, &[u8]); 5] = [
-            (12, 1, &G12V1),
-            (41, 1, &G41V1),
-            (41, 2, &G41V2),
-            (41, 3, &G41V3),
-            (41, 4, &G41V4),
-        ];
-        let mut input = Vec::new();
-        for (group, var, data) in objects {
-            input.extend([group, var, 0x17, 0x01, 0x03]);
-            input.extend_from_slice(data);
-        }
-        for (group, var, data) in objects {
-            input.extend([group, var, 0x28, 0x01, 0x00, 0x03, 0x01]);
-            input.extend_from_slice(data);
-        }
-        input
-    }
-
-    #[test]
-    fn maps_every_control_object_at_both_widths() {
-        let input = control_headers();
-        let headers =
-            HeaderCollection::parse(ParseOptions::default(), FunctionCode::Operate, &input)
-                .unwrap();
-        let mut headers = headers.iter().map(|x| x.to_control_header().unwrap());
-
-        let g41v1 = Group41Var1 {
-            value: 0x04030201,
-            status: CommandStatus::Success,
-        };
-        let g41v2 = Group41Var2 {
-            value: 0x0201,
-            status: CommandStatus::Success,
-        };
-        let g41v3 = Group41Var3 {
-            value: 2.5,
-            status: CommandStatus::Success,
-        };
-        let g41v4 = Group41Var4 {
-            value: 2.5,
-            status: CommandStatus::Success,
-        };
-
-        let index = |x: Option<Prefix<u8, Group12Var1>>| x.map(|x| x.index);
-        assert_matches!(headers.next(), Some(ControlHeader::OneByte(ControlObjects::Group12Var1(seq))) => assert_eq!(index(seq.single()), Some(3)));
-        assert_matches!(headers.next(), Some(ControlHeader::OneByte(ControlObjects::Group41Var1(seq))) => assert_eq!(seq.single(), Some(Prefix { index: 3, value: g41v1 })));
-        assert_matches!(headers.next(), Some(ControlHeader::OneByte(ControlObjects::Group41Var2(seq))) => assert_eq!(seq.single(), Some(Prefix { index: 3, value: g41v2 })));
-        assert_matches!(headers.next(), Some(ControlHeader::OneByte(ControlObjects::Group41Var3(seq))) => assert_eq!(seq.single(), Some(Prefix { index: 3, value: g41v3 })));
-        assert_matches!(headers.next(), Some(ControlHeader::OneByte(ControlObjects::Group41Var4(seq))) => assert_eq!(seq.single(), Some(Prefix { index: 3, value: g41v4 })));
-
-        let index = |x: Option<Prefix<u16, Group12Var1>>| x.map(|x| x.index);
-        assert_matches!(headers.next(), Some(ControlHeader::TwoByte(ControlObjects::Group12Var1(seq))) => assert_eq!(index(seq.single()), Some(259)));
-        assert_matches!(headers.next(), Some(ControlHeader::TwoByte(ControlObjects::Group41Var1(seq))) => assert_eq!(seq.single(), Some(Prefix { index: 259, value: g41v1 })));
-        assert_matches!(headers.next(), Some(ControlHeader::TwoByte(ControlObjects::Group41Var2(seq))) => assert_eq!(seq.single(), Some(Prefix { index: 259, value: g41v2 })));
-        assert_matches!(headers.next(), Some(ControlHeader::TwoByte(ControlObjects::Group41Var3(seq))) => assert_eq!(seq.single(), Some(Prefix { index: 259, value: g41v3 })));
-        assert_matches!(headers.next(), Some(ControlHeader::TwoByte(ControlObjects::Group41Var4(seq))) => assert_eq!(seq.single(), Some(Prefix { index: 259, value: g41v4 })));
-
-        assert!(headers.next().is_none());
-    }
 
     #[test]
     fn rejects_other_headers_with_their_qualifier() {

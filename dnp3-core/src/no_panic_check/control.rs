@@ -6,10 +6,10 @@
 
 //! Links the outstation's echo of a SELECT or OPERATE request, `respond_with_status`, with the
 //! controls of any parsed request at both index widths, any response capacity and an output buffer
-//! sized apart from it, so that writing each control and the count its header finishes with can't
-//! panic, whether the echo fits or not. Parsing the request and checking that it holds only controls
-//! happen outside the check. The application's callbacks, which `execute_with_response` awaits
-//! between the same writes, aren't checked.
+//! sized apart from it, so that writing each header and its controls can't panic, whether the echo
+//! fits or not. Parsing the request and checking that it holds only controls happen outside the
+//! check. The application's callbacks, which `execute_with_response` awaits between the same writes,
+//! aren't checked.
 
 use core::hint::black_box;
 
