@@ -45,13 +45,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             }
             ControlRequest::Operate { selection } => {
                 // The OPERATE has already ended the selection, so it is used at most once.
-                let matched = match selection {
-                    Selection::Active(s) => {
-                        s.match_operate(self.now, self.config.select_timeout, seq, controls.hash())
-                    }
-                    Selection::None | Selection::Pending(_) => Err(CommandStatus::NoSelect),
-                };
-                match matched {
+                let timeout = self.config.select_timeout;
+                match selection.match_operate(self.now, timeout, seq, controls.hash()) {
                     Err(status) => sol.build(|cursor| {
                         controls.respond_with_status(cursor, status).map(|_| status)
                     }),
@@ -97,7 +92,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
     /// The controls of a request, or the bit refusing them, logged: a header that isn't a control
     /// or an echo that doesn't fit a solicited response
-    fn controls<'h>(
+    pub(super) fn controls<'h>(
         &self,
         object_headers: HeaderCollection<'h>,
     ) -> Result<ControlCollection<'h>, Iin2> {
@@ -144,7 +139,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
 /// `result` is the overall status of the controls built into the response, or the error writing
 /// them.
-fn control_response(
+pub(super) fn control_response(
     seq: Sequence,
     result: Result<CommandStatus, scursor::WriteError>,
     staged: Staged<'_>,

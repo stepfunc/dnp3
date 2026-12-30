@@ -12,7 +12,7 @@ use crate::app::parse::parser::HeaderCollection;
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::traits::{FixedSizeVariation, Index};
 use crate::app::variations::{Group34Var1, Group34Var2, Group34Var3, Group50Var1, Group50Var3};
-use crate::app::{FunctionCode, Iin2, Variation};
+use crate::app::{FunctionCode, Iin2, Timestamp, Variation};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::target::{DeadBands, Refusal, Selector, WriteHeader, WriteTarget};
 use crate::outstation::traits::OutstationApplication;
@@ -93,7 +93,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         Iin2::default()
     }
 
-    fn handle_write_iin(&mut self, selector: &mut Selector, bits: BitSequence) -> Iin2 {
+    pub(super) fn handle_write_iin(&mut self, selector: &mut Selector, bits: BitSequence) -> Iin2 {
         let mut iin2 = Iin2::default();
         for (value, index) in bits.iter() {
             // only the restart IIN can be written, and only cleared
@@ -126,27 +126,37 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         selector: &mut Selector,
         seq: CountSequence<'_, Group50Var3>,
     ) -> Iin2 {
-        // the time the request arrived: an earlier header of the same WRITE may have awaited a
-        // callback since, which this time doesn't include
-        let now = self.now;
-        let Some(value) = seq.single() else {
-            return selector.refuse(Refusal::NotOneTime(Variation::Group50Var3));
+        let time = match self.take_recorded_time(seq) {
+            Ok(time) => time,
+            Err(refusal) => return selector.refuse(refusal),
         };
-        let Some(last_recorded_time) = self.state.last_recorded_time else {
-            return selector.refuse(Refusal::NoRecordedTime);
-        };
-        let Some(delay) = now.checked_duration_since(last_recorded_time) else {
-            return selector.refuse(Refusal::ClockRollback);
-        };
-        let Some(timestamp) = value.time.checked_add(delay) else {
-            return selector.refuse(Refusal::TimeOverflow);
-        };
-
-        self.state.last_recorded_time = None;
-        match self.application.write_absolute_time(timestamp).await {
+        match self.application.write_absolute_time(time).await {
             Err(err) => err.iin2(),
             Ok(()) => Iin2::default(),
         }
+    }
+
+    /// The time now, given the time at the last RECORD_CURRENT_TIME, which this uses up
+    pub(super) fn take_recorded_time(
+        &mut self,
+        seq: CountSequence<'_, Group50Var3>,
+    ) -> Result<Timestamp, Refusal> {
+        let value = seq
+            .single()
+            .ok_or(Refusal::NotOneTime(Variation::Group50Var3))?;
+        let recorded = self
+            .state
+            .last_recorded_time
+            .ok_or(Refusal::NoRecordedTime)?;
+        // the time the request arrived: an earlier header of the same WRITE may have awaited a
+        // callback since, which this time doesn't include
+        let delay = self
+            .now
+            .checked_duration_since(recorded)
+            .ok_or(Refusal::ClockRollback)?;
+        let time = value.time.checked_add(delay).ok_or(Refusal::TimeOverflow)?;
+        self.state.last_recorded_time = None;
+        Ok(time)
     }
 
     fn apply_write_analog_deadbands<I>(&mut self, items: I) -> DeadBandsWritten
@@ -192,7 +202,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         )
     }
 
-    fn apply_write_dead_bands<V>(&mut self, items: DeadBands<'_, V>) -> DeadBandsWritten
+    pub(super) fn apply_write_dead_bands<V>(&mut self, items: DeadBands<'_, V>) -> DeadBandsWritten
     where
         V: FixedSizeVariation + Into<f64>,
     {
@@ -207,7 +217,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 }
 
 /// What a header of analog input dead-bands wrote
-enum DeadBandsWritten {
+pub(super) enum DeadBandsWritten {
     /// nothing, since the application doesn't support writing dead-bands
     Unsupported,
     /// nothing, since the header has no objects, so the application isn't called

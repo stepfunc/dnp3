@@ -188,7 +188,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// Answer a READ with the first fragment of its response, or reject it over budget. It's
     /// answered from the headers it would be held with in `UnsolConfirmWait`, so it answers the
     /// same at once as after that wait.
-    fn accept_read(
+    pub(super) fn accept_read(
         &mut self,
         sol: &mut ResponseSlot,
         to: FragmentAddr,
@@ -208,7 +208,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// from a no-response function, which is never answered. Like any request answered now, it
     /// becomes the last request, so a repeat of a request other than a READ is answered the same
     /// way.
-    fn reject(
+    pub(super) fn reject(
         &mut self,
         sol: &mut ResponseSlot,
         to: FragmentAddr,
@@ -410,7 +410,7 @@ impl From<ObjectParseError> for Iin2 {
 /// Answer a request to `to` that repeats the last one with the same response, byte for byte, which
 /// waits for its confirm again if it asked for one (IEEE 1815-2012 Table 6-1), or with silence if
 /// there was none
-fn resend(sol: &ResponseSlot, to: FragmentAddr) -> Answer {
+pub(super) fn resend(sol: &ResponseSlot, to: FragmentAddr) -> Answer {
     match sol.header() {
         Some(header) => Answer::Respond(SolTx::new(to, header)),
         None => Answer::Silent,

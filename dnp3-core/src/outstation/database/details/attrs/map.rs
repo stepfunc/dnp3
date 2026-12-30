@@ -161,15 +161,21 @@ impl SetMap {
 
     /// Validate that the write would succeed
     pub(crate) fn can_write(&mut self, attr: Attribute) -> Result<(), AttrError> {
-        self.maybe_write(attr, false)
+        self.writable(attr).map(|_| ())
     }
 
     /// Write an attribute in the map
     pub(crate) fn write(&mut self, attr: Attribute) -> Result<(), AttrError> {
-        self.maybe_write(attr, true)
+        let current = self.writable(attr)?;
+        let Some(new) = attr.to_owned() else {
+            return Err(AttrError::NotWritable(attr.set, attr.variation));
+        };
+        *current = new;
+        Ok(())
     }
 
-    fn maybe_write(&mut self, attr: Attribute, commit: bool) -> Result<(), AttrError> {
+    /// The attribute that `attr` would replace, if the write would succeed
+    fn writable(&mut self, attr: Attribute) -> Result<&mut OwnedAttribute, AttrError> {
         let key = Variation::create(attr.variation)?;
         let Some((prop, current)) = self.get_set_mut(attr.set)?.get_mut(key.value) else {
             return Err(AttrError::AttrNotDefined(attr.set, key.value));
@@ -178,14 +184,7 @@ impl SetMap {
             return Err(AttrError::NotWritable(attr.set, key.value));
         }
         Self::same_type(current.value.data_type(), attr.value.data_type())?;
-        if !commit {
-            return Ok(());
-        }
-        let Some(mut attr) = attr.to_owned() else {
-            return Err(AttrError::NotWritable(attr.set, key.value));
-        };
-        core::mem::swap(&mut attr, current);
-        Ok(())
+        Ok(current)
     }
 
     /// Retrieve an attribute in the map

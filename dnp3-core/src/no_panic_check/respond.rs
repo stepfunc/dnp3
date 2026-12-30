@@ -620,7 +620,7 @@ fn event_class(source: &mut Source) -> EventClass {
     source.pick(&[EventClass::Class1, EventClass::Class2, EventClass::Class3])
 }
 
-fn fragment_addr(source: &mut Source) -> FragmentAddr {
+pub(super) fn fragment_addr(source: &mut Source) -> FragmentAddr {
     FragmentAddr {
         link: EndpointAddress::raw(source.u16()),
         phys: source.phys_addr(),

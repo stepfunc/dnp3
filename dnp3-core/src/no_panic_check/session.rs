@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Links an outstation's whole session steps, except the one that runs a request, with
-//! configurations, databases, bytes received and times the compiler can't know.
+//! Links an outstation's session steps with configurations, databases, bytes received and times the
+//! compiler can't know.
 //!
 //! Checked, for a channel of 1 to 3 outstations on a stream or UDP:
 //!
@@ -13,14 +13,17 @@
 //!   and writing of a held READ and of unsolicited responses, with the walks of the static points
 //!   and the attributes, and the formatting of frames
 //! - [`written`] and [`received`]: what the I/O code reports back, with any count of bytes read
+//! - [`begin`] and [`end`]: the start and the end of a session
+//! - [`Steps::run`]: the functions `Input::handle` calls to receive, parse and classify a fragment,
+//!   to check a request and to answer it or go on after a confirm
 //!
-//! `Input::handle`, which runs a request, is called between them but isn't checked: an `async fn`
-//! checks that it isn't polled again once it's done, and a WRITE of an attribute allocates. It
-//! leaves the session in the states a request does, which the next poll starts from.
+//! `Input::handle` itself is called between the polls but isn't checked, since an `async fn` checks
+//! that it isn't polled again once it's done. So code written directly in the async functions isn't
+//! covered, nor are the callbacks or storing a written attribute, which allocates. `handle` leaves
+//! the session in the states a request does, which the next poll starts from.
 //!
-//! Only built without logging, since the check can't see into a logger. `poll` calls three kinds of
-//! application callbacks, the internal indications, the time and the notifications, and the ones
-//! here can't panic.
+//! Only built without logging, since the check can't see into a logger. The callbacks here can't
+//! panic.
 
 use core::future::{Future, ready};
 use core::hint::black_box;
@@ -30,19 +33,23 @@ use core::task::{Context, Poll, Waker};
 use core::time::Duration;
 
 use super::Source;
-use super::respond::{add, class_zero_config, event_buffer_config, update};
+use super::respond::{add, class_zero_config, event_buffer_config, fragment_addr, update};
 use crate::app::attr::Attribute;
 use crate::app::control::{CommandStatus, Group12Var1};
 use crate::app::{BufferSize, Period, Timestamp};
 use crate::driver::{Action, Input, MonotonicTime, Now, PhysAddr, Read, Transmit};
+use crate::link::header::{BroadcastConfirmMode, Destination};
 use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use crate::outstation::database::{Database, DatabaseAccess};
+use crate::outstation::session::no_panic_steps::Steps;
 use crate::outstation::{
     ApplicationIin, ChannelConfig, Outstation, OutstationApplication, OutstationConfig,
     OutstationSetup, OutstationTransport, Session, UnsolicitedHold,
 };
+use crate::transport::{Fragment, FragmentInfo};
 
 type Core = Outstation<App, Database>;
+type OutstationSession<'a> = Session<'a, App, Database>;
 
 /// An application that supports what changes the session or its database, with answers the
 /// compiler can't know
@@ -96,7 +103,7 @@ impl OutstationApplication for App {
 
 #[no_panic::no_panic]
 #[inline(never)]
-fn poll<'a>(session: &'a mut Session<'_, App, Database>, now: Now) -> Action<'a, Core> {
+fn poll<'a>(session: &'a mut OutstationSession<'_>, now: Now) -> Action<'a, Core> {
     session.poll(now)
 }
 
@@ -115,6 +122,18 @@ fn received(mut read: Read<'_, Core>, bytes: &[u8], count: usize, source: PhysAd
         *space = *byte;
     }
     read.received(count, source);
+}
+
+#[no_panic::no_panic]
+#[inline(never)]
+fn begin(outstation: &mut Core, master: Option<EndpointAddress>) -> OutstationSession<'_> {
+    outstation.begin_session(master)
+}
+
+#[no_panic::no_panic]
+#[inline(never)]
+fn end(session: OutstationSession<'_>) {
+    drop(session);
 }
 
 fn handle(input: Input<'_, Core>, now: Now) {
@@ -193,7 +212,7 @@ fn now(source: &mut Source) -> Now {
     Now::new(MonotonicTime::from_elapsed(time), None)
 }
 
-fn step(session: &mut Session<'_, App, Database>, source: &mut Source) {
+fn step(session: &mut OutstationSession<'_>, source: &mut Source) {
     // a change to a database between polls
     if source.bool() {
         let address = EndpointAddress::raw(source.u16());
@@ -233,15 +252,44 @@ fn sessions(source: &mut Source) {
     let mut outstation = Core::new(&channel, setup, transport(source), now(source).monotonic);
     for _ in 0..source.u8() {
         let master = maybe(source, |source| EndpointAddress::raw(source.u16()));
-        let mut session = outstation.begin_session(master);
+        let mut session = begin(&mut outstation, master);
         for _ in 0..source.len() {
             step(&mut session, source);
         }
+        end(session);
+    }
+}
+
+fn destination(source: &mut Source) -> Destination {
+    match source.u8() % 4 {
+        0 => Destination::Station(EndpointAddress::raw(source.u16())),
+        1 => Destination::Broadcast(BroadcastConfirmMode::Optional),
+        2 => Destination::Broadcast(BroadcastConfirmMode::Mandatory),
+        _ => Destination::Broadcast(BroadcastConfirmMode::NotRequired),
+    }
+}
+
+fn requests(source: &mut Source) {
+    let (keep_alive, time) = (maybe(source, period), now(source).monotonic);
+    let mut steps = Steps::new(
+        &config(source),
+        keep_alive,
+        database(source),
+        App(source.u8()),
+        time,
+    );
+    for _ in 0..source.len() {
+        let data = source.bytes();
+        let info = FragmentInfo::new(fragment_addr(source), destination(source));
+        let fragment = Fragment { info, data: &data };
+        steps.run(fragment, now(source).monotonic);
     }
 }
 
 #[test]
 fn outstation_sessions_with_unknown_input() {
     let data = black_box(super::input());
-    sessions(&mut Source(&data));
+    let mut source = Source(&data);
+    sessions(&mut source);
+    requests(&mut source);
 }

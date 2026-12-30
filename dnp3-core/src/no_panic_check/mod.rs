@@ -17,7 +17,8 @@
 //! codegen unit, which the optimizer needs to see through calls into other crates. The
 //! [`encode`] module does the same for the encoders, [`queue`] for the bounded queue,
 //! [`respond`] for the outstation's selection and writing of responses, [`control`] for its
-//! echo of controls, and `session` for the outstation's whole `poll`, in a build without logging;
+//! echo of controls, and `session` for the steps of an outstation's session, in a build without
+//! logging;
 //! [`format_rfc3339`] checks the RFC 3339 UTC timestamp formatter for any `u64`
 //! millisecond count.
 //!
