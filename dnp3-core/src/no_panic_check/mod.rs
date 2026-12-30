@@ -16,8 +16,9 @@
 //! Built by the `no-panic` CI job with `--cfg dnp3_no_panic`, in release with LTO and one
 //! codegen unit, which the optimizer needs to see through calls into other crates. The
 //! [`encode`] module does the same for the encoders, [`queue`] for the bounded queue,
-//! [`respond`] for the outstation's selection and writing of responses, and [`control`] for its
-//! echo of controls; [`format_rfc3339`] checks the RFC 3339 UTC timestamp formatter for any `u64`
+//! [`respond`] for the outstation's selection and writing of responses, [`control`] for its
+//! echo of controls, and `session` for the outstation's whole `poll`, in a build without logging;
+//! [`format_rfc3339`] checks the RFC 3339 UTC timestamp formatter for any `u64`
 //! millisecond count.
 //!
 //! The job links through `.github/scripts/no-panic-check.sh`, which then lists the binary's tests
@@ -40,3 +41,6 @@ mod parsers;
 mod queue;
 mod respond;
 mod rfc3339;
+// a logger's callsites can panic as far as the check can tell
+#[cfg(not(any(feature = "tracing", feature = "log")))]
+mod session;

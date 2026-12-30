@@ -145,9 +145,10 @@ impl AttrHandler {
     pub(crate) fn select(&mut self, header: AttrHeader) -> Iin2 {
         match header {
             AttrHeader::All(in_every_set) => {
-                let selected: fn(AttrSet) -> Selected = match in_every_set {
-                    InEverySet::AllAttributes => Selected::all,
-                    InEverySet::VariationList => |set| Selected::single(set, 255),
+                // called directly: the no-panic check can't see through a function pointer
+                let selected = |set| match in_every_set {
+                    InEverySet::AllAttributes => Selected::all(set),
+                    InEverySet::VariationList => Selected::single(set, 255),
                 };
                 // without a set there's nothing of the object to report (TB2016-001)
                 self.map

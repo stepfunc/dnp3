@@ -51,15 +51,10 @@
 //!   for every READ, or keeps the IIN2 of one rejected whole, and holds it while the outstation
 //!   waits for a confirm, and logs the headers that don't fit
 //!
-//! Not checked: the maps of the static points and the attributes, and what looks up or walks them.
-//! That leaves out static selection (class 0 and static headers, including snapshot copying, class
-//! 0 configuration and the push of each selected range), `StaticDatabase::write`'s walk and its
-//! loop over the selected ranges, and attribute selection and the attribute writer's loop over the
-//! selection. Also not checked: `select_read`, `write_response_headers` and `QueuedRead::select`
-//! as wholes, and `Database::update`, which finds the point before inserting the event; allocating
-//! an octet string event's bytes; the database mutex and its notification; the session's assembly
-//! of READ responses and its logging; clocks; the application, information and control callbacks;
-//! the transport and I/O; and the `Tracing` log.
+//! Not checked here, but by `session`, which has no logging: static selection, the walks of the
+//! static points and attributes, attribute selection, and the session's assembly of READ responses.
+//! Not checked at all: `Database::update`, allocating an octet string event's bytes, the database
+//! mutex and its notification, clocks, control callbacks, I/O, and the `Tracing` log.
 
 use core::hint::black_box;
 
@@ -397,7 +392,7 @@ fn octet_string(source: &mut Source) -> Option<OctetString> {
     OctetString::new(&source.bytes()).ok()
 }
 
-fn add(db: &mut Database, source: &mut Source) {
+pub(super) fn add(db: &mut Database, source: &mut Source) {
     let index = source.u16();
     let class = class(source);
     let added = match source.u8() % 8 {
@@ -486,7 +481,7 @@ fn add(db: &mut Database, source: &mut Source) {
     black_box(added);
 }
 
-fn update(db: &mut Database, source: &mut Source) {
+pub(super) fn update(db: &mut Database, source: &mut Source) {
     let index = source.u16();
     let info = match source.u8() % 8 {
         0 => db.update(index, &binary_input(source), options(source)),
@@ -632,7 +627,7 @@ fn fragment_addr(source: &mut Source) -> FragmentAddr {
     }
 }
 
-fn event_buffer_config(source: &mut Source) -> EventBufferConfig {
+pub(super) fn event_buffer_config(source: &mut Source) -> EventBufferConfig {
     EventBufferConfig {
         max_class_1: source.u16(),
         max_class_2: source.u16(),
@@ -640,7 +635,7 @@ fn event_buffer_config(source: &mut Source) -> EventBufferConfig {
     }
 }
 
-fn class_zero_config(source: &mut Source) -> ClassZeroConfig {
+pub(super) fn class_zero_config(source: &mut Source) -> ClassZeroConfig {
     ClassZeroConfig {
         binary: source.bool(),
         double_bit_binary: source.bool(),
