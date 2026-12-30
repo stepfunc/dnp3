@@ -92,18 +92,9 @@ impl core::fmt::Display for ControlCode {
 pub(crate) trait CommandObject: FixedSizeVariation {
     fn status(&self) -> CommandStatus;
 
-    /// a copy of the object with a new status
-    fn with_status(self, status: CommandStatus) -> Self;
-
     /// true if this response object is an exact echo of the `sent` object
     fn echoes(&self, sent: &Self) -> bool {
         self == sent
-    }
-
-    /// false if the outstation answers the object with NOT_SUPPORTED instead of passing it to
-    /// the control handler
-    fn has_supported_value(&self) -> bool {
-        true
     }
 }
 
@@ -111,34 +102,17 @@ impl CommandObject for Group12Var1 {
     fn status(&self) -> CommandStatus {
         self.status
     }
-
-    fn with_status(self, status: CommandStatus) -> Self {
-        Self { status, ..self }
-    }
-
-    /// The obsolete queue bit, and an operation type the standard doesn't define, are not supported
-    fn has_supported_value(&self) -> bool {
-        !self.code.queue && !matches!(self.code.op_type, OpType::Unknown(_))
-    }
 }
 
 impl CommandObject for Group41Var1 {
     fn status(&self) -> CommandStatus {
         self.status
     }
-
-    fn with_status(self, status: CommandStatus) -> Self {
-        Self { status, ..self }
-    }
 }
 
 impl CommandObject for Group41Var2 {
     fn status(&self) -> CommandStatus {
         self.status
-    }
-
-    fn with_status(self, status: CommandStatus) -> Self {
-        Self { status, ..self }
     }
 }
 
@@ -147,17 +121,8 @@ impl CommandObject for Group41Var3 {
         self.status
     }
 
-    fn with_status(self, status: CommandStatus) -> Self {
-        Self { status, ..self }
-    }
-
     fn echoes(&self, sent: &Self) -> bool {
         self.status == sent.status && self.value.to_bits() == sent.value.to_bits()
-    }
-
-    /// NaN and infinity are not supported
-    fn has_supported_value(&self) -> bool {
-        self.value.is_finite()
     }
 }
 
@@ -166,17 +131,8 @@ impl CommandObject for Group41Var4 {
         self.status
     }
 
-    fn with_status(self, status: CommandStatus) -> Self {
-        Self { status, ..self }
-    }
-
     fn echoes(&self, sent: &Self) -> bool {
         self.status == sent.status && self.value.to_bits() == sent.value.to_bits()
-    }
-
-    /// NaN and infinity are not supported
-    fn has_supported_value(&self) -> bool {
-        self.value.is_finite()
     }
 }
 

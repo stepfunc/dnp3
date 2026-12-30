@@ -43,6 +43,11 @@ where
         self.count
     }
 
+    /// The encoded values
+    pub(crate) fn bytes(&self) -> &'a [u8] {
+        self.data
+    }
+
     pub(crate) fn single(&self) -> Option<T> {
         if self.count != 1 {
             return None;

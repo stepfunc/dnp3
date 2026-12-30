@@ -54,8 +54,8 @@ impl Object {
         match self {
             // CLOSE + PULSE_ON, count 1, on 100 ms, off 200 ms
             Object::G12V1 => &[0x41, 0x01, 100, 0, 0, 0, 200, 0, 0, 0],
-            // -7
-            Object::G41V1 => &[0xF9, 0xFF, 0xFF, 0xFF],
+            // -0x12345678, which uses all four bytes
+            Object::G41V1 => &[0x88, 0xA9, 0xCB, 0xED],
             // 513
             Object::G41V2 => &[0x01, 0x02],
             // 2.5
@@ -78,7 +78,7 @@ impl Object {
                 },
                 index,
             ),
-            Object::G41V1 => Control::G41V1(Group41Var1::new(-7), index),
+            Object::G41V1 => Control::G41V1(Group41Var1::new(-0x1234_5678), index),
             Object::G41V2 => Control::G41V2(Group41Var2::new(513), index),
             Object::G41V3 => Control::G41V3(Group41Var3::new(2.5), index),
             Object::G41V4 => Control::G41V4(Group41Var4::new(2.5), index),
