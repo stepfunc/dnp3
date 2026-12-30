@@ -293,14 +293,13 @@ impl Default for AnalogOutputStatus {
     }
 }
 
-/// The event buffer stores just the bytes of an octet string, rather than its full-size array
 impl Family for OctetString {
     type EventVariation = EventOctetStringVariation;
     type StaticVariation = StaticOctetStringVariation;
     type Detector = OctetStringDetector;
 
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
-        Event::OctetString(self.as_boxed_slice(), Variation::new(default_variation))
+        Event::OctetString(self.clone(), Variation::new(default_variation))
     }
 
     fn points(db: &StaticDatabase) -> &PointMap<Self> {

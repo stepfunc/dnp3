@@ -13,6 +13,7 @@ use crate::app::attr::AttrSet;
 use crate::app::format::write::HeaderWriter;
 use crate::app::variations::*;
 use crate::master::error::{BadEncoding, TaskErrorDetail};
+use crate::util::Shared;
 
 use super::classes::Classes;
 
@@ -50,14 +51,6 @@ enum ReadInner<H = Vec<ReadHeader>> {
 /// so a run of the poll copies a reference to them instead of allocating.
 #[derive(Clone, Debug)]
 pub(crate) struct PollRequest(ReadInner<Shared<[ReadHeader]>>);
-
-// `Arc` keeps the master `Send`, which `dnp3`'s multi-threaded runtime needs. It exists only on
-// targets with atomic pointer operations. Targets without them (`thumbv6m`, `riscv32imc`) are
-// single-core and have no threads, so `Rc` does the same job there, and the master is `!Send`.
-#[cfg(target_has_atomic = "ptr")]
-type Shared<T> = alloc::sync::Arc<T>;
-#[cfg(not(target_has_atomic = "ptr"))]
-type Shared<T> = alloc::rc::Rc<T>;
 
 impl ReadRequest {
     /// Construct a request with no headers

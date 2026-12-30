@@ -5,8 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::control::CommandStatus;
+use crate::util::Shared;
 use crate::util::float::{f64_to_f32, f64_to_i16, f64_to_i32};
-use alloc::boxed::Box;
 use core::time::Duration;
 
 use crate::app::types::Timestamp;
@@ -730,63 +730,47 @@ impl AnalogOutputStatus {
 /// The default value is `[0x00]`. [`OctetString::new`] accepts an empty string, but the standard
 /// prohibits them, and this library rejects a received one unless `parse_zero_length_strings` is
 /// set.
-#[expect(
-    missing_copy_implementations,
-    reason = "an octet string holds 255 bytes, too many to copy implicitly"
-)]
+///
+/// Creating one allocates memory for its bytes, which its clones share: the outstation's database and
+/// its buffered events hold clones.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct OctetString {
-    value: [u8; Self::MAX_SIZE],
-    len: u8,
+    /// at most 255 bytes
+    value: Shared<[u8]>,
 }
 
 impl Default for OctetString {
     /// A single zero byte
     fn default() -> Self {
-        Self {
-            value: [0; Self::MAX_SIZE],
-            len: 1,
-        }
+        Self { value: [0].into() }
     }
 }
 
 impl OctetString {
-    const MAX_SIZE: usize = 255;
-
     /// Creates an octet string from `value`, which can be at most 255 bytes long
     pub fn new(value: &[u8]) -> Result<Self, OctetStringLengthError> {
-        let len =
-            u8::try_from(value.len()).map_err(|_| OctetStringLengthError { len: value.len() })?;
-
-        let mut result = Self {
-            value: [0u8; Self::MAX_SIZE],
-            len,
-        };
-        for (dest, src) in result.value.iter_mut().zip(value) {
-            *dest = *src;
+        if value.len() > u8::MAX.into() {
+            return Err(OctetStringLengthError { len: value.len() });
         }
-        Ok(result)
+        Ok(Self {
+            value: value.into(),
+        })
     }
 
     /// Returns the value of the octet string
     pub fn value(&self) -> &[u8] {
-        self.value.get(..usize::from(self.len)).unwrap_or_default()
+        &self.value
     }
 
     /// Returns the length of the octet string
     pub fn len(&self) -> u8 {
-        self.len
+        // the constructor admits no more than this maximum
+        u8::try_from(self.value.len()).unwrap_or(u8::MAX)
     }
 
     /// True if the octet string is empty
     pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// Allocates a new slice with the exact size of the string
-    /// and copies the content to it.
-    pub(crate) fn as_boxed_slice(&self) -> Box<[u8]> {
-        self.value().into()
+        self.value.is_empty()
     }
 }
 
@@ -1095,7 +1079,6 @@ mod tests {
         let octet_string = OctetString::new(&[0, 1, 2, 3, 4]).unwrap();
         assert_eq!(5, octet_string.len());
         assert_eq!(&[0, 1, 2, 3, 4], octet_string.value());
-        assert_eq!(&[0, 1, 2, 3, 4], &*octet_string.as_boxed_slice());
     }
 
     #[test]
@@ -1106,8 +1089,8 @@ mod tests {
     #[test]
     fn new_octet_string_greater_size() {
         assert_eq!(
-            Err(OctetStringLengthError { len: 500 }),
-            OctetString::new(&[0; 500])
+            Err(OctetStringLengthError { len: 256 }),
+            OctetString::new(&[0; 256])
         );
     }
 

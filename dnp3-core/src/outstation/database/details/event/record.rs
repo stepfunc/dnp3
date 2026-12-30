@@ -6,8 +6,6 @@
 
 //! An event in the buffer: its id, its point, its measurement and the variation to write it in
 
-use alloc::boxed::Box;
-
 use crate::app::measurement;
 use crate::outstation::PointType;
 use crate::outstation::database::config::*;
@@ -77,7 +75,10 @@ pub(crate) enum Event {
         measurement::AnalogOutputStatus,
         Variation<EventAnalogOutputStatusVariation>,
     ),
-    OctetString(Box<[u8]>, Variation<EventOctetStringVariation>),
+    OctetString(
+        measurement::OctetString,
+        Variation<EventOctetStringVariation>,
+    ),
 }
 
 impl Event {
@@ -97,7 +98,7 @@ impl Event {
     /// the length of an octet string
     pub(super) fn octets(&self) -> Option<usize> {
         match self {
-            Event::OctetString(bytes, _) => Some(bytes.len()),
+            Event::OctetString(bytes, _) => Some(bytes.len().into()),
             _ => None,
         }
     }

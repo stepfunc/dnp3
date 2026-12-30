@@ -32,8 +32,7 @@
 //! - [`unsolicited`]: `unwritten_events`, which counts the events an unsolicited hold waits for,
 //!   and `write_unsolicited`, which selects from a reset and writes the events with the progress
 //!   that decides whether a hold's batch continues
-//! - [`insert`]: `EventBuffer::insert` for every fixed-size type and `insert_event` for octet
-//!   strings, whose bytes are allocated outside the check: the per-class maximum, eviction of the
+//! - [`insert`]: `EventBuffer::insert` for every type: the per-class maximum, eviction of the
 //!   oldest event of a full class, and the event queues' slots
 //! - [`confirm`]: `clear_written`, which removes the written events after a confirm and passes
 //!   each id on, recomputes the overflow and returns the counts that remain
@@ -70,7 +69,6 @@ use crate::link::EndpointAddress;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::details::attrs::{write_attr_list, write_attribute};
 use crate::outstation::database::details::event::log::UnsendableEvent;
-use crate::outstation::database::details::event::record::Event;
 use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::range::static_db::{
     IndexRange, write_iin, write_points, write_time,
@@ -245,8 +243,7 @@ enum NewEvent {
     FrozenCounter(FrozenCounter, EventFrozenCounterVariation),
     Analog(AnalogInput, EventAnalogInputVariation),
     AnalogOutputStatus(AnalogOutputStatus, EventAnalogOutputStatusVariation),
-    /// created outside the check, since its bytes are allocated
-    OctetString(Event),
+    OctetString(OctetString, EventOctetStringVariation),
 }
 
 #[no_panic::no_panic]
@@ -266,7 +263,7 @@ fn insert(db: &mut Database, index: u16, class: EventClass, event: NewEvent) {
         NewEvent::AnalogOutputStatus(value, variation) => {
             buffer.insert(index, class, &value, variation)
         }
-        NewEvent::OctetString(event) => buffer.insert_event(index, class, event),
+        NewEvent::OctetString(value, variation) => buffer.insert(index, class, &value, variation),
     };
     black_box(result.is_ok());
     black_box(result.err());
@@ -611,7 +608,7 @@ fn new_event(source: &mut Source) -> Option<NewEvent> {
             analog_output_status(source),
             source.pick(EventAnalogOutputStatusVariation::ALL),
         ),
-        _ => NewEvent::OctetString(octet_string(source)?.create_event(EventOctetStringVariation)),
+        _ => NewEvent::OctetString(octet_string(source)?, EventOctetStringVariation),
     };
     Some(event)
 }

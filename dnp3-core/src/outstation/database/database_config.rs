@@ -172,8 +172,9 @@ impl DatabaseConfig {
 /// Events of every type share their class's space. Zero means the class buffers no events. A full
 /// class discards its oldest event to make room for a new one.
 ///
-/// The buffer is allocated once, except that each octet string event allocates its data, up to
-/// 255 bytes, when it's buffered.
+/// The buffer is allocated once. The exception is the bytes of octet string events, up to 255 each:
+/// an event shares those of the [`OctetString`](crate::app::measurement::OctetString) it was made
+/// from, and keeps them in memory until it's cleared or discarded.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct EventBufferConfig {
     pub(crate) max_class_1: u16,

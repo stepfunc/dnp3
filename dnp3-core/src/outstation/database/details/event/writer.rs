@@ -16,6 +16,7 @@ use crate::outstation::database::details::event::write_fn::{
 };
 
 use crate::util::BadWrite;
+use core::borrow::Borrow;
 use scursor::{WriteCursor, WriteError};
 
 /// Writes events in count-and-prefix headers, starting a new header when an event can't join the
@@ -164,15 +165,13 @@ impl<T> Encoder<T> for Append<'_, '_, T> {
 
     fn octet_string(self) -> Self::Output
     where
-        T: AsRef<[u8]>,
+        T: Borrow<OctetString>,
     {
-        let bytes = self.event.as_ref();
-        let same_length = u8::try_from(bytes.len())
-            .is_ok_and(|len| self.header == EventHeader::Plain(Variation::Group111(len)));
-        if !same_length {
+        let value = self.event.borrow();
+        if self.header != EventHeader::Plain(Variation::Group111(value.len())) {
             return Ok(Continue::NewHeader);
         }
-        write_octet_string(self.cursor, bytes, self.index)?;
+        write_octet_string(self.cursor, value.value(), self.index)?;
         Ok(Continue::Ok)
     }
 }
@@ -222,10 +221,11 @@ impl<T> Encoder<T> for StartHeader<'_, T> {
 
     fn octet_string(self) -> Self::Output
     where
-        T: AsRef<[u8]>,
+        T: Borrow<OctetString>,
     {
-        let len = u8::try_from(self.0.as_ref().len()).map_err(|_| WriteError::NumericOverflow)?;
-        Ok(EventHeader::Plain(Variation::Group111(len)))
+        Ok(EventHeader::Plain(Variation::Group111(
+            self.0.borrow().len(),
+        )))
     }
 }
 
@@ -267,9 +267,9 @@ impl<T> Encoder<T> for WriteFirst<'_, '_, T> {
 
     fn octet_string(self) -> Self::Output
     where
-        T: AsRef<[u8]>,
+        T: Borrow<OctetString>,
     {
-        write_octet_string(self.cursor, self.event.as_ref(), self.index)
+        write_octet_string(self.cursor, self.event.borrow().value(), self.index)
     }
 }
 

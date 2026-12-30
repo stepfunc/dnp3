@@ -28,6 +28,7 @@
 * :wrench: The outstation's points take less memory, and updates of contiguous points are faster. Add points in increasing order of index, and remove them in decreasing order: tens of thousands in another order can now take seconds. See [#1289](https://github.com/stepfunc/dnp3/pull/1289).
 * :wrench: The master's associations take less memory. See [#1292](https://github.com/stepfunc/dnp3/pull/1292).
 * :wrench: The outstation's points and buffered events take less memory, because times are stored in fewer bytes. See [#1296](https://github.com/stepfunc/dnp3/pull/1296).
+* :wrench: The outstation's octet string points take memory for the length of their values, instead of 255 bytes for each of three copies. Creating an `OctetString` now allocates. See [#1299](https://github.com/stepfunc/dnp3/pull/1299).
 
 ### 1.8.0 ###
 * :rotating_light: **Security advisory:** A specially crafted request can panic the outstation, stopping it until the application recreates it. Every earlier release is affected. See [GHSA-9f93-5j9q-v692](https://github.com/stepfunc/dnp3/security/advisories/GHSA-9f93-5j9q-v692).

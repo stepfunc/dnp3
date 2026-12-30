@@ -141,11 +141,12 @@ where
     T: Family,
 {
     pub(crate) fn new(config: PointConfig<T>) -> Self {
+        let value = T::default();
         Self {
-            current: T::default(),
-            selected: T::default(),
+            selected: value.clone(),
             was_selected: false,
-            last_event: T::default(),
+            last_event: value.clone(),
+            current: value,
             config,
         }
     }
@@ -412,7 +413,7 @@ impl StaticDatabase {
     {
         self.get_mut_map::<T>()
             .inner
-            .insert(index, Point::new(config))
+            .insert_with(index, || Point::new(config))
             .is_some()
     }
 

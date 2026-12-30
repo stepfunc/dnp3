@@ -19,6 +19,7 @@
 mod counting;
 mod fixture;
 mod keep_alive;
+mod octet_strings;
 mod polls;
 mod time_sync;
 mod unsolicited;

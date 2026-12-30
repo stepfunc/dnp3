@@ -41,7 +41,7 @@ use scursor::WriteCursor;
 
 use super::group::{CLASSES, Group};
 use super::queue::Slots;
-use super::record::{Event, Record};
+use super::record::Record;
 use super::writer::EventWriter;
 use crate::app::EventClasses;
 use crate::outstation::database::details::WriteProgress;
@@ -88,30 +88,17 @@ impl EventBuffer {
         }
     }
 
+    /// insert an event for `value`, evicting the oldest of its class if the class is full
     pub(crate) fn insert<T>(
         &mut self,
         index: u16,
         class: EventClass,
-        event: &T,
+        value: &T,
         default_variation: T::EventVariation,
     ) -> Result<u64, InsertError>
     where
         T: Family,
     {
-        // before creating the event, which allocates for an octet string
-        if self.config.max(class) == 0 {
-            return Err(InsertError::ClassMaxIsZero);
-        }
-        self.insert_event(index, class, event.create_event(default_variation))
-    }
-
-    /// insert an event, evicting the oldest of its class if the class is full
-    pub(crate) fn insert_event(
-        &mut self,
-        index: u16,
-        class: EventClass,
-        event: Event,
-    ) -> Result<u64, InsertError> {
         if self.config.max(class) == 0 {
             return Err(InsertError::ClassMaxIsZero);
         }
@@ -125,6 +112,7 @@ impl EventBuffer {
             None
         };
 
+        let event = value.create_event(default_variation);
         let point_type = event.point_type();
         let group = self
             .groups
