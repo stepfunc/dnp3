@@ -27,6 +27,7 @@
 * :wrench: The outstation's event buffer stays fast when it holds many events: an insert into a full class no longer slows down as the buffer fills. Each event takes less memory. See [#1287](https://github.com/stepfunc/dnp3/pull/1287).
 * :wrench: The outstation's points take less memory, and updates of contiguous points are faster. Add points in increasing order of index, and remove them in decreasing order: tens of thousands in another order can now take seconds. See [#1289](https://github.com/stepfunc/dnp3/pull/1289).
 * :wrench: The master's associations take less memory. See [#1292](https://github.com/stepfunc/dnp3/pull/1292).
+* :wrench: The outstation's points and buffered events take less memory, because times are stored in fewer bytes. See [#1296](https://github.com/stepfunc/dnp3/pull/1296).
 
 ### 1.8.0 ###
 * :rotating_light: **Security advisory:** A specially crafted request can panic the outstation, stopping it until the application recreates it. Every earlier release is affected. See [GHSA-9f93-5j9q-v692](https://github.com/stepfunc/dnp3/security/advisories/GHSA-9f93-5j9q-v692).

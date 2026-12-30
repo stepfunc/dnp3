@@ -13,9 +13,11 @@ use crate::app::variations::Variation;
 use scursor::{WriteCursor, WriteError};
 
 /// Wrapper around a u64 count of milliseconds since Unix epoch UTC
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub struct Timestamp {
-    value: u64,
+    // The 48 bits in wire order, least significant byte first. Bytes need no alignment, so
+    // `Option<Time>` is 7 bytes. With a `u64` it's 16 on most targets, in every point and event.
+    bytes: [u8; 6],
 }
 
 impl Timestamp {
@@ -24,8 +26,9 @@ impl Timestamp {
 
     /// Create a timestamp from a count of milliseconds since epoch
     pub const fn new(value: u64) -> Self {
+        let [a, b, c, d, e, f, _, _] = value.to_le_bytes();
         Self {
-            value: value & Self::MAX_VALUE,
+            bytes: [a, b, c, d, e, f],
         }
     }
 
@@ -56,29 +59,38 @@ impl Timestamp {
 
     /// Retrieve the raw u64 value
     pub fn raw_value(&self) -> u64 {
-        self.value
+        let [a, b, c, d, e, f] = self.bytes;
+        u64::from_le_bytes([a, b, c, d, e, f, 0, 0])
     }
 
     pub(crate) fn write(self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
-        cursor.write_u48_le(self.value)
+        cursor.write_bytes(&self.bytes)
     }
 
     pub(crate) fn read(cursor: &mut scursor::ReadCursor) -> Result<Self, scursor::ReadError> {
         Ok(Self {
-            value: cursor.read_u48_le()?,
+            bytes: cursor.read_array()?,
         })
     }
 
     pub(crate) fn checked_add(self, x: Duration) -> Option<Timestamp> {
         let millis: u64 = x.as_millis().try_into().ok()?;
-        let value = self.value.checked_add(millis)?;
+        let value = self.raw_value().checked_add(millis)?;
         (value <= Self::MAX_VALUE).then_some(Timestamp::new(value))
+    }
+}
+
+impl core::fmt::Debug for Timestamp {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Timestamp")
+            .field("value", &self.raw_value())
+            .finish()
     }
 }
 
 impl core::fmt::Display for Timestamp {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        crate::util::rfc3339::format_utc_millis(self.value, f)
+        crate::util::rfc3339::format_utc_millis(self.raw_value(), f)
     }
 }
 
