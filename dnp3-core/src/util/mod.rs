@@ -18,3 +18,4 @@ pub(crate) mod rfc3339;
 pub(crate) mod skipped;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub(crate) mod vec_map;

@@ -34,7 +34,11 @@ Structure any common update code to operate on the `Database` type and not depen
 
 ## Adding points
 
-Initialize points before the outstation exposes measurement data: add them in a `transaction` on the `Outstation` that `addOutstation` returns, before the channel is enabled (in Rust, add them to the `Database` you pass to `add_outstation`). You can also add points to a running outstation in a `transaction`. Each measurement type has unique configuration:
+Initialize points before the outstation exposes measurement data: add them in a `transaction` on the `Outstation` that `addOutstation` returns, before the channel is enabled (in Rust, add them to the `Database` you pass to `add_outstation`). You can also add points to a running outstation in a `transaction`.
+
+Add the points of each type in increasing order of index if you can, and remove them from the highest index down. Adding or removing one moves every point of its type with a higher index, so tens of thousands in the wrong order can take seconds. Gaps between indices, such as between the devices an outstation reports, cost nothing.
+
+Each measurement type has unique configuration:
 
 * An optional event class assignment for the point, which a master can change at runtime (see [saving what the master changes](./outstation_application.mdx#saving-what-the-master-changes))
 * Default static and event variations for the type

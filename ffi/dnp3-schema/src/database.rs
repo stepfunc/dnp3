@@ -10,6 +10,12 @@ use oo_bindgen::model::*;
 
 mod variation;
 
+/// The order to add points in, for each method that adds one. The class says why
+const ADD_ORDER: &str = "When adding many points, add them in increasing order of index. Tens of thousands in another order can take seconds.";
+
+/// The order to remove points in, for each method that removes one. The class says why
+const REMOVE_ORDER: &str = "When removing many points, remove them from the highest index down. Tens of thousands in another order can take seconds.";
+
 fn define_update_options(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStructHandle> {
     let event_mode_enum = lib
         .define_enum("event_mode")?
@@ -454,7 +460,7 @@ pub(crate) fn define_database(
             Primitive::Bool,
             "True if the point was successfully added, false otherwise",
         )?
-        .doc("Add a new BinaryInput point")?
+        .doc(doc("Add a new BinaryInput point").details(ADD_ORDER))?
         .build()?;
 
     let remove_binary = lib
@@ -464,7 +470,7 @@ pub(crate) fn define_database(
             Primitive::Bool,
             "True if the point was successfully removed, false otherwise",
         )?
-        .doc("Remove a BinaryInput point")?
+        .doc(doc("Remove a BinaryInput point").details(REMOVE_ORDER))?
         .build()?;
 
     let update_binary = lib
@@ -502,7 +508,7 @@ pub(crate) fn define_database(
             Primitive::Bool,
             "True if the point was successfully added, false otherwise",
         )?
-        .doc("Add a new Double-Bit Binary Input point")?
+        .doc(doc("Add a new Double-Bit Binary Input point").details(ADD_ORDER))?
         .build()?;
 
     let remove_double_bit_binary = lib
@@ -512,7 +518,7 @@ pub(crate) fn define_database(
             Primitive::Bool,
             "True if the point was successfully removed, false otherwise",
         )?
-        .doc("Remove a Double-Bit Binary Input point")?
+        .doc(doc("Remove a Double-Bit Binary Input point").details(REMOVE_ORDER))?
         .build()?;
 
     let update_double_bit_binary = lib
@@ -553,7 +559,7 @@ pub(crate) fn define_database(
             Primitive::Bool,
             "True if the point was successfully added, false otherwise",
         )?
-        .doc("Add a new Binary Output Status point")?
+        .doc(doc("Add a new Binary Output Status point").details(ADD_ORDER))?
         .build()?;
 
     let remove_binary_output_status = lib
@@ -563,7 +569,7 @@ pub(crate) fn define_database(
             Primitive::Bool,
             "True if the point was successfully removed, false otherwise",
         )?
-        .doc("Remove a Binary Output Status point")?
+        .doc(doc("Remove a Binary Output Status point").details(REMOVE_ORDER))?
         .build()?;
 
     let update_binary_output_status = lib
@@ -604,7 +610,7 @@ pub(crate) fn define_database(
             Primitive::Bool,
             "True if the point was successfully added, false otherwise",
         )?
-        .doc("Add a new Counter point")?
+        .doc(doc("Add a new Counter point").details(ADD_ORDER))?
         .build()?;
 
     let remove_counter = lib
@@ -614,7 +620,7 @@ pub(crate) fn define_database(
             Primitive::Bool,
             "True if the point was successfully removed, false otherwise",
         )?
-        .doc("Remove a Counter point")?
+        .doc(doc("Remove a Counter point").details(REMOVE_ORDER))?
         .build()?;
 
     let update_counter = lib
@@ -652,7 +658,7 @@ pub(crate) fn define_database(
             Primitive::Bool,
             "True if the point was successfully added, false otherwise",
         )?
-        .doc("Add a new Frozen Counter point")?
+        .doc(doc("Add a new Frozen Counter point").details(ADD_ORDER))?
         .build()?;
 
     let remove_frozen_counter = lib
@@ -662,7 +668,7 @@ pub(crate) fn define_database(
             Primitive::Bool,
             "True if the point was successfully removed, false otherwise",
         )?
-        .doc("Remove a Frozen Counter point")?
+        .doc(doc("Remove a Frozen Counter point").details(REMOVE_ORDER))?
         .build()?;
 
     let update_frozen_counter = lib
@@ -705,7 +711,8 @@ pub(crate) fn define_database(
         )?
         .doc(
             doc("Add a new AnalogInput point")
-                .details("Returns false, without adding the point, if a point already exists at the index or the deadband is NaN or negative."),
+                .details("Returns false, without adding the point, if a point already exists at the index or the deadband is NaN or negative.")
+                .details(ADD_ORDER),
         )?
         .build()?;
 
@@ -716,7 +723,7 @@ pub(crate) fn define_database(
             Primitive::Bool,
             "True if the point was successfully removed, false otherwise",
         )?
-        .doc("Remove an AnalogInput point")?
+        .doc(doc("Remove an AnalogInput point").details(REMOVE_ORDER))?
         .build()?;
 
     let update_analog = lib
@@ -755,7 +762,8 @@ pub(crate) fn define_database(
         )?
         .doc(
             doc("Add a new Analog Output Status point")
-                .details("Returns false, without adding the point, if a point already exists at the index or the deadband is NaN or negative."),
+                .details("Returns false, without adding the point, if a point already exists at the index or the deadband is NaN or negative.")
+                .details(ADD_ORDER),
         )?
         .build()?;
 
@@ -766,7 +774,7 @@ pub(crate) fn define_database(
             Primitive::Bool,
             "True if the point was successfully removed, false otherwise",
         )?
-        .doc("Remove an Analog Output Status point")?
+        .doc(doc("Remove an Analog Output Status point").details(REMOVE_ORDER))?
         .build()?;
 
     let update_analog_output_status = lib
@@ -806,7 +814,7 @@ pub(crate) fn define_database(
             Primitive::Bool,
             "True if the point was successfully added, false otherwise",
         )?
-        .doc("Add a new Octet String point")?
+        .doc(doc("Add a new Octet String point").details(ADD_ORDER))?
         .build()?;
 
     let remove_octet_string = lib
@@ -816,7 +824,7 @@ pub(crate) fn define_database(
             Primitive::Bool,
             "True if the point was successfully removed, false otherwise",
         )?
-        .doc("Remove an Octet String point")?
+        .doc(doc("Remove an Octet String point").details(REMOVE_ORDER))?
         .build()?;
 
     let update_octet_string = lib
@@ -1092,7 +1100,8 @@ pub(crate) fn define_database(
         .method(define_double_attr)?
         .doc(
             doc("Internal database access")
-                .warning("This object is only valid within a transaction"),
+                .warning("This object is only valid within a transaction")
+                .details("Add the points of each type in increasing order of index if you can, and remove them from the highest index down. Adding or removing one moves every point of its type with a higher index, so tens of thousands in the wrong order can take seconds. Gaps between indices cost nothing."),
         )?
         .build()?;
 
