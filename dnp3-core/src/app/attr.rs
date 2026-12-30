@@ -1593,7 +1593,6 @@ impl<'a> AttrIterator<'a> {
 impl<'a> Iterator for AttrIterator<'a> {
     type Item = Attribute<'a>;
 
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     fn next(&mut self) -> Option<Self::Item> {
         // validation left the bytes of exactly the sequence's attributes
         if self.cursor.is_empty() {

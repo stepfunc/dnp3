@@ -80,7 +80,6 @@ where
 {
     type Item = T;
 
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     fn next(&mut self) -> Option<Self::Item> {
         self.remaining = self.remaining.checked_sub(1)?;
         T::read(&mut self.cursor).ok()

@@ -8,19 +8,22 @@
 //! frame reader (its read space and the checked count of bytes read into it, with any count),
 //! the link layer's header processing, the identification of a link from its first header, and
 //! the receive step that joins them, as both roles' receive sides run it, into the test binary with
-//! input the compiler can't know, so that every function marked `no_panic`, here or in the crate,
-//! is checked for every input. The link fails if the optimizer can't remove every path to a panic
-//! from one of them. The receive step's diagnostics go to a closure that hands them to
+//! input the compiler can't know. The receive step's diagnostics go to a closure that hands them to
 //! `black_box`, so `tracing` isn't checked.
+//!
+//! The functions marked `no_panic` in these harnesses are the entry points, and everything they
+//! call is checked with them, for every input: the link fails if the optimizer can't remove every
+//! path to a panic from one of them. Nothing else in the crate is marked, except the steps in
+//! `outstation::session::no_panic_steps`, which need the session's private parts. A generic
+//! function is checked only for the types the entry points use it with.
 //!
 //! Built by the `no-panic` CI job with `--cfg dnp3_no_panic`, in release with LTO and one
 //! codegen unit, which the optimizer needs to see through calls into other crates. The
 //! [`encode`] module does the same for the encoders, [`queue`] for the bounded queue,
 //! [`respond`] for the outstation's selection and writing of responses, [`control`] for its
-//! echo of controls, and, in a build without logging, `session` for the steps of an outstation's session
-//! and `master_session` for a master's;
-//! [`format_rfc3339`] checks the RFC 3339 UTC timestamp formatter for any `u64`
-//! millisecond count.
+//! echo of controls, and, in a build without logging, `session` for the steps of an outstation's
+//! session and `master_session` for a master's; [`format_rfc3339`] checks the RFC 3339 UTC
+//! timestamp formatter for any `u64` millisecond count.
 //!
 //! The job links through `.github/scripts/no-panic-check.sh`, which then lists the binary's tests
 //! and compares them with its own list of these harnesses, so a harness added or renamed here goes

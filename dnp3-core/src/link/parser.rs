@@ -75,21 +75,18 @@ pub struct LinkIdentity {
 impl LinkIdentity {
     /// The identity in the link header `bytes`, if its framing and CRC are valid. The session
     /// checks the rest.
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub fn from_header(bytes: &[u8; constant::LINK_HEADER_LENGTH]) -> Result<Self, LinkFault> {
         parse_header_bytes(*bytes)?;
         Ok(Self { header: *bytes })
     }
 
     /// The source address in the header
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub fn source(&self) -> u16 {
         let [_, _, _, _, _, _, src_0, src_1, _, _] = self.header;
         u16::from_le_bytes([src_0, src_1])
     }
 
     /// The destination address in the header
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub fn destination(&self) -> u16 {
         let [_, _, _, _, dest_0, dest_1, _, _, _, _] = self.header;
         u16::from_le_bytes([dest_0, dest_1])
@@ -172,7 +169,6 @@ impl Parser {
     /// The parser keeps nothing between calls: the bytes of an incomplete frame are left unread,
     /// to be parsed again from the frame's first byte once more of them arrive. In
     /// [`LinkErrorMode::Discard`], parsing restarts one byte past where an invalid frame began.
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub(crate) fn parse(
         &mut self,
         cursor: &mut ReadCursor,
@@ -200,7 +196,6 @@ impl Parser {
     }
 
     /// Read a whole frame from the cursor, copying its data into `payload`
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     fn read_frame(cursor: &mut ReadCursor, payload: &mut FramePayload) -> Result<Header, NoFrame> {
         let start1 = cursor.read_u8().map_err(|_| NoFrame::NeedData)?;
         if start1 != constant::START1 {

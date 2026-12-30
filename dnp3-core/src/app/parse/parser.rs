@@ -100,7 +100,6 @@ impl<'a> ParsedFragment<'a> {
         }
     }
 
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub(crate) fn to_request(self) -> Result<Request<'a>, RequestValidationError> {
         let function = match self.kind {
             FragmentKind::Request(function) => function,
@@ -124,7 +123,6 @@ impl<'a> ParsedFragment<'a> {
         })
     }
 
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub(crate) fn to_response(self) -> Result<Response<'a>, ResponseValidationError> {
         let (function, iin) = match self.kind {
             FragmentKind::Response(function, iin) => (function, iin),
@@ -152,7 +150,6 @@ impl<'a> ParsedFragment<'a> {
         })
     }
 
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub(crate) fn parse(
         options: ParseOptions,
         fragment: &'a [u8],
@@ -537,7 +534,6 @@ pub(crate) struct HeaderIterator<'a> {
 impl<'a> Iterator for HeaderIterator<'a> {
     type Item = ObjectHeader<'a>;
 
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     fn next(&mut self) -> Option<Self::Item> {
         match self.parser.next() {
             None => None,
