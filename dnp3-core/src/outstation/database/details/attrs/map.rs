@@ -10,11 +10,10 @@ use crate::app::attr::{
     is_reserved_variation,
 };
 use crate::outstation::database::AttrDefErrorDetail;
-use alloc::collections::BTreeMap;
-use alloc::collections::btree_map::Entry;
+use crate::util::vec_map::VecMap;
 
 /// restricted to non-reserved attribute variations
-#[derive(Copy, Clone, PartialOrd, Ord, PartialEq, Eq)]
+#[derive(Copy, Clone)]
 struct Variation {
     value: u8,
 }
@@ -57,12 +56,14 @@ impl Variation {
     }
 }
 
-type VarMap = BTreeMap<Variation, (AttrProp, OwnedAttribute)>;
+/// the attributes of a set, by variation
+type VarMap = VecMap<u8, (AttrProp, OwnedAttribute)>;
 
 /// represents a set of attributes, e.g. the default set (0)
 #[derive(Default)]
 pub(crate) struct SetMap {
-    sets: BTreeMap<AttrSet, VarMap>,
+    /// by the set's number
+    sets: VecMap<u8, VarMap>,
 }
 
 /// Errors that can occur when manipulating attributes
@@ -135,22 +136,19 @@ impl SetMap {
         prop: AttrProp,
         attr: OwnedAttribute,
     ) -> Result<(), AttrDefErrorDetail> {
-        // lookup or create the set
-        match self.sets.entry(attr.set) {
-            Entry::Occupied(mut e) => match e.get_mut().entry(variation) {
-                Entry::Occupied(_) => Err(AttrDefErrorDetail::AlreadyDefined),
-                Entry::Vacant(x) => {
-                    x.insert((prop, attr));
-                    Ok(())
-                }
-            },
-            Entry::Vacant(e) => {
-                let mut new_set = BTreeMap::new();
-                new_set.insert(variation, (prop, attr));
-                e.insert(new_set);
+        let number = attr.set.value();
+        if let Some(set) = self.sets.get_mut(number) {
+            return if set.insert(variation.value, (prop, attr)) {
                 Ok(())
-            }
+            } else {
+                Err(AttrDefErrorDetail::AlreadyDefined)
+            };
         }
+        // the first attribute of the set
+        let mut set = VarMap::default();
+        set.insert(variation.value, (prop, attr));
+        self.sets.insert(number, set);
+        Ok(())
     }
 
     fn same_type(expected: AttrDataType, actual: AttrDataType) -> Result<(), TypeError> {
@@ -173,7 +171,7 @@ impl SetMap {
 
     fn maybe_write(&mut self, attr: Attribute, commit: bool) -> Result<(), AttrError> {
         let key = Variation::create(attr.variation)?;
-        let Some((prop, current)) = self.get_set_mut(attr.set)?.get_mut(&key) else {
+        let Some((prop, current)) = self.get_set_mut(attr.set)?.get_mut(key.value) else {
             return Err(AttrError::AttrNotDefined(attr.set, key.value));
         };
         if !prop.is_writable() {
@@ -193,7 +191,7 @@ impl SetMap {
     /// Retrieve an attribute in the map
     pub(crate) fn get(&self, set: AttrSet, var: u8) -> Result<&OwnedAttribute, AttrError> {
         let key = Variation::create(var)?;
-        match self.get_set(set)?.get(&key) {
+        match self.get_set(set)?.get(key.value) {
             None => Err(AttrError::AttrNotDefined(set, key.value)),
             Some((_, attr)) => Ok(attr),
         }
@@ -204,9 +202,9 @@ impl SetMap {
         &self,
         set: AttrSet,
     ) -> Option<(usize, impl Iterator<Item = AttrItem> + '_)> {
-        self.sets.get(&set).map(|x| {
-            let items = x.iter().map(|(k, (prop, _))| AttrItem {
-                variation: k.value,
+        self.sets.get(set.value()).map(|x| {
+            let items = x.iter().map(|(variation, (prop, _))| AttrItem {
+                variation,
                 properties: *prop,
             });
             (x.len(), items)
@@ -215,23 +213,23 @@ impl SetMap {
 
     /// Iterate over all the sets. This is useful for READ 255 w/ 0x06.
     pub(crate) fn sets(&self) -> impl Iterator<Item = AttrSet> + '_ {
-        self.sets.keys().copied()
+        self.sets.iter().map(|(number, _)| AttrSet::new(number))
     }
 
     /// Whether the set is defined
     pub(crate) fn defines(&self, set: AttrSet) -> bool {
-        self.sets.contains_key(&set)
+        self.sets.contains(set.value())
     }
 
     fn get_set_mut(&mut self, set: AttrSet) -> Result<&mut VarMap, AttrError> {
-        match self.sets.get_mut(&set) {
+        match self.sets.get_mut(set.value()) {
             None => Err(AttrError::SetNotDefined(set)),
             Some(set) => Ok(set),
         }
     }
 
     fn get_set(&self, set: AttrSet) -> Result<&VarMap, AttrError> {
-        match self.sets.get(&set) {
+        match self.sets.get(set.value()) {
             None => Err(AttrError::SetNotDefined(set)),
             Some(set) => Ok(set),
         }

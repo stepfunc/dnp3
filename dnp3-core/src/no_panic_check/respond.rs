@@ -51,19 +51,15 @@
 //!   for every READ, or keeps the IIN2 of one rejected whole, and holds it while the outstation
 //!   waits for a confirm, and logs the headers that don't fit
 //!
-//! Not checked: anything that walks or searches a `BTreeMap`, which holds the static points and
-//! the attributes. Its navigation steps through checked unwraps that rely on the tree's
-//! structure (alloc's btree `navigate.rs` and `search.rs`), which the optimizer removes or not
-//! depending on inlining, so a proof can't rest on it; see #846. That leaves out static
-//! selection (class 0 and static headers, including snapshot copying, class 0 configuration and
-//! the push of each selected range), `StaticDatabase::write`'s walk and its loop over the
-//! selected ranges, and attribute selection and the attribute writer's loop over the selection.
-//! Also not checked: `select_read`, `write_response_headers` and `QueuedRead::select` as wholes,
-//! since they reach those maps, and `Database::update`, which finds the point in its map before
-//! inserting the event; allocating an octet string event's bytes; the database mutex and its
-//! notification; the session's assembly of READ responses and its logging; clocks; the
-//! application, information and control callbacks; the transport and I/O; and the `Tracing`
-//! log.
+//! Not checked: the maps of the static points and the attributes, and what looks up or walks them.
+//! That leaves out static selection (class 0 and static headers, including snapshot copying, class
+//! 0 configuration and the push of each selected range), `StaticDatabase::write`'s walk and its
+//! loop over the selected ranges, and attribute selection and the attribute writer's loop over the
+//! selection. Also not checked: `select_read`, `write_response_headers` and `QueuedRead::select`
+//! as wholes, and `Database::update`, which finds the point before inserting the event; allocating
+//! an octet string event's bytes; the database mutex and its notification; the session's assembly
+//! of READ responses and its logging; clocks; the application, information and control callbacks;
+//! the transport and I/O; and the `Tracing` log.
 
 use core::hint::black_box;
 

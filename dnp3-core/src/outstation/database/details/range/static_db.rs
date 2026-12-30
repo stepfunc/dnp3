@@ -4,10 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use alloc::collections::{BTreeMap, btree_map};
 use core::fmt::Formatter;
-use core::ops::Bound;
-use core::ops::RangeBounds;
 
 use crate::app::format::write::HeaderWriter;
 use crate::app::measurement::*;
@@ -27,6 +24,7 @@ use crate::outstation::database::{ClassZeroConfig, EventClass, EventMode, Update
 use crate::outstation::{PointIndices, PointType};
 
 use crate::util::bounded::{BoundedQueue, Full};
+use crate::util::vec_map::VecMap;
 use scursor::{WriteCursor, WriteError};
 
 pub(crate) trait EventDetector<T>
@@ -72,38 +70,11 @@ impl IndexRange {
         Self::new(index, self.stop)
     }
 
-    /// The entries of `map` in this range
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "IndexRange's constructors keep start <= stop, so the bounds are in order"
-    )]
-    fn entries<V>(self, map: &BTreeMap<u16, V>) -> btree_map::Range<'_, u16, V> {
-        map.range(self)
-    }
-
-    /// The entries of `map` in this range, mutably
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "IndexRange's constructors keep start <= stop, so the bounds are in order"
-    )]
-    fn entries_mut<V>(self, map: &mut BTreeMap<u16, V>) -> btree_map::RangeMut<'_, u16, V> {
-        map.range_mut(self)
-    }
-
     /// number of indices in the range
     fn len(&self) -> usize {
         usize::from(self.stop)
             .saturating_add(1)
             .saturating_sub(usize::from(self.start))
-    }
-}
-
-impl RangeBounds<u16> for IndexRange {
-    fn start_bound(&self) -> Bound<&u16> {
-        Bound::Included(&self.start)
-    }
-    fn end_bound(&self) -> Bound<&u16> {
-        Bound::Included(&self.stop)
     }
 }
 
@@ -194,7 +165,7 @@ pub(crate) struct PointMap<T>
 where
     T: Family,
 {
-    inner: BTreeMap<u16, Point<T>>,
+    inner: VecMap<u16, Point<T>>,
 }
 
 impl<T> PointMap<T>
@@ -203,18 +174,17 @@ where
 {
     fn empty() -> Self {
         Self {
-            inner: BTreeMap::new(),
+            inner: VecMap::default(),
         }
     }
 
     fn full_range(&self) -> Option<IndexRange> {
-        let start = *self.inner.first_key_value()?.0;
-        let stop = *self.inner.last_key_value()?.0;
+        let (start, stop) = self.inner.ends()?;
         IndexRange::new(start, stop)
     }
 
     fn get_mut(&mut self, index: u16) -> Option<&mut Point<T>> {
-        self.inner.get_mut(&index)
+        self.inner.get_mut(index)
     }
 
     /// Check an assignment to the indices: the error for a type without points (IIN2.1) or a
@@ -242,7 +212,7 @@ where
             PointIndices::Range(start, stop) => IndexRange::new(start, stop),
         };
         if let Some(range) = range {
-            for (_index, point) in range.entries_mut(&mut self.inner) {
+            for (_index, point) in self.inner.range_mut(range.start, range.stop) {
                 point.config.class = class;
             }
         }
@@ -258,7 +228,7 @@ where
             return Err(Iin2::OBJECT_UNKNOWN);
         }
 
-        match range.entries(&self.inner).count() {
+        match self.inner.range(range.start, range.stop).count() {
             0 => Err(Iin2::PARAMETER_ERROR),
             installed if installed < range.len() => Ok(Iin2::PARAMETER_ERROR),
             _ => Ok(Iin2::default()),
@@ -296,7 +266,7 @@ where
         is_full: bool,
     ) -> Result<(IndexRange, Iin2), Iin2> {
         let (range, iin2) = self.selectable(range, is_full)?;
-        for (_index, point) in range.entries_mut(&mut self.inner) {
+        for (_index, point) in self.inner.range_mut(range.start, range.stop) {
             // for every point in the range, we copy the current value into a distinct 'selected' cell
             // when writing the response(s) we use the selected value
             // this allows the outstation to send consistent snapshot of the values when a multi-fragment response is required
@@ -314,7 +284,7 @@ where
         is_full: bool,
     ) -> Result<(IndexRange, Iin2), Iin2> {
         let (range, iin2) = self.selectable(range, is_full)?;
-        for (_index, point) in range.entries_mut(&mut self.inner) {
+        for (_index, point) in self.inner.range_mut(range.start, range.stop) {
             point.was_selected = true;
         }
         Ok((range, iin2))
@@ -440,22 +410,16 @@ impl StaticDatabase {
     where
         T: Family,
     {
-        let map = self.get_mut_map::<T>();
-
-        if map.inner.contains_key(&index) {
-            return false;
-        }
-
-        map.inner.insert(index, Point::new(config));
-
-        true
+        self.get_mut_map::<T>()
+            .inner
+            .insert(index, Point::new(config))
     }
 
     pub(crate) fn remove<T>(&mut self, index: u16) -> bool
     where
         T: Family,
     {
-        self.get_mut_map::<T>().inner.remove(&index).is_some()
+        self.get_mut_map::<T>().inner.remove(index).is_some()
     }
 
     pub(crate) fn get<T>(&self, index: u16) -> Option<T>
@@ -464,7 +428,7 @@ impl StaticDatabase {
     {
         self.get_map::<T>()
             .inner
-            .get(&index)
+            .get(index)
             .map(|point| point.current.clone())
     }
 
@@ -581,10 +545,12 @@ impl StaticDatabase {
     where
         T: Family,
     {
-        let points = range
-            .entries(&self.get_map::<T>().inner)
+        let points = self
+            .get_map::<T>()
+            .inner
+            .range(range.start, range.stop)
             .filter(|(_, point)| point.was_selected)
-            .map(|(index, point)| (*index, &point.selected, point.config.s_var));
+            .map(|(index, point)| (index, &point.selected, point.config.s_var));
         write_points(cursor, range, variation, points)
     }
 
@@ -594,12 +560,14 @@ impl StaticDatabase {
         range: IndexRange,
         variation: Option<AnalogInputDeadBandVariation>,
     ) -> Result<(), IndexRange> {
-        let dead_bands = range
-            .entries(&self.analog.inner)
+        let dead_bands = self
+            .analog
+            .inner
+            .range(range.start, range.stop)
             .filter(|(_, point)| point.was_selected)
             .map(|(index, point)| {
                 (
-                    *index,
+                    index,
                     &point.config.detector.deadband,
                     AnalogInputDeadBandVariation::Group34Var3,
                 )
@@ -1766,8 +1734,8 @@ mod tests {
         let classes: Vec<Option<EventClass>> = db
             .binary
             .inner
-            .values()
-            .map(|point| point.config.class)
+            .iter()
+            .map(|(_index, point)| point.config.class)
             .collect();
         assert_eq!(
             classes,
@@ -1808,8 +1776,8 @@ mod tests {
     /// the points of a map that a READ has selected
     fn selected<T: Family>(map: &PointMap<T>) -> usize {
         map.inner
-            .values()
-            .filter(|point| point.was_selected)
+            .iter()
+            .filter(|(_index, point)| point.was_selected)
             .count()
     }
 

@@ -67,6 +67,10 @@ impl Default for UpdateOptions {
 ///
 /// A point whose class is `None` produces no events. Every point starts with its type's default
 /// value and, if it has flags, RESTART.
+///
+/// Add the points of a type in increasing order of index if you can. Adding one below others
+/// moves all of those, so adding tens of thousands in random order can take seconds. Gaps between
+/// indices cost nothing.
 pub trait Add<T> {
     /// Add a point at `index` with `config`
     ///
@@ -84,6 +88,9 @@ pub trait Remove<T> {
     /// Remove the point at `index`, returning whether it existed
     ///
     /// Events already buffered are still reported.
+    ///
+    /// Every point of the type above the index moves, so remove many points from the highest index
+    /// down: removing tens of thousands in increasing order can take seconds.
     fn remove(&mut self, index: u16) -> bool;
 }
 
