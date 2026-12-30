@@ -8,6 +8,8 @@ use core::time::Duration;
 
 use crate::app::Timestamp;
 
+const NANOS_PER_SEC: u32 = 1_000_000_000;
+
 /// A point in time on a clock that never goes backwards, measured from an epoch you choose
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MonotonicTime(Duration);
@@ -35,7 +37,18 @@ impl MonotonicTime {
 
     /// Duration elapsed since `earlier`, or `None` if `self < earlier`.
     pub(crate) fn checked_duration_since(self, earlier: Self) -> Option<Duration> {
-        self.0.checked_sub(earlier.0)
+        // not `Duration::checked_sub`, whose carry the no-panic check can't tell is impossible
+        let (now, earlier) = (self.0, earlier.0);
+        let secs = now.as_secs().checked_sub(earlier.as_secs())?;
+        let (now, earlier) = (now.subsec_nanos(), earlier.subsec_nanos());
+        let (secs, nanos) = match now.checked_sub(earlier) {
+            Some(nanos) => (secs, nanos),
+            None => (
+                secs.checked_sub(1)?,
+                NANOS_PER_SEC.saturating_sub(earlier).saturating_add(now),
+            ),
+        };
+        Duration::from_secs(secs).checked_add(Duration::from_nanos(nanos.into()))
     }
 }
 
@@ -88,5 +101,30 @@ mod tests {
             max.checked_duration_since(t),
             Duration::MAX.checked_sub(Duration::from_secs(10))
         );
+    }
+
+    // catches a borrow from the seconds that's missed, taken twice or taken from zero
+    #[test]
+    fn the_time_between_two_times_is_the_difference_of_their_durations() {
+        let nanos = [0, 1, 499_999_999, 500_000_000, 999_999_998, 999_999_999];
+        let times: Vec<Duration> = [0, 1, 2, u64::MAX / 2, u64::MAX - 1, u64::MAX]
+            .into_iter()
+            .flat_map(|secs| {
+                nanos.map(|nanos| {
+                    Duration::from_secs(secs).saturating_add(Duration::from_nanos(nanos))
+                })
+            })
+            .collect();
+        for (now, earlier) in times
+            .iter()
+            .flat_map(|x| times.iter().map(move |y| (*x, *y)))
+        {
+            let [from, to] = [earlier, now].map(MonotonicTime::from_elapsed);
+            assert_eq!(
+                to.checked_duration_since(from),
+                now.checked_sub(earlier),
+                "{now:?} - {earlier:?}"
+            );
+        }
     }
 }

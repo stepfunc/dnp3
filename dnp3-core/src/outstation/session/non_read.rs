@@ -123,7 +123,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     }
 
     /// Enable or disable the classes an ENABLE_UNSOLICITED or DISABLE_UNSOLICITED names
-    fn handle_unsolicited_classes(&mut self, object_headers: HeaderCollection) -> Iin2 {
+    pub(super) fn handle_unsolicited_classes(&mut self, object_headers: HeaderCollection) -> Iin2 {
         let function = object_headers.function();
         if self.state.unsolicited == UnsolicitedState::Disabled {
             warn!(
@@ -205,38 +205,15 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         let mut selector = Selector::new(object_headers.function());
 
         for header in object_headers.iter() {
-            match header {
-                // Every g50v2 replaces the schedule, an invalid one too: the headers after a
-                // schedule belong to it (IEEE 1815-2012 4.4.8), so an earlier schedule must not
-                // apply to the points of an invalid one.
-                ObjectHeader::Count(_, _, CountVariation::Group50Var2(seq)) => match seq.single() {
-                    Some(x) => timing = Some(x.into()),
-                    None => {
-                        timing = None;
-                        iin2 |= selector.refuse(Refusal::NotOneTime(Variation::Group50Var2));
-                    }
-                },
-                // Other variations require that there be a preceding g50v2.
-                ObjectHeader::Range(..)
-                | ObjectHeader::Count(..)
-                | ObjectHeader::CountAndPrefix8(..)
-                | ObjectHeader::CountAndPrefix16(..)
-                | ObjectHeader::FreeFormat(_)
-                | ObjectHeader::HeaderOnly(..)
-                | ObjectHeader::IndexList(..) => match timing {
-                    None => {
-                        iin2 |= selector.refuse(Refusal::NoFreezeTime(header.variation()));
-                    }
-                    Some(x) => {
-                        iin2 |= self
-                            .handle_freeze_header(
-                                &mut selector,
-                                FreezeType::FreezeAtTime(x),
-                                header,
-                            )
-                            .await;
-                    }
-                },
+            match freeze_time(&mut timing, &header) {
+                Ok(Some(time)) => {
+                    let freeze_type = FreezeType::FreezeAtTime(time);
+                    iin2 |= self
+                        .handle_freeze_header(&mut selector, freeze_type, header)
+                        .await;
+                }
+                Ok(None) => {}
+                Err(refusal) => iin2 |= selector.refuse(refusal),
             }
         }
 
@@ -259,6 +236,28 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 .map_or_else(|err| err.iin2(), |_| Iin2::default()),
             Err(err) => err,
         }
+    }
+}
+
+/// The schedule for the points `header` of a FREEZE_AT_TIME names, or none if it's a schedule
+/// (g50v2) itself, which replaces the one in `timing`
+pub(super) fn freeze_time(
+    timing: &mut Option<FreezeInterval>,
+    header: &ObjectHeader<'_>,
+) -> Result<Option<FreezeInterval>, Refusal> {
+    if let ObjectHeader::Count(_, _, CountVariation::Group50Var2(seq)) = header {
+        // An invalid one replaces it too: the headers after a schedule belong to it (IEEE 1815-2012
+        // 4.4.8), so an earlier schedule must not apply to the points of an invalid one.
+        *timing = seq.single().map(FreezeInterval::from);
+        return match timing {
+            Some(_) => Ok(None),
+            None => Err(Refusal::NotOneTime(Variation::Group50Var2)),
+        };
+    }
+    // Other variations require that there be a preceding g50v2.
+    match timing {
+        Some(time) => Ok(Some(*time)),
+        None => Err(Refusal::NoFreezeTime(header.variation())),
     }
 }
 
@@ -293,7 +292,7 @@ where
     staged.with_header(header)
 }
 
-fn handle_restart(
+pub(super) fn handle_restart(
     sol: &mut ResponseSlot,
     seq: Sequence,
     delay: Option<RestartDelay>,

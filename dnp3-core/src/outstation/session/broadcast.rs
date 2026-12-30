@@ -57,7 +57,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
     /// The admitted headers of a broadcast, or the action that ignores it, checking the
     /// configuration, the object headers, the function and the budget in that order
-    fn admit_broadcast<'a>(
+    pub(super) fn admit_broadcast<'a>(
         &self,
         header: RequestHeader,
         objects: Result<HeaderCollection<'a>, ObjectParseError>,
@@ -83,7 +83,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
 /// What a processed broadcast reports: what a direct copy of the request would have been told by
 /// the IIN2 bits of its response, of which only the three that refuse a request count
-fn action(iin2: Iin2, function: FunctionCode) -> BroadcastAction {
+pub(super) fn action(iin2: Iin2, function: FunctionCode) -> BroadcastAction {
     if iin2.no_func_code_support() {
         BroadcastAction::UnsupportedFunction(function)
     } else if iin2.object_unknown() || iin2.parameter_error() {

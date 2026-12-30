@@ -26,6 +26,20 @@ impl Selection {
             *self = Self::Active(SelectState { select, time });
         }
     }
+
+    /// Match an OPERATE at `now` to this selection, or say why it's refused
+    pub(crate) fn match_operate(
+        self,
+        now: MonotonicTime,
+        timeout: Period,
+        seq: Sequence,
+        object_hash: u64,
+    ) -> Result<(), CommandStatus> {
+        match self {
+            Self::Active(select) => select.match_operate(now, timeout, seq, object_hash),
+            Self::None | Self::Pending(_) => Err(CommandStatus::NoSelect),
+        }
+    }
 }
 
 /// What a successful SELECT selected
@@ -66,15 +80,13 @@ impl SelectState {
         self.select.request_hash
     }
 
-    pub(crate) fn match_operate(
+    fn match_operate(
         &self,
         now: MonotonicTime,
         timeout: Period,
         seq: Sequence,
         object_hash: u64,
     ) -> Result<(), CommandStatus> {
-        let elapsed = now.checked_duration_since(self.time);
-
         // check the sequence number
         if self.select.seq.next() != seq.value() {
             warn!("received OPERATE with non-consecutive sequence number");
@@ -88,17 +100,13 @@ impl SelectState {
         }
 
         // check the time last
-        match elapsed {
-            None => {
-                error!("current time is less than time of SELECT, clock error?");
-                return Err(CommandStatus::Timeout);
-            }
-            Some(elapsed) => {
-                if elapsed > timeout.into() {
-                    warn!("received valid OPERATE after SELECT timeout");
-                    return Err(CommandStatus::Timeout);
-                }
-            }
+        if now < self.time {
+            error!("current time is less than time of SELECT, clock error?");
+            return Err(CommandStatus::Timeout);
+        }
+        if now > timeout.deadline(self.time) {
+            warn!("received valid OPERATE after SELECT timeout");
+            return Err(CommandStatus::Timeout);
         }
 
         Ok(())
