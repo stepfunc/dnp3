@@ -152,7 +152,7 @@ In Rust, `add_channel` returns the channel's `OutstationTask`, whose `run` futur
 
 The examples above use `AddressFilter.any()` (Rust: `AddressFilter::Any`), which allows any master IP to connect. On
 an untrusted network, use a filter naming the masters' addresses instead: the server closes a connection no filter
-matches before any TLS handshake, as [Bounded resources](../../about/security.mdx#bounded-resources) describes.
+matches before any TLS handshake, as [Connections](../../about/security.mdx#connections) describes.
 
 ```mermaid
 graph LR
@@ -247,8 +247,7 @@ Calling `shutdown` on it at the end of your program is enough.
 To accept TLS connections instead of plain TCP, create a `TlsServerConfig` and start the server with
 `OutstationServer.startTls`, which takes it after the builder. In Rust, pass it to `Server::tls` before you `bind`.
 Everything else is the same. The server checks each connection against its channels' filters before the handshake, and
-runs each handshake in a task of its own, within the limits that [Bounded
-resources](../../about/security.mdx#bounded-resources) describes. See [TLS](../tls.mdx) for the configuration's options
+runs each handshake in a task of its own, within the limits that [Connections](../../about/security.mdx#connections) describes. See [TLS](../tls.mdx) for the configuration's options
 and for generating certificates.
 
 ### Certificate authority
