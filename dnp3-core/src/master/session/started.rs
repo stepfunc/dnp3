@@ -4,19 +4,19 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! A task the scheduler started, and every way it ends
+//! A task that was started, and every way it ends
 
 use super::read::ReadOutcome;
 use crate::app::{FunctionCode, Sequence};
-use crate::master::association::{Association, AssociationMap, ReadSchedule};
+use crate::master::association::AssociationMap;
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{TaskError, TaskErrorDetail};
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
-use crate::master::tasks::{NonReadDone, NonReadTask, ReadTask, RequestError, SolicitedTask};
+use crate::master::tasks::{NonReadTask, ReadTask, SolicitedTask};
 use crate::master::{MasterApplication, TaskType};
 use crate::transport::FragmentAddr;
 
-/// A task the scheduler started
+/// A task that was started
 pub(super) struct Started<T> {
     pub(super) task: T,
     pub(super) meta: TaskMeta,
@@ -54,14 +54,17 @@ impl TaskMeta {
         self.dest
     }
 
-    /// Tell the association's information callback how the task ended. On success, with the
-    /// function it started with and the sequence of its last request, or for a read, of its last
-    /// fragment
-    fn notify_end<A: MasterApplication, S: Completions>(
+    /// Tell the association's information callback how the task ended, unless the association was
+    /// removed. On success, with the function it started with and the sequence of its last
+    /// request, or for a read, of its last fragment
+    pub(super) fn notify_end<A: MasterApplication, S: Completions>(
         self,
-        association: &mut Association<A, S>,
+        associations: &mut AssociationMap<A, S>,
         result: Result<Sequence, TaskErrorDetail>,
     ) {
+        let Ok(association) = associations.get_mut(self.dest.link) else {
+            return;
+        };
         match result {
             Ok(seq) => association.notify_task_success(self.task_type, self.function, seq),
             Err(err) => association.notify_task_fail(self.task_type, err),
@@ -79,120 +82,55 @@ impl<A: MasterApplication, S: Completions> Started<SolicitedTask<A, S>> {
     }
 }
 
-/// When a periodic poll whose read ended runs next, and from when an automatic scan that failed
-/// counts its retry
-#[derive(Copy, Clone)]
-pub(super) enum NextRun {
-    /// from the time the master has: no callback ran since it was entered
-    FromEntry,
-    /// from the master's next entry: the read's callbacks ran since it was entered, so the time
-    /// it has is from before them
-    FromNextEntry,
-    /// a periodic poll never runs again: its request can't be formatted. A scan's retry counts
-    /// from the time the master has
-    Never,
-}
-
 impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
     /// Complete a read whose last fragment arrived, or whose handler aborted it on a fragment,
-    /// with the sequence of that fragment
+    /// with the sequence of that fragment. Without its association, which was removed, only its
+    /// requester is told
     pub(super) fn complete(
         self,
         associations: &mut AssociationMap<A, S>,
         outcome: &ReadOutcome,
         seq: Sequence,
-        next_run: NextRun,
     ) {
-        let result = outcome.result(&self.task).map(|()| seq);
-        let events = outcome.events_without_request_errors();
-        self.end(associations, result, events, next_run);
+        if let Err(err) = outcome.result(&self.task) {
+            return self.fail(associations, err);
+        }
+        match associations.get_mut(self.meta.dest.link) {
+            Ok(assoc) => {
+                assoc.complete_read(self.task, outcome.events_without_request_errors());
+            }
+            Err(_) => self.task.succeed(),
+        }
+        self.meta.notify_end(associations, Ok(seq));
     }
 
-    /// Fail a read when no callback ran since the master was entered
     pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
-        self.end(associations, Err(err), false, NextRun::FromEntry);
+        match associations.get_mut(self.meta.dest.link) {
+            Ok(assoc) => assoc.fail_read(self.task, err),
+            Err(_) => drop(self.task.on_task_error(err)),
+        }
+        self.meta.notify_end(associations, Err(err));
     }
 
     /// Fail a read whose request can't be formatted. A periodic poll's never will be, so it's
     /// disabled
     pub(super) fn fail_format(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
-        self.end(associations, Err(err), false, NextRun::Never);
-    }
-
-    /// End the read with `result`, the sequence of its last fragment or the error that failed it,
-    /// and schedule a periodic poll's next run or a failed scan's retry. Without its association,
-    /// which was removed, only its requester is told
-    fn end(
-        self,
-        associations: &mut AssociationMap<A, S>,
-        result: Result<Sequence, TaskErrorDetail>,
-        events_without_request_errors: bool,
-        next_run: NextRun,
-    ) {
-        let Self { task, meta } = self;
-        let now = associations.now();
-        let Ok(assoc) = associations.get_mut(meta.dest.link) else {
-            return task.report(result.map(|_| ()));
-        };
-        let schedule = match result {
-            Ok(_) => assoc
-                .complete_read(task, events_without_request_errors)
-                .map(ReadSchedule::Poll),
-            Err(err) => task.on_task_error(err),
-        };
-        let later = match (schedule, next_run) {
-            (Some(ReadSchedule::Poll(run)), NextRun::Never) => {
-                assoc.disable_poll(run);
-                None
-            }
-            (Some(schedule), NextRun::FromEntry | NextRun::Never) => {
-                assoc.schedule_read(now, schedule);
-                None
-            }
-            (Some(schedule), NextRun::FromNextEntry) => Some(schedule),
-            (None, _) => None,
-        };
-        meta.notify_end(assoc, result);
-        if let Some(schedule) = later {
-            associations.schedule_read_later(meta.dest.link, schedule);
+        if let ReadTask::PeriodicPoll(poll) = &self.task
+            && let Ok(assoc) = associations.get_mut(self.meta.dest.link)
+        {
+            assoc.disable_poll(poll.run());
         }
+        self.fail(associations, err);
     }
 }
 
 impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
     pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
-        let now = associations.now();
         match associations.get_mut(self.meta.dest.link) {
-            Ok(assoc) => {
-                assoc.fail_non_read(now, self.task, err);
-                self.meta.notify_end(assoc, Err(err));
-            }
+            Ok(assoc) => assoc.fail_non_read(self.task, err),
             Err(_) => self.task.on_task_error(err),
         }
-    }
-}
-
-impl<A: MasterApplication, S: Completions> Started<NonReadDone<A, S>> {
-    /// Complete a non-read task that is done, whose last request had this sequence. Without its
-    /// association, which was removed, only its requester is told
-    pub(super) fn complete(self, associations: &mut AssociationMap<A, S>, seq: Sequence) {
-        let now = associations.now();
-        let Ok(assoc) = associations.get_mut(self.meta.dest.link) else {
-            let _: Result<(), TaskErrorDetail> = self.task.report();
-            return;
-        };
-        match self.task {
-            // the response that failed it may have waited on the application's clock, so the
-            // retry counts from the next entry, like that of a time sync that fails to start
-            NonReadDone::TimeSync(task, Err(err)) if task.is_auto() => {
-                self.meta.notify_end(assoc, Err(err.task_error()));
-                associations.fail_time_sync_later(self.meta.dest.link, err);
-            }
-            done => {
-                let result = assoc.complete_non_read(now, done);
-                self.meta.notify_end(assoc, result.map(|()| seq));
-            }
-        }
+        self.meta.notify_end(associations, Err(err));
     }
 }
 
@@ -204,9 +142,7 @@ impl<D: Complete<Result<(), TaskError>>> Started<CommandNoAckTask<D>> {
         seq: Sequence,
     ) {
         self.task.complete();
-        if let Ok(assoc) = associations.get_mut(self.meta.dest.link) {
-            self.meta.notify_end(assoc, Ok(seq));
-        }
+        self.meta.notify_end(associations, Ok(seq));
     }
 
     pub(super) fn fail<A: MasterApplication, S: Completions>(
@@ -215,9 +151,7 @@ impl<D: Complete<Result<(), TaskError>>> Started<CommandNoAckTask<D>> {
         err: TaskErrorDetail,
     ) {
         self.task.on_task_error(err);
-        if let Ok(assoc) = associations.get_mut(self.meta.dest.link) {
-            self.meta.notify_end(assoc, Err(err));
-        }
+        self.meta.notify_end(associations, Err(err));
     }
 }
 

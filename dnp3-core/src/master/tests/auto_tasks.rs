@@ -15,7 +15,7 @@ use crate::app::{ControlField, FunctionCode, Iin, Iin1, Iin2};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::session::core_harness::{
-    create_association, create_association_with_time, MasterHarness, TestMaster,
+    MasterHarness, TestMaster, create_association, create_association_with_time,
 };
 use crate::master::tests::harness::requests::{
     class, class_scan_request, clear_restart_iin, empty_response, empty_response_custom_iin,

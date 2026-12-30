@@ -61,14 +61,14 @@ use proptest::sample::Index;
 use crate::app::{ControlField, FunctionCode, Iin, Iin1, Iin2, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
-use crate::master::session::core_harness::{create_association, MasterHarness};
+use crate::master::session::core_harness::{MasterHarness, create_association};
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::{
     analog_event, analog_static, class_0, class_0_request, empty_response, read_fragment, response,
     solicited_confirm, unsol_confirm, unsol_with_data,
 };
 use crate::master::tests::harness::{
-    fragment_with_data, AssocInfoEvent, ReadEvent, ReadEventHandler, ReadEventQueue,
+    AssocInfoEvent, ReadEvent, ReadEventHandler, ReadEventQueue, fragment_with_data,
 };
 use crate::master::{ReadAction, ReadType, TaskError, TaskType};
 use crate::util::clock::MonotonicTime;

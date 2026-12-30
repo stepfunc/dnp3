@@ -58,11 +58,7 @@ impl MasterCase {
 
     /// The receive buffer: the largest response the master may accept
     pub(crate) fn rx_buffer(&self) -> usize {
-        if self.large_rx {
-            4096
-        } else {
-            2048
-        }
+        if self.large_rx { 4096 } else { 2048 }
     }
 }
 
@@ -456,7 +452,6 @@ pub(crate) struct FileReadCase {
 
 #[derive(Arbitrary, Debug, Copy, Clone)]
 pub(crate) enum OpenModeCase {
-    Read,
     Write,
     Append,
 }

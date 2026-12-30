@@ -265,7 +265,7 @@ impl AnalogInputConfig {
         }
     }
 
-    /// Deadband; zero means that any change produces an event (default: [`AnalogDeadband::default`], zero)
+    /// Deadband (default: zero, so any change produces an event)
     #[must_use]
     pub fn deadband(self, value: AnalogDeadband) -> Self {
         Self {
@@ -304,7 +304,7 @@ impl AnalogOutputStatusConfig {
         }
     }
 
-    /// Deadband; zero means that any change produces an event (default: [`AnalogDeadband::default`], zero)
+    /// Deadband (default: zero, so any change produces an event)
     #[must_use]
     pub fn deadband(self, value: AnalogDeadband) -> Self {
         Self {

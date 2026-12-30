@@ -75,13 +75,13 @@ use crate::master::error::{
     CommandError, CommandErrorDetail, CommandResponseError, TaskError, TaskErrorDetail,
 };
 use crate::master::session::core_harness::{
-    create_association_with_time, MasterHarness, TestMaster, Transmission,
+    MasterHarness, TestMaster, Transmission, create_association_with_time,
 };
 use crate::master::tests::harness::requests::{
     analog_event, analog_static, class_0_request, clear_restart_iin, response,
 };
 use crate::master::tests::harness::{AssocInfoEvent, Entry, Log, ReadEvent, TestApp, TestTime};
-use crate::master::tests::outcomes::{Kind, Pending, Reply, MALFORMED, OUTSTATION, UNKNOWN};
+use crate::master::tests::outcomes::{Kind, MALFORMED, OUTSTATION, Pending, Reply, UNKNOWN};
 use crate::master::{Classes, ReadType, TaskType};
 use crate::util::end::EndReason;
 use crate::util::test_support::Sent;
@@ -438,13 +438,13 @@ impl Write {
             let to_outstation = to == OUTSTATION;
             match (control & 0xF0, FunctionCode::try_from(*function).ok()) {
                 (0xD0, Some(FunctionCode::Confirm)) if rest.is_empty() => {
-                    return Write::UnsolicitedConfirm(to, seq)
+                    return Write::UnsolicitedConfirm(to, seq);
                 }
                 (0xC0, Some(FunctionCode::Confirm)) if rest.is_empty() && to_outstation => {
-                    return Write::Confirm(seq)
+                    return Write::Confirm(seq);
                 }
                 (0xC0, Some(function)) if function != FunctionCode::Confirm && to_outstation => {
-                    return Write::Request(function, seq, rest.to_vec())
+                    return Write::Request(function, seq, rest.to_vec());
                 }
                 _ => {}
             }
@@ -703,11 +703,11 @@ impl Model {
     /// Wait, ending the task if its deadline passes
     fn advance(&mut self, wait: u64) {
         let until = self.now.saturating_add(wait);
-        if let Some(deadline) = self.deadline() {
-            if deadline <= until {
-                self.now = deadline;
-                self.end(End::failure(TaskErrorDetail::ResponseTimeout));
-            }
+        if let Some(deadline) = self.deadline()
+            && deadline <= until
+        {
+            self.now = deadline;
+            self.end(End::failure(TaskErrorDetail::ResponseTimeout));
         }
         self.now = until;
     }
@@ -724,7 +724,7 @@ impl Model {
         StepObs {
             info: vec![AssocInfoEvent::TaskFailure(
                 task_type,
-                TaskError(TaskErrorDetail::NoConnection),
+                TaskError(TaskErrorDetail::Disconnected),
             )],
             ..StepObs::default()
         }
@@ -832,7 +832,7 @@ impl Model {
             Input::Silence => None,
             Input::Malformed(source, which) => {
                 if source == Source::Outstation {
-                    self.end(End::failure(TaskErrorDetail::Transport));
+                    self.end(End::failure(TaskErrorDetail::MalformedHeader));
                 }
                 let bytes = MALFORMED.get(which).copied().unwrap_or_default();
                 Some((source.address(), bytes.to_vec()))
@@ -1190,7 +1190,7 @@ impl Run {
         };
         prop_assert_eq!(&self.reply, &expected);
         prop_assert_eq!(&self.probe, &ending.probe);
-        let disconnected = Reply::Read(Err(TaskError(TaskErrorDetail::NoConnection)));
+        let disconnected = Reply::Read(Err(TaskError(TaskErrorDetail::Disconnected)));
         prop_assert_eq!(&self.probe_reply, &[None, Some(disconnected)]);
         for (step, (expected, observed)) in self.reconnect.iter().enumerate() {
             prop_assert_eq!(expected, observed, "reconnect step {}", step);
@@ -2001,7 +2001,7 @@ fn a_malformed_fragment_from_the_outstation_fails_a_read_in_progress() {
         ];
         let run = execute(task, &steps);
         run.check().unwrap();
-        let (event, reply) = read_failed(TaskErrorDetail::Transport);
+        let (event, reply) = read_failed(TaskErrorDetail::MalformedHeader);
         assert_eq!(
             run.observed[2],
             StepObs {

@@ -11,30 +11,28 @@
 //! a shutdown, which it is raced against here; the write timeout, which fails it; and, for an
 //! outstation on a server, a connection that replaces this one, which its driver races the whole
 //! step against. Each ends the connection, which is dropped. So a write cut short is never
-//! followed by another on the same connection, and none has to resume. Only a read is raced against handle messages, deadlines and database
-//! wakeups, which loses nothing: the bytes read so far stay buffered in the core.
+//! followed by another on the same connection, and none has to resume. Only a read is raced
+//! against handle messages, deadlines and database wakeups, which loses nothing: the bytes read
+//! so far stay buffered in the core.
 
 use std::future::Future;
 
 use dnp3_core::driver::{Core, MonotonicTime, Now, Read, Transmit};
 
-use crate::app::Shutdown;
 use crate::decode::PhysDecodeLevel;
 use crate::phys::{PhysLayer, PhysSettings};
-use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::RunError;
 use crate::util::run_state::RunObserver;
 
-/// Write the bytes `tx` offers, a link-layer reply or the first frame of a transmission, and the
-/// frames that follow it, unless a disable or a shutdown comes first
+/// Write the bytes `tx` offers, a link-layer reply or a frame of a transmission, unless a disable
+/// or a shutdown comes first, and tell the core they're written at the time `clock` reads
 ///
-/// A write can block on a peer that stops reading, until the write timeout fails it. Biased: a
-/// stop already requested writes nothing. Handle messages wait meanwhile: the write borrows the
-/// core, and with it what they change. One race covers all the frames of a transmission: they
-/// only continue what was formatted, and nothing else needs to run between them. The core
-/// formatted and logged the first frame before this race, so a stop requested from a callback
-/// that ran as it did leaves TX logs of a frame never written. A written frame starts the core's
+/// A write can block on a peer that stops reading, until the write timeout of `settings` fails
+/// it. Biased: a stop already requested writes nothing. Handle messages wait meanwhile: the write
+/// borrows the core, and with it what they change. The core formatted and logged the frame before
+/// this race, so a stop requested from a callback that ran as it did, or between the frames of a
+/// transmission, leaves TX logs of a frame never written. A written frame starts the core's
 /// timers, which read no wall time.
 pub(crate) async fn transmit<C: Core>(
     run: &mut RunObserver,
@@ -46,45 +44,42 @@ pub(crate) async fn transmit<C: Core>(
     tokio::select! {
         biased;
         stop = run.stopped() => Err(stop.into()),
-        res = write_frames(io, settings, clock, tx) => Ok(res?),
+        res = write(io, settings, clock, tx) => Ok(res?),
     }
 }
 
-/// Wait for the first of a stop, bytes to read, a handle message, the deadline and `wake`, a
-/// role's own reason to poll its core again. Returns the message, for the driver to process once
-/// the read no longer borrows the core, or nothing. A dropped read loses nothing: what was read
-/// stays in the core
+/// Wait for the first of a stop, bytes to read, `wake`, which is a role's own reason to stop
+/// reading, and the deadline. Returns what `wake` resolved to, or nothing if another arm ended the
+/// wait. A dropped read loses nothing: what was read stays in the core
 ///
 /// The order is fixed, where Tokio's unbiased `select!` would let a deadline that is due beat a
 /// readable socket at random, which no test could pin:
 ///
 /// - the stop first, so nothing that keeps another arm ready can hold off a disable;
-/// - the read before the queue, so handle traffic can't starve the peer. One queued message is
-///   taken with each read, so a peer that keeps the socket readable can't starve the handles
-///   either;
+/// - the read before `wake`, so what the handles do can't starve the peer. A role whose `wake`
+///   must not be starved in turn looks for what it waits on after a read too;
 /// - the read before the deadline, so what arrived by its deadline is read: the core processes
 ///   what was read before it runs its timers;
-/// - the deadline and `wake` last. They only wake the driver, and can't starve anything:
-///   whichever arm returns, the next poll runs what is due.
-pub(crate) async fn wait<C: Core, T, W: Future<Output = ()>>(
-    messages: &mut RequestReceiver<T>,
+/// - the deadline last. It only wakes the driver, and can't be starved: whichever arm returns, the
+///   next poll runs what is due.
+pub(crate) async fn wait<C: Core, W: Future>(
+    run: &mut RunObserver,
     io: &mut PhysLayer,
     level: PhysDecodeLevel,
     read: Read<'_, C>,
     clock: TokioClock,
     deadline: Option<MonotonicTime>,
     wake: W,
-) -> Result<Option<T>, RunError> {
+) -> Result<Option<W::Output>, RunError> {
     tokio::select! {
         biased;
-        stop = messages.run.stopped() => Err(stop.into()),
+        stop = run.stopped() => Err(stop.into()),
         res = read_into(io, level, read) => {
             res?;
-            Ok(messages.take_ready().await)
+            Ok(None)
         }
-        message = messages.queue.recv() => Ok(Some(message.ok_or(Shutdown::default())?)),
+        woken = wake => Ok(Some(woken)),
         () = clock.sleep_until(deadline) => Ok(None),
-        () = wake => Ok(None),
     }
 }
 
@@ -99,26 +94,19 @@ async fn read_into<C: Core>(
     Ok(())
 }
 
-/// Write the bytes `tx` offers and the frames that follow it in its transmission, telling the
-/// core each time they're written at the time `clock` reads. Each write has the write timeout of
-/// `settings` to itself
-// an `async fn` would add 96 bytes to the future of a master's session
-fn write_frames<'a, C: Core>(
+/// Write the bytes `tx` offers, and tell the core they're written
+// an `async fn` would add 64 bytes to the future of a master's session
+fn write<'a, C: Core>(
     io: &'a mut PhysLayer,
     settings: PhysSettings,
     clock: TokioClock,
-    mut tx: Transmit<'a, C>,
+    tx: Transmit<'a, C>,
 ) -> impl Future<Output = Result<(), std::io::Error>> + 'a {
     async move {
-        loop {
-            let chunk = tx.chunk();
-            io.write_frame(chunk.bytes(), chunk.destination(), settings)
-                .await?;
-            // nothing runs between the write and the next offer, so they share one reading
-            match tx.written(Now::new(clock.now(), None)) {
-                Some(next) => tx = next,
-                None => return Ok(()),
-            }
-        }
+        let chunk = tx.chunk();
+        io.write_frame(chunk.bytes(), chunk.destination(), settings)
+            .await?;
+        tx.written(Now::new(clock.now(), None));
+        Ok(())
     }
 }

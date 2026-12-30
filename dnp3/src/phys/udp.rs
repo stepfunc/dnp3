@@ -82,6 +82,20 @@ impl UdpType {
         }
     }
 
+    /// Whether the bound socket can never send to `addr`, because it's of the other address family
+    fn is_wrong_family(&self, addr: PhysAddr) -> bool {
+        match self {
+            UdpType::Bound(s) => match (s.local_addr(), addr.socket_addr()) {
+                (Ok(SocketAddr::V4(_)), Some(SocketAddr::V6(_))) => true,
+                (Ok(SocketAddr::V6(_)), Some(SocketAddr::V4(_))) => !IPV6_SOCKET_SENDS_TO_IPV4,
+                _ => false,
+            },
+            UdpType::Connected(_) => false,
+            #[cfg(test)]
+            UdpType::Scripted(_) => false,
+        }
+    }
+
     /// Whether an error reports an ICMP error about an earlier datagram, rather than a failure of
     /// this read or write
     fn is_icmp_error(&self, err: &std::io::Error) -> bool {
@@ -156,7 +170,10 @@ impl UdpLayer {
                 Err(err) if self.inner.is_icmp_error(&err) => {
                     tracing::warn!("UDP datagram not sent after a second ICMP error: {}", err);
                 }
-                Err(err) if self.inner.is_bound() && is_destination_error(&err) => {
+                Err(err)
+                    if self.inner.is_bound()
+                        && (is_destination_error(&err) || self.inner.is_wrong_family(addr)) =>
+                {
                     tracing::warn!("UDP datagram to {:?} not sent: {}", addr, err);
                 }
                 Err(err) => return Err(err),
@@ -231,6 +248,10 @@ fn is_oversized_datagram(err: &std::io::Error) -> bool {
 /// socket or programming error
 const INVALID_INPUT_IS_DESTINATION: bool = cfg!(any(target_os = "linux", target_os = "android"));
 
+/// Linux sends to an IPv4 address from an IPv6 socket that isn't limited to IPv6, and other
+/// platforms refuse the address
+const IPV6_SOCKET_SENDS_TO_IPV4: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
 /// A send error that a bound socket tolerates as the loss of one datagram, because the
 /// destination can cause it: no route to it, a broadcast address, a firewall rule, or an address
 /// that can't be sent to, such as port 0. It doesn't show that other destinations still work: a
@@ -249,7 +270,7 @@ fn is_destination_error(err: &std::io::Error) -> bool {
 
 #[cfg(test)]
 mod scripted {
-    use super::{destination, UdpLayer, UdpType};
+    use super::{UdpLayer, UdpType, destination};
     use crate::phys::PhysAddr;
     use std::collections::VecDeque;
     use std::io::ErrorKind;
@@ -377,13 +398,9 @@ mod tests {
     use super::scripted::{Datagram, Fault};
     use super::*;
     use crate::decode::PhysDecodeLevel;
-    use crate::link::EndpointAddress;
-    use crate::link::LinkReadMode;
-    use crate::master::session::task::MasterRunner;
-    use crate::master::MasterChannelConfig;
+
     use crate::phys::PhysLayer;
-    use crate::util::test_support::{MASTER_REPLY, OUTSTATION_REQUEST};
-    use dnp3_core::master::{Master, MasterSetup};
+
     use std::time::Duration;
 
     const LOCAL: &str = "127.0.0.1:0";
@@ -790,41 +807,6 @@ mod tests {
         );
     }
 
-    /// A request for link status from port 0 is ignored, so the reply to it can't end the session
-    #[tokio::test]
-    async fn master_session_ignores_a_request_from_port_0_and_answers_the_next() {
-        let (layer, mut remote) = UdpLayer::scripted(None, &[]);
-        let mut phys = PhysLayer::udp(layer);
-        let (channel, rx) =
-            crate::master::UdpMasterChannel::<crate::util::test_support::NullHandler>::create(
-                crate::util::channel::DEFAULT_QUEUE_SIZE,
-            );
-        channel.enable();
-        let config = MasterChannelConfig::new(crate::master::MasterConfig::new(
-            EndpointAddress::try_new(1).unwrap(),
-        ));
-        let setup = MasterSetup::new();
-        let core = Master::udp(&config.master, setup, LinkReadMode::Datagram);
-        let mut session = MasterRunner::with_core(core, config, rx);
-
-        let port_0 = PEER_PORT_0.parse().unwrap();
-        remote
-            .received
-            .send(Ok((OUTSTATION_REQUEST.to_vec(), port_0)))
-            .unwrap();
-        remote
-            .received
-            .send(Ok((OUTSTATION_REQUEST.to_vec(), peer())))
-            .unwrap();
-
-        tokio::select! {
-            err = session.run(&mut phys, None) => panic!("the session ended: {err:?}"),
-            sent = tokio::time::timeout(Duration::from_secs(1), remote.sent.recv()) => {
-                assert_eq!(sent, Ok(Some((MASTER_REPLY.to_vec(), peer()))));
-            }
-        }
-    }
-
     /// Linux reports a send to port 0 as an invalid argument
     #[cfg(target_os = "linux")]
     #[tokio::test]
@@ -854,6 +836,48 @@ mod tests {
                 PhysAddr::from(remote.local_addr().unwrap())
             )
         );
+    }
+
+    #[tokio::test]
+    async fn write_to_an_ipv6_address_only_loses_the_datagram_on_an_ipv4_socket() {
+        let mut layer = UdpLayer::bind(LOCAL.parse().unwrap()).await.unwrap();
+        let remote: SocketAddr = "[::1]:20000".parse().unwrap();
+        layer.write_all(&[1], PhysAddr::from(remote)).await.unwrap();
+    }
+
+    // catches an address of the socket's own family taken for the wrong family
+    #[tokio::test]
+    async fn write_too_large_for_a_datagram_fails_on_a_bound_socket() {
+        let mut layer = UdpLayer::bind(LOCAL.parse().unwrap()).await.unwrap();
+        let remote = tokio::net::UdpSocket::bind(LOCAL).await.unwrap();
+        let destination = PhysAddr::from(remote.local_addr().unwrap());
+        let result = layer.write_all(&vec![0; 65_536], destination).await;
+        assert!(result.is_err());
+    }
+
+    // catches every IPv4 address taken for the wrong family on an IPv6 socket, which would drop the
+    // datagram or hide a socket error
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn dual_stack_socket_reaches_an_ipv4_address_and_fails_on_a_socket_error() {
+        let remote = tokio::net::UdpSocket::bind(LOCAL).await.unwrap();
+        let address = remote.local_addr().unwrap();
+        let dual_stack = std::net::UdpSocket::bind("[::]:0");
+        if !dual_stack.is_ok_and(|x| x.connect(address).is_ok()) {
+            // the host has no IPv6, or limits IPv6 sockets to it
+            return;
+        }
+
+        let mut layer = UdpLayer::bind("[::]:0".parse().unwrap()).await.unwrap();
+        let destination = PhysAddr::from(address);
+        layer.write_all(&[1], destination).await.unwrap();
+        let mut buffer = [0; 16];
+        let received = tokio::time::timeout(Duration::from_secs(1), remote.recv(&mut buffer));
+        let count = received.await.unwrap().unwrap();
+        assert_eq!(buffer.get(..count), Some([1].as_slice()));
+
+        let result = layer.write_all(&vec![0; 65_536], destination).await;
+        assert!(result.is_err());
     }
 
     /// Connect a layer to a port that is closed once the layer has its own port, so they can't

@@ -15,8 +15,8 @@
 //! master may reject, may be left out, and from objects the harness didn't encode itself on,
 //! anything may follow.
 
-use dnp3_core::app::measurement::Time;
 use dnp3_core::app::Variation;
+use dnp3_core::app::measurement::Time;
 
 use crate::wire::UNSOLICITED_RESPONSE;
 

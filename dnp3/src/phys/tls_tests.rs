@@ -4,10 +4,11 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use super::{PhysAddr, PhysLayer, PhysSettings, Socket, DEFAULT_WRITE_TIMEOUT};
+use super::{DEFAULT_WRITE_TIMEOUT, PhysAddr, PhysSettings, Socket};
 use crate::app::Period;
 use crate::decode::PhysDecodeLevel;
 use crate::util::test_support::LINK_HEADER_LENGTH;
+use std::assert_matches;
 
 use std::future::Future;
 use std::pin::pin;
@@ -17,7 +18,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 use crate::util::test_support::tls::bounded_duplex;
-use crate::util::test_support::{poll_once, watchdog, MASTER_REPLY};
+use crate::util::test_support::{MASTER_REPLY, poll_once, watchdog};
 
 // a frame whose ciphertext doesn't fit the duplex
 const FRAME: [u8; 292] = [0xAB; 292];
@@ -32,18 +33,6 @@ async fn with_timeout<F: Future>(future: F) -> F::Output {
     tokio::time::timeout(Duration::from_secs(5), future)
         .await
         .expect("timed out")
-}
-
-#[tokio::test]
-async fn write_all_alone_can_leave_ciphertext_buffered() {
-    let (mut client, _server) = bounded_duplex().await;
-
-    // the server isn't reading, yet the write completes immediately
-    assert!(matches!(
-        poll_once(pin!(client.write_all(&FRAME))),
-        Poll::Ready(Ok(()))
-    ));
-    assert!(client.get_ref().1.wants_write());
 }
 
 // catches a frame write that ignores a failed flush, reporting a frame the peer never got as
@@ -88,12 +77,11 @@ async fn a_tls_flush_that_outlasts_the_write_timeout_fails_as_timed_out() {
 async fn tls_over_a_duplex_flushes_writes_through_the_phys_layer() {
     let (mut client, mut server) = bounded_duplex().await;
     // ciphertext the server hasn't read fills the duplex
-    assert!(matches!(
+    assert_matches!(
         poll_once(pin!(client.write_all(&FRAME))),
         Poll::Ready(Ok(()))
-    ));
+    );
     let mut phys = DuplexStream::into_tls_phys(tokio_rustls::TlsStream::from(client));
-    assert!(matches!(phys, PhysLayer::TlsDuplex(_)));
 
     // a frame whose ciphertext doesn't fit completes once the server has read all of it
     let mut received = [0; 2 * FRAME.len()];

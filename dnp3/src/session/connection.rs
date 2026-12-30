@@ -9,11 +9,9 @@
 use std::future::Future;
 use std::time::Duration;
 
-use super::{wait_for_enabled, wait_for_retry, RoleSession, SessionSettings};
-use crate::app::Shutdown;
+use super::{RoleSession, wait_for_enabled, wait_for_retry};
 use crate::phys::PhysLayer;
 use crate::util::lifecycle::{RunError, StopReason};
-use dnp3_core::driver::EndReason;
 
 /// The connection-specific parts of a channel that opens a physical layer, runs a session on it,
 /// and retries when either fails
@@ -26,22 +24,18 @@ pub(crate) trait Connection {
     /// What the channel remembers about an open physical layer until it closes
     type Peer;
 
-    /// Close the physical layer before the wait after a failed session, not when the wait ends
-    const CLOSE_BEFORE_RETRY_WAIT: bool = false;
-
     fn session(&mut self) -> &mut Self::Role;
 
     /// The session is disabled
     fn disabled(&mut self) -> impl Future<Output = ()>;
 
-    /// Open the physical layer, with the settings of the session it runs, or fail with the delay
-    /// before trying again, or with the disable or shutdown that stopped it
-    fn open(
-        &mut self,
-    ) -> impl Future<Output = Result<(PhysLayer, Self::Peer, SessionSettings), OpenError>>;
+    /// Open the physical layer, or fail with the delay before trying again, or with the disable or
+    /// shutdown that stopped it
+    fn open(&mut self) -> impl Future<Output = Result<(PhysLayer, Self::Peer), OpenError>>;
 
-    /// The session failed, returning the delay before opening again, which can be zero
-    fn failed(&mut self, peer: Self::Peer, err: EndReason) -> impl Future<Output = Duration>;
+    /// The session failed and its physical layer is closed, returning the delay before opening
+    /// again, which can be zero
+    fn failed(&mut self, peer: Self::Peer, err: RunError) -> impl Future<Output = Duration>;
 }
 
 /// Why [`Connection::open`] didn't open the physical layer
@@ -60,14 +54,14 @@ pub(crate) enum OpenError {
 /// every disable that stops the channel, after the physical layer is dropped, even when an enable
 /// has followed it already. Then the wait to be enabled allows the next run.
 pub(crate) async fn run_connection<C: Connection>(connection: &mut C) {
-    // a shutdown already requested ends the task without reporting `Disabled` first, and without
-    // waiting on that callback to drain the queue
-    if connection.session().messages().run.stop() == Some(StopReason::Shutdown) {
+    // a shutdown already requested ends the task without waiting on the `Disabled` callback, which
+    // would hold up the requests in the queue
+    if connection.session().run_state().stop() == Some(StopReason::Shutdown) {
         return;
     }
     loop {
         connection.disabled().await;
-        if admitted(connection).await.is_err() {
+        if wait_for_enabled(connection.session()).await.is_err() {
             return;
         }
         tracing::info!("communication enabled");
@@ -79,44 +73,22 @@ pub(crate) async fn run_connection<C: Connection>(connection: &mut C) {
     }
 }
 
-/// Wait until the channel is enabled, and still is when the task looks again before it attempts
-/// anything. A disable that lands in between stopped nothing, so it is waited out here: reported,
-/// it would be a second `Disabled` with nothing since the first
-async fn admitted<C: Connection>(connection: &mut C) -> Result<(), Shutdown> {
-    loop {
-        wait_for_enabled(connection.session()).await?;
-        // a shutdown found here is final, so the next wait fails with it
-        if connection.session().messages().run.stop().is_none() {
-            return Ok(());
-        }
-    }
-}
-
 /// Run the session of a channel just allowed to run until a disable or a shutdown stops it
 async fn run_enabled<C: Connection>(connection: &mut C) -> Result<!, StopReason> {
     loop {
         match connection.open().await {
             Err(OpenError::Stop(reason)) => return Err(reason),
             Err(OpenError::Retry(delay)) => wait_for_retry(connection.session(), delay).await?,
-            Ok((mut phys, peer, settings)) => {
-                let err = match connection.session().run(&mut phys, settings).await {
-                    RunError::Stop(reason) => return Err(reason),
-                    RunError::Link(fault) => EndReason::Link(fault),
-                    RunError::Io(fault) => EndReason::Io(fault),
-                };
-                let delay = connection.failed(peer, err).await;
-                if C::CLOSE_BEFORE_RETRY_WAIT {
-                    drop(phys);
+            Ok((phys, peer)) => {
+                let err = connection.session().run(phys).await;
+                if let RunError::Stop(reason) = err {
+                    return Err(reason);
                 }
+                let delay = connection.failed(peer, err).await;
                 if !delay.is_zero() {
                     wait_for_retry(connection.session(), delay).await?;
                 }
             }
-        }
-        // before opening again: a failed session can be followed by no wait, and a serial port
-        // opens synchronously
-        if let Some(reason) = connection.session().messages().run.stop() {
-            return Err(reason);
         }
     }
 }

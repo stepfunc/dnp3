@@ -73,6 +73,8 @@ pub(crate) mod header {
     pub(crate) const CLASS_3: &[u8] = &[60, 4, 0x06];
     /// g0v254, every attribute of every set
     pub(crate) const ALL_ATTRIBUTES: &[u8] = &[0, 254, 0x06];
+    /// g0v255, the list of attribute variations of every set
+    pub(crate) const ALL_ATTRIBUTE_LISTS: &[u8] = &[0, 255, 0x06];
 }
 
 /// ENABLE_UNSOLICITED for classes 1, 2 and 3
@@ -192,6 +194,7 @@ pub(crate) mod status {
     pub(crate) const SUCCESS: u8 = 0;
     pub(crate) const TIMEOUT: u8 = 1;
     pub(crate) const NO_SELECT: u8 = 2;
+    pub(crate) const FORMAT_ERROR: u8 = 3;
     pub(crate) const NOT_SUPPORTED: u8 = 4;
     pub(crate) const TOO_MANY_OPS: u8 = 8;
 }

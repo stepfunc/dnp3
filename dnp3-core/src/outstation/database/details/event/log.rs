@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::outstation::database::EventClass;
 use crate::outstation::PointType;
+use crate::outstation::database::EventClass;
 
 /// An event removed from the buffer because it can't fit an empty fragment of the response being
 /// written

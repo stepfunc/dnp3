@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+//! The schema of the bindings, from which oo-bindgen generates them
+
 use std::path::PathBuf;
 
 use oo_bindgen::model::*;
@@ -17,6 +19,7 @@ mod file;
 mod master;
 mod outstation;
 mod shared;
+mod tls;
 mod transport;
 #[rustfmt::skip]
 mod variation;
@@ -25,6 +28,7 @@ pub(crate) fn gv(g: u8, v: u8) -> String {
     format!("group{g}_var{v}")
 }
 
+/// Build the schema of the bindings
 pub fn build_lib() -> BackTraced<Library> {
     let info = LibraryInfo {
         description: "Safe and fast DNP3 library".to_string(),

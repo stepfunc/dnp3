@@ -22,7 +22,8 @@ class ExampleMaster
     const ushort OutstationAddress = 1024;
     const string TcpEndpoint = "127.0.0.1:20000";
     const string TlsEndpoint = "127.0.0.1:20001";
-    const string UdpLocalEndpoint = "127.0.0.1:20001";
+    const string UdpLocalAddress = "127.0.0.1";
+    const ushort UdpLocalPort = 20001;
     const string UdpRemoteEndpoint = "127.0.0.1:20000";
     const string SerialPortPath = "/dev/ttyS0";
     const string TlsDomain = "test.com";
@@ -125,10 +126,10 @@ class ExampleMaster
 
     private static MasterChannel CreateTcpChannel(Runtime runtime, string endpoint)
     {
+        var (host, port) = SplitEndpoint(endpoint);
         // ANCHOR: create_tcp_channel
-        var client = new TcpClient(new EndpointList(endpoint));
-        client.SetListener(new LogListener("client"));
-        var channel = MasterChannel.StartTcpClient(runtime, GetMasterChannelConfig(), client);
+        var client = new TcpClientConfig(new EndpointList(host, port));
+        var channel = MasterChannel.CreateTcpClient(runtime, client, GetMasterChannelConfig(), new LogListener("client"));
         // ANCHOR_END: create_tcp_channel
         return channel;
     }
@@ -136,8 +137,8 @@ class ExampleMaster
     private static MasterChannel CreateUdpChannel(Runtime runtime)
     {
         // ANCHOR: create_udp_channel
-        var endpoint = new UdpEndpoint(UdpLocalEndpoint);
-        var channel = MasterChannel.StartUdp(runtime, GetMasterChannelConfig(), endpoint);
+        var udp = new MasterUdpConfig(UdpLocalAddress, UdpLocalPort);
+        var channel = MasterChannel.CreateUdp(runtime, udp, GetMasterChannelConfig());
         // ANCHOR_END: create_udp_channel
         return channel;
     }
@@ -145,20 +146,18 @@ class ExampleMaster
     private static MasterChannel CreateSerialChannel(Runtime runtime, string path)
     {
         // ANCHOR: create_serial_channel
-        var port = new SerialPort(path, new SerialSettings()); // 9600 8N1, no flow control
-        port.SetListener(new LogListener("port"));
-        var channel = MasterChannel.StartSerial(runtime, GetMasterChannelConfig(), port);
+        var port = new SerialPortConfig(path, new SerialSettings()); // 9600 8N1, no flow control
+        var channel = MasterChannel.CreateSerial(runtime, port, GetMasterChannelConfig(), new LogListener("port"));
         // ANCHOR_END: create_serial_channel
         return channel;
     }
 
     private static MasterChannel CreateTlsChannel(Runtime runtime, string endpoint, TlsClientConfig config)
     {
+        var (host, port) = SplitEndpoint(endpoint);
         // ANCHOR: create_tls_channel
-        var client = new TcpClient(new EndpointList(endpoint));
-        client.SetListener(new LogListener("client"));
-        client.SetTls(config);
-        var channel = MasterChannel.StartTcpClient(runtime, GetMasterChannelConfig(), client);
+        var client = new TcpClientConfig(new EndpointList(host, port));
+        var channel = MasterChannel.CreateTlsClient(runtime, client, config, GetMasterChannelConfig(), new LogListener("client"));
         // ANCHOR_END: create_tls_channel
         return channel;
     }
@@ -178,16 +177,35 @@ class ExampleMaster
 
     private static (MasterChannel, AssociationId) AddUdpAssociation(MasterChannel channel, string remoteEndpoint)
     {
+        var (host, port) = SplitEndpoint(remoteEndpoint);
         // ANCHOR: association_create_udp
         var association = channel.AddUdpAssociation(
             OutstationAddress,
-            remoteEndpoint,
+            host,
+            port,
             GetAssociationConfig(),
             new ExampleReadHandler(),
             new ExampleMasterApplication()
         );
         // ANCHOR_END: association_create_udp
         return (channel, association);
+    }
+
+    // split "host:port" at the last ':', since the bindings take the host and port separately, and an
+    // IPv6 address without its brackets
+    private static (string, ushort) SplitEndpoint(string endpoint)
+    {
+        var colon = endpoint.LastIndexOf(':');
+        if (colon < 0 || !ushort.TryParse(endpoint.Substring(colon + 1), out var port))
+        {
+            throw new FormatException($"invalid endpoint '{endpoint}', expected host:port");
+        }
+        var host = endpoint.Substring(0, colon);
+        if (host.StartsWith('[') && host.EndsWith(']'))
+        {
+            host = host.Substring(1, host.Length - 2);
+        }
+        return (host, port);
     }
 
     // Run a command and describe its outcome
@@ -379,16 +397,15 @@ class ExampleMaster
             case "wf":
                 {
                     // ANCHOR: write_file
+                    // everyone may read and write the file
+                    var readWrite = new PermissionSet { Read = true, Write = true };
+                    var permissions = new Permissions(readWrite, readWrite, readWrite);
+
+                    var request = new OpenFileRequest("hello_world.txt", FileMode.Write, permissions);
+                    request.SetTimeCreated((ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                    request.SetMaxBlockSize(512);
+                    var file = await channel.OpenFile(association, request);
                     var line = System.Text.Encoding.UTF8.GetBytes("hello world\n");
-                    var file = await channel.OpenFile(
-                        association,
-                        "hello_world.txt",
-                        0, // no authentication key
-                        Permissions.None(),
-                        0xFFFFFFFF, // indicate that we don't know the size
-                        FileMode.Write,
-                        512
-                    );
 
                     // write the 'hello world' line to the file twice
                     await channel.WriteFileBlock(association, file.FileHandle, 0, false, line);
@@ -462,13 +479,11 @@ class ExampleMaster
     private static TlsClientConfig GetCaTlsConfig()
     {
         // ANCHOR: tls_ca_chain_config
-        // defaults to CA mode
-        var config = new TlsClientConfig(
+        var config = TlsClientConfig.TrustCa(
             TlsDomain,
             CaCert,
-            CaEntityCert,
-            CaEntityKey,
-            "" // no password
+            new TlsIdentityFiles(CaEntityCert, CaEntityKey),
+            MinTlsVersion.V12
         );
         // ANCHOR_END: tls_ca_chain_config
         return config;
@@ -477,13 +492,11 @@ class ExampleMaster
     private static TlsClientConfig GetSelfSignedTlsConfig()
     {
         // ANCHOR: tls_self_signed_config
-        var config = new TlsClientConfig(
-            TlsDomain,
+        var config = TlsClientConfig.PinCertificate(
             SelfSignedPeerCert,
-            SelfSignedEntityCert,
-            SelfSignedEntityKey,
-            "" // no password
-        ).WithCertificateMode(CertificateMode.SelfSigned);
+            new TlsIdentityFiles(SelfSignedEntityCert, SelfSignedEntityKey),
+            MinTlsVersion.V12
+        );
         // ANCHOR_END: tls_self_signed_config
         return config;
     }
@@ -731,13 +744,18 @@ class ExampleMaster
     // ANCHOR_END: read_handler
 
     // ANCHOR: master_application
-    // the task callbacks keep their default: do nothing
+    // the other task callbacks keep their default: do nothing
     class ExampleMasterApplication : IMasterApplication
     {
         // the system time in milliseconds since the epoch, used to synchronize the outstation's clock
         public UtcTimestamp GetCurrentTime()
         {
             return UtcTimestamp.Valid((ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        }
+
+        public void TaskFail(TaskType taskType, TaskError error)
+        {
+            Console.WriteLine($"task {taskType} failed: {error}");
         }
     }
     // ANCHOR_END: master_application

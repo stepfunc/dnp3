@@ -6,10 +6,10 @@
 
 use alloc::vec::Vec;
 
+use crate::app::FreezeInterval;
 use crate::app::attr::OwnedAttribute;
 use crate::app::format::write::HeaderWriter;
 use crate::app::variations::*;
-use crate::app::FreezeInterval;
 use crate::master::error::{BadEncoding, TaskErrorDetail};
 
 use super::classes::Classes;
@@ -25,10 +25,8 @@ pub enum TimeSyncProcedure {
     NonLan,
     /// Master will directly WRITE g50v1 (absolute time) without delay measurement
     ///
-    /// **WARNING**: This is a non-conformant workaround for outstations that do not support
-    /// the DELAY_MEASURE function code. This method does NOT account for network latency
-    /// and may result in inaccurate time synchronization. Use only when the outstation
-    /// does not support standard time synchronization procedures.
+    /// A non-conformant workaround for outstations that don't support `DELAY_MEASURE`. It ignores
+    /// network latency, so the time it sets can be off.
     DirectWriteAbsTime,
 }
 
@@ -146,7 +144,13 @@ impl Header {
     fn validate(&self) -> Result<(), BadEncoding> {
         match self {
             Header::Read(x) => x.validate(),
-            Header::TimeAndInterval(_) => Ok(()),
+            Header::TimeAndInterval(x) => {
+                let (time, interval) = x.time_and_interval();
+                if FreezeInterval::new(time, interval) != *x {
+                    return Err(BadEncoding::AliasedFreezeInterval(*x));
+                }
+                Ok(())
+            }
             Header::Attribute(x) => x.check_encodable().map_err(BadEncoding::Attribute),
         }
     }

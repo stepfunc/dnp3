@@ -25,9 +25,10 @@ use dnp3::outstation::FreezeInterval;
 use dnp3::udp::UdpEndpoint;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use dnp3_cli_utils::serial::{DataBitsArg, FlowControlArg, ParityArg, StopBitsArg};
 use dnp3_cli_utils::LogLevel;
+use dnp3_cli_utils::serial::{DataBitsArg, FlowControlArg, ParityArg, StopBitsArg};
 
 /*
   Example program using the master API from within the Tokio runtime.
@@ -225,9 +226,7 @@ fn spawn_master(cli: &CliArgs) -> Result<Master, Box<dyn std::error::Error>> {
             outstation_address,
         } => {
             let client = create_tcp_client(*endpoint);
-            spawn_stream_master(config, *outstation_address, |builder| {
-                builder.tcp_client(client)
-            })
+            spawn_stream_master(config, *outstation_address, Connection::Tcp(client))
         }
         TransportCommand::Udp {
             local_endpoint,
@@ -256,7 +255,7 @@ fn spawn_master(cli: &CliArgs) -> Result<Master, Box<dyn std::error::Error>> {
                 *parity,
                 *flow_control,
             );
-            spawn_stream_master(config, *outstation_address, |builder| builder.serial(port))
+            spawn_stream_master(config, *outstation_address, Connection::Serial(port))
         }
         TransportCommand::TlsCa {
             endpoint,
@@ -268,9 +267,7 @@ fn spawn_master(cli: &CliArgs) -> Result<Master, Box<dyn std::error::Error>> {
         } => {
             let tls = get_tls_authority_config(domain, ca_cert, entity_cert, entity_key)?;
             let client = create_tls_client(*endpoint, tls);
-            spawn_stream_master(config, *outstation_address, |builder| {
-                builder.tcp_client(client)
-            })
+            spawn_stream_master(config, *outstation_address, Connection::Tcp(client))
         }
         TransportCommand::TlsSelfSigned {
             endpoint,
@@ -281,18 +278,22 @@ fn spawn_master(cli: &CliArgs) -> Result<Master, Box<dyn std::error::Error>> {
         } => {
             let tls = get_tls_self_signed_config(peer_cert, entity_cert, entity_key)?;
             let client = create_tls_client(*endpoint, tls);
-            spawn_stream_master(config, *outstation_address, |builder| {
-                builder.tcp_client(client)
-            })
+            spawn_stream_master(config, *outstation_address, Connection::Tcp(client))
         }
     }
 }
 
-// a master on TCP, TLS or serial, which `transport` binds to its connection
+// the connection of a master on TCP, TLS or serial
+enum Connection {
+    Tcp(TcpClient),
+    Serial(SerialPort),
+}
+
+// a master on TCP, TLS or serial
 fn spawn_stream_master(
     config: MasterChannelConfig,
     outstation_address: EndpointAddress,
-    transport: impl FnOnce(MasterBuilder<ExampleApplication>) -> MasterTask<ExampleApplication>,
+    connection: Connection,
 ) -> Result<Master, Box<dyn std::error::Error>> {
     // ANCHOR: association_create
     let (mut builder, channel) = MasterBuilder::new(config);
@@ -305,7 +306,11 @@ fn spawn_stream_master(
     let poll = add_event_poll(&mut association);
     let association = association.into_handle();
     // ANCHOR: spawn_master
-    tokio::spawn(transport(builder).run());
+    let task = match connection {
+        Connection::Tcp(client) => builder.tcp_client(client),
+        Connection::Serial(port) => builder.serial(port),
+    };
+    tokio::spawn(task.run());
     // a master starts disabled: communicate from now on
     channel.enable();
     // ANCHOR_END: spawn_master
@@ -349,7 +354,7 @@ fn add_event_poll(
 
 fn create_tcp_client(endpoint: SocketAddr) -> TcpClient {
     // ANCHOR: create_tcp_client
-    TcpClient::new(EndpointList::new(endpoint.to_string())).listener(LogListener::create("client"))
+    TcpClient::new(EndpointList::new(endpoint)).listener(LogListener { name: "client" })
     // ANCHOR_END: create_tcp_client
 }
 
@@ -369,14 +374,14 @@ fn create_serial_port(
         .parity(parity.into())
         .flow_control(flow_control.into());
 
-    SerialPort::new(port, settings).listener(LogListener::create("port"))
+    SerialPort::new(port, settings).listener(LogListener { name: "port" })
     // ANCHOR_END: create_serial_port
 }
 
 fn create_tls_client(endpoint: SocketAddr, config: TlsClientConfig) -> TcpClient {
     // ANCHOR: create_tls_client
-    TcpClient::new(EndpointList::new(endpoint.to_string()))
-        .listener(LogListener::create("client"))
+    TcpClient::new(EndpointList::new(endpoint))
+        .listener(LogListener { name: "client" })
         .tls(config)
     // ANCHOR_END: create_tls_client
 }
@@ -402,10 +407,10 @@ impl Channel {
         }
     }
 
-    async fn set_decode_level(&self, level: DecodeLevel) -> Result<(), Shutdown> {
+    fn set_decode_level(&self, level: DecodeLevel) {
         match self {
-            Self::Stream(x) => x.set_decode_level(level).await,
-            Self::Udp(x) => x.set_decode_level(level).await,
+            Self::Stream(x) => x.set_decode_level(level),
+            Self::Udp(x) => x.set_decode_level(level),
         }
     }
 }
@@ -430,14 +435,11 @@ impl CliHandler {
                 self.channel.disable();
             }
             "dln" => {
-                self.channel
-                    .set_decode_level(DecodeLevel::nothing())
-                    .await?;
+                self.channel.set_decode_level(DecodeLevel::nothing());
             }
             "dlv" => {
                 self.channel
-                    .set_decode_level(AppDecodeLevel::ObjectValues.into())
-                    .await?;
+                    .set_decode_level(AppDecodeLevel::ObjectValues.into());
             }
             "rao" => {
                 self.association
@@ -606,15 +608,20 @@ impl CliHandler {
                 // ANCHOR: write_file
                 let line = "hello world\n".as_bytes();
 
+                // everyone may read and write the file
+                let permissions = Permissions::same(PermissionSet {
+                    read: true,
+                    write: true,
+                    execute: false,
+                });
+                let now = Timestamp::try_from_system_time(SystemTime::now())
+                    .ok_or("the system clock isn't set")?;
                 let file = self
                     .association
                     .open_file(
-                        "hello_world.txt",
-                        AuthKey::none(),
-                        Permissions::default(),
-                        0xFFFFFFFF, // indicate that we don't know the size
-                        OpenMode::Write,
-                        512,
+                        OpenFileRequest::new("hello_world.txt", OpenMode::Write, permissions)
+                            .time_created(now)
+                            .max_block_size(512),
                     )
                     .await?;
 
@@ -704,13 +711,8 @@ fn get_tls_self_signed_config(
     entity_key: &Path,
 ) -> Result<TlsClientConfig, Box<dyn std::error::Error>> {
     // ANCHOR: tls_self_signed_config
-    let config = TlsClientConfig::self_signed(
-        peer_cert,
-        entity_cert,
-        entity_key,
-        None, // no password
-        MinTlsVersion::V12,
-    )?;
+    let identity = TlsIdentityFiles::new(entity_cert, entity_key);
+    let config = TlsClientConfig::pin_certificate(peer_cert, &identity, MinTlsVersion::V1_2)?;
     // ANCHOR_END: tls_self_signed_config
     Ok(config)
 }
@@ -722,14 +724,8 @@ fn get_tls_authority_config(
     entity_key: &Path,
 ) -> Result<TlsClientConfig, Box<dyn std::error::Error>> {
     // ANCHOR: tls_ca_chain_config
-    let config = TlsClientConfig::full_pki(
-        Some(domain.to_string()),
-        ca_cert,
-        entity_cert,
-        entity_key,
-        None, // no password
-        MinTlsVersion::V12,
-    )?;
+    let identity = TlsIdentityFiles::new(entity_cert, entity_key);
+    let config = TlsClientConfig::trust_ca(domain, ca_cert, &identity, MinTlsVersion::V1_2)?;
     // ANCHOR_END: tls_ca_chain_config
     Ok(config)
 }
@@ -1043,16 +1039,9 @@ struct LogListener {
     name: &'static str,
 }
 
-impl LogListener {
-    fn create<T: std::fmt::Debug>(name: &'static str) -> Box<dyn Listener<T>> {
-        Box::new(Self { name })
-    }
-}
-
-impl<T: std::fmt::Debug> Listener<T> for LogListener {
-    fn update(&mut self, value: T) -> MaybeAsync<()> {
+impl<T: std::fmt::Debug + Send> Listener<T> for LogListener {
+    async fn update(&mut self, value: T) {
         tracing::info!("{} state: {value:?}", self.name);
-        MaybeAsync::ready(())
     }
 }
 

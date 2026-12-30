@@ -21,8 +21,9 @@ namespace dnp3_tests
     [TestClass]
     public class SmokeTest
     {
-        const string Endpoint = "127.0.0.1:20103";
-        const string MultiDropEndpoint = "127.0.0.1:20106";
+        const string Host = "127.0.0.1";
+        const ushort Port = 20103;
+        const ushort MultiDropPort = 20106;
         const ushort OutstationAddress = 1024;
         const ushort MasterAddress = 1;
         static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(10);
@@ -49,6 +50,13 @@ namespace dnp3_tests
                 received.TrySetResult(new Control { Index = index, OpType = value.Code.OpType, OperateType = opType, Count = value.Count, OnTime = value.OnTime, OffTime = value.OffTime });
                 return CommandStatus.Success;
             }
+        }
+
+        // names the interface again, so that its select replaces the interface's default
+        class ThrowingSelectApplication : OutstationApplication, IOutstationApplication
+        {
+            public CommandStatus SelectG12v1(Group12Var1 value, ushort index, DatabaseHandle databaseHandle) =>
+                throw new InvalidOperationException("the select fails");
         }
 
         // records binary input 0 and analog input 0, and ends each fragment with EndAction; the read
@@ -157,35 +165,34 @@ namespace dnp3_tests
             var runtime = new Runtime(new RuntimeConfig { NumCoreThreads = 2 });
             try
             {
-                var server = OutstationServer.Create(runtime, new TcpServer(Endpoint), LinkErrorMode.Close);
-                var application = new OutstationApplication();
-                var builder = new OutstationBuilder();
+                var serverBuilder = new OutstationServerBuilder(new TcpServerConfig(Host, Port), LinkErrorMode.Close);
+                var application = new ThrowingSelectApplication();
+                var builder = new OutstationChannelBuilder();
                 builder.SetWriteTimeout(TimeSpan.FromSeconds(10));
                 AddOutstation(builder, OutstationAddress, application, true, 42.0);
-                var outstationChannel = server.AddChannel(
+                var outstationChannel = serverBuilder.AddChannel(
                     builder,
                     AddressFilter.Any(),
                     dnp3.functional.ConnectionStateListener.create(state => { })
                 );
-                // the started channel took the builder: what's left only reports that it was consumed
-                var consumed = Assert.ThrowsException<ParamException>(() => builder.SetWriteTimeout(TimeSpan.FromSeconds(10)));
+                // adding the channel took the builder: what's left only reports that it was consumed
+                var consumed = Assert.ThrowsException<ParamException>(() => AddOutstation(builder, 1025, application, true, 42.0));
                 Assert.AreEqual(ParamError.Consumed, consumed.error);
-                server.Bind();
+                var server = OutstationServer.StartTcp(runtime, serverBuilder);
                 // a channel starts disabled
                 outstationChannel.Enable();
 
                 var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var client = new TcpClient(new EndpointList(Endpoint));
-                client.SetListener(dnp3.functional.ClientStateListener.create(state =>
-                {
-                    if (state == ClientState.Connected) connected.TrySetResult(true);
-                }));
                 var channelConfig = new MasterChannelConfig(MasterAddress);
                 channelConfig.SetWriteTimeout(TimeSpan.FromSeconds(10));
-                var channel = MasterChannel.StartTcpClient(runtime, channelConfig, client);
-                // the channel took the client: what's left only reports that it was consumed
-                var clientConsumed = Assert.ThrowsException<ParamException>(() => client.SetNoDelay(false));
-                Assert.AreEqual(ParamError.Consumed, clientConsumed.error);
+                var channel = MasterChannel.CreateTcpClient(
+                    runtime,
+                    new TcpClientConfig(new EndpointList(Host, Port)),
+                    channelConfig,
+                    dnp3.functional.ClientStateListener.create(state =>
+                    {
+                        if (state == ClientState.Connected) connected.TrySetResult(true);
+                    }));
                 // no startup integrity poll or unsolicited setup, so only the test's own requests are made
                 var readHandler = new ReadHandler();
                 var masterApplication = new MasterApplication();
@@ -225,6 +232,14 @@ namespace dnp3_tests
                 Assert.AreEqual(true, readHandler.BinaryValue);
                 Assert.AreEqual(42.0, readHandler.AnalogValue);
 
+                // a select that throws answers a failure without IIN2.2 (HARDWARE_ERROR), and the operate
+                // below shows that the session goes on: catches a throw that answers SUCCESS, or the
+                // default of NOT_SUPPORTED, which the master reports as an IIN error
+                var failed = await Assert.ThrowsExceptionAsync<CommandException>(
+                    () => channel.Operate(association, CommandMode.SelectBeforeOperate, LatchOn()).WaitAsync(WaitTimeout)
+                );
+                Assert.AreEqual(CommandError.BadStatus, failed.error);
+
                 // a direct operate reaches the outstation's application
                 await channel.Operate(association, CommandMode.DirectOperate, LatchOn()).WaitAsync(WaitTimeout);
                 var control = await application.Received.WaitAsync(WaitTimeout);
@@ -256,25 +271,27 @@ namespace dnp3_tests
                 const ushort secondAddress = 1025;
                 var firstControls = new OutstationApplication();
                 var secondControls = new OutstationApplication();
-                var builder = new OutstationBuilder();
+                var builder = new OutstationChannelBuilder();
                 AddOutstation(builder, OutstationAddress, firstControls, true, 42.0);
                 AddOutstation(builder, secondAddress, secondControls, false, 7.0);
-                var server = OutstationServer.Create(runtime, new TcpServer(MultiDropEndpoint), LinkErrorMode.Close);
-                var outstationChannel = server.AddChannel(
+                var serverBuilder = new OutstationServerBuilder(new TcpServerConfig(Host, MultiDropPort), LinkErrorMode.Close);
+                var outstationChannel = serverBuilder.AddChannel(
                     builder,
                     AddressFilter.Any(),
                     dnp3.functional.ConnectionStateListener.create(state => { })
                 );
-                server.Bind();
+                var server = OutstationServer.StartTcp(runtime, serverBuilder);
                 outstationChannel.Enable();
 
                 var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var client = new TcpClient(new EndpointList(MultiDropEndpoint));
-                client.SetListener(dnp3.functional.ClientStateListener.create(state =>
-                {
-                    if (state == ClientState.Connected) connected.TrySetResult(true);
-                }));
-                var channel = MasterChannel.StartTcpClient(runtime, new MasterChannelConfig(MasterAddress), client);
+                var channel = MasterChannel.CreateTcpClient(
+                    runtime,
+                    new TcpClientConfig(new EndpointList(Host, MultiDropPort)),
+                    new MasterChannelConfig(MasterAddress),
+                    dnp3.functional.ClientStateListener.create(state =>
+                    {
+                        if (state == ClientState.Connected) connected.TrySetResult(true);
+                    }));
                 var firstReads = new ReadHandler();
                 var secondReads = new ReadHandler();
                 var first = channel.AddAssociation(
@@ -313,7 +330,7 @@ namespace dnp3_tests
         }
 
         // add an outstation at `address` whose binary and analog inputs 0 have the values given
-        static Outstation AddOutstation(OutstationBuilder builder, ushort address, OutstationApplication application, bool binary, double analog)
+        static Outstation AddOutstation(OutstationChannelBuilder builder, ushort address, OutstationApplication application, bool binary, double analog)
         {
             var outstation = builder.AddOutstation(
                 new OutstationConfig(address, MasterAddress),
@@ -338,7 +355,7 @@ namespace dnp3_tests
             return request;
         }
 
-        // a direct operate of a latch on at index 0
+        // a latch on at index 0
         static CommandSet LatchOn()
         {
             var commands = new CommandSet();

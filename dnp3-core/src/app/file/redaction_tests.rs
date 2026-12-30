@@ -18,6 +18,7 @@ use crate::app::parse::parser::{ObjectHeader, ParsedFragment};
 use crate::app::{ControlField, FunctionCode, Permissions, Sequence, Timestamp};
 use crate::decode::AppDecodeLevel;
 use crate::master::{AuthKey, FileCredentials, FileMode};
+use core::assert_matches;
 use scursor::WriteCursor;
 
 const PASSWORD: &str = "pa55-hunter2";
@@ -92,10 +93,7 @@ fn authenticate_omits_password_and_key() {
     let object = authenticate();
     let bytes = write_request(FunctionCode::AuthenticateFile, &object);
     let fragment = parse(&bytes);
-    assert!(matches!(
-        only_object(&fragment),
-        FreeFormatVariation::Group70Var2(_)
-    ));
+    assert_matches!(only_object(&fragment), FreeFormatVariation::Group70Var2(_));
 
     for text in [format!("{object:?}"), decode_log(&fragment)] {
         assert!(!text.contains(PASSWORD));
@@ -108,10 +106,7 @@ fn open_omits_key() {
     let object = open();
     let bytes = write_request(FunctionCode::OpenFile, &object);
     let fragment = parse(&bytes);
-    assert!(matches!(
-        only_object(&fragment),
-        FreeFormatVariation::Group70Var3(_)
-    ));
+    assert_matches!(only_object(&fragment), FreeFormatVariation::Group70Var3(_));
 
     for text in [format!("{object:?}"), decode_log(&fragment)] {
         assert_omits_key(&text);

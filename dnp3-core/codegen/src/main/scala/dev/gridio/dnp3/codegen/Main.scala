@@ -17,7 +17,7 @@ import dev.gridio.dnp3.codegen.writeTo
 object Main {
 
   private val appPath: Path = FileSystems.getDefault.getPath("../src/app/")
-  private val implPath: Path = appPath.resolve("gen");
+  private val implPath: Path = appPath.resolve("generated");
   private val controlPath: Path = appPath.resolve("control");
   private val databasePath: Path = FileSystems.getDefault.getPath("../src/outstation/database/")
   private val ffiPath: Path = FileSystems.getDefault.getPath("../../ffi/")
@@ -51,7 +51,6 @@ object Main {
     (ControlUseStatements ++ FixedSizeVariationModule.control,  controlPath.resolve("variations.rs")),
     // these don't contain any publicly exported stuff
     (RangedVariationModule,  implPath.resolve("ranged.rs")),
-    (AllObjectsVariationModule,  implPath.resolve("all.rs")),
     (CountVariationModule, implPath.resolve("count.rs")),
     (PrefixedVariationModule, implPath.resolve("prefixed.rs")),
     (ReadQualifierModule, implPath.resolve("read.rs")),
@@ -60,6 +59,10 @@ object Main {
     (MasterExtractModule, FileSystems.getDefault.getPath("../src/master/extract/generated.rs")),
     // the outstation's static and event variation enums
     (OutstationVariationModule, databasePath.resolve("variations.rs")),
+    // the variation lists the outstation's tests use as inputs
+    (OutstationVariationListModule, databasePath.resolve("variation_lists.rs")),
+    // how the outstation writes each event variation
+    (EventVariationModule, databasePath.resolve("details/event/variation.rs")),
     // what the outstation selects when a READ names each variation
     (OutstationReadTargetModule, databasePath.resolve("read/target.rs")),
     // the FFI Variation enum and its conversions

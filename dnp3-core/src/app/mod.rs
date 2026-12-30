@@ -19,7 +19,7 @@ pub use types::*;
 pub use variations::*;
 
 mod app_enums;
-/// Types association with Device Attributes (Group 0)
+/// Types associated with device attributes (group 0)
 pub mod attr;
 mod buffer_size;
 pub mod control;
@@ -47,7 +47,7 @@ pub(crate) mod format;
 mod parse_error;
 
 #[rustfmt::skip]
-pub(crate) mod gen;
+pub(crate) mod generated;
 
 #[cfg(test)]
 mod variation_tests;

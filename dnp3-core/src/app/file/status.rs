@@ -23,7 +23,7 @@ pub enum FileStatus {
     InvalidHandle,
     /// Outstation is unable to negotiate a suitable write block size
     WriteBlockSize,
-    /// Communications were lost or cannot be establishes with end device where file resides
+    /// Communications were lost or cannot be established with the end device where file resides
     CommLost,
     /// An abort request was unsuccessful because the outstation is unable or not programmed to abort
     CannotAbort,
@@ -37,7 +37,7 @@ pub enum FileStatus {
     Fatal,
     /// The block number did not have the expected sequence number
     BlockSeq,
-    /// Some other error not list here occurred. Optional text may provide further explanation.
+    /// Some other error not listed here occurred. Optional text may provide further explanation.
     Undefined,
     /// Used to capture reserved values
     Other(u8),

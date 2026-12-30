@@ -1,0 +1,135 @@
+---
+id: controls
+title: Controls
+sidebar_label: Controls
+slug: /api/outstation/controls
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+`OutstationApplication` receives the master's controls, with one `select` and one `operate` callback per control object.
+In the bindings they're named after the object (`selectG12v1`, `operateG41v1` and so on); in Rust, after what it controls
+(`select_crob`, `operate_analog_output_i32` and so on), and they can be `async`. A control you don't implement answers
+`NOT_SUPPORTED`.
+
+When a request results in at least one `select` or `operate` callback, the callbacks are preceded by `beginControls` and
+followed by `endControls`, useful for handling operations atomically or in batches. These two methods are not called if
+no control callback runs.
+
+Each `select` or `operate` callback returns a `CommandStatus` enum. The outstation response to a control message echoes the request data along with
+the status returned for each control. If an `OPERATE` doesn't match a
+prior `SELECT`, no callbacks are made and the same failure status is returned for every control in the message.
+
+The outstation accepts a control request only if the echo of its controls fits a solicited response, even a
+`DIRECT_OPERATE_NO_RESPONSE`, which gets no response. It refuses a longer request whole: none of its controls reach a
+`select` or `operate` callback. On the wire, it answers the refused request with IIN2.2 (parameter error), or sends
+nothing for a `DIRECT_OPERATE_NO_RESPONSE`. A refused broadcast still calls `broadcastReceived`, as every broadcast does.
+
+The outstation configuration's `maxControlsPerRequest` limits how many controls of an accepted request are selected or
+operated. The controls past it are echoed with `TOO_MANY_OPS`. A `SELECT` with any of them selects nothing, so the
+`OPERATE` that follows it echoes every control with `NO_SELECT`.
+
+The status of every control in a request must be 0. A control with any other status never reaches a callback. Within
+the limit above, a `SELECT` or `DIRECT_OPERATE` echoes it with `FORMAT_ERROR`, and the callbacks for the request's other
+controls still run. A `SELECT` with such a control selects nothing.
+
+Otherwise, the outstation answers `NOT_SUPPORTED` itself, without a callback, to a g12v1 whose operation type isn't one of
+the five defined ones or that sets the obsolete queue bit, and to a g41v3 or g41v4 whose value is NaN or infinite. A
+`SELECT` with such a control selects nothing.
+
+Return `NOT_SUPPORTED` for an index that doesn't exist. A callback that throws an exception answers `HARDWARE_ERROR`.
+
+## Handling SELECT
+
+The `select` callbacks are called when a properly formatted `SELECT` message is received from the master.  Selecting a control
+point should never cause the point to operate.  Instead, think of this request from the master to mean, "Do you support this?"
+
+```mermaid
+sequenceDiagram
+    Master->>Outstation: select;
+    Outstation->>Master: response;
+    Master->>Outstation: operate;
+    Outstation->>Master: response;
+```
+
+This two-pass exchange is select-before-operate; the library matches the `OPERATE` to its `SELECT`.
+
+## Handling OPERATE
+
+The `operate` callbacks are called when the outstation receives either:
+
+* `OPERATE` function code preceded by a matching `SELECT`.
+* `DIRECT_OPERATE` function code (single-pass control with response).
+* `DIRECT_OPERATE_NO_RESPONSE` function code (single-pass control without a response).
+
+A `DatabaseHandle` (Rust: `DatabaseAccess`, whose `with_database` works like `transaction`) lets you update point
+values in response to controls. It's typically used for `BinaryOutputStatus` and `AnalogOutputStatus`, but you can
+update other types too, for example to count control operations in a counter.
+
+:::tip
+Every call to `DatabaseHandle.transaction` locks and unlocks the database. The examples update each output in its
+`operate` callback, which is simplest. For a request that carries many controls, you can instead collect the changes in
+the `operate` callbacks and apply them in one transaction in `endControls`, which receives a `DatabaseHandle` too.
+:::
+
+The `OperateType` enum tells you which of the three operate function codes invoked the method. You can usually ignore
+it: most devices treat them the same.
+
+The example below implements the controls in each language.
+
+<details>
+<summary>Show the full example</summary>
+
+<Tabs
+groupId="language"
+defaultValue="Rust"
+values={[
+{label: 'Rust', value: 'Rust'},
+{label: 'C', value: 'C'},
+{label: 'C++', value: 'C++'},
+{label: 'Java', value: 'Java'},
+{label: 'C#', value: 'C#'},
+]}>
+<TabItem value="Rust">
+
+```rust
+{{#include ../examples/outstation/src/main.rs:control_handler}}
+```
+
+</TabItem>
+<TabItem value="C">
+
+```c
+{{#include ../ffi/bindings/c/outstation_example.c:control_handler}}
+
+// the control callbacks in the initializer of the dnp3_outstation_application_t
+{{#include ../ffi/bindings/c/outstation_example.c:control_registration}}
+```
+
+</TabItem>
+<TabItem value="C++">
+
+```cpp
+{{#include ../ffi/bindings/c/outstation_example.cpp:control_handler}}
+```
+
+</TabItem>
+<TabItem value="Java">
+
+```java
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/OutstationExample.java:control_handler}}
+```
+
+</TabItem>
+<TabItem value="C#">
+
+```csharp
+{{#include ../ffi/bindings/dotnet/examples/outstation/Program.cs:control_handler}}
+```
+
+</TabItem>
+</Tabs>
+
+</details>
+

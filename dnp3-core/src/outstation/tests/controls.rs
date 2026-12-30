@@ -8,7 +8,8 @@ use crate::util::test_support::named_case;
 use core::time::Duration;
 
 use crate::app::control::{
-    CommandStatus, ControlCode, Group12Var1, Group41Var2, Group41Var3, Group41Var4,
+    CommandStatus, ControlCode, Group12Var1, Group41Var2, Group41Var3, Group41Var4, OpType,
+    TripCloseCode,
 };
 use crate::app::{BufferSize, FunctionCode};
 use crate::link::header::BroadcastConfirmMode;
@@ -21,7 +22,7 @@ use crate::outstation::traits::{BroadcastAction, OperateType};
 fn select_timeout_starts_when_a_slow_select_completes() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
-    let select_timeout = Duration::from(get_default_config().select_timeout);
+    let select_timeout = Duration::from(get_default_config().session.select_timeout);
     harness.application_data.lock().unwrap().control_delay = Some(select_timeout * 2);
 
     harness.test_request_response(
@@ -44,7 +45,7 @@ const RESPONSE_BUFFER_SIZE: usize = 252;
 
 fn config_with_response_buffer(size: usize) -> OutstationConfig {
     let mut config = get_default_config();
-    config.solicited_buffer_size = BufferSize::saturating(size);
+    config.session.solicited_buffer_size = BufferSize::saturating(size);
     config
 }
 
@@ -384,7 +385,7 @@ fn control_limits_hold_past_65535_controls_in_a_request() {
             let responds = case.function != FunctionCode::DirectOperateNoResponse;
             // the echo of the controls fits a response, so only the limit stops them
             let mut config = config_with_response_buffer(400_000);
-            config.max_controls_per_request = case.limit;
+            config.session.max_controls_per_request = case.limit;
             let mut outstation = TestOutstation::new(ChannelOfOne {
                 channel: ChannelConfig::default().rx_buffer_size(BufferSize::saturating(400_000)),
                 outstation: config,
@@ -512,6 +513,112 @@ fn select_whose_request_hashes_to_zero_can_be_retried_and_operated() {
         Event::Operate(g12v1_index_7(), OperateType::SelectBeforeOperate),
         Event::EndControls,
     ]);
+}
+
+/// g12v1 controls at the indices 0, 1, 2 ..., from pairs of a control code and a status
+fn crobs(controls: &[(u8, u8)]) -> Vec<u8> {
+    let mut objects = vec![12, 1, 0x17, u8::try_from(controls.len()).unwrap()];
+    for (index, (code, status)) in (0u8..).zip(controls) {
+        objects.extend([index, *code, 1]);
+        objects.extend(100u32.to_le_bytes());
+        objects.extend(200u32.to_le_bytes());
+        objects.push(*status);
+    }
+    objects
+}
+
+/// control codes with every defined operation type, and between them undefined ones and one with the
+/// queue bit, each with the status that answers it
+const MIXED_CONTROL_CODES: [(u8, u8); 9] = [
+    (0x00, status::SUCCESS),
+    (0x05, status::NOT_SUPPORTED),
+    (0x41, status::SUCCESS),
+    (0x45, status::NOT_SUPPORTED),
+    (0x02, status::SUCCESS),
+    (0x03, status::SUCCESS),
+    (0x13, status::NOT_SUPPORTED),
+    (0x0F, status::NOT_SUPPORTED),
+    (0xA4, status::SUCCESS),
+];
+
+/// the events of a request with [`MIXED_CONTROL_CODES`], with `event` for each control handed over
+fn mixed_control_code_events<F: Fn(Control) -> Event>(event: F) -> [Event; 7] {
+    let control = |tcc, op_type, clear, index| {
+        let code = ControlCode::new(tcc, op_type, clear);
+        event(Control::G12V1(Group12Var1::new(code, 1, 100, 200), index))
+    };
+    [
+        Event::BeginControls,
+        control(TripCloseCode::Nul, OpType::Nul, false, 0),
+        control(TripCloseCode::Close, OpType::PulseOn, false, 2),
+        control(TripCloseCode::Nul, OpType::PulseOff, false, 4),
+        control(TripCloseCode::Nul, OpType::LatchOn, false, 5),
+        control(TripCloseCode::Trip, OpType::LatchOff, true, 8),
+        Event::EndControls,
+    ]
+}
+
+// catches an undefined operation type passed to the handler, whatever the other bits of its control
+// code, or the obsolete queue bit, a control code without either refused, the refusal missing from a
+// function, and the controls after a refused one refused with it
+#[test]
+fn unsupported_control_codes_get_not_supported_and_the_others_are_executed() {
+    let request = |seq: u8, function: FunctionCode| {
+        let controls = MIXED_CONTROL_CODES.map(|(code, _)| (code, status::SUCCESS));
+        with_objects([0xC0 | seq, function.as_u8()], &crobs(&controls))
+    };
+    let response = |seq| {
+        with_objects(
+            empty_response(seq, iin2::PARAMETER_ERROR),
+            &crobs(&MIXED_CONTROL_CODES),
+        )
+    };
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+
+    harness.test_request_response(&request(0, FunctionCode::Select), &response(0));
+    harness.check_events(&mixed_control_code_events(Event::Select));
+
+    harness.test_request_response(&request(1, FunctionCode::DirectOperate), &response(1));
+    harness.check_events(&mixed_control_code_events(|c| {
+        Event::Operate(c, OperateType::DirectOperate)
+    }));
+
+    harness.send_and_process(&request(2, FunctionCode::DirectOperateNoResponse));
+    harness.check_events(&mixed_control_code_events(|c| {
+        Event::Operate(c, OperateType::DirectOperateNoAck)
+    }));
+}
+
+// catches a refusal after the handler was told that controls follow, one that depends on the other
+// bits of the control code, and a control code checked before the status in the request or the limit
+#[test]
+fn a_request_of_unsupported_control_codes_is_answered_without_the_handler() {
+    // an undefined operation type, the queue bit with every other field set, and both
+    for code in [0x05, 0x71, 0x15] {
+        named_case(format!("{code:#04X}"), || {
+            let mut config = get_default_config();
+            config.session.max_controls_per_request = Some(2);
+            let mut outstation = TestOutstation::new(config);
+            let mut harness = outstation.begin();
+
+            harness.test_request_response(
+                &with_objects(
+                    [0xC0, FunctionCode::DirectOperate.as_u8()],
+                    &crobs(&[(code, 0), (code, 1), (code, 0)]),
+                ),
+                &with_objects(
+                    empty_response(0, iin2::PARAMETER_ERROR),
+                    &crobs(&[
+                        (code, status::NOT_SUPPORTED),
+                        (code, status::FORMAT_ERROR),
+                        (code, status::TOO_MANY_OPS),
+                    ]),
+                ),
+            );
+            harness.check_no_events();
+        });
+    }
 }
 
 const NON_FINITE: [(f32, f64); 3] = [
@@ -653,6 +760,35 @@ fn direct_operate_passes_the_largest_finite_analog_values_to_the_handler() {
     ]);
 }
 
+// catches an invalid request status checked before the control is counted, or after the analog value,
+// and one that hides that the control is past the limit
+#[test]
+fn request_status_check_comes_after_the_control_limit_and_before_the_analog_value_check() {
+    for values in NON_FINITE {
+        named_case(format!("{values:?}"), || {
+            let mut config = get_default_config();
+            config.session.max_controls_per_request = Some(2);
+            let mut outstation = TestOutstation::new(config);
+            let mut harness = outstation.begin();
+            let invalid = status::TIMEOUT;
+
+            harness.test_request_response(
+                &with_objects(
+                    [0xC0, FunctionCode::DirectOperate.as_u8()],
+                    &analog_controls(values, [status::SUCCESS, invalid, invalid]),
+                ),
+                &analog_control_response(
+                    0,
+                    0,
+                    values,
+                    [status::SUCCESS, status::FORMAT_ERROR, status::TOO_MANY_OPS],
+                ),
+            );
+            harness.check_events(&operated(OperateType::DirectOperate));
+        });
+    }
+}
+
 #[test]
 fn control_limit_applies_before_the_analog_value_check() {
     // the limit, the statuses of g41v2, g41v3 and g41v4, and the IIN2 of the response
@@ -676,7 +812,7 @@ fn control_limit_applies_before_the_analog_value_check() {
             for function in [FunctionCode::Select, FunctionCode::DirectOperate] {
                 named_case(format!("limit {limit} {values:?} {function:?}"), || {
                     let mut config = get_default_config();
-                    config.max_controls_per_request = Some(limit);
+                    config.session.max_controls_per_request = Some(limit);
                     let mut outstation = TestOutstation::new(config);
                     let mut harness = outstation.begin();
 

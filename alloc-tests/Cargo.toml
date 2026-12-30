@@ -11,7 +11,8 @@ edition.workspace = true
 license-file.workspace = true
 
 # not the workspace's lints, which forbid the unsafe code a global allocator needs
-[lints]
+[lints.cargo]
+unused_dependencies = "deny"
 
 [dev-dependencies]
 # the configuration the dnp3 crate ships

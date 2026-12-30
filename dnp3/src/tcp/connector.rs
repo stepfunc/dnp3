@@ -6,53 +6,10 @@
 
 use crate::app::Period;
 use crate::link::EndpointAddress;
-use crate::session::SessionSettings;
-use crate::tcp::EndpointList;
+use crate::tcp::{Endpoint, EndpointList};
 use dnp3_core::app::ExponentialBackOff;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
-
-/// An endpoint as either an IP address or a hostname to resolve
-#[derive(Clone, Debug)]
-pub struct Endpoint {
-    pub(crate) inner: EndpointInner,
-}
-
-/// An endpoint as either an IP address or a hostname to resolve
-#[derive(Clone, Debug)]
-pub(crate) enum EndpointInner {
-    /// Socket address, e.g. 192.168.1.42:20000
-    Address(SocketAddr),
-    /// resolve using a hostname, e.g. www.google.com:443
-    Hostname(Arc<String>),
-}
-
-impl Endpoint {
-    /// Create an endpoint which will be resolved as a hostname
-    pub fn hostname(name: String) -> Self {
-        Self {
-            inner: EndpointInner::Hostname(Arc::new(name)),
-        }
-    }
-
-    /// Create an endpoint which will be resolved as a hostname
-    pub fn address(addr: SocketAddr) -> Self {
-        Self {
-            inner: EndpointInner::Address(addr),
-        }
-    }
-}
-
-impl From<String> for Endpoint {
-    fn from(s: String) -> Self {
-        if let Ok(addr) = s.parse() {
-            Self::address(addr)
-        } else {
-            Self::hostname(s)
-        }
-    }
-}
 
 /// Information about the next connection attempt
 #[derive(Clone, Debug)]
@@ -60,18 +17,18 @@ pub struct ConnectionInfo {
     pub(crate) endpoint: Endpoint,
     pub(crate) timeout: Option<Period>,
     pub(crate) local_endpoint: Option<SocketAddr>,
-    pub(crate) settings: SessionSettings,
+    pub(crate) master_address: Option<EndpointAddress>,
 }
 
 impl ConnectionInfo {
     /// Instantiate with just the endpoint defined and all other parameters
     /// set to their default values.
-    pub fn new(endpoint: Endpoint) -> Self {
+    pub fn new<E: Into<Endpoint>>(endpoint: E) -> Self {
         Self {
-            endpoint,
+            endpoint: endpoint.into(),
             timeout: None,
             local_endpoint: None,
-            settings: Default::default(),
+            master_address: None,
         }
     }
 
@@ -85,23 +42,11 @@ impl ConnectionInfo {
         }
     }
 
-    /// Set the local address to which the socket is bound.
+    /// Set the local address to which the socket is bound (default: the adapter the OS routes
+    /// through, with a port the OS assigns)
     ///
-    /// If not specified, the OS will select the network adapter based on the routing table
-    /// for the destination address, and assign an ephemeral port.
-    ///
-    /// # Use Cases
-    ///
-    /// This is primarily useful for enforcing network segmentation in multi-homed systems,
-    /// such as OT gateways that bridge device and enterprise networks. By explicitly binding
-    /// to a specific adapter, you ensure traffic goes out the correct interface regardless
-    /// of routing table configuration, providing defense against misconfiguration.
-    ///
-    /// # Port Selection
-    ///
-    /// Typically you should specify port 0 to let the OS assign an ephemeral port while
-    /// forcing a specific network adapter. Using a specific non-zero port is rarely needed
-    /// for client connections and may cause bind failures if the port is already in use.
+    /// Use it to choose the local address on a host with several. Give port 0 to let the OS assign
+    /// the port.
     #[must_use]
     pub fn local_endpoint(self, local: SocketAddr) -> Self {
         Self {
@@ -110,55 +55,54 @@ impl ConnectionInfo {
         }
     }
 
-    /// Change the master address for this and all subsequent connections.
+    /// Change the master address of every outstation on the channel, for this and later
+    /// connections (default: the address in each outstation's configuration)
     ///
-    /// The master address change is persistent and remains active across reconnections
-    /// until explicitly changed again. This is useful when an outstation needs to communicate
-    /// with different masters at different endpoints, such as during failover scenarios or
-    /// when connecting to a backup master.
-    ///
-    /// By default, the outstation uses the master address specified in its configuration.
+    /// Use it when a backup master at another endpoint has its own address. A master channel
+    /// ignores this setting.
     #[must_use]
     pub fn master_address(self, address: EndpointAddress) -> Self {
         Self {
-            settings: SessionSettings {
-                master_address: Some(address),
-            },
+            master_address: Some(address),
             ..self
         }
     }
 }
 
 /// Provides fine-grained control over how TCP and TLS clients connect to endpoints
+///
+/// The `hostname` that a method gets is the host name of the endpoint, without the port. It's `None`
+/// for an IP address, except an IPv6 address with a scope that was given as text, such as
+/// `fe80::1%eth0`, which is looked up like a name.
 pub trait ClientConnectionHandler: Send {
-    /// When a client communication session is first created, this function is called once
-    /// to generate a string used in a `tracing::span`, e.g.:
+    /// The name of the endpoint in the client's `tracing` span, `{ endpoint = <name> }`
     ///
-    /// { endpoint = <endpoint_span_name> }
-    ///
-    /// This string is typically the SocketAddr or hostname of the main endpoint, but
-    /// can be overridden by the user to be anything e.g., a unique name / UUID / etc.
+    /// Typically the address or hostname of the main endpoint, but it can be any name.
     fn endpoint_span_name(&self) -> String;
 
-    /// Notification that a previously successful connection failed. The task will sleep for the specified
-    /// duration before attempting another connection
+    /// Notification that a connection was lost, returning how long to wait before the next attempt
+    ///
+    /// The connection is already closed.
     fn disconnected(&mut self, addr: SocketAddr, hostname: Option<&str>) -> Duration;
 
-    /// Return the next endpoint to which a connection will be attempted or indicate that
-    /// the connecting task should sleep for a period of time.
+    /// The next endpoint to connect to, or how long to wait before asking again
+    ///
+    /// If the client can't connect to an endpoint, it asks for the next one without waiting, so
+    /// return a delay once every endpoint has failed.
     fn next(&mut self) -> Result<ConnectionInfo, Duration>;
 
     /// Notification that a connection attempt is being made
     ///
-    /// Neither [`Self::connected`] nor [`Self::connect_failed`] follows for an attempt that is
-    /// cut short because the channel was disabled or shut down.
+    /// Neither [`Self::connected`] nor [`Self::connect_failed`] follows an attempt cut short by
+    /// disabling or shutting down the channel.
     #[expect(
         unused_variables,
         reason = "the default implementation ignores the notification"
     )]
     fn connecting(&mut self, addr: SocketAddr, hostname: Option<&str>) {}
 
-    /// Notification that connection operation failed
+    /// Notification that a connection attempt failed, including one whose local address couldn't be
+    /// used
     #[expect(
         unused_variables,
         reason = "the default implementation ignores the notification"
@@ -172,13 +116,12 @@ pub trait ClientConnectionHandler: Send {
     )]
     fn connected(&mut self, addr: SocketAddr, hostname: Option<&str>) {}
 
-    /// Notification that DNS resolution failed. The task will sleep for the specified
-    /// duration before attempting another connection.
+    /// Notification that DNS resolution failed, or found no addresses
     #[expect(
         unused_variables,
         reason = "the default implementation ignores the notification"
     )]
-    fn resolution_failed(&mut self, host_name: &str) {}
+    fn resolution_failed(&mut self, hostname: &str) {}
 }
 
 pub(crate) struct SimpleConnectHandler {
@@ -193,13 +136,11 @@ pub(crate) struct SimpleConnectHandler {
 impl SimpleConnectHandler {
     pub(crate) fn create(list: EndpointList) -> Box<dyn ClientConnectionHandler> {
         let strategy = list.connect_strategy;
-        let local_endpoint = list.local_endpoint;
-        let timeout = list.connect_timeout;
         Box::new(Self {
             next: 0,
-            endpoints: list.endpoints(),
-            local_endpoint,
-            timeout,
+            endpoints: list.endpoints,
+            local_endpoint: list.local_endpoint,
+            timeout: list.connect_timeout,
             backoff: ExponentialBackOff::new(strategy.connect_delay),
             reconnect_delay: strategy.reconnect_delay,
         })
@@ -208,11 +149,10 @@ impl SimpleConnectHandler {
 
 impl ClientConnectionHandler for SimpleConnectHandler {
     fn endpoint_span_name(&self) -> String {
-        match self.endpoints.first().map(|x| &x.inner) {
-            Some(EndpointInner::Address(x)) => x.to_string(),
-            Some(EndpointInner::Hostname(x)) => x.to_string(),
-            None => String::new(),
-        }
+        self.endpoints
+            .first()
+            .map(Endpoint::to_string)
+            .unwrap_or_default()
     }
 
     fn disconnected(&mut self, _: SocketAddr, _: Option<&str>) -> Duration {
@@ -247,17 +187,10 @@ mod tests {
     use super::*;
     use crate::app::ConnectStrategy;
 
-    /// What a connection attempt targets: an address, or a hostname to resolve
-    #[derive(Clone, Debug, PartialEq)]
-    enum Target {
-        Address(SocketAddr),
-        Hostname(String),
-    }
-
     /// The parts of a [`ConnectionInfo`] the handler fills in
     #[derive(Clone, Debug, PartialEq)]
     struct Attempt {
-        target: Target,
+        endpoint: Endpoint,
         timeout: Option<Period>,
         local_endpoint: Option<SocketAddr>,
     }
@@ -269,10 +202,7 @@ mod tests {
     /// The next attempt, or the delay before the list is tried again
     fn next(handler: &mut dyn ClientConnectionHandler) -> Result<Attempt, Duration> {
         handler.next().map(|info| Attempt {
-            target: match info.endpoint.inner {
-                EndpointInner::Address(x) => Target::Address(x),
-                EndpointInner::Hostname(x) => Target::Hostname(x.to_string()),
-            },
+            endpoint: info.endpoint,
             timeout: info.timeout,
             local_endpoint: info.local_endpoint,
         })
@@ -336,18 +266,11 @@ mod tests {
         }
 
         /// the endpoint at `position` in the list: an address, or a hostname to resolve
-        fn target(position: u8, hostname: bool) -> Target {
+        fn endpoint(position: u8, hostname: bool) -> Endpoint {
             if hostname {
-                Target::Hostname(format!("outstation{position}.test:20000"))
+                Endpoint::new(&format!("outstation{position}.test"), 20000).unwrap()
             } else {
-                Target::Address(SocketAddr::from(([192, 0, 2, position], 20000)))
-            }
-        }
-
-        fn endpoint_string(target: &Target) -> String {
-            match target {
-                Target::Address(x) => x.to_string(),
-                Target::Hostname(x) => x.clone(),
+                SocketAddr::from(([192, 0, 2, position], 20000)).into()
             }
         }
 
@@ -399,19 +322,19 @@ mod tests {
                 local_endpoint in any::<bool>(),
                 ops in prop::collection::vec(op(), 0..64),
             ) {
-                let targets: Vec<Target> = (1..)
+                let endpoints: Vec<Endpoint> = (1..)
                     .zip(&hostnames)
-                    .map(|(position, hostname)| target(position, *hostname))
+                    .map(|(position, hostname)| endpoint(position, *hostname))
                     .collect();
-                let mut list = EndpointList::new(endpoint_string(&targets[0])).connect_strategy(
+                let mut list = EndpointList::new(endpoints[0].clone()).connect_strategy(
                     ConnectStrategy::new(
                         Period::saturating(first_delay),
                         Period::saturating(second_delay),
                         Period::saturating(reconnect_delay),
                     ),
                 );
-                for target in &targets[1..] {
-                    list = list.add_endpoint(endpoint_string(target));
+                for endpoint in &endpoints[1..] {
+                    list = list.add_endpoint(endpoint.clone());
                 }
                 if let Some(timeout) = timeout {
                     list = list.connect_timeout(Period::from_secs(timeout));
@@ -424,10 +347,10 @@ mod tests {
 
                 let one_millisecond = Duration::from_millis(1);
                 let mut model = Model {
-                    attempts: targets
+                    attempts: endpoints
                         .into_iter()
-                        .map(|target| Attempt {
-                            target,
+                        .map(|endpoint| Attempt {
+                            endpoint,
                             timeout: timeout.map(Period::from_secs),
                             local_endpoint,
                         })

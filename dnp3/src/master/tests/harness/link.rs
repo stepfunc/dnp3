@@ -13,7 +13,6 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 
 use crate::app::{BufferSize, Period};
-use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::master::session::task::MasterRunner;
 use crate::master::tests::harness::{AssocInfoEventQueue, TestApp};
@@ -21,12 +20,12 @@ use crate::master::{
     AssociationConfig, AssociationHandle, MasterChannel, MasterChannelConfig, MasterConfig,
 };
 use crate::phys::PhysLayer;
+use crate::session::RoleSession;
 use crate::session::wait_for_enabled;
-use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{
-    link_frame, quiet, segment_frame, transport_header, user_data, MASTER_USER_DATA,
-    OUTSTATION_USER_DATA,
+    MASTER_USER_DATA, OUTSTATION_USER_DATA, link_frame, quiet, segment_frame, transport_header,
+    user_data,
 };
 
 pub(crate) const MASTER: u16 = 1;
@@ -116,9 +115,9 @@ pub(crate) type Running = JoinHandle<(RunError, Option<LinkTask>)>;
 fn spawn_session(mut task: LinkTask) -> (sfio_tokio_mock_io::Handle, Running) {
     let (io, io_handle) = sfio_tokio_mock_io::mock();
     let session = tokio::spawn(async move {
-        let mut io = PhysLayer::mock(io);
+        let io = PhysLayer::mock(io);
         let err = match wait_for_enabled(&mut task).await {
-            Ok(()) => task.run(&mut io, None).await,
+            Ok(()) => task.run(io, None).await,
             Err(_) => RunError::Stop(StopReason::Shutdown),
         };
         if err == RunError::Stop(StopReason::Shutdown) {
@@ -177,13 +176,10 @@ impl LinkHarness {
         app: TestApp,
         association: AssociationConfig,
     ) -> Self {
-        let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
+        let config = MasterChannelConfig::new(config);
+        let (master, rx) = MasterChannel::create(&config);
         master.enable();
-        let task = MasterRunner::new(
-            error_mode,
-            MasterChannelConfig::new(config).decode_level(DecodeLevel::nothing()),
-            rx,
-        );
+        let task = MasterRunner::new(error_mode, config, rx);
         let (io, session) = spawn_session(task);
         let association = master
             .add_association(endpoint(OUTSTATION), association, app)

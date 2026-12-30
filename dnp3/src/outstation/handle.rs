@@ -4,17 +4,18 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::sync::Arc;
+
 use dnp3_core::outstation::ChannelConfig;
+use tokio::sync::{Notify, watch};
 
-use crate::app::{BufferSize, Period, Shutdown};
+use crate::app::{BufferSize, Period};
 use crate::decode::DecodeLevel;
-use crate::outstation::database::{Database, DatabaseAccess, DatabaseHandle};
+use crate::outstation::database::{Database, DatabaseAccess, SharedDatabase};
 use crate::phys::DEFAULT_WRITE_TIMEOUT;
-use crate::util::channel::{request_queue, RequestReceiver, RequestSender, DEFAULT_QUEUE_SIZE};
-use crate::util::run_state::RunObserver;
+use crate::util::run_state::{RunControl, RunObserver, run_state};
 
-/// Settings of an outstation channel, which its outstations share: the receive buffer and the
-/// keep-alive, and those of the task that runs it
+/// Settings that the outstations of a channel share
 ///
 /// Built with [`OutstationChannelConfig::default`] and consuming setters.
 #[derive(Copy, Clone, Debug)]
@@ -35,8 +36,7 @@ impl Default for OutstationChannelConfig {
 }
 
 impl OutstationChannelConfig {
-    /// Size of the buffer for received requests, i.e. the transport reassembly buffer
-    /// (default: [`BufferSize::default`])
+    /// Size of the buffer for received requests (default: [`BufferSize::default`])
     #[must_use]
     pub fn rx_buffer_size(self, value: BufferSize) -> Self {
         Self {
@@ -48,8 +48,7 @@ impl OutstationChannelConfig {
     /// Period without any message from the master before the channel sends REQUEST_LINK_STATUS;
     /// `None` disables keep-alives (default: 60 seconds)
     ///
-    /// The first outstation added to the channel sends it, from its address, once that outstation
-    /// has no response or confirm wait in progress, ahead of its next unsolicited response.
+    /// The first outstation added to the channel sends it.
     #[must_use]
     pub fn keep_alive(self, value: Option<Period>) -> Self {
         Self {
@@ -69,9 +68,7 @@ impl OutstationChannelConfig {
 
     /// How long the channel waits for one write to complete (default: 30 seconds)
     ///
-    /// A write takes this long only when the master has stopped reading, or a serial line has
-    /// stalled. It then fails, which ends the session as any I/O failure does, and the channel
-    /// retries as it does after one.
+    /// A write that takes longer fails and ends the session, as any I/O error does.
     #[must_use]
     pub fn write_timeout(self, value: Period) -> Self {
         Self {
@@ -87,8 +84,19 @@ impl OutstationChannelConfig {
 /// every [`OutstationHandle`] of the channel has been dropped.
 #[derive(Clone)]
 pub struct OutstationChannel {
-    /// the queue carries the decode levels set through the channel
-    sender: RequestSender<DecodeLevel>,
+    control: RunControl,
+    level: watch::Sender<DecodeLevel>,
+    /// wakes the task to look for events in a changed database
+    changes: Arc<Notify>,
+}
+
+/// What the task of a channel observes of its handles
+pub(crate) struct ChannelObserver {
+    pub(crate) run: RunObserver,
+    /// the decode level the handles set last
+    pub(crate) level: watch::Receiver<DecodeLevel>,
+    /// notified when a database of the channel changes through a handle
+    pub(crate) changes: Arc<Notify>,
 }
 
 impl std::fmt::Debug for OutstationChannel {
@@ -98,83 +106,78 @@ impl std::fmt::Debug for OutstationChannel {
 }
 
 impl OutstationChannel {
-    /// Create a channel and the queue its task receives from
-    pub(crate) fn create() -> (Self, RequestReceiver<DecodeLevel>) {
-        let (sender, receiver) = request_queue(DEFAULT_QUEUE_SIZE);
-        (Self { sender }, receiver)
+    /// Create a channel that logs at `level`, and what its task observes of it
+    pub(crate) fn create(level: DecodeLevel) -> (Self, ChannelObserver) {
+        let (control, run) = run_state();
+        let (level, observed) = watch::channel(level);
+        let changes = Arc::new(Notify::new());
+        let observer = ChannelObserver {
+            run,
+            level: observed,
+            changes: changes.clone(),
+        };
+        let channel = Self {
+            control,
+            level,
+            changes,
+        };
+        (channel, observer)
     }
 
     /// Set the decode level of the channel
-    pub async fn set_decode_level(&self, decode_level: DecodeLevel) -> Result<(), Shutdown> {
-        self.sender.send(decode_level).await
+    ///
+    /// It replaces the level the channel was configured with, and takes effect once the channel
+    /// finishes what it's doing. The call doesn't wait for that, and has no effect
+    /// once the channel has stopped.
+    pub fn set_decode_level(&self, decode_level: DecodeLevel) {
+        self.level.send_replace(decode_level);
     }
 
     /// Enable communications
     ///
-    /// A channel starts disabled. Once enabled, its task connects, opens its port or socket,
-    /// or serves the connections its server accepts for it, until it's disabled or shut down.
-    /// The call returns without waiting for the task, and does nothing if the channel is
-    /// enabled already or was shut down.
+    /// A channel starts disabled. Once enabled, it connects, opens its port or socket, or serves
+    /// the connections its server accepts for it, until it's disabled or shut down. The call
+    /// doesn't wait for the task.
     pub fn enable(&self) {
-        self.sender.control().enable();
+        self.control.enable();
     }
 
     /// Disable communications
     ///
-    /// Ends whatever the channel is doing when this is called: a session, a connection attempt,
-    /// or the wait before the next one. The task observes it at its next wait, after any
-    /// application callback that is running, and closes the connection. It then waits to be
-    /// enabled, so `disable()` followed by `enable()` always ends the session, while `enable()`
-    /// followed by `disable()` before the task has seen either starts nothing. A channel on a
-    /// TCP server closes the connections it's handed while disabled.
-    ///
-    /// The call returns without waiting for the task, and does nothing if the channel is
-    /// disabled already or was shut down.
+    /// The channel closes its connection, or stops connecting, and waits to be enabled again. A
+    /// channel on a TCP server closes the connections it's handed while disabled. The call doesn't
+    /// wait for the task.
     pub fn disable(&self) {
-        self.sender.control().disable();
+        self.control.disable();
     }
 
     /// Shut down the channel's task
     ///
-    /// The task observes the request at its next wait: for its request queue, a timer, or the
-    /// physical layer. A callback in progress completes first, and a request from the master that
-    /// overlaps this call can still be answered. Later calls that send to the task fail with
-    /// [`Shutdown`]; [`OutstationHandle::transaction`] still updates a database, but nothing
-    /// transmits the change. Shutdown is final: [`OutstationChannel::enable`] and
-    /// [`OutstationChannel::disable`] do nothing afterwards. Calling it again, or after the task
-    /// has ended, does nothing.
-    ///
-    /// For a channel not added to a server, dropping every clone of the channel and every
-    /// [`OutstationHandle`] of its outstations has the same effect. A Rust caller that holds a
-    /// pending `set_decode_level` future which has already been given a slot in the queue, and
-    /// neither polls nor drops it, delays the task's exit until it does.
-    ///
-    /// This covers protocol shutdown only. When the Tokio runtime itself shuts down, it drops the
-    /// task at its next yield, including inside a user callback that is awaiting.
+    /// Changes made with [`OutstationHandle::transaction`] are no longer sent. Shutdown is final:
+    /// the channel's other methods have no effect afterwards. The call doesn't wait for the task.
     ///
     /// A channel added to a TCP server stops while the server keeps running, and the server
     /// closes later connections for it.
     pub fn shutdown(&self) {
-        self.sender.control().shutdown();
+        self.control.shutdown();
     }
 
     /// An observer of the channel's run state, for a wait that isn't its task's
     pub(crate) fn observer(&self) -> RunObserver {
-        self.sender.control().observer()
+        self.control.observer()
     }
 }
 
 /// Handle to one outstation of a channel: its database
 ///
-/// Clones share the database. A handle keeps its channel's task running, as the channel does:
-/// the task runs until [`OutstationChannel::shutdown`], or until every handle of every outstation
-/// on the channel, and the channel itself, has been dropped. So an application that keeps an
-/// `OutstationHandle` stops the channel only with `shutdown`.
+/// Clones share the database. A handle keeps its channel's task running, as the
+/// [`OutstationChannel`] does, so an application that keeps one stops the channel with
+/// [`OutstationChannel::shutdown`].
 #[derive(Clone)]
 pub struct OutstationHandle {
-    database: DatabaseHandle,
-    /// keeps the channel's task running while the handle lives
-    _channel: OutstationChannel,
+    database: SharedDatabase,
+    /// woken after a change, and kept running while the handle lives
+    channel: OutstationChannel,
 }
 
 impl std::fmt::Debug for OutstationHandle {
@@ -185,31 +188,49 @@ impl std::fmt::Debug for OutstationHandle {
 
 impl OutstationHandle {
     /// The handle of the outstation whose database is `database`, on `channel`
-    pub(crate) fn new(database: DatabaseHandle, channel: OutstationChannel) -> Self {
-        Self {
-            database,
-            _channel: channel,
-        }
+    pub(crate) fn new(database: SharedDatabase, channel: OutstationChannel) -> Self {
+        Self { database, channel }
     }
 
-    /// Lock the outstation's database and apply a set of changes as a transaction, then tell the
-    /// channel's task, which reports any events the changes created
+    /// Apply a set of changes to the outstation's database as a transaction
     ///
-    /// `func` runs with the database locked, so it must not wait for space in the channel's
-    /// request queue, as [`OutstationChannel::set_decode_level`] can: if the queue is full while
-    /// the task waits for the lock, that wait never ends. [`OutstationChannel::enable`],
-    /// [`OutstationChannel::disable`] and [`OutstationChannel::shutdown`] never wait.
+    /// `func` runs with the database locked, and the channel's task waits for it meanwhile.
     pub fn transaction<F, R>(&self, func: F) -> R
     where
         F: FnOnce(&mut Database) -> R,
     {
-        self.database.transaction(func)
+        let ret = self.database.transaction(func);
+        self.channel.changes.notify_one();
+        ret
     }
 }
 
 /// Like [`OutstationHandle::transaction`]: the channel's task is told the database changed
 impl DatabaseAccess for OutstationHandle {
     fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R {
-        self.database.with_database(func)
+        self.transaction(func)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::pin;
+    use std::task::Poll;
+
+    use super::*;
+    use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
+    use crate::util::test_support::poll_once;
+
+    // catches the handle's `DatabaseAccess` not waking the channel's task, so an update through a
+    // helper on the handle would sit unreported
+    #[test]
+    fn a_change_through_the_handles_database_access_wakes_the_task() {
+        let (channel, observer) = OutstationChannel::create(DecodeLevel::nothing());
+        let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5)));
+        let mut handle = OutstationHandle::new(SharedDatabase::new(database), channel);
+
+        handle.with_database(|_| {});
+        let wake = pin!(observer.changes.notified());
+        assert_eq!(poll_once(wake), Poll::Ready(()));
     }
 }

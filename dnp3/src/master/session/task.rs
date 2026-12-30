@@ -10,13 +10,16 @@ use dnp3_core::driver::LinkIdentity;
 use dnp3_core::master::{Master, MasterSetup};
 
 use super::driver::{Core, Driver};
-use crate::link::LinkErrorMode;
+use crate::app::{Period, Shutdown};
+use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::master::messages::Message;
 use crate::master::{MasterApplication, MasterChannelConfig};
-use crate::phys::{PhysLayer, PhysSettings};
+use crate::phys::PhysLayer;
+use crate::session::RoleSession;
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::RunError;
+use crate::util::run_state::RunObserver;
 
 /// Thin Tokio driver wiring [`Master`] to a [`PhysLayer`] and the handles' messages.
 pub(crate) struct MasterRunner<A: MasterApplication> {
@@ -33,62 +36,86 @@ impl<A: MasterApplication> MasterRunner<A> {
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
         let core = Master::stream(&config.master, MasterSetup::new(), error_mode);
-        Self::with_core(core, config, messages)
+        Self::with_core(core, config.write_timeout, messages)
     }
 
     /// A master running `core` on a clock that starts now
     pub(crate) fn with_core(
-        mut core: Core<A>,
-        config: MasterChannelConfig,
+        core: Core<A>,
+        write_timeout: Period,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        core.manage().set_decode_level(config.decode_level.core());
-        let phys = PhysSettings {
-            level: config.decode_level.physical,
-            write_timeout: config.write_timeout,
-        };
-        let driver = Driver::new(TokioClock::new(), messages, phys);
+        let driver = Driver::new(TokioClock::new(), messages, write_timeout);
         Self { core, driver }
     }
 
-    /// Run a session of the master until an error or a stop occurs, then end it: the task in
-    /// progress fails with what stopped it, and the queued requests do too. If a shutdown is
-    /// pending then, requested by a handle or by the failed task's callbacks, the run returns the
-    /// shutdown, and [`Self::finish`] fails the handles' queued requests. A connection identified
-    /// by the link `identity` it received first starts with its header.
+    /// Run a session of the master on `io` until an error or a stop occurs, then close `io` and
+    /// end the session: settle the task in progress, as `Session::end` does, failing it with what
+    /// stopped it unless its final response, or the fragment its read handler aborted a read on,
+    /// was processed, then fail the queued requests. A connection identified by the link
+    /// `identity` it received first starts with its header.
+    ///
+    /// Returns what stopped the session. [`Self::finish`] fails the handles' queued requests.
     ///
     /// Dropping this future ends the session as shut down, as dropping the core's session does,
     /// except for a task whose input is being handled, its future awaiting an application
     /// callback: that future goes with it, so its requester is told only by its promise being
     /// dropped, and the application isn't told the task failed.
-    pub(crate) async fn run(
+    // an `async fn` would hold `io` twice
+    pub(crate) fn run(
         &mut self,
-        io: &mut PhysLayer,
+        io: PhysLayer,
         identity: Option<LinkIdentity>,
-    ) -> RunError {
-        let session = self.core.begin_session(identity);
-        self.driver.run(io, session).await
+    ) -> impl Future<Output = RunError> + '_ {
+        async move {
+            let mut session = self.core.begin_session(identity);
+            let Err(err) = self.driver.run_until_stopped(io, &mut session).await;
+            session.end((&err).into());
+            err
+        }
+    }
+}
+
+impl<A: MasterApplication> RoleSession for MasterRunner<A> {
+    fn run_state(&mut self) -> &mut RunObserver {
+        self.driver.run_state()
     }
 
-    /// The channel's run state and the handles' messages, for the waits between sessions
-    pub(crate) fn messages(&mut self) -> &mut RequestReceiver<Message<A>> {
-        self.driver.messages()
+    fn offline(&mut self) -> (&mut RunObserver, impl Future<Output = Shutdown>) {
+        self.driver.offline(&mut self.core)
     }
 
-    /// Process a handle message received while there is no session
-    pub(crate) fn process_offline(&mut self, message: Message<A>) {
-        self.driver.process_offline(message, &mut self.core);
+    fn set_master_address(&mut self, _: EndpointAddress) {
+        tracing::warn!(
+            "Attempted to change master address on a master session. This feature is only supported for outstation clients."
+        );
     }
 
-    /// End the task for good: drain the request queue, so every queued request fails. Between
-    /// sessions the associations have none queued
+    fn run(&mut self, io: PhysLayer) -> impl Future<Output = RunError> {
+        self.run(io, None)
+    }
+
     // an `async fn` would add 432 bytes to the future of a serial or UDP master
-    pub(crate) fn finish(self) -> impl Future<Output = ()> {
+    fn finish(self) -> impl Future<Output = ()> {
         let Self { core, driver } = self;
         async move {
+            // every queued request fails: between sessions the associations have none queued
             driver.close_and_drain().await;
             // the core drops after the queue drains, as it did
             drop(core);
+        }
+    }
+}
+
+#[cfg(test)]
+mod test_access {
+    use super::*;
+    use dnp3_core::decode::DecodeLevel;
+
+    impl<A: MasterApplication> MasterRunner<A> {
+        /// The level the core logs at
+        pub(in crate::master::session) fn core_level(&mut self) -> DecodeLevel {
+            self.core.manage().decode_level()
         }
     }
 }

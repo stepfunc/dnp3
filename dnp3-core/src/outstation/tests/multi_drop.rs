@@ -16,10 +16,10 @@ use core::time::Duration;
 use crate::app::attr::{AttrProp, AttrSet, StringAttr};
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{FunctionCode, Period};
-use crate::driver::token::{commit, Action};
 use crate::driver::PhysAddr;
+use crate::driver::token::{Action, commit};
 use crate::link::header::{AnyAddress, BroadcastConfirmMode, ControlField, Header};
-use crate::link::{test_data, EndpointAddress, LinkErrorMode, LinkReadMode};
+use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode, test_data};
 use crate::outstation::config::{ChannelConfig, OutstationConfig, OutstationTransport};
 use crate::outstation::database::{
     Add, BinaryInputConfig, Database, EventClass, Update, UpdateOptions,
@@ -30,7 +30,7 @@ use crate::outstation::traits::BroadcastAction;
 use crate::outstation::{OutstationErrorKind, OutstationSetup};
 use crate::transport::sequence::Sequence;
 use crate::util::clock::{MonotonicTime, Now};
-use crate::util::test_support::{poll_once, NullApplication, Sent};
+use crate::util::test_support::{NullApplication, Sent, poll_once};
 
 const MASTER: u16 = 1;
 /// another master, which outstations that accept only `MASTER` ignore
@@ -174,7 +174,7 @@ fn a_response_goes_out_whole_before_the_next_request_is_taken() {
         };
         assert_eq!(tx.chunk().bytes()[6..8], A.to_le_bytes());
         frames += 1;
-        let more = commit(tx, now).is_some();
+        let more = commit(tx, now);
         // B's request is still unread
         assert_eq!(harness.drain_events_of(B), []);
         if !more {
@@ -193,7 +193,7 @@ fn a_response_goes_out_whole_before_the_next_request_is_taken() {
         panic!("expected B's response");
     };
     assert_eq!(tx.chunk().bytes()[6..8], B.to_le_bytes());
-    assert!(commit(tx, now).is_none());
+    assert!(!commit(tx, now));
 }
 
 // catches a broadcast that reaches only the first outstation, stops at one that ignores it, or
@@ -341,7 +341,7 @@ fn the_first_outstation_added_sends_the_channels_keep_alive() {
     assert_eq!(tx.chunk().bytes()[6..8], B.to_le_bytes());
     // written 3 seconds after it was offered
     let written = Now::new(at(secs(37)), None);
-    assert!(commit(tx, written).is_none());
+    assert!(!commit(tx, written));
     harness.set_time(at(secs(37)));
     let Action::Wait { deadline, .. } = harness.session().poll(written) else {
         panic!("expected a wait");

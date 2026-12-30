@@ -6,6 +6,7 @@
 
 pub use association::*;
 pub use completion::*;
+pub use config::*;
 pub use error::*;
 pub use file::*;
 pub use handler::*;
@@ -15,8 +16,10 @@ pub use request::*;
 pub use session::core::*;
 pub use tasks::empty_response::*;
 pub use tasks::file::open::*;
+pub use tasks::user_request::*;
 
 mod association;
+mod config;
 pub(crate) mod error;
 pub(crate) mod file;
 mod handler;

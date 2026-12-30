@@ -4,10 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::variations::Group50Var2;
 use crate::app::Timestamp;
+use crate::app::variations::Group50Var2;
 
 /// This object maps to the fields of g50v2
+///
+/// The master rejects a value whose time and interval decode as another variant: for example
+/// `PeriodicallyFreezeRelative(0)` would decode as `FreezeOnceImmediately`. Values built with
+/// [`FreezeInterval::new`] always decode as themselves.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum FreezeInterval {
     /// Freeze once immediately
@@ -21,7 +25,7 @@ pub enum FreezeInterval {
 }
 
 impl FreezeInterval {
-    /// construct a new FreezeTiming instance from the raw timestamp and interval fields
+    /// construct a new `FreezeInterval` from the raw timestamp and interval fields
     pub fn new(timestamp: Timestamp, interval: u32) -> Self {
         match (timestamp.raw_value(), interval) {
             (0, 0) => Self::FreezeOnceImmediately,
@@ -31,7 +35,7 @@ impl FreezeInterval {
         }
     }
 
-    /// decompose a FreezeTiming instance into the raw timestamp and interval fields
+    /// decompose a `FreezeInterval` into the raw timestamp and interval fields
     pub fn time_and_interval(&self) -> (Timestamp, u32) {
         match self {
             FreezeInterval::FreezeOnceImmediately => (Timestamp::zero(), 0),

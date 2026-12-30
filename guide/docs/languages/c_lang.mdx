@@ -35,13 +35,14 @@ Each platform's folder in `lib` is named after its Rust target, which is also th
 | Windows x86 (Windows 10+) | `i686-pc-windows-msvc` |
 | Linux x64 (kernel 3.2+, glibc 2.17+) | `x86_64-unknown-linux-gnu` |
 | Linux x64 (musl) | `x86_64-unknown-linux-musl` |
-| Linux x86 (kernel 3.2+, glibc 2.17+) | `i686-unknown-linux-gnu` |
 | Linux AArch64 (kernel 4.1+, glibc 2.17+) | `aarch64-unknown-linux-gnu` |
 | Linux AArch64 (musl) | `aarch64-unknown-linux-musl` |
-| Linux ARMv7hf (kernel 3.2+, glibc 2.17+) | `armv7-unknown-linux-gnueabihf` |
 | Linux ARMv6hf (kernel 3.2+, glibc 2.17+) | `arm-unknown-linux-gnueabihf` |
 | Linux ARMv6hf (musl) | `arm-unknown-linux-musleabihf` |
-| Linux ARMv6 soft float (kernel 3.2+, glibc 2.17+) | `arm-unknown-linux-gnueabi` |
+
+:::warning
+The Windows x86 library is included but is not officially supported.
+:::
 
 :::tip
 The CMake script is just a recipe for how you might integrate the library. You don't have to use it. Assuming that
@@ -114,11 +115,14 @@ Class "member functions" are simply functions that take a pointer to the opaque 
 int opaque_type_get_special_value(opaque_type_t* instance);
 ```
 
-Channels and servers also have a `_shutdown` function, which stops them without freeing them. Afterwards,
-functions that need the object fail with `DNP3_PARAM_ERROR_ALREADY_SHUTDOWN`, including requests such as `read`, which
-are refused without calling their callback, and an outstation's `transaction` still runs. A shut-down `OutstationServer` fails
-`add_channel` and `bind` with `DNP3_PARAM_ERROR_CONSUMED`. Calling `_shutdown` again does nothing. You still own the object afterwards
-and must call its destroy function, but not while another thread is using it.
+Channels and servers also have a `_shutdown` function, which stops them without freeing them. Afterwards, `_enable`,
+`_disable`, `_shutdown` and `_set_decode_level` have no effect, and other functions that can fail return
+`DNP3_PARAM_ERROR_SHUTDOWN`, including requests such as `read`, which are refused without calling their callback. An
+outstation's `transaction` still runs. You still own the object afterwards and must call its destroy function, but not while
+another thread is using it.
+
+You also own the configurations and builders that you pass to a function. Destroy them once it returns, whether it succeeded
+or not, since a configuration is copied and a builder is used up.
 
 ### Interfaces
 
@@ -145,8 +149,11 @@ Always use [C99 struct initialization](https://en.cppreference.com/w/c/language/
 as this will guarantee that fields you don't explicitly initialize are set to NULL.
 :::
 
-The FFI library will interpret NULL function pointers as "not-defined" and will use an intelligent default for this method of
-the interface. The `ctx` value may be NULL as well if your interface is stateless.
+A NULL function pointer does what the callback's documentation gives as its default, which for most callbacks is
+nothing. Callbacks without a default must be set for their feature to work: `get_current_time` of a
+`master_application` (NULL supplies no time, so time synchronization fails), `opened` and `block_received` of a
+`file_reader` (NULL aborts the read), `next` of a `client_connection_handler` (NULL never connects), and those of a master server's `connection_handler` (NULL closes the
+connection). The `ctx` value may be NULL as well if your interface is stateless.
 
 ### Iterators
 
@@ -191,6 +198,8 @@ typedef enum my_error_t
 
 my_error_t parse_string(const char* string, int* out);
 ```
+
+A function that returns `dnp3_param_error_t` refuses a NULL string, a NULL string in a config struct and a NULL out parameter with `DNP3_PARAM_ERROR_NULL_PARAMETER`.
 
 When a function that can fail needs to return a value, it always does so using an out parameter as the last argument. Your code should always check for returned error values:
 

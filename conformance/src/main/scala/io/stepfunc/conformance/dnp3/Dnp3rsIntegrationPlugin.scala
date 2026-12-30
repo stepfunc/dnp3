@@ -10,7 +10,7 @@ import io.stepfunc.dnp3c.dnp3.app._
 import io.stepfunc.dnp3c.dnp3.app.objects.AttributeValue
 import io.stepfunc.dnp3c.dnp3.{AbnormalFlag, ActionResult, ActionTiming, CheckReporter, DeferredCheck, EventExpectation, InputKind, IntegrationPlugin, OutputKind, PluginReporter, PointKind, TimeQuality}
 import io.stepfunc.dnp3c.protocol.parsing.UInt8
-import io.stepfunc.dnp3.{AddressFilter, AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, ClassZeroConfig, Counter, DatabaseConfig, DoubleBit, DoubleBitBinaryInput, EventBufferConfig, FrozenCounter, LinkErrorMode, Outstation, OutstationBuilder, OutstationChannel, Runtime, RuntimeConfig, OutstationServer, TcpServer}
+import io.stepfunc.dnp3.{AddressFilter, AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, ClassZeroConfig, Counter, DatabaseConfig, DoubleBit, DoubleBitBinaryInput, EventBufferConfig, FrozenCounter, LinkErrorMode, Outstation, OutstationChannelBuilder, OutstationChannel, Runtime, RuntimeConfig, OutstationServer, OutstationServerBuilder, TcpServerConfig}
 import org.joou.UInteger
 import org.joou.Unsigned.{uint, ushort}
 
@@ -200,7 +200,7 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
   }
 
   override def verifyFrozenCounterEvents(reporter: CheckReporter, points: Seq[GenIndexedPoint[CounterPoint]]): Option[DeferredCheck] = {
-    verifyLatestEvents(reporter, points, "frozen counter", trackingDatabase.popFrozenCounterEvent, checkFrozenCounter)
+    verifyLatestEvents(reporter, points, "frozen counter", trackingDatabase.popEventOf[FrozenCounter], checkFrozenCounter)
     None
   }
 
@@ -453,14 +453,14 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
 
   override def verifyInputEvents[P <: MeasurementPoint](reporter: CheckReporter, kind: InputKind[P], expectation: EventExpectation, points: Seq[GenIndexedPoint[P]]): Option[DeferredCheck] = {
     kind match {
-      case PointKind.BinaryInput => verifyEvents(reporter, expectation, points, "binary input", trackingDatabase.popBinaryEvent, checkBinaryInput)
-      case PointKind.DoubleBitInput => verifyEvents(reporter, expectation, points, "double-bit binary input", trackingDatabase.popDoubleBitBinaryEvent, checkDoubleBitBinaryInput)
+      case PointKind.BinaryInput => verifyEvents(reporter, expectation, points, "binary input", trackingDatabase.popEventOf[BinaryInput], checkBinaryInput)
+      case PointKind.DoubleBitInput => verifyEvents(reporter, expectation, points, "double-bit binary input", trackingDatabase.popEventOf[DoubleBitBinaryInput], checkDoubleBitBinaryInput)
       case PointKind.Counter if expectation == EventExpectation.CurrentValuesWithOptionalEarlier =>
-        verifyCurrentValues(reporter, points, "counter", trackingDatabase.getAllCounterEvents(BatchSpecifier.All), checkCounter)
+        verifyCurrentValues(reporter, points, "counter", trackingDatabase.getAllEventsOf[Counter](BatchSpecifier.All), checkCounter)
       case PointKind.AnalogInput if expectation == EventExpectation.CurrentValuesWithOptionalEarlier =>
-        verifyCurrentValues(reporter, points, "analog input", trackingDatabase.getAllAnalogInputEvents(BatchSpecifier.All), checkAnalogInput)
-      case PointKind.Counter => verifyEvents(reporter, expectation, points, "counter", trackingDatabase.popCounterEvent, checkCounter)
-      case PointKind.AnalogInput => verifyEvents(reporter, expectation, points, "analog input", trackingDatabase.popAnalogInputEvent, checkAnalogInput)
+        verifyCurrentValues(reporter, points, "analog input", trackingDatabase.getAllEventsOf[AnalogInput](BatchSpecifier.All), checkAnalogInput)
+      case PointKind.Counter => verifyEvents(reporter, expectation, points, "counter", trackingDatabase.popEventOf[Counter], checkCounter)
+      case PointKind.AnalogInput => verifyEvents(reporter, expectation, points, "analog input", trackingDatabase.popEventOf[AnalogInput], checkAnalogInput)
     }
     None
   }
@@ -485,10 +485,10 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
 
   override def verifyFirstInputEvent[P <: MeasurementPoint](reporter: CheckReporter, kind: InputKind[P], point: GenIndexedPoint[P]): Option[DeferredCheck] = {
     kind match {
-      case PointKind.BinaryInput => verifyFirstEvent(reporter, point, "binary input", trackingDatabase.popBinaryEvent, checkBinaryInput)
-      case PointKind.DoubleBitInput => verifyFirstEvent(reporter, point, "double-bit binary input", trackingDatabase.popDoubleBitBinaryEvent, checkDoubleBitBinaryInput)
-      case PointKind.Counter => verifyFirstEvent(reporter, point, "counter", trackingDatabase.popCounterEvent, checkCounter)
-      case PointKind.AnalogInput => verifyFirstEvent(reporter, point, "analog input", trackingDatabase.popAnalogInputEvent, checkAnalogInput)
+      case PointKind.BinaryInput => verifyFirstEvent(reporter, point, "binary input", trackingDatabase.popEventOf[BinaryInput], checkBinaryInput)
+      case PointKind.DoubleBitInput => verifyFirstEvent(reporter, point, "double-bit binary input", trackingDatabase.popEventOf[DoubleBitBinaryInput], checkDoubleBitBinaryInput)
+      case PointKind.Counter => verifyFirstEvent(reporter, point, "counter", trackingDatabase.popEventOf[Counter], checkCounter)
+      case PointKind.AnalogInput => verifyFirstEvent(reporter, point, "analog input", trackingDatabase.popEventOf[AnalogInput], checkAnalogInput)
     }
     None
   }
@@ -833,8 +833,9 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
     runtimeConfig.numCoreThreads = ushort(1)
     this.runtime = new Runtime(runtimeConfig)
 
-    // Create channel
-    this.server = OutstationServer.create(runtime, new TcpServer(s"${config.tcpConfig.address}:${config.tcpConfig.port}"), LinkErrorMode.DISCARD)
+    // Create the server's builder
+    val tcp = new TcpServerConfig(config.tcpConfig.address, ushort(config.tcpConfig.port))
+    val serverBuilder = new OutstationServerBuilder(tcp, LinkErrorMode.DISCARD)
 
     // Create config
     this.controlHandler = new QueuedControlHandler(config.commandHandlerConfig.disableBinaryOutput, config.commandHandlerConfig.disableAnalogOutput)
@@ -864,21 +865,21 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
     databaseConfig.setClassZero(new ClassZeroConfig().withDoubleBitBinary(false).withOctetString(false))
 
     // Create the outstation, on a channel of its own
-    val builder = new OutstationBuilder()
+    val builder = new OutstationChannelBuilder()
     builder.setKeepAlive(Duration.ZERO)
     this.outstation = builder.addOutstation(dnp3Config, databaseConfig, app)
-    this.channel = server.addChannel(builder, AddressFilter.any(), listener)
+    this.channel = serverBuilder.addChannel(builder, AddressFilter.any(), listener)
 
     // Create the database
     this.trackingDatabase = new TrackingDatabase(app, this.outstation, config.testDatabaseConfig, this.controlHandler)
     app.onWriteStringAttribute = trackingDatabase.writeStringAttribute
     app.onAssignClass = trackingDatabase.assignClass
 
+    // Start the server
+    this.server = OutstationServer.startTcp(runtime, serverBuilder)
+
     // A channel starts disabled
     this.channel.enable()
-
-    // Start the server
-    this.server.bind()
   }
 
   private def shutdown(): Unit = {

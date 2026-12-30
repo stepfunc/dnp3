@@ -4,9 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::Variation;
 use crate::app::attr::{AttrDataType, AttrItem, AttrSet, AttrWriteError, OwnedAttribute};
 use crate::app::format::write::HeaderWriter;
-use crate::app::Variation;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::read_log::ReadLog;
 use scursor::WriteCursor;
@@ -35,13 +35,15 @@ where
     res
 }
 
-/// Write the list of attribute variations of a set (g0v255), whole or not at all
-pub(crate) fn write_attr_list<I: ExactSizeIterator<Item = AttrItem>>(
+/// Write the list of attribute variations of a set (g0v255), whole or not at all. `count` is the
+/// number of `items`.
+pub(crate) fn write_attr_list<I: Iterator<Item = AttrItem>>(
     set: AttrSet,
     cursor: &mut WriteCursor,
+    count: usize,
     items: I,
 ) -> WriteProgress {
-    let Some((len, dt)) = get_list_encoding(items.len()) else {
+    let Some((len, dt)) = get_list_encoding(count) else {
         return WriteProgress::Complete;
     };
     // we're committed to writing now

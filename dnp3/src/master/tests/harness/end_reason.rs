@@ -8,12 +8,12 @@ use std::time::Duration;
 
 use crate::link::LinkErrorMode;
 use crate::master::promise::{Promise, PromiseFamily};
-use crate::master::tests::harness::link::{endpoint, MASTER, OUTSTATION};
+use crate::master::tests::harness::link::{MASTER, OUTSTATION, endpoint};
 use crate::master::tests::harness::requests::class_0;
 use crate::master::{MasterConfig, TaskError};
-use crate::util::test_support::{null, quiet, NullHandler};
+use crate::util::test_support::{NullHandler, null, quiet};
 use dnp3_core::driver::{EndReason, MonotonicTime, PhysAddr};
-use dnp3_core::master::{Master, MasterSetup};
+use dnp3_core::master::{Master, MasterSetup, UserRequest};
 
 /// The error the core fails a request with when its session ends for `reason`, which the driver
 /// must pass on as it is
@@ -29,7 +29,9 @@ pub(crate) fn ended_by(reason: EndReason) -> TaskError {
         .unwrap();
     let mut session = core.begin_session(None);
     let (promise, mut reply) = Promise::one_shot();
-    session.read(outstation, class_0(), promise).unwrap();
+    session
+        .request(outstation, UserRequest::read(class_0(), promise))
+        .unwrap();
     session.end(reason);
     reply.try_recv().unwrap().unwrap_err()
 }

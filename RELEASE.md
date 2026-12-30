@@ -89,6 +89,22 @@ The release's dependency responsibilities are therefore narrow:
   the RC process exists to provide. Subsequent RCs and the final release take
   **security patches only** (targeted `cargo update -p <crate>`).
 
+### Cooldown
+
+`.cargo/config.toml` keeps Cargo from choosing a version that was published less than two weeks ago.
+It applies to this repository only, not to users of the crates. A version that's already in
+`Cargo.lock` stays, so builds don't change.
+
+To let one newer version in, such as a security fix or a release of one of our own crates, name that
+crate and allow it for that command:
+
+```bash
+CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate>
+```
+
+A plain `cargo update` fails while a manifest requires a version that is less than two weeks old,
+which happens after a release of our own crates. Until then, name the crates to update.
+
 ## Toolchain
 
 `rust-toolchain.toml` pins the Rust toolchain CI builds, tests and releases with.

@@ -31,7 +31,7 @@
 #[cfg(not(panic = "unwind"))]
 compile_error!("the no-panic check requires panic unwinding");
 
-use input::{input, Source};
+use input::{Source, input};
 
 mod control;
 mod encode;

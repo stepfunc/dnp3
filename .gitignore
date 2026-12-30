@@ -13,9 +13,6 @@ dnp3-core/codegen/target
 # this is where criterion puts the benchmark report
 dnp3/target
 
-# Cargo config
-/.cargo/config.toml
-
 # Codegen
 /codegen/target
 

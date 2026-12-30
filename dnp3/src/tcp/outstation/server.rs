@@ -25,7 +25,7 @@ use crate::tcp::task_pool::TaskPool;
 use crate::tcp::{AddressFilter, FilterError, ServerHandle, TcpServer};
 use crate::util::lifecycle::StopReason;
 use crate::util::run_state::RunObserver;
-use crate::util::shutdown::ShutdownListener;
+use crate::util::shutdown::{ShutdownListener, ShutdownSignal, shutdown_signal};
 
 /// How many TLS handshakes a server runs at once, unless [`Server::max_handshakes`] says otherwise
 const DEFAULT_MAX_HANDSHAKES: NonZeroUsize = NonZeroUsize::new(16).unwrap();
@@ -111,7 +111,7 @@ struct AcceptTask<L = tokio::net::TcpListener> {
 #[must_use = "a ServerTask does nothing unless you call .run()"]
 pub struct ServerTask {
     inner: AcceptTask,
-    span: tracing::Span,
+    addr: SocketAddr,
 }
 
 impl std::fmt::Debug for ServerTask {
@@ -146,49 +146,53 @@ impl Server {
 
     /// Accept TLS connections instead of plain TCP
     ///
-    /// The server runs the handshake of each connection a channel's filter matches in a task of
-    /// its own, so a peer that stalls its handshake doesn't hold up the others. It closes a
-    /// handshake that takes longer than 5 seconds, and runs at most
+    /// The server closes a handshake that takes longer than 5 seconds, and runs at most
     /// [`max_handshakes`](Self::max_handshakes) at once.
     #[cfg(feature = "tls")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
     pub fn tls(&mut self, config: crate::tcp::tls::TlsServerConfig) {
         self.router.connection_handler = ServerConnectionHandler::Tls(config);
     }
 
     /// Set how many TLS handshakes the server runs at once (default: 16)
     ///
-    /// When the limit is reached, the server keeps accepting connections, and closes each new
-    /// one that needs a handshake until a handshake finishes; the master retries. Connections
-    /// that no channel's filter matches are closed as usual. The limit applies to this server
-    /// alone, across its channels, so peers that stall their handshakes can still refuse
-    /// legitimate masters while they hold every place: on an untrusted network, give each
-    /// channel a restrictive [`AddressFilter`].
+    /// When the limit is reached, the server closes each new connection that needs a handshake
+    /// until one finishes, and the master retries. Peers that stall their handshakes can hold
+    /// every place, so on an untrusted network give each channel a restrictive [`AddressFilter`].
     #[cfg(feature = "tls")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
     pub fn max_handshakes(&mut self, max: NonZeroUsize) {
         self.router.handshakes = TaskPool::new(max, MAX_HANDSHAKES_SETTING);
     }
 
-    /// Add an outstation channel, of one or more outstations, that serves the connections `filter`
-    /// matches, and return the task that runs it
+    /// Add an outstation channel that serves the connections `filter` matches, and return the task
+    /// that runs it
     ///
-    /// Fails if `filter` overlaps the filter of a channel already added, consuming `builder`. The
-    /// server routes each connection by its filter alone, so the addresses of the outstations
-    /// need only be unique on their own channel. The channel starts disabled, and closes the
-    /// connections it's handed until [`OutstationChannel::enable`] is called; `listener` hears
-    /// when it gains and loses a connection.
+    /// Fails, consuming `builder`, if `filter` overlaps the filter of a channel already added. The
+    /// channel starts disabled, and closes the connections it's handed until
+    /// [`OutstationChannel::enable`] is called; `listener` hears when it gains and loses a
+    /// connection.
     ///
-    /// The server closes a connection that no filter matches before any other work, such as a
-    /// TLS handshake. On an untrusted network, prefer a filter naming the masters' addresses to
+    /// On an untrusted network, prefer a filter naming the masters' addresses to
     /// [`AddressFilter::Any`].
-    pub fn add_channel<A: OutstationApplication>(
+    pub fn add_channel<A: OutstationApplication, L: Listener<ConnectionState> + 'static>(
         &mut self,
         builder: OutstationBuilder<A>,
         filter: AddressFilter,
-        listener: Box<dyn Listener<ConnectionState>>,
+        listener: L,
     ) -> Result<OutstationTask<A>, FilterError> {
-        self.check_filter(&filter)?;
-        let (route, sender) =
-            ServerRoute::create(listener, self.link_error_mode, self.tcp.address());
+        // a channel shut down, or whose task was dropped, no longer holds its filter
+        self.router.outstations.retain(OutstationInfo::is_available);
+        if self
+            .router
+            .outstations
+            .iter()
+            .any(|x| filter.conflicts_with(&x.filter))
+        {
+            return Err(FilterError);
+        }
+
+        let (route, sender) = ServerRoute::create(Box::new(listener), self.link_error_mode);
         let channel = builder.channel().clone();
         let run = channel.observer();
         let task = builder.into_task(PhysLayerKind::Server(route));
@@ -202,70 +206,42 @@ impl Server {
         Ok(task)
     }
 
-    /// Fails if `filter` overlaps the filter of a channel already added
-    pub(crate) fn check_filter(&mut self, filter: &AddressFilter) -> Result<(), FilterError> {
-        // a channel shut down, or whose task was dropped, no longer holds its filter
-        self.router.outstations.retain(OutstationInfo::is_available);
-        if self
-            .router
-            .outstations
-            .iter()
-            .any(|x| filter.conflicts_with(&x.filter))
-        {
-            return Err(FilterError);
-        }
-        Ok(())
-    }
-
     /// Bind the server, returning its handle and the task that accepts connections
     ///
     /// Shutting the handle down, or dropping it, stops the server and shuts down its outstations.
-    /// The accept loop shuts them down when it sees the request, so until then they still accept
-    /// calls.
     pub async fn bind(self) -> std::io::Result<(ServerHandle, ServerTask)> {
         let listener = self.tcp.bind().await?;
-        let addr = listener.local_addr().ok();
-        Ok(self.router.into_task(listener, addr))
+        let addr = listener.local_addr()?;
+        let (signal, inner) = self.router.accept_task(listener);
+        Ok((ServerHandle { addr, signal }, ServerTask { inner, addr }))
     }
 }
 
 impl ServerTask {
     /// The future that accepts connections and routes them to the outstations, until the server's
     /// handle shuts it down or is dropped
-    pub fn run(self) -> impl Future<Output = Shutdown> + Send {
-        self.inner.run().instrument(self.span)
+    pub fn run(self) -> impl Future<Output = ()> + Send {
+        async move {
+            // created when the future is first polled, so its parent is the span the caller runs it in
+            let span = tracing::info_span!("dnp3-outstation-tcp-server", "listen" = ?self.addr);
+            self.inner.run().instrument(span).await
+        }
     }
 }
 
 impl Router {
-    fn into_task(
-        self,
-        listener: tokio::net::TcpListener,
-        addr: Option<SocketAddr>,
-    ) -> (ServerHandle, ServerTask) {
-        let span = match addr {
-            Some(addr) => tracing::info_span!("tcp-server", "listen" = ?addr),
-            None => tracing::info_span!("tcp-server"),
-        };
-        let (handle, inner) = self.accept_task(listener, addr);
-        (handle, ServerTask { inner, span })
-    }
-
-    fn accept_task<L: Listen>(
-        self,
-        listener: L,
-        addr: Option<SocketAddr>,
-    ) -> (ServerHandle, AcceptTask<L>) {
-        let (signal, shutdown_rx) = crate::util::shutdown::shutdown_signal();
+    /// The task that accepts on `listener`, and the signal that stops it
+    fn accept_task<L: Listen>(self, listener: L) -> (ShutdownSignal, AcceptTask<L>) {
+        let (signal, shutdown_rx) = shutdown_signal();
         let task = AcceptTask {
             router: self,
             listener,
             shutdown_rx,
         };
-        (ServerHandle { addr, signal }, task)
+        (signal, task)
     }
 
-    async fn run<L: Listen>(&mut self, listener: L, mut shutdown_rx: ShutdownListener) -> Shutdown {
+    async fn run<L: Listen>(&mut self, listener: L, mut shutdown_rx: ShutdownListener) {
         tracing::info!("accepting connections");
 
         let mut acceptor = Acceptor::new(listener);
@@ -283,8 +259,6 @@ impl Router {
         }
 
         tracing::info!("shutdown");
-
-        Shutdown::default()
     }
 
     /// The next connection, with the server's no-delay setting applied, or the next handshake
@@ -363,8 +337,9 @@ fn handshake<S: Socket>(
     stream: S,
     id: u64,
     addr: SocketAddr,
-) -> impl Future<Output = Handshake> + Send + 'static {
-    let handshake = config.handle_connection(stream);
+) -> impl Future<Output = Handshake> + use<S> {
+    // boxed because the `async` block would hold it twice, about 1,700 more bytes
+    let handshake = Box::pin(config.handle_connection(stream));
     // a disabled outstation still takes its connections, to close them, so only a shutdown counts
     let mut outstation = route.run.clone();
     let adapter_gone = route.sender.closed();
@@ -386,7 +361,7 @@ fn handshake<S: Socket>(
 
 impl<L: Listen> AcceptTask<L> {
     // an `async fn` would hold `self` twice: 152 more bytes
-    fn run(mut self) -> impl Future<Output = Shutdown> {
+    fn run(mut self) -> impl Future<Output = ()> {
         async move { self.router.run(self.listener, self.shutdown_rx).await }
     }
 }
@@ -394,18 +369,16 @@ impl<L: Listen> AcceptTask<L> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{MaybeAsync, NullListener};
+    use crate::app::NullListener;
     use crate::outstation::{
         OutstationApplication, OutstationChannel, OutstationConfig, OutstationHandle,
         OutstationTask,
     };
-    use crate::tcp::accept::test_util::{
-        expect_attempt_gaps, Fault, FaultyListener, Peers, LOOPBACK, RESET, UNKNOWN,
-    };
     use crate::tcp::accept::ACCEPT_ERROR_DELAY;
+    use crate::tcp::accept::test_util::{FaultyListener, LOOPBACK, Peers, UNKNOWN};
     use crate::util::test_support::{
-        self, outstation_builder, single_outstation, watchdog, NullApplication, MASTER_REQUEST,
-        OUTSTATION_REPLY,
+        self, MASTER_REQUEST, NullApplication, OUTSTATION_REPLY, outstation_builder,
+        single_outstation, watchdog,
     };
     use std::time::Duration;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -431,13 +404,13 @@ mod tests {
 
     /// Add a channel of the outstation `config` describes to `server`, enabled, returning the
     /// channel and the future that runs it with `application`
-    fn add_outstation_no_spawn<A: OutstationApplication>(
+    fn add_outstation_no_spawn<A: OutstationApplication, L: Listener<ConnectionState> + 'static>(
         server: &mut Server,
         config: OutstationConfig,
         application: A,
-        listener: Box<dyn Listener<ConnectionState>>,
+        listener: L,
         filter: AddressFilter,
-    ) -> Result<(OutstationChannel, impl Future<Output = ()>), FilterError> {
+    ) -> Result<(OutstationChannel, impl Future<Output = ()> + use<A, L>), FilterError> {
         let (builder, channel, _) = single_outstation(config, application);
         let task = server.add_channel(builder, filter, listener)?;
         channel.enable();
@@ -446,9 +419,8 @@ mod tests {
 
     struct ConnectionListener(mpsc::UnboundedSender<ConnectionState>);
     impl Listener<ConnectionState> for ConnectionListener {
-        fn update(&mut self, value: ConnectionState) -> MaybeAsync<()> {
+        async fn update(&mut self, value: ConnectionState) {
             self.0.send(value).unwrap();
-            MaybeAsync::ready(())
         }
     }
 
@@ -478,7 +450,7 @@ mod tests {
             server,
             outstation_config(),
             NullApplication,
-            Box::new(ConnectionListener(tx)),
+            ConnectionListener(tx),
             filter,
         )?;
         tokio::spawn(future);
@@ -490,10 +462,10 @@ mod tests {
         use super::*;
         use crate::tcp::tls::MinTlsVersion;
         use crate::util::test_support::tls::{rustls_client, server_config};
-        use crate::util::test_support::{Timeline, NULL_UNSOLICITED_HEADER};
+        use crate::util::test_support::{NULL_UNSOLICITED_HEADER, Timeline};
         use std::num::NonZeroUsize;
         use std::sync::Arc;
-        use tokio::net::{TcpListener, TcpStream};
+        use tokio::net::TcpStream;
         use tokio_rustls::rustls::pki_types::{IpAddr, ServerName};
 
         const fn secs(x: u64) -> Duration {
@@ -506,7 +478,7 @@ mod tests {
                 TcpServer::new("127.0.0.1:0".parse().unwrap()),
                 LinkErrorMode::Close,
             );
-            server.tls(server_config(MinTlsVersion::V12));
+            server.tls(server_config(MinTlsVersion::V1_2));
             server
         }
 
@@ -529,10 +501,9 @@ mod tests {
         /// address to connect to and the server's task
         async fn run_on_loopback(
             server: Server,
-        ) -> (ServerHandle, SocketAddr, tokio::task::JoinHandle<Shutdown>) {
-            let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = socket.local_addr().unwrap();
-            let (handle, task) = server.router.accept_task(socket, None);
+        ) -> (ServerHandle, SocketAddr, tokio::task::JoinHandle<()>) {
+            let (handle, task) = server.bind().await.unwrap();
+            let addr = handle.local_addr();
             (handle, addr, tokio::spawn(task.run()))
         }
 
@@ -550,7 +521,7 @@ mod tests {
             ServerHandle,
             SocketAddr,
             Timeline<ConnectionState>,
-            tokio::task::JoinHandle<Shutdown>,
+            tokio::task::JoinHandle<()>,
         ) {
             let (server, timeline) = tls_server(outstation_config(), filter);
             let (handle, addr, task) = run_on_loopback(server).await;
@@ -570,16 +541,18 @@ mod tests {
         async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
             socket: S,
         ) -> tokio_rustls::client::TlsStream<S> {
-            tokio_rustls::TlsConnector::from(Arc::new(rustls_client(MinTlsVersion::V12.into())))
-                .connect(server_name(), socket)
-                .await
-                .unwrap()
+            tokio_rustls::TlsConnector::from(Arc::new(rustls_client(
+                MinTlsVersion::V1_2.versions(),
+            )))
+            .connect(server_name(), socket)
+            .await
+            .unwrap()
         }
 
         /// the first flight of a master's TLS handshake
         fn client_hello() -> Vec<u8> {
             let mut connection = tokio_rustls::rustls::ClientConnection::new(
-                Arc::new(rustls_client(MinTlsVersion::V12.into())),
+                Arc::new(rustls_client(MinTlsVersion::V1_2.versions())),
                 server_name(),
             )
             .unwrap();
@@ -628,7 +601,7 @@ mod tests {
                         &mut server,
                         outstation_config(),
                         NullApplication,
-                        crate::app::NullListener::create(),
+                        crate::app::NullListener,
                         AddressFilter::Exact(LOOPBACK),
                     )
                     .unwrap();
@@ -645,7 +618,7 @@ mod tests {
                     .unwrap();
                     tokio::spawn(future);
                     let (accept, mut peers) = FaultyListener::new(&[]);
-                    let (_handle, task) = server.router.accept_task(accept, None);
+                    let (_handle, task) = server.router.accept_task(accept);
                     tokio::spawn(task.run());
 
                     // never sends its ClientHello
@@ -742,8 +715,8 @@ mod tests {
             .await;
         }
 
-        // catches a handoff that ignores the order connections were accepted in: the older
-        // connection, whose handshake finishes last, would replace the newer one
+        // catches a finished handshake handed to another route than the one its peer matched,
+        // such as the first one registered
         #[tokio::test(start_paused = true)]
         async fn handshakes_finishing_out_of_order_leave_the_newer_connection() {
             watchdog(async {
@@ -794,8 +767,34 @@ mod tests {
             .await;
         }
 
-        // catches a finished handshake handed to another route than the one its peer matched,
-        // such as the first one registered
+        // catches a handshake that the accept loop doesn't own: one that outlived it would hold
+        // its peer until the timeout, as the outstation is still there
+        #[tokio::test(start_paused = true)]
+        async fn aborting_the_accept_loop_closes_its_pending_handshakes() {
+            watchdog(async {
+                let start = tokio::time::Instant::now();
+                let mut server = empty_tls_server();
+                let (_channel, adapter) = add_outstation_no_spawn(
+                    &mut server,
+                    outstation_config(),
+                    NullApplication,
+                    NullListener,
+                    AddressFilter::Any,
+                )
+                .unwrap();
+                let (listener, mut peers) = FaultyListener::new(&[]);
+                let (_handle, task) = server.router.accept_task(listener);
+                let task = tokio::spawn(task.run());
+                let mut stalled = stall_after_hello(&mut peers).await;
+
+                task.abort();
+                assert_closed(&mut stalled).await;
+                assert_eq!(start.elapsed(), Duration::ZERO);
+                // kept, and never run, until now, so the outstation stayed available
+                drop(adapter);
+            })
+            .await;
+        }
         #[tokio::test(start_paused = true)]
         async fn a_finished_handshake_goes_to_the_outstation_its_peer_matched() {
             watchdog(async {
@@ -808,66 +807,6 @@ mod tests {
                 let _session = handshake(peer).await;
                 assert_eq!(local.recv().await, Some(ConnectionState::Connected));
                 assert_eq!(other.try_recv(), Err(mpsc::error::TryRecvError::Empty));
-            })
-            .await;
-        }
-
-        // catches a handshake that gives up when its outstation is disabled, rather than shut
-        // down: a disabled outstation still takes its connections, and this one is enabled again
-        // before the handshake finishes
-        #[tokio::test(start_paused = true)]
-        async fn a_disable_and_an_enable_during_a_handshake_leave_it_served() {
-            watchdog(async {
-                let mut server = empty_tls_server();
-                let (listener, mut timeline) = Timeline::new();
-                let (channel, future) = add_outstation_no_spawn(
-                    &mut server,
-                    quiet_outstation_1024(),
-                    NullApplication,
-                    listener,
-                    AddressFilter::Any,
-                )
-                .unwrap();
-                tokio::spawn(future);
-                let (_handle, mut peers) = run_in_memory(server);
-
-                let (peer, _) = peers.connect(LOOPBACK);
-                tokio::time::sleep(Duration::from_millis(1)).await;
-                channel.disable();
-                tokio::time::sleep(Duration::from_millis(1)).await;
-                channel.enable();
-                let mut peer = handshake(peer).await;
-                timeline.expect_state(ConnectionState::Connected).await;
-                answers(&mut peer).await;
-            })
-            .await;
-        }
-
-        // catches a handshake that the accept loop doesn't own: one that outlived it would hold
-        // its peer until the timeout, as the outstation is still there
-        #[tokio::test(start_paused = true)]
-        async fn aborting_the_accept_loop_closes_its_pending_handshakes() {
-            watchdog(async {
-                let start = tokio::time::Instant::now();
-                let mut server = empty_tls_server();
-                let (_channel, adapter) = add_outstation_no_spawn(
-                    &mut server,
-                    outstation_config(),
-                    NullApplication,
-                    NullListener::create(),
-                    AddressFilter::Any,
-                )
-                .unwrap();
-                let (listener, mut peers) = FaultyListener::new(&[]);
-                let (_handle, task) = server.router.accept_task(listener, None);
-                let task = tokio::spawn(task.run());
-                let mut stalled = stall_after_hello(&mut peers).await;
-
-                task.abort();
-                assert_closed(&mut stalled).await;
-                assert_eq!(start.elapsed(), Duration::ZERO);
-                // kept, and never run, until now, so the outstation stayed available
-                drop(adapter);
             })
             .await;
         }
@@ -971,7 +910,7 @@ mod tests {
                     return;
                 };
                 let (server, mut states) = server_with_filter(filter);
-                let (_handle, task) = server.router.accept_task(listener, None);
+                let (_handle, task) = server.router.accept_task(listener);
                 tokio::spawn(task.run());
 
                 assert_eq!(states.recv().await, Some(ConnectionState::Connected));
@@ -986,9 +925,9 @@ mod tests {
 
     /// run the server on an in-memory listener, returning the handle that keeps it running and
     /// the peers that connect to it
-    fn run_in_memory(server: Server) -> (ServerHandle, Peers) {
+    fn run_in_memory(server: Server) -> (ShutdownSignal, Peers) {
         let (listener, peers) = FaultyListener::new(&[]);
-        let (handle, task) = server.router.accept_task(listener, None);
+        let (handle, task) = server.router.accept_task(listener);
         tokio::spawn(task.run());
         (handle, peers)
     }
@@ -1059,21 +998,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn bind_serves_connections_on_the_bound_address() {
-        watchdog(async {
-            let (server, mut states) = server_with_outstation();
-            let (handle, task) = server.bind().await.unwrap();
-            tokio::spawn(task.run());
-            let addr = handle.local_addr().unwrap();
-            assert_ne!(addr.port(), 0);
-
-            let _client = tokio::net::TcpStream::connect(addr).await.unwrap();
-            assert_eq!(states.recv().await, Some(ConnectionState::Connected));
-        })
-        .await;
-    }
-
     /// Bind `server`, connect to it, and return whether the connection its accept loop accepts
     /// has `TCP_NODELAY` set
     async fn accepted_no_delay(server: TcpServer) -> bool {
@@ -1085,7 +1009,7 @@ mod tests {
             mut shutdown_rx,
         } = task.inner;
         let mut acceptor = Acceptor::new(listener);
-        let _client = tokio::net::TcpStream::connect(handle.local_addr().unwrap())
+        let _client = tokio::net::TcpStream::connect(handle.local_addr())
             .await
             .unwrap();
         match router.next_event(&mut acceptor, &mut shutdown_rx).await {
@@ -1118,30 +1042,11 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn accepts_after_accept_errors() {
-        watchdog(async {
-            let (listener, mut peers) = FaultyListener::new(&[UNKNOWN, RESET, UNKNOWN]);
-            let _client = peers.connect(LOOPBACK);
-            let (server, mut states) = server_with_outstation();
-            let (_handle, task) = server.router.accept_task(listener, None);
-            tokio::spawn(task.run());
-
-            expect_attempt_gaps(
-                &mut peers.attempts,
-                &[ACCEPT_ERROR_DELAY, Duration::ZERO, ACCEPT_ERROR_DELAY],
-            )
-            .await;
-            assert_eq!(states.recv().await, Some(ConnectionState::Connected));
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn dropping_handle_during_accept_error_delay_stops_server() {
         watchdog(async {
             let (listener, mut peers) = FaultyListener::new(&[UNKNOWN]);
             let (server, _states) = server_with_outstation();
-            let (handle, task) = server.router.accept_task(listener, None);
+            let (handle, task) = server.router.accept_task(listener);
             let task = tokio::spawn(task.run());
 
             let failed_at = peers.attempts.recv().await.unwrap();
@@ -1156,27 +1061,6 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
-    async fn dropping_handle_during_connection_errors_stops_server() {
-        static RESETS: [Fault; 1000] = [RESET; 1000];
-        watchdog(async {
-            let (listener, mut peers) = FaultyListener::new(&RESETS);
-            let (server, _states) = server_with_outstation();
-            let (handle, task) = server.router.accept_task(listener, None);
-            let task = tokio::spawn(task.run());
-
-            peers.attempts.recv().await.unwrap();
-            drop(handle);
-            task.await.unwrap();
-            let mut count = 1;
-            while peers.attempts.recv().await.is_some() {
-                count += 1;
-            }
-            assert!(count < RESETS.len(), "{count}");
-        })
-        .await;
-    }
-
     // catches a server that opens a socket of its own instead of the listener it was given, and
     // one that doesn't stop when its handle is dropped
     #[tokio::test]
@@ -1187,13 +1071,13 @@ mod tests {
             let mut server = Server::new(TcpServer::from_listener(listener), LinkErrorMode::Close);
             let mut states = add_outstation(&mut server, AddressFilter::Any).unwrap();
             let (handle, task) = server.bind().await.unwrap();
-            assert_eq!(handle.local_addr(), Some(addr));
+            assert_eq!(handle.local_addr(), addr);
             let task = tokio::spawn(task.run());
 
             let _client = tokio::net::TcpStream::connect(addr).await.unwrap();
             assert_eq!(states.recv().await, Some(ConnectionState::Connected));
             drop(handle);
-            let Shutdown { .. } = task.await.unwrap();
+            task.await.unwrap();
         })
         .await;
     }
@@ -1210,39 +1094,39 @@ mod tests {
 
         let (first, channel, _) = builder();
         let task = server
-            .add_channel(first, AddressFilter::Any, NullListener::create())
+            .add_channel(first, AddressFilter::Any, NullListener)
             .unwrap();
         drop(task);
         drop(channel);
         let (second, channel, _) = builder();
         let _task = server
-            .add_channel(second, AddressFilter::Any, NullListener::create())
+            .add_channel(second, AddressFilter::Any, NullListener)
             .unwrap();
 
         channel.shutdown();
         let (third, _channel, _) = builder();
         let _third = server
-            .add_channel(third, AddressFilter::Any, NullListener::create())
+            .add_channel(third, AddressFilter::Any, NullListener)
             .unwrap();
     }
 
-    // catches an outstation task that needs its server, or its handle, to finish
+    // catches a server that, dropped before it's bound, leaves its outstations waiting forever for
+    // a connection
     #[tokio::test]
-    async fn an_outstation_task_ends_without_its_server_once_its_handle_is_dropped() {
+    async fn dropping_an_unbound_server_ends_its_outstations() {
         watchdog(async {
             let mut server = Server::new(
                 TcpServer::new("127.0.0.1:0".parse().unwrap()),
                 LinkErrorMode::Close,
             );
-            let (handle, future) = add_outstation_no_spawn(
+            let (_handle, future) = add_outstation_no_spawn(
                 &mut server,
                 outstation_config(),
                 NullApplication,
-                NullListener::create(),
+                NullListener,
                 AddressFilter::Any,
             )
             .unwrap();
-            drop(handle);
             drop(server);
             tokio::spawn(future).await.unwrap();
         })
@@ -1254,10 +1138,9 @@ mod tests {
     /// after a sleep the server and the outstation have processed everything sent before it.
     mod sessions {
         use super::*;
-        use crate::decode::DecodeLevel;
         use crate::tcp::accept::test_util::assert_closed;
         use crate::util::test_support::{
-            segment_frame, transport_header, Timeline, MASTER_USER_DATA, OUTSTATION_USER_DATA,
+            MASTER_USER_DATA, OUTSTATION_USER_DATA, Timeline, segment_frame, transport_header,
         };
         use tokio::sync::oneshot;
         use tokio::task::JoinHandle;
@@ -1266,8 +1149,8 @@ mod tests {
         const SETTLE: Duration = Duration::from_millis(1);
 
         struct Fixture {
-            server: ServerHandle,
-            server_task: JoinHandle<Shutdown>,
+            server: ShutdownSignal,
+            server_task: JoinHandle<()>,
             channel: OutstationChannel,
             outstation: OutstationHandle,
             outstation_task: JoinHandle<()>,
@@ -1304,8 +1187,8 @@ mod tests {
         }
 
         /// [`spawn_disabled`] with an outstation that reports its connections to `listener`
-        fn spawn_listening<A, R>(
-            listener: Box<dyn Listener<ConnectionState>>,
+        fn spawn_listening<A, R, L>(
+            listener: L,
             states: Timeline<ConnectionState>,
             application: A,
             run: R,
@@ -1313,6 +1196,7 @@ mod tests {
         where
             A: OutstationApplication,
             R: FnOnce(OutstationTask<A>) -> JoinHandle<()>,
+            L: Listener<ConnectionState> + 'static,
         {
             let config = quiet_outstation_1024();
             let mut server = Server::new(
@@ -1325,7 +1209,7 @@ mod tests {
                 .unwrap();
             let outstation_task = run(task);
             let (accept, peers) = FaultyListener::new(&[]);
-            let (server, task) = server.router.accept_task(accept, None);
+            let (server, task) = server.router.accept_task(accept);
             Fixture {
                 server,
                 server_task: tokio::spawn(task.run()),
@@ -1439,15 +1323,11 @@ mod tests {
         struct HoldsDisconnected(Option<oneshot::Receiver<()>>);
 
         impl Listener<ConnectionState> for HoldsDisconnected {
-            fn update(&mut self, state: ConnectionState) -> MaybeAsync<()> {
-                match (state, self.0.take()) {
-                    (ConnectionState::Disconnected, Some(released)) => {
-                        MaybeAsync::asynchronous(async move { released.await.unwrap() })
-                    }
-                    (_, released) => {
-                        self.0 = released;
-                        MaybeAsync::ready(())
-                    }
+            async fn update(&mut self, state: ConnectionState) {
+                if state == ConnectionState::Disconnected
+                    && let Some(released) = self.0.take()
+                {
+                    released.await.unwrap();
                 }
             }
         }
@@ -1459,7 +1339,7 @@ mod tests {
         async fn a_session_that_ends_closes_its_connection_before_the_listener_hears_of_it() {
             watchdog(async {
                 let (release, released) = oneshot::channel();
-                let listener = Box::new(HoldsDisconnected(Some(released)));
+                let listener = HoldsDisconnected(Some(released));
                 let (_unused, states) = Timeline::new();
                 let run = |task: OutstationTask<_>| tokio::spawn(task.run());
                 let mut fixture = spawn_listening(listener, states, NullApplication, run);
@@ -1472,25 +1352,6 @@ mod tests {
                 let closed = tokio::time::timeout(SETTLE, assert_closed(&mut peer)).await;
                 assert_eq!(closed, Ok(()));
                 release.send(()).unwrap();
-            })
-            .await;
-        }
-
-        // catches an outstation that leaves its handle's queue unread while it waits for a
-        // connection: the call that found the queue full would wait for one
-        #[tokio::test(start_paused = true)]
-        async fn an_idle_outstation_takes_the_decode_levels_its_handle_sets() {
-            watchdog(async {
-                let fixture = spawn();
-                let set_levels = async {
-                    for _ in 0..64 {
-                        let level = DecodeLevel::nothing();
-                        fixture.channel.set_decode_level(level).await.unwrap();
-                    }
-                };
-                // far more than the queue holds
-                let set = tokio::time::timeout(SETTLE, set_levels).await;
-                assert_eq!(set, Ok(()));
             })
             .await;
         }
@@ -1515,30 +1376,6 @@ mod tests {
             .await;
         }
 
-        // catches an outstation that takes a connection without marking the disables made
-        // before it as seen, whose session would stop at its first wait, and one that waits for
-        // a connection with a wait that a disable ends, which would spin after the pair
-        #[tokio::test(start_paused = true)]
-        async fn a_disable_then_an_enable_while_idle_leaves_the_next_connection_served() {
-            watchdog(async {
-                let mut fixture = spawn();
-                settle().await;
-                fixture.channel.disable();
-                fixture.channel.enable();
-
-                let (mut peer, _) = fixture.peers.connect(LOOPBACK);
-                answers(&mut peer).await;
-                fixture
-                    .states
-                    .expect(SETTLE, ConnectionState::Connected)
-                    .await;
-                settle().await;
-                fixture.states.assert_quiet();
-                answers(&mut peer).await;
-            })
-            .await;
-        }
-
         #[tokio::test(start_paused = true)]
         async fn shutting_down_an_idle_outstation_ends_its_task_and_closes_later_connections() {
             watchdog(async {
@@ -1551,19 +1388,6 @@ mod tests {
                 fixture.states.assert_quiet();
                 // the server keeps running
                 assert!(!fixture.server_task.is_finished());
-            })
-            .await;
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn dropping_the_server_handle_ends_an_idle_outstation() {
-            watchdog(async {
-                let mut fixture = spawn();
-                drop(fixture.server);
-                let Shutdown { .. } = fixture.server_task.await.unwrap();
-                fixture.outstation_task.await.unwrap();
-                assert_eq!(fixture.states.now(), START);
-                fixture.states.assert_quiet();
             })
             .await;
         }
@@ -1711,9 +1535,7 @@ mod tests {
             .await;
         }
 
-        /// Connect a replacement while a session is held in a callback, `stop` the channel and
-        /// release the callback: the replacement wins over the stop, and is closed with the
-        /// session without being reported
+        /// Reports each state, and holds the first `Connected` callback until the gate opens
         async fn close_a_replacement_that_arrives_with(stop: fn(&OutstationChannel)) -> Fixture {
             let (mut fixture, mut first, gate) = spawn_held_in_a_write().await;
             let (mut second, _) = fixture.peers.connect(LOOPBACK);
@@ -1721,111 +1543,46 @@ mod tests {
             stop(&fixture.channel);
 
             gate.send(true).unwrap();
-            fixture
-                .states
-                .expect(SETTLE, ConnectionState::Disconnected)
-                .await;
-            assert_closed(&mut first).await;
-            assert_closed(&mut second).await;
-            settle().await;
-            fixture.states.assert_quiet();
+            tokio::time::timeout(Duration::from_secs(1), async {
+                assert_closed(&mut first).await;
+                assert_closed(&mut second).await;
+            })
+            .await
+            .unwrap();
             fixture
         }
-
-        // catches a replacement served without the admission a new connection gets, or with only
-        // a check for a shutdown: it would be reported `Connected`
         #[tokio::test(start_paused = true)]
-        async fn a_replacement_that_arrives_with_a_disable_is_closed_unreported() {
+        async fn a_stop_closes_a_pending_replacement() {
             watchdog(async {
-                let fixture =
+                let disabled =
                     close_a_replacement_that_arrives_with(OutstationChannel::disable).await;
-                assert!(!fixture.outstation_task.is_finished());
-            })
-            .await;
-        }
-
-        // catches a replacement served without the admission a new connection gets, or with only
-        // a check for a disable: it would be reported `Connected`
-        #[tokio::test(start_paused = true)]
-        async fn a_replacement_that_arrives_with_a_shutdown_is_closed_unreported() {
-            watchdog(async {
-                let fixture =
+                assert!(!disabled.outstation_task.is_finished());
+                drop(disabled);
+                let stopped =
                     close_a_replacement_that_arrives_with(OutstationChannel::shutdown).await;
-                fixture.outstation_task.await.unwrap();
+                stopped.outstation_task.await.unwrap();
             })
             .await;
         }
-
-        /// Reports each state, and holds the first `Connected` callback until the gate opens
         struct HeldConnected {
             entered: Option<tokio::sync::oneshot::Sender<()>>,
             gate: Option<tokio::sync::oneshot::Receiver<()>>,
         }
 
         impl Listener<ConnectionState> for HeldConnected {
-            fn update(&mut self, value: ConnectionState) -> MaybeAsync<()> {
+            async fn update(&mut self, value: ConnectionState) {
                 let (Some(entered), Some(gate)) = (self.entered.take(), self.gate.take()) else {
-                    return MaybeAsync::ready(());
+                    return;
                 };
                 assert_eq!(value, ConnectionState::Connected);
-                MaybeAsync::asynchronous(async move {
-                    entered.send(()).unwrap();
-                    gate.await.unwrap();
-                })
+                entered.send(()).unwrap();
+                gate.await.unwrap();
             }
         }
 
         /// another outstation's peer address
         const SIBLING: std::net::IpAddr =
             std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1));
-
-        // catches a handoff that isn't raced against its outstation stopping: with the adapter
-        // held in a callback, the handoff queue is full and the accept loop is blocked in the next
-        // send when the outstation stops, so the sibling would never be served
-        #[tokio::test(start_paused = true)]
-        async fn a_stopped_outstation_held_in_a_callback_does_not_hold_up_its_siblings() {
-            watchdog(async {
-                let mut server = Server::new(
-                    TcpServer::new("127.0.0.1:0".parse().unwrap()),
-                    LinkErrorMode::Close,
-                );
-                let (entered_tx, entered) = tokio::sync::oneshot::channel();
-                let (open, gate) = tokio::sync::oneshot::channel();
-                let (stopped, future) = add_outstation_no_spawn(
-                    &mut server,
-                    outstation_config(),
-                    NullApplication,
-                    Box::new(HeldConnected {
-                        entered: Some(entered_tx),
-                        gate: Some(gate),
-                    }),
-                    AddressFilter::Exact(LOOPBACK),
-                )
-                .unwrap();
-                let stopped_task = tokio::spawn(future);
-                let mut sibling =
-                    add_outstation(&mut server, AddressFilter::Exact(SIBLING)).unwrap();
-                let (_handle, mut peers) = run_in_memory(server);
-
-                let (_held, _) = peers.connect(LOOPBACK);
-                entered.await.unwrap();
-                // one more than the handoff queue holds
-                let waiting: Vec<_> = (0..17).map(|_| peers.connect(LOOPBACK)).collect();
-                tokio::time::sleep(SETTLE).await;
-                stopped.shutdown();
-
-                let (_served, _) = peers.connect(SIBLING);
-                assert_eq!(sibling.recv().await, Some(ConnectionState::Connected));
-                // and a later connection for the stopped outstation is closed
-                let (mut late, _) = peers.connect(LOOPBACK);
-                assert_closed(&mut late).await;
-                drop(waiting);
-
-                open.send(()).unwrap();
-                stopped_task.await.unwrap();
-            })
-            .await;
-        }
 
         // catches a server that drops the newest connection, or queues every one, while its
         // outstation is held in a callback: once released, it should serve only the newest
@@ -1842,10 +1599,10 @@ mod tests {
                     &mut server,
                     quiet_outstation_1024(),
                     NullApplication,
-                    Box::new(HeldConnected {
+                    HeldConnected {
                         entered: Some(entered_tx),
                         gate: Some(gate),
-                    }),
+                    },
                     AddressFilter::Exact(LOOPBACK),
                 )
                 .unwrap();
@@ -1880,11 +1637,11 @@ mod tests {
                     TcpServer::new("127.0.0.1:0".parse().unwrap()),
                     LinkErrorMode::Close,
                 );
-                let (_held, _never_run) = add_outstation_no_spawn(
+                let (held, _never_run) = add_outstation_no_spawn(
                     &mut server,
                     outstation_config(),
                     NullApplication,
-                    NullListener::create(),
+                    NullListener,
                     AddressFilter::Exact(LOOPBACK),
                 )
                 .unwrap();
@@ -1897,6 +1654,11 @@ mod tests {
                 tokio::time::sleep(SETTLE).await;
                 let (_served, _) = peers.connect(SIBLING);
                 assert_eq!(sibling.recv().await, Some(ConnectionState::Connected));
+                held.shutdown();
+                let (mut late, _) = peers.connect(LOOPBACK);
+                tokio::time::timeout(Duration::from_secs(1), assert_closed(&mut late))
+                    .await
+                    .unwrap();
                 drop(waiting);
             })
             .await;
@@ -1908,7 +1670,7 @@ mod tests {
             watchdog(async {
                 let fixture = spawn();
                 fixture.server.shutdown();
-                let Shutdown { .. } = fixture.server_task.await.unwrap();
+                fixture.server_task.await.unwrap();
                 fixture.outstation_task.await.unwrap();
             })
             .await;

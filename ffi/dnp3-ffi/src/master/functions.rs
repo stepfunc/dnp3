@@ -5,30 +5,24 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::ffi::{CStr, CString};
-use std::future::{ready, Future};
-use std::net::SocketAddr;
+use std::future::{Future, ready};
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::str::Utf8Error;
 use std::time::Duration;
 
 use dnp3::app::{
-    BufferSize, ConnectStrategy, Listener, MaybeAsync, Period, PermissionSet, Permissions,
-    RetryStrategy, Timestamp,
+    BufferSize, ConnectStrategy, Listener, Period, PermissionSet, Permissions, RetryStrategy,
+    Timestamp,
 };
-use dnp3::ffi::requests;
+use dnp3::ffi::{MasterHandle, requests, update_master_config};
 use dnp3::link::{EndpointAddress, SpecialAddressError};
 use dnp3::master::*;
 use dnp3::tcp::ClientState;
 
-#[cfg(feature = "serial")]
-use dnp3::serial::*;
-#[cfg(feature = "tls")]
-use dnp3::tcp::tls::*;
-
 use crate::ffi::ParamError;
 use crate::handler::Application;
-use crate::slot::{Config, Slot};
-use crate::{ffi, ByteIterator};
+use crate::slot::Config;
+use crate::{ByteIterator, ffi, with_tls};
 
 pub struct FileInfoIterator {
     inner: std::vec::IntoIter<FileInfo>,
@@ -67,301 +61,183 @@ impl FileInfoIterator {
 pub(crate) unsafe fn file_info_iterator_next<'a>(
     iter: *mut crate::FileInfoIterator,
 ) -> Option<&'a ffi::FileInfo> {
-    iter.as_mut()?.next()
+    unsafe { iter.as_mut() }?.next()
 }
 
 pub struct MasterChannel {
-    pub(crate) runtime: crate::runtime::RuntimeHandle,
-    /// Queues requests on the master, whichever kind of channel it is
-    pub(crate) handle: dnp3::ffi::Requests<Application>,
-    channel: Channel,
-}
-
-/// The master's own channel, whose type decides which kind of association it can add
-enum Channel {
-    Stream(dnp3::master::MasterChannel<Application>),
-    Udp(dnp3::master::UdpMasterChannel<Application>),
+    runtime: crate::runtime::RuntimeHandle,
+    handle: MasterHandle<Application>,
 }
 
 impl MasterChannel {
-    /// The channel of a master session that a master server accepted
-    pub(crate) fn accepted(
+    pub(crate) fn create(
         runtime: crate::runtime::RuntimeHandle,
-        channel: dnp3::master::MasterChannel<Application>,
+        handle: MasterHandle<Application>,
     ) -> *mut Self {
-        Self::create(runtime, Channel::Stream(channel))
-    }
-
-    fn create(runtime: crate::runtime::RuntimeHandle, channel: Channel) -> *mut Self {
-        let handle = match &channel {
-            Channel::Stream(x) => x.into(),
-            Channel::Udp(x) => x.into(),
-        };
-        Box::into_raw(Box::new(Self {
-            runtime,
-            handle,
-            channel,
-        }))
+        Box::into_raw(Box::new(Self { runtime, handle }))
     }
 }
 
 /// Builds the channel's master and spawns it with no associations, which the bindings add later
 fn spawn_stream_master(
-    runtime: &crate::runtime::RuntimeHandle,
+    runtime: crate::runtime::RuntimeHandle,
     config: MasterChannelConfig,
     terminal: impl FnOnce(MasterBuilder<Application>) -> MasterTask<Application>,
 ) -> Result<*mut MasterChannel, ffi::ParamError> {
     let (builder, channel) = MasterBuilder::new(config);
     runtime.spawn(terminal(builder).run())?;
     Ok(MasterChannel::create(
-        runtime.clone(),
-        Channel::Stream(channel),
+        runtime,
+        MasterHandle::Stream(channel),
     ))
-}
-
-/// The binding's master channel configuration: Rust's channel config and the master config in it.
-/// A channel setting left unset keeps Rust's default.
-#[derive(Copy, Clone)]
-pub struct ChannelSettings {
-    master: MasterConfig,
-    decode_level: Option<dnp3::decode::DecodeLevel>,
-    request_queue_size: Option<NonZeroUsize>,
-    write_timeout: Option<Period>,
-}
-
-impl ChannelSettings {
-    pub(crate) fn to_config(self) -> MasterChannelConfig {
-        let config = MasterChannelConfig::new(self.master);
-        let config = match self.decode_level {
-            Some(x) => config.decode_level(x),
-            None => config,
-        };
-        let config = match self.request_queue_size {
-            Some(x) => config.request_queue_size(x),
-            None => config,
-        };
-        match self.write_timeout {
-            Some(x) => config.write_timeout(x),
-            None => config,
-        }
-    }
 }
 
 pub(crate) unsafe fn master_channel_config_create(
     address: u16,
 ) -> Result<*mut crate::MasterChannelConfig, ParamError> {
     let address = EndpointAddress::try_new(address)?;
-    Ok(Config::create(ChannelSettings {
-        master: MasterConfig::new(address),
-        decode_level: None,
-        request_queue_size: None,
-        write_timeout: None,
-    }))
+    Ok(Config::create(MasterChannelConfig::new(MasterConfig::new(
+        address,
+    ))))
 }
 
 pub(crate) unsafe fn master_channel_config_destroy(instance: *mut crate::MasterChannelConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn master_channel_config_set_decode_level(
     instance: *mut crate::MasterChannelConfig,
     value: ffi::DecodeLevel,
-) -> Result<(), ParamError> {
+) {
     let value = value.into();
-    Config::update(instance, |x| ChannelSettings {
-        decode_level: Some(value),
-        ..x
-    })
+    unsafe { Config::set(instance, |x| x.decode_level(value)) };
 }
 
 pub(crate) unsafe fn master_channel_config_set_tx_buffer_size(
     instance: *mut crate::MasterChannelConfig,
     value: u16,
-) -> Result<(), ParamError> {
+) {
     let size = BufferSize::saturating(value.into());
-    Config::update(instance, |x| ChannelSettings {
-        master: x.master.tx_buffer_size(size),
-        ..x
-    })
+    unsafe {
+        Config::set(instance, |x| {
+            update_master_config(x, |m| m.tx_buffer_size(size))
+        })
+    };
 }
 
 pub(crate) unsafe fn master_channel_config_set_rx_buffer_size(
     instance: *mut crate::MasterChannelConfig,
     value: u16,
-) -> Result<(), ParamError> {
+) {
     let size = BufferSize::saturating(value.into());
-    Config::update(instance, |x| ChannelSettings {
-        master: x.master.rx_buffer_size(size),
-        ..x
-    })
+    unsafe {
+        Config::set(instance, |x| {
+            update_master_config(x, |m| m.rx_buffer_size(size))
+        })
+    };
 }
 
-pub(crate) unsafe fn master_channel_config_set_request_queue_size(
+pub(crate) unsafe fn master_channel_config_set_max_queued_requests(
     instance: *mut crate::MasterChannelConfig,
     value: u16,
-) -> Result<(), ParamError> {
+) {
     let size = NonZeroUsize::new(value.into()).unwrap_or(NonZeroUsize::MIN);
-    Config::update(instance, |x| ChannelSettings {
-        request_queue_size: Some(size),
-        ..x
-    })
+    unsafe { Config::set(instance, |x| x.request_queue_size(size)) };
 }
 
 pub(crate) unsafe fn master_channel_config_set_write_timeout(
     instance: *mut crate::MasterChannelConfig,
     value: Duration,
-) -> Result<(), ParamError> {
+) {
     let timeout = Period::saturating(value);
-    Config::update(instance, |x| ChannelSettings {
-        write_timeout: Some(timeout),
-        ..x
-    })
+    unsafe { Config::set(instance, |x| x.write_timeout(timeout)) };
 }
 
 pub(crate) unsafe fn master_channel_config_set_parse_zero_length_strings(
     instance: *mut crate::MasterChannelConfig,
     value: bool,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| ChannelSettings {
-        master: x.master.parse_zero_length_strings(value),
-        ..x
-    })
+) {
+    unsafe {
+        Config::set(instance, |x| {
+            update_master_config(x, |m| m.parse_zero_length_strings(value))
+        })
+    };
 }
 
-pub(crate) unsafe fn master_channel_start_tcp_client(
+pub(crate) unsafe fn master_channel_create_tcp_client(
     runtime: *mut crate::runtime::Runtime,
+    client: *mut crate::TcpClientConfig,
     config: *mut crate::MasterChannelConfig,
-    client: *mut crate::TcpClient,
+    listener: ffi::ClientStateListener,
 ) -> Result<*mut MasterChannel, ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
-    let config = Config::copy(config)?.to_config();
-    let client = Slot::take_from(client)?;
-    spawn_stream_master(&runtime, config, |builder| builder.tcp_client(client))
+    let runtime = unsafe { crate::runtime_handle(runtime) }?;
+    let client = unsafe { Config::copy(client) }?.client(listener);
+    let config = unsafe { Config::copy(config) }?;
+    spawn_stream_master(runtime, config, |builder| builder.tcp_client(client))
 }
 
-#[cfg(feature = "serial")]
-pub(crate) unsafe fn master_channel_start_serial(
+pub(crate) unsafe fn master_channel_create_tls_client(
     runtime: *mut crate::runtime::Runtime,
+    client: *mut crate::TcpClientConfig,
+    tls: *mut crate::TlsClientConfig,
     config: *mut crate::MasterChannelConfig,
-    port: *mut crate::SerialPort,
+    listener: ffi::ClientStateListener,
 ) -> Result<*mut MasterChannel, ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
-    let config = Config::copy(config)?.to_config();
-    let port = Slot::take_from(port)?;
-    spawn_stream_master(&runtime, config, |builder| builder.serial(port))
+    let runtime = unsafe { crate::runtime_handle(runtime) }?;
+    let client = with_tls(unsafe { Config::copy(client) }?.client(listener), unsafe {
+        Config::copy(tls)
+    }?);
+    let config = unsafe { Config::copy(config) }?;
+    spawn_stream_master(runtime, config, |builder| builder.tcp_client(client))
 }
 
-#[cfg(not(feature = "serial"))]
-pub(crate) unsafe fn master_channel_start_serial(
-    _runtime: *mut crate::runtime::Runtime,
-    _config: *mut crate::MasterChannelConfig,
-    _port: *mut crate::SerialPort,
-) -> Result<*mut MasterChannel, ParamError> {
-    Err(ParamError::NoSupport)
-}
-
-pub(crate) unsafe fn master_channel_start_udp(
+pub(crate) unsafe fn master_channel_create_serial(
     runtime: *mut crate::runtime::Runtime,
+    port: *mut crate::SerialPortConfig,
     config: *mut crate::MasterChannelConfig,
-    endpoint: *mut crate::UdpEndpoint,
+    listener: ffi::PortStateListener,
 ) -> Result<*mut MasterChannel, ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
-    let config = Config::copy(config)?.to_config();
-    let endpoint = Slot::take_from(endpoint)?;
+    let runtime = unsafe { crate::runtime_handle(runtime) }?;
+    let port = unsafe { Config::copy(port) }?;
+    let config = unsafe { Config::copy(config) }?;
+    spawn_stream_master(runtime, config, |builder| port.master(builder, listener))
+}
+
+pub(crate) unsafe fn master_channel_create_udp(
+    runtime: *mut crate::runtime::Runtime,
+    udp: *mut crate::MasterUdpConfig,
+    config: *mut crate::MasterChannelConfig,
+) -> Result<*mut MasterChannel, ParamError> {
+    let runtime = unsafe { crate::runtime_handle(runtime) }?;
+    let udp = unsafe { Config::copy(udp) }?;
+    let config = unsafe { Config::copy(config) }?;
     let (builder, channel) = UdpMasterBuilder::new(config);
-    runtime.spawn(builder.udp(endpoint).run())?;
-    Ok(MasterChannel::create(
-        runtime.clone(),
-        Channel::Udp(channel),
-    ))
-}
-
-#[cfg(feature = "tls")]
-impl TryFrom<ffi::TlsClientConfig> for TlsClientConfig {
-    type Error = ffi::ParamError;
-
-    fn try_from(value: ffi::TlsClientConfig) -> Result<Self, Self::Error> {
-        use std::path::Path;
-
-        let optional_password = match value.password().to_str()? {
-            "" => None,
-            password => Some(password),
-        };
-
-        let peer_cert_path = Path::new(value.peer_cert_path().to_str()?);
-        let local_cert_path = Path::new(value.local_cert_path().to_str()?);
-        let private_key_path = Path::new(value.private_key_path().to_str()?);
-
-        let config = match value.certificate_mode() {
-            ffi::CertificateMode::AuthorityBased => {
-                let expected_subject_name = value.dns_name().to_str()?;
-
-                let expected_subject_name =
-                    if value.allow_server_name_wildcard && expected_subject_name == "*" {
-                        None
-                    } else {
-                        Some(expected_subject_name.to_string())
-                    };
-
-                TlsClientConfig::full_pki(
-                    expected_subject_name,
-                    peer_cert_path,
-                    local_cert_path,
-                    private_key_path,
-                    optional_password,
-                    value.min_tls_version().into(),
-                )
-            }
-            ffi::CertificateMode::SelfSigned => TlsClientConfig::self_signed(
-                peer_cert_path,
-                local_cert_path,
-                private_key_path,
-                optional_password,
-                value.min_tls_version().into(),
-            ),
-        }
-        .map_err(|err| {
-            tracing::error!("TLS error: {}", err);
-            err
-        })?;
-
-        Ok(config)
-    }
-}
-
-/// The completion of a request: `callback` in a promise that reports a failure if it's dropped
-/// uncompleted. Callers build it only once the request is queued, through `|| completion(..)`.
-fn completion<T, V>(callback: T) -> impl FnOnce(V) + Send + Sync + 'static
-where
-    T: sfio_promise::FutureType<V> + Send + Sync + 'static,
-    V: Send + Sync + 'static,
-{
-    let promise = sfio_promise::wrap(callback);
-    move |res| promise.complete(res)
+    runtime.spawn(builder.udp(udp).run())?;
+    Ok(MasterChannel::create(runtime, MasterHandle::Udp(channel)))
 }
 
 pub(crate) unsafe fn master_channel_destroy(channel: *mut MasterChannel) {
     if !channel.is_null() {
-        let channel = Box::from_raw(channel);
+        let channel = unsafe { Box::from_raw(channel) };
         // stop the master even if something else still holds a handle to it
         channel.handle.shutdown();
     }
 }
 
 pub(crate) unsafe fn master_channel_shutdown(channel: *mut MasterChannel) {
-    if let Some(channel) = channel.as_ref() {
+    if let Some(channel) = unsafe { channel.as_ref() } {
         channel.handle.shutdown();
     }
 }
 
 pub(crate) unsafe fn master_channel_enable(channel: *mut crate::MasterChannel) {
-    if let Some(channel) = channel.as_ref() {
+    if let Some(channel) = unsafe { channel.as_ref() } {
         channel.handle.enable();
     }
 }
 
 pub(crate) unsafe fn master_channel_disable(channel: *mut crate::MasterChannel) {
-    if let Some(channel) = channel.as_ref() {
+    if let Some(channel) = unsafe { channel.as_ref() } {
         channel.handle.disable();
     }
 }
@@ -373,11 +249,11 @@ pub(crate) unsafe fn master_channel_add_association(
     read_handler: ffi::ReadHandler,
     master_application: ffi::MasterApplication,
 ) -> Result<ffi::AssociationId, ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(address)?;
-    let config = Config::copy(config)?;
+    let config = unsafe { Config::copy(config) }?;
 
-    let Channel::Stream(stream) = &channel.channel else {
+    let MasterHandle::Stream(stream) = &channel.handle else {
         return Err(ffi::ParamError::WrongChannelType);
     };
     let app = Application::new(read_handler, master_application);
@@ -392,17 +268,18 @@ pub(crate) unsafe fn master_channel_add_association(
 pub(crate) unsafe fn master_channel_add_udp_association(
     channel: *mut MasterChannel,
     address: u16,
-    destination: &CStr,
+    destination_address: &CStr,
+    destination_port: u16,
     config: *mut crate::AssociationConfig,
     read_handler: ffi::ReadHandler,
     master_application: ffi::MasterApplication,
 ) -> Result<ffi::AssociationId, ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(address)?;
-    let config = Config::copy(config)?;
-    let destination: SocketAddr = destination.to_str()?.parse()?;
+    let config = unsafe { Config::copy(config) }?;
+    let destination = crate::transport::socket_addr(destination_address, destination_port)?;
 
-    let Channel::Udp(udp) = &channel.channel else {
+    let MasterHandle::Udp(udp) = &channel.handle else {
         return Err(ffi::ParamError::WrongChannelType);
     };
     let app = Application::new(read_handler, master_application);
@@ -419,100 +296,112 @@ pub(crate) fn association_config_create() -> *mut crate::AssociationConfig {
 }
 
 pub(crate) unsafe fn association_config_destroy(instance: *mut crate::AssociationConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
 pub(crate) unsafe fn association_config_set_response_timeout(
     instance: *mut crate::AssociationConfig,
     value: Duration,
-) -> Result<(), ParamError> {
+) {
     let timeout = Period::saturating(value);
-    Config::update(instance, |x| x.response_timeout(timeout))
+    unsafe { Config::set(instance, |x| x.response_timeout(timeout)) };
 }
 
 pub(crate) unsafe fn association_config_set_disable_unsol_classes(
     instance: *mut crate::AssociationConfig,
     value: ffi::EventClasses,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| {
-        x.disable_unsol_classes(convert_event_classes(&value))
-    })
+) {
+    unsafe {
+        Config::set(instance, |x| {
+            x.disable_unsol_classes(convert_event_classes(&value))
+        })
+    };
 }
 
 pub(crate) unsafe fn association_config_set_enable_unsol_classes(
     instance: *mut crate::AssociationConfig,
     value: ffi::EventClasses,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| {
-        x.enable_unsol_classes(convert_event_classes(&value))
-    })
+) {
+    unsafe {
+        Config::set(instance, |x| {
+            x.enable_unsol_classes(convert_event_classes(&value))
+        })
+    };
 }
 
 pub(crate) unsafe fn association_config_set_startup_integrity_classes(
     instance: *mut crate::AssociationConfig,
     value: ffi::Classes,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| {
-        x.startup_integrity_classes(convert_classes(&value))
-    })
+) {
+    unsafe {
+        Config::set(instance, |x| {
+            x.startup_integrity_classes(convert_classes(&value))
+        })
+    };
 }
 
 pub(crate) unsafe fn association_config_set_auto_time_sync(
     instance: *mut crate::AssociationConfig,
     value: ffi::AutoTimeSync,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| {
-        x.auto_time_sync(convert_auto_time_sync(&value))
-    })
+) {
+    unsafe {
+        Config::set(instance, |x| {
+            x.auto_time_sync(convert_auto_time_sync(&value))
+        })
+    };
 }
 
 pub(crate) unsafe fn association_config_set_auto_tasks_retry_strategy(
     instance: *mut crate::AssociationConfig,
     value: ffi::RetryStrategy,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| x.auto_tasks_retry_strategy(value.into()))
+) {
+    unsafe { Config::set(instance, |x| x.auto_tasks_retry_strategy(value.into())) };
 }
 
 pub(crate) unsafe fn association_config_set_keep_alive(
     instance: *mut crate::AssociationConfig,
     value: Duration,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| x.keep_alive(crate::keep_alive(value)))
+) {
+    unsafe { Config::set(instance, |x| x.keep_alive(crate::optional_period(value))) };
 }
 
 pub(crate) unsafe fn association_config_set_auto_integrity_scan_on_buffer_overflow(
     instance: *mut crate::AssociationConfig,
     value: bool,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| {
-        x.auto_integrity_scan_on_buffer_overflow(value)
-    })
+) {
+    unsafe {
+        Config::set(instance, |x| {
+            x.auto_integrity_scan_on_buffer_overflow(value)
+        })
+    };
 }
 
 pub(crate) unsafe fn association_config_set_event_scan_on_events_available(
     instance: *mut crate::AssociationConfig,
     value: ffi::EventClasses,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| {
-        x.event_scan_on_events_available(convert_event_classes(&value))
-    })
+) {
+    unsafe {
+        Config::set(instance, |x| {
+            x.event_scan_on_events_available(convert_event_classes(&value))
+        })
+    };
 }
 
 pub(crate) unsafe fn association_config_set_max_queued_user_requests(
     instance: *mut crate::AssociationConfig,
     value: u16,
-) -> Result<(), ParamError> {
+) {
     // a limit of 0 can't be represented, so it's clamped to 1, as the channel's request queue
     // size is
     let value = NonZeroU16::new(value).unwrap_or(NonZeroU16::MIN);
-    Config::update(instance, |x| x.max_queued_user_requests(value))
+    unsafe { Config::set(instance, |x| x.max_queued_user_requests(value)) };
 }
 
 pub(crate) unsafe fn master_channel_remove_association(
     channel: *mut crate::MasterChannel,
     id: ffi::AssociationId,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let endpoint = EndpointAddress::try_new(id.address)?;
 
     channel
@@ -528,9 +417,9 @@ pub(crate) unsafe fn master_channel_add_poll(
     request: *mut crate::ReadRequest,
     period: std::time::Duration,
 ) -> Result<ffi::PollId, ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(id.address)?;
-    let request = request.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let request = unsafe { request.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
 
     let association = dnp3::ffi::association(address, &channel.handle);
     let handle = channel
@@ -547,7 +436,7 @@ pub(crate) unsafe fn master_channel_remove_poll(
     channel: *mut crate::MasterChannel,
     poll: ffi::PollId,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let endpoint = EndpointAddress::try_new(poll.association_id)?;
 
     let poll = dnp3::ffi::poll(endpoint, poll.id, &channel.handle);
@@ -561,12 +450,10 @@ pub(crate) unsafe fn master_channel_demand_poll(
     channel: *mut crate::MasterChannel,
     poll: ffi::PollId,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let endpoint = EndpointAddress::try_new(poll.association_id)?;
 
-    let poll = dnp3::ffi::poll(endpoint, poll.id, &channel.handle);
-
-    channel.runtime.block_on(poll.demand())??;
+    requests::demand_poll(&channel.handle, endpoint, poll.id)?;
 
     Ok(())
 }
@@ -577,14 +464,15 @@ pub(crate) unsafe fn master_channel_read(
     request: *mut crate::ReadRequest,
     callback: ffi::ReadTaskCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let request = request
-        .as_ref()
+    let request = unsafe { request.as_ref() }
         .ok_or(ffi::ParamError::NullParameter)?
         .clone_inner();
 
-    requests::read(&channel.handle, address, request, || completion(callback))?;
+    requests::read(&channel.handle, address, request, |result| {
+        callback.complete(result)
+    })?;
     Ok(())
 }
 
@@ -594,14 +482,14 @@ pub(crate) unsafe fn master_channel_write_dead_bands(
     request: *mut crate::WriteDeadBandRequest,
     callback: ffi::EmptyResponseCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let request = request.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let request = unsafe { request.as_mut() }.ok_or(ffi::ParamError::NullParameter)?;
     requests::write_dead_bands(
         &channel.handle,
         address,
         || request.build(),
-        || completion(callback),
+        |result| callback.complete(result),
     )?;
     Ok(())
 }
@@ -613,16 +501,19 @@ pub(crate) unsafe fn master_channel_send_and_expect_empty_response(
     request: *mut crate::Request,
     callback: ffi::EmptyResponseCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let function: dnp3::app::FunctionCode = function.into();
-    let request = request
-        .as_ref()
+    let request = unsafe { request.as_ref() }
         .ok_or(ffi::ParamError::NullParameter)?
         .clone_inner();
-    requests::send_and_expect_empty_response(&channel.handle, address, function, request, || {
-        completion(callback)
-    })?;
+    requests::send_and_expect_empty_response(
+        &channel.handle,
+        address,
+        function,
+        request,
+        |result| callback.complete(result),
+    )?;
     Ok(())
 }
 
@@ -633,15 +524,14 @@ pub(crate) unsafe fn master_channel_read_with_handler(
     handler: ffi::ReadHandler,
     callback: ffi::ReadTaskCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let request = request
-        .as_ref()
+    let request = unsafe { request.as_ref() }
         .ok_or(ffi::ParamError::NullParameter)?
         .clone_inner();
 
-    requests::read_with_handler(&channel.handle, address, request, handler, || {
-        completion(callback)
+    requests::read_with_handler(&channel.handle, address, request, handler, |result| {
+        callback.complete(result)
     })?;
     Ok(())
 }
@@ -653,16 +543,15 @@ pub(crate) unsafe fn master_channel_operate(
     commands: *mut crate::CommandSet,
     callback: ffi::CommandTaskCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let headers = commands
-        .as_ref()
+    let headers = unsafe { commands.as_ref() }
         .ok_or(ffi::ParamError::NullParameter)?
         .clone()
         .build();
 
-    requests::operate(&channel.handle, address, mode.into(), headers, || {
-        completion(callback)
+    requests::operate(&channel.handle, address, mode.into(), headers, |result| {
+        callback.complete(result)
     })?;
     Ok(())
 }
@@ -673,17 +562,15 @@ pub(crate) unsafe fn master_channel_operate_no_ack(
     commands: *mut crate::CommandSet,
     callback: ffi::CommandTaskCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let headers = commands
-        .as_ref()
+    let headers = unsafe { commands.as_ref() }
         .ok_or(ffi::ParamError::NullParameter)?
         .clone()
         .build();
 
-    requests::operate_no_ack(&channel.handle, address, headers, || {
-        let promise = sfio_promise::wrap(callback);
-        move |res: Result<(), TaskError>| promise.complete(res.map_err(CommandError::from))
+    requests::operate_no_ack(&channel.handle, address, headers, |res| {
+        callback.complete(res.map_err(CommandError::from))
     })?;
     Ok(())
 }
@@ -695,7 +582,7 @@ impl From<CommandError> for ffi::CommandError {
             CommandErrorKind::BadStatus(_) => Self::BadStatus,
             CommandErrorKind::HeaderMismatch => Self::HeaderMismatch,
             // a kind added before the bindings have a value for it
-            _ => Self::NoConnection,
+            _ => Self::InternalError,
         }
     }
 }
@@ -709,7 +596,7 @@ impl From<TimeSyncError> for ffi::TimeSyncError {
             TimeSyncErrorKind::Overflow => Self::Overflow,
             TimeSyncErrorKind::StillNeedsTime => Self::StillNeedsTime,
             // a kind added before the bindings have a value for it
-            _ => Self::NoConnection,
+            _ => Self::InternalError,
         }
     }
 }
@@ -720,11 +607,11 @@ pub(crate) unsafe fn master_channel_synchronize_time(
     mode: ffi::TimeSyncMode,
     callback: ffi::TimeSyncTaskCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    requests::synchronize_time(&channel.handle, address, mode.into(), || {
-        completion(callback)
+    requests::synchronize_time(&channel.handle, address, mode.into(), |result| {
+        callback.complete(result)
     })?;
     Ok(())
 }
@@ -734,10 +621,10 @@ pub(crate) unsafe fn master_channel_cold_restart(
     association: ffi::AssociationId,
     callback: ffi::RestartTaskCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    requests::cold_restart(&channel.handle, address, || completion(callback))?;
+    requests::cold_restart(&channel.handle, address, |result| callback.complete(result))?;
     Ok(())
 }
 
@@ -746,10 +633,10 @@ pub(crate) unsafe fn master_channel_warm_restart(
     association: ffi::AssociationId,
     callback: ffi::RestartTaskCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    requests::warm_restart(&channel.handle, address, || completion(callback))?;
+    requests::warm_restart(&channel.handle, address, |result| callback.complete(result))?;
     Ok(())
 }
 
@@ -767,7 +654,16 @@ pub(crate) unsafe fn master_channel_read_file(
     config: ffi::FileReadConfig,
     reader: ffi::FileReader,
 ) -> Result<(), ffi::ParamError> {
-    master_channel_read_file_internal(channel, association, remote_file_path, config, reader, None)
+    unsafe {
+        master_channel_read_file_internal(
+            channel,
+            association,
+            remote_file_path,
+            config,
+            reader,
+            None,
+        )
+    }
 }
 
 pub(crate) unsafe fn master_channel_read_file_with_auth(
@@ -781,14 +677,16 @@ pub(crate) unsafe fn master_channel_read_file_with_auth(
 ) -> Result<(), ffi::ParamError> {
     let credentials = credentials(user_name, password)?;
 
-    master_channel_read_file_internal(
-        channel,
-        association,
-        remote_file_path,
-        config,
-        reader,
-        Some(credentials),
-    )
+    unsafe {
+        master_channel_read_file_internal(
+            channel,
+            association,
+            remote_file_path,
+            config,
+            reader,
+            Some(credentials),
+        )
+    }
 }
 
 unsafe fn master_channel_read_file_internal(
@@ -799,7 +697,7 @@ unsafe fn master_channel_read_file_internal(
     reader: ffi::FileReader,
     credentials: Option<dnp3::master::FileCredentials>,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let remote_file_path = remote_file_path.to_str()?.to_string();
     let config: FileReadConfig = config.into();
@@ -821,7 +719,16 @@ pub(crate) unsafe fn master_channel_read_directory(
     config: ffi::DirReadConfig,
     callback: ffi::ReadDirectoryCallback,
 ) -> Result<(), ffi::ParamError> {
-    master_channel_read_directory_generic(channel, association, dir_path, config, callback, None)
+    unsafe {
+        master_channel_read_directory_generic(
+            channel,
+            association,
+            dir_path,
+            config,
+            callback,
+            None,
+        )
+    }
 }
 
 pub(crate) unsafe fn master_channel_read_directory_with_auth(
@@ -835,14 +742,16 @@ pub(crate) unsafe fn master_channel_read_directory_with_auth(
 ) -> Result<(), ffi::ParamError> {
     let credentials = credentials(user_name, password)?;
 
-    master_channel_read_directory_generic(
-        channel,
-        association,
-        dir_path,
-        config,
-        callback,
-        Some(credentials),
-    )
+    unsafe {
+        master_channel_read_directory_generic(
+            channel,
+            association,
+            dir_path,
+            config,
+            callback,
+            Some(credentials),
+        )
+    }
 }
 
 unsafe fn master_channel_read_directory_generic(
@@ -853,7 +762,7 @@ unsafe fn master_channel_read_directory_generic(
     callback: ffi::ReadDirectoryCallback,
     credentials: Option<FileCredentials>,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let dir_path = dir_path.to_str()?.to_string();
 
@@ -864,7 +773,7 @@ unsafe fn master_channel_read_directory_generic(
         dir_path,
         config,
         credentials,
-        || completion(callback),
+        |result| callback.complete(result),
     )?;
     Ok(())
 }
@@ -875,11 +784,13 @@ pub(crate) unsafe fn master_channel_get_file_info(
     file_name: &CStr,
     callback: ffi::FileInfoCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let file_name = file_name.to_str()?.to_string();
 
-    requests::get_file_info(&channel.handle, address, file_name, || completion(callback))?;
+    requests::get_file_info(&channel.handle, address, file_name, |result| {
+        callback.complete(result)
+    })?;
     Ok(())
 }
 
@@ -890,38 +801,74 @@ pub(crate) unsafe fn master_channel_get_file_auth_key(
     password: &CStr,
     callback: ffi::FileAuthCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    let credentials = FileCredentials::new(user_name.to_str()?, password.to_str()?);
+    let credentials = credentials(user_name, password)?;
 
-    requests::get_file_auth_key(&channel.handle, address, credentials, || {
-        completion(callback)
+    requests::get_file_auth_key(&channel.handle, address, credentials, |result| {
+        callback.complete(result)
     })?;
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn open_file_request_create(
+    file_name: &CStr,
+    file_mode: ffi::FileMode,
+    permissions: ffi::Permissions,
+) -> Result<*mut crate::OpenFileRequest, ParamError> {
+    let mode = match file_mode {
+        ffi::FileMode::Write => OpenMode::Write,
+        ffi::FileMode::Append => OpenMode::Append,
+    };
+    let request = OpenFileRequest::new(file_name.to_str()?, mode, permissions.into());
+    Ok(Config::create(request))
+}
+
+pub(crate) unsafe fn open_file_request_destroy(instance: *mut crate::OpenFileRequest) {
+    unsafe { Config::destroy(instance) }
+}
+
+pub(crate) unsafe fn open_file_request_set_auth_key(
+    instance: *mut crate::OpenFileRequest,
+    value: u32,
+) {
+    unsafe { Config::set(instance, |x| x.auth_key(AuthKey::new(value))) };
+}
+
+pub(crate) unsafe fn open_file_request_set_file_size(
+    instance: *mut crate::OpenFileRequest,
+    value: u32,
+) {
+    unsafe { Config::set(instance, |x| x.file_size(value)) };
+}
+
+pub(crate) unsafe fn open_file_request_set_time_created(
+    instance: *mut crate::OpenFileRequest,
+    value: u64,
+) {
+    unsafe { Config::set(instance, |x| x.time_created(Timestamp::new(value))) };
+}
+
+pub(crate) unsafe fn open_file_request_set_max_block_size(
+    instance: *mut crate::OpenFileRequest,
+    value: u16,
+) {
+    unsafe { Config::set(instance, |x| x.max_block_size(value)) };
+}
+
 pub(crate) unsafe fn master_channel_open_file(
     channel: *mut crate::MasterChannel,
     association: ffi::AssociationId,
-    file_name: &CStr,
-    auth_key: u32,
-    permissions: ffi::Permissions,
-    file_size: u32,
-    file_mode: ffi::FileMode,
-    max_block_size: u16,
+    request: *mut crate::OpenFileRequest,
     callback: ffi::FileOpenCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let file_name = file_name.to_str()?.to_string();
-    let request = requests::OpenFileRequest::new(file_name, open_mode(file_mode))
-        .auth_key(AuthKey::new(auth_key))
-        .permissions(permissions.into())
-        .file_size(file_size)
-        .max_block_size(max_block_size);
-    requests::open_file(&channel.handle, address, request, || completion(callback))?;
+    let request = unsafe { Config::copy(request) }?;
+    requests::open_file(&channel.handle, address, request, |result| {
+        callback.complete(result)
+    })?;
     Ok(())
 }
 
@@ -934,10 +881,9 @@ pub(crate) unsafe fn master_channel_write_file_block(
     block_data: *const crate::ByteCollection,
     callback: ffi::FileOperationCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let block_data = &block_data
-        .as_ref()
+    let block_data = &unsafe { block_data.as_ref() }
         .ok_or(ffi::ParamError::NullParameter)?
         .inner;
     let mut block_num = BlockNumber::from_raw(block_number);
@@ -951,7 +897,7 @@ pub(crate) unsafe fn master_channel_write_file_block(
         handle,
         block_num,
         || block_data.clone(),
-        || completion(callback),
+        |result| callback.complete(result),
     )?;
     Ok(())
 }
@@ -962,10 +908,12 @@ pub(crate) unsafe fn master_channel_close_file(
     file_handle: u32,
     callback: ffi::FileOperationCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let handle = FileHandle::new(file_handle);
-    requests::close_file(&channel.handle, address, handle, || completion(callback))?;
+    requests::close_file(&channel.handle, address, handle, |result| {
+        callback.complete(result)
+    })?;
     Ok(())
 }
 
@@ -974,32 +922,20 @@ pub(crate) unsafe fn master_channel_check_link_status(
     association: ffi::AssociationId,
     callback: ffi::LinkStatusCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = unsafe { channel.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    requests::check_link_status(&channel.handle, address, || completion(callback))?;
+    requests::check_link_status(&channel.handle, address, |result| callback.complete(result))?;
     Ok(())
 }
 
 pub(crate) unsafe fn master_channel_set_decode_level(
     channel: *mut MasterChannel,
     level: ffi::DecodeLevel,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    requests::set_decode_level(&channel.handle, level.into())?;
-    Ok(())
-}
-
-pub(crate) unsafe fn master_channel_get_decode_level(
-    channel: *mut MasterChannel,
-) -> Result<ffi::DecodeLevel, ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-
-    let result = channel
-        .runtime
-        .block_on(channel.handle.get_decode_level())??;
-
-    Ok(result.into())
+) {
+    if let Some(channel) = unsafe { channel.as_ref() } {
+        channel.handle.set_decode_level(level.into());
+    }
 }
 
 fn convert_event_classes(config: &ffi::EventClasses) -> EventClasses {
@@ -1033,9 +969,8 @@ impl From<ffi::UtcTimestamp> for Option<Timestamp> {
 }
 
 impl Listener<ClientState> for ffi::ClientStateListener {
-    fn update(&mut self, value: ClientState) -> MaybeAsync<()> {
+    async fn update(&mut self, value: ClientState) {
         self.on_change(value.into());
-        MaybeAsync::ready(())
     }
 }
 
@@ -1072,29 +1007,9 @@ impl From<ffi::PermissionSet> for PermissionSet {
     }
 }
 
-#[cfg(feature = "serial")]
-impl Listener<PortState> for ffi::PortStateListener {
-    fn update(&mut self, value: PortState) -> MaybeAsync<()> {
-        self.on_change(value.into());
-        MaybeAsync::ready(())
-    }
-}
-
-#[cfg(feature = "serial")]
-impl From<PortState> for ffi::PortState {
-    fn from(value: PortState) -> Self {
-        match value {
-            PortState::Disabled => Self::Disabled,
-            PortState::Wait(_) => Self::Wait,
-            PortState::Open => Self::Open,
-            PortState::Shutdown => Self::Shutdown,
-        }
-    }
-}
-
 impl From<Utf8Error> for ffi::ParamError {
     fn from(_: Utf8Error) -> Self {
-        Self::StringNotUtf8
+        Self::InvalidUtf8
     }
 }
 
@@ -1104,42 +1019,6 @@ impl From<ffi::RetryStrategy> for RetryStrategy {
             Period::saturating(x.min_delay()),
             Period::saturating(x.max_delay()),
         )
-    }
-}
-
-#[cfg(feature = "serial")]
-impl From<ffi::SerialSettings> for SerialSettings {
-    fn from(from: ffi::SerialSettings) -> Self {
-        Self::default()
-            .baud_rate(from.baud_rate())
-            .data_bits(match from.data_bits() {
-                ffi::DataBits::Five => DataBits::Five,
-                ffi::DataBits::Six => DataBits::Six,
-                ffi::DataBits::Seven => DataBits::Seven,
-                ffi::DataBits::Eight => DataBits::Eight,
-            })
-            .flow_control(match from.flow_control() {
-                ffi::FlowControl::None => FlowControl::None,
-                ffi::FlowControl::Software => FlowControl::Software,
-                ffi::FlowControl::Hardware => FlowControl::Hardware,
-            })
-            .parity(match from.parity() {
-                ffi::Parity::None => Parity::None,
-                ffi::Parity::Odd => Parity::Odd,
-                ffi::Parity::Even => Parity::Even,
-            })
-            .stop_bits(match from.stop_bits() {
-                ffi::StopBits::One => StopBits::One,
-                ffi::StopBits::Two => StopBits::Two,
-            })
-    }
-}
-
-fn open_mode(value: ffi::FileMode) -> requests::OpenMode {
-    match value {
-        ffi::FileMode::Read => requests::OpenMode::Read,
-        ffi::FileMode::Write => requests::OpenMode::Write,
-        ffi::FileMode::Append => requests::OpenMode::Append,
     }
 }
 
@@ -1171,7 +1050,7 @@ impl From<SpecialAddressError> for ffi::ParamError {
 impl From<AssociationError> for ffi::ParamError {
     fn from(error: AssociationError) -> Self {
         match error.kind() {
-            AssociationErrorKind::Shutdown => Self::AlreadyShutdown,
+            AssociationErrorKind::Shutdown => Self::Shutdown,
             AssociationErrorKind::DuplicateAddress => Self::AssociationDuplicateAddress,
             // a kind added before the bindings have a value for it
             _ => Self::NoSupport,
@@ -1182,7 +1061,7 @@ impl From<AssociationError> for ffi::ParamError {
 impl From<PollError> for ffi::ParamError {
     fn from(error: PollError) -> Self {
         match error.kind() {
-            PollErrorKind::Shutdown => Self::AlreadyShutdown,
+            PollErrorKind::Shutdown => Self::Shutdown,
             PollErrorKind::NoSuchAssociation => Self::AssociationDoesNotExist,
             // demanding or removing a poll reports only that the request was queued
             PollErrorKind::NoSuchPoll => Self::AssociationDoesNotExist,
@@ -1219,26 +1098,6 @@ impl FileReader for ffi::FileReader {
     }
 }
 
-#[cfg(feature = "tls")]
-impl From<TlsError> for ffi::ParamError {
-    fn from(error: TlsError) -> Self {
-        match dnp3::ffi::TlsErrorClass::from(error) {
-            dnp3::ffi::TlsErrorClass::InvalidDnsName => Self::InvalidDnsName,
-            dnp3::ffi::TlsErrorClass::Other => Self::OtherTlsError,
-        }
-    }
-}
-
-#[cfg(feature = "tls")]
-impl From<ffi::MinTlsVersion> for MinTlsVersion {
-    fn from(from: ffi::MinTlsVersion) -> Self {
-        match from {
-            ffi::MinTlsVersion::V12 => Self::V12,
-            ffi::MinTlsVersion::V13 => Self::V13,
-        }
-    }
-}
-
 impl From<ffi::ConnectStrategy> for ConnectStrategy {
     fn from(value: ffi::ConnectStrategy) -> Self {
         ConnectStrategy::new(
@@ -1250,12 +1109,15 @@ impl From<ffi::ConnectStrategy> for ConnectStrategy {
 }
 
 macro_rules! define_task_from_impl {
-    ($name:ident, $system_time_not_available:ident, $read_aborted:ident) => {
+    ($name:ident, $system_time_not_available:ident, $read_aborted:ident, $operation_failed:ident) => {
         impl From<TaskErrorKind> for ffi::$name {
             fn from(err: TaskErrorKind) -> Self {
                 match err {
                     TaskErrorKind::TooManyRequests => Self::TooManyRequests,
                     TaskErrorKind::NoConnection => Self::NoConnection,
+                    TaskErrorKind::Io => Self::IoError,
+                    TaskErrorKind::BadFrame => Self::BadFraming,
+                    TaskErrorKind::Internal => Self::InternalError,
                     TaskErrorKind::UnsupportedResponse => Self::UnsupportedResponse,
                     TaskErrorKind::BadResponse => Self::BadResponse,
                     TaskErrorKind::UnsupportedOrBadResponse => Self::UnsupportedOrBadResponse,
@@ -1267,8 +1129,9 @@ macro_rules! define_task_from_impl {
                     TaskErrorKind::IinError => Self::IinError,
                     TaskErrorKind::SystemTimeNotAvailable => Self::$system_time_not_available,
                     TaskErrorKind::ReadAborted => Self::$read_aborted,
+                    TaskErrorKind::OperationFailed => Self::$operation_failed,
                     // a kind added before the bindings have a value for it
-                    _ => Self::NoConnection,
+                    _ => Self::InternalError,
                 }
             }
         }
@@ -1283,15 +1146,26 @@ macro_rules! define_task_from_impl {
 
 // only a time sync reports SystemTimeNotAvailable; the other errors keep the mapping it had before it
 // was a separate variant. Only a read reports ReadAborted; the errors of other tasks never see it,
-// and map it as an unknown kind
-define_task_from_impl!(CommandError, BadResponse, NoConnection);
-define_task_from_impl!(TimeSyncError, SystemTimeNotAvailable, NoConnection);
-define_task_from_impl!(RestartError, BadResponse, NoConnection);
-define_task_from_impl!(ReadError, BadResponse, ReadAborted);
-define_task_from_impl!(LinkStatusError, BadResponse, NoConnection);
-define_task_from_impl!(TaskError, SystemTimeNotAvailable, ReadAborted);
-define_task_from_impl!(EmptyResponseError, BadResponse, NoConnection);
-define_task_from_impl!(FileError, BadResponse, NoConnection);
+// so there it could only be a bug in the library. Only the master application sees OperationFailed:
+// a requester's error names the failure itself, so the other errors keep the mapping it had before
+define_task_from_impl!(CommandError, BadResponse, InternalError, BadResponse);
+define_task_from_impl!(
+    TimeSyncError,
+    SystemTimeNotAvailable,
+    InternalError,
+    BadResponse
+);
+define_task_from_impl!(RestartError, BadResponse, InternalError, BadResponse);
+define_task_from_impl!(ReadError, BadResponse, ReadAborted, BadResponse);
+define_task_from_impl!(LinkStatusError, BadResponse, InternalError, BadResponse);
+define_task_from_impl!(
+    TaskError,
+    SystemTimeNotAvailable,
+    ReadAborted,
+    OperationFailed
+);
+define_task_from_impl!(EmptyResponseError, BadResponse, InternalError, BadResponse);
+define_task_from_impl!(FileError, BadResponse, InternalError, BadResponse);
 
 impl From<ffi::FileReadConfig> for FileReadConfig {
     fn from(value: ffi::FileReadConfig) -> Self {

@@ -13,9 +13,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::app::Period;
 use crate::decode::PhysDecodeLevel;
-use crate::phys::display::PhysDisplay;
-use crate::phys::udp::UdpLayer;
 use crate::phys::PhysAddr;
+use crate::phys::display::display_phys;
+use crate::phys::udp::UdpLayer;
 use crate::util::deadline::timeout;
 
 /// How long a write may take unless configured otherwise
@@ -39,13 +39,7 @@ pub(crate) enum PhysLayer {
     #[cfg(feature = "serial")]
     Serial(tokio_serial::SerialStream),
     #[cfg(test)]
-    Mock(sfio_tokio_mock_io::Mock),
-    /// a stream with a bounded buffer, so writes can wait on the peer
-    #[cfg(test)]
-    Duplex(tokio::io::DuplexStream),
-    /// TLS over a [`Self::Duplex`] stream, flushed like [`Self::Tls`]
-    #[cfg(all(test, feature = "tls"))]
-    TlsDuplex(Box<tokio_rustls::TlsStream<tokio::io::DuplexStream>>),
+    Test(tests::TestStream),
 }
 
 impl std::fmt::Debug for PhysLayer {
@@ -58,11 +52,7 @@ impl std::fmt::Debug for PhysLayer {
             #[cfg(feature = "serial")]
             Self::Serial(_) => f.write_str("Serial"),
             #[cfg(test)]
-            Self::Mock(_) => f.write_str("Mock"),
-            #[cfg(test)]
-            Self::Duplex(_) => f.write_str("Duplex"),
-            #[cfg(all(test, feature = "tls"))]
-            Self::TlsDuplex(_) => f.write_str("TlsDuplex"),
+            Self::Test(_) => f.write_str("Test"),
         }
     }
 }
@@ -84,16 +74,6 @@ impl PhysLayer {
     #[cfg(feature = "serial")]
     pub(crate) fn serial(stream: tokio_serial::SerialStream) -> Self {
         Self::Serial(stream)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn mock(mock: sfio_tokio_mock_io::Mock) -> Self {
-        Self::Mock(mock)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn duplex(stream: tokio::io::DuplexStream) -> Self {
-        Self::Duplex(stream)
     }
 
     pub(crate) async fn read(
@@ -118,33 +98,17 @@ impl PhysLayer {
                 (count, PhysAddr::NONE)
             }
             #[cfg(test)]
-            Self::Mock(x) => {
-                let count = x.read(buffer).await?;
-                (count, PhysAddr::NONE)
-            }
-            #[cfg(test)]
-            Self::Duplex(x) => {
-                let count = x.read(buffer).await?;
-                (count, PhysAddr::NONE)
-            }
-            #[cfg(all(test, feature = "tls"))]
-            Self::TlsDuplex(x) => {
-                let count = x.read(buffer).await?;
-                (count, PhysAddr::NONE)
-            }
+            Self::Test(x) => (x.read(buffer).await?, PhysAddr::NONE),
         };
 
         if length == 0 {
-            return Err(std::io::Error::new(
-                ErrorKind::UnexpectedEof,
-                "read return 0",
-            ));
+            return Err(ErrorKind::UnexpectedEof.into());
         }
 
-        if level.enabled() {
-            if let Some(x) = buffer.get(0..length) {
-                tracing::info!("PHYS RX - {}", PhysDisplay::new(level, x))
-            }
+        if level.enabled()
+            && let Some(x) = buffer.get(0..length)
+        {
+            tracing::info!("PHYS RX - {}", display_phys(level, x))
         }
 
         Ok((length, addr))
@@ -166,7 +130,7 @@ impl PhysLayer {
         settings: PhysSettings,
     ) -> impl Future<Output = Result<(), std::io::Error>> + 'a {
         if settings.level.enabled() {
-            tracing::info!("PHYS TX - {}", PhysDisplay::new(settings.level, frame));
+            tracing::info!("PHYS TX - {}", display_phys(settings.level, frame));
         }
 
         // a peer that stops reading would otherwise hold the session in this write for as long
@@ -193,11 +157,7 @@ impl PhysLayer {
             #[cfg(feature = "serial")]
             Self::Serial(x) => x.write_all(frame).await,
             #[cfg(test)]
-            Self::Mock(x) => x.write_all(frame).await,
-            #[cfg(test)]
-            Self::Duplex(x) => x.write_all(frame).await,
-            #[cfg(all(test, feature = "tls"))]
-            Self::TlsDuplex(x) => write_flushed(x.as_mut(), frame).await,
+            Self::Test(x) => x.write(frame).await,
         }
     }
 }
@@ -217,32 +177,67 @@ mod tests {
     use std::pin::pin;
     use std::time::Duration;
 
+    use sfio_tokio_mock_io::Mock;
+    use tokio::io::DuplexStream;
     use tokio::time::Instant;
 
     use super::*;
-    use crate::util::test_support::{longest_delay_from, poll_once, watchdog, MASTER_REQUEST};
+    use crate::phys::socket::Socket;
+    use crate::util::test_support::{MASTER_REQUEST, longest_delay_from, poll_once, watchdog};
 
-    // catches a write with no timeout, which a peer that stops reading stalls for good, and a
-    // timeout reported as another kind of error
-    #[tokio::test(start_paused = true)]
-    async fn a_write_that_outlasts_the_write_timeout_fails_as_timed_out() {
-        watchdog(async {
-            // room for part of the frame, and a peer that reads nothing
-            let (stream, _peer) = tokio::io::duplex(4);
-            let mut phys = PhysLayer::duplex(stream);
-            let settings = PhysSettings {
-                level: PhysDecodeLevel::Nothing,
-                write_timeout: Period::from_secs(2),
-            };
+    /// The in-memory streams tests run a session over
+    pub(crate) enum TestStream {
+        Mock(Mock),
+        /// a stream with a bounded buffer, so writes can wait on the peer
+        Duplex(DuplexStream),
+        /// TLS over a [`Self::Duplex`] stream, flushed like [`PhysLayer::Tls`]
+        #[cfg(feature = "tls")]
+        TlsDuplex(Box<tokio_rustls::TlsStream<DuplexStream>>),
+    }
 
-            let started = tokio::time::Instant::now();
-            let result = phys
-                .write_frame(&MASTER_REQUEST, PhysAddr::NONE, settings)
-                .await;
-            assert_eq!(result.map_err(|err| err.kind()), Err(ErrorKind::TimedOut));
-            assert_eq!(started.elapsed(), Duration::from_secs(2));
-        })
-        .await;
+    impl TestStream {
+        pub(super) async fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            match self {
+                Self::Mock(x) => x.read(buffer).await,
+                Self::Duplex(x) => x.read(buffer).await,
+                #[cfg(feature = "tls")]
+                Self::TlsDuplex(x) => x.read(buffer).await,
+            }
+        }
+
+        pub(super) async fn write(&mut self, frame: &[u8]) -> std::io::Result<()> {
+            match self {
+                Self::Mock(x) => x.write_all(frame).await,
+                Self::Duplex(x) => x.write_all(frame).await,
+                #[cfg(feature = "tls")]
+                Self::TlsDuplex(x) => write_flushed(x.as_mut(), frame).await,
+            }
+        }
+    }
+
+    impl PhysLayer {
+        pub(crate) fn mock(mock: Mock) -> Self {
+            Self::Test(TestStream::Mock(mock))
+        }
+
+        pub(crate) fn duplex(stream: DuplexStream) -> Self {
+            Self::Test(TestStream::Duplex(stream))
+        }
+    }
+
+    impl Socket for DuplexStream {
+        fn set_nodelay(&self, _: bool) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn into_phys(self) -> PhysLayer {
+            PhysLayer::duplex(self)
+        }
+
+        #[cfg(feature = "tls")]
+        fn into_tls_phys(stream: tokio_rustls::TlsStream<Self>) -> PhysLayer {
+            PhysLayer::Test(TestStream::TlsDuplex(Box::new(stream)))
+        }
     }
 
     /// Catches a write timeout added to the clock without the clamp the session's sleeps use:

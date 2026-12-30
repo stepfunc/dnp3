@@ -8,8 +8,8 @@ use std::net::SocketAddr;
 
 use crate::app::RetryStrategy;
 use crate::link::LinkReadMode;
-use crate::udp::factory::UdpFactory;
 use crate::udp::UdpSocketMode;
+use crate::udp::factory::UdpFactory;
 use dnp3_core::outstation::OutstationTransport;
 
 /// The UDP socket of an outstation
@@ -25,10 +25,7 @@ pub struct OutstationUdpConfig {
 impl OutstationUdpConfig {
     /// A socket bound to `local`, for the master at `remote`
     ///
-    /// With [`UdpSocketMode::OneToOne`], the default, the outstation reads from and answers only
-    /// `remote`, matching its address and port. With [`UdpSocketMode::OneToMany`], it answers each
-    /// request at its source address and port, and sends unsolicited responses and link status
-    /// requests to `remote`.
+    /// How the outstation uses `remote` depends on the [`UdpSocketMode`].
     pub fn new(local: SocketAddr, remote: SocketAddr) -> Self {
         Self {
             local,
@@ -70,8 +67,11 @@ impl OutstationUdpConfig {
 
     pub(crate) fn factory(&self) -> UdpFactory {
         match self.socket_mode {
-            UdpSocketMode::OneToOne => UdpFactory::connected(self.local, self.remote),
-            UdpSocketMode::OneToMany => UdpFactory::bound(self.local),
+            UdpSocketMode::OneToOne => UdpFactory::Connected {
+                local: self.local,
+                remote: self.remote,
+            },
+            UdpSocketMode::OneToMany => UdpFactory::Bound(self.local),
         }
     }
 

@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,8 @@ constexpr uint16_t MASTER_ADDRESS = 1;
 // default endpoints and serial port, the optional command line argument replaces them
 constexpr const char *TCP_ENDPOINT = "127.0.0.1:20000";
 constexpr const char *TLS_ENDPOINT = "127.0.0.1:20001";
-constexpr const char *UDP_LOCAL_ENDPOINT = "127.0.0.1:20000";
+constexpr const char *UDP_LOCAL_ADDRESS = "127.0.0.1";
+constexpr uint16_t UDP_LOCAL_PORT = 20000;
 constexpr const char *UDP_REMOTE_ENDPOINT = "127.0.0.1:20001";
 constexpr const char *SERIAL_PORT = "/dev/ttyS0";
 
@@ -41,15 +43,20 @@ constexpr const char *SELF_SIGNED_ENTITY_KEY = "./certs/self_signed/entity2_key.
 // number of points of each type in the example's database
 constexpr uint16_t POINT_COUNT = 10;
 
-void run_tcp_server(Runtime &runtime, const std::string &endpoint);
+// host and port of an endpoint, which the bindings take separately
+struct HostAndPort {
+    std::string host;
+    uint16_t port;
+};
+
 void run_tcp_client(Runtime &runtime, const std::string &endpoint);
 void run_tcp_client_with_connection_handler(Runtime &runtime);
 void run_udp(Runtime &runtime, const std::string &remote_endpoint);
 void run_serial(Runtime &runtime, const std::string &path);
-void run_tls_server(Runtime &runtime, const std::string &endpoint, const TlsServerConfig &config);
-OutstationServer create_server(Runtime &runtime, const std::string &endpoint);
-void run_server(OutstationServer &server);
-Outstation add_outstation(OutstationBuilder &builder);
+void run_tls_server(Runtime &runtime, const std::string &endpoint, TlsServerConfig config);
+void run_server(Runtime &runtime, const std::string &endpoint, TlsServerConfig *tls);
+OutstationServer start_server(Runtime &runtime, OutstationServerBuilder &server_builder, TlsServerConfig *tls);
+Outstation add_outstation(OutstationChannelBuilder &builder);
 void run_outstation(OutstationChannel &channel, Outstation &outstation);
 void print_help();
 OutstationConfig get_outstation_config();
@@ -59,7 +66,9 @@ TlsServerConfig get_tls_self_signed_config();
 std::unique_ptr<OutstationApplication> create_outstation_application();
 std::unique_ptr<ClientConnectionHandler> create_connection_handler();
 Timestamp now();
+uint64_t now_ms();
 Flags online();
+HostAndPort split_endpoint(const std::string &endpoint);
 void print_usage();
 
 int main(int argc, char *argv[])
@@ -79,7 +88,7 @@ int main(int argc, char *argv[])
 
     try {
         if (transport == "tcp-server") {
-            run_tcp_server(runtime, argument ? argument : TCP_ENDPOINT);
+            run_server(runtime, argument ? argument : TCP_ENDPOINT, nullptr);
         }
         else if (transport == "tcp-client") {
             run_tcp_client(runtime, argument ? argument : TCP_ENDPOINT);
@@ -112,32 +121,23 @@ int main(int argc, char *argv[])
     return EXIT_SUCCESS;
 }
 
-OutstationServer create_server(Runtime &runtime, const std::string &endpoint)
-{
-    // ANCHOR: create_tcp_server
-    TcpServer tcp(endpoint);
-    auto server = OutstationServer::create(runtime, tcp, LinkErrorMode::close);
-    // ANCHOR_END: create_tcp_server
-    return server;
-}
-
-void run_tcp_server(Runtime &runtime, const std::string &endpoint)
-{
-    std::cout << "Starting TCP server on " << endpoint << std::endl;
-    auto server = create_server(runtime, endpoint);
-    run_server(server);
-}
-
 void run_tcp_client(Runtime &runtime, const std::string &endpoint)
 {
     std::cout << "Starting TCP client to " << endpoint << std::endl;
-    EndpointList endpoints(endpoint);
-    TcpClient client(endpoints);
-    client.set_listener(client_state_listener([](ClientState state) { std::cout << "client state: " << to_string(state) << std::endl; }));
+    const auto master = split_endpoint(endpoint);
+    // ANCHOR: create_tcp_client
+    EndpointList endpoints(master.host, master.port);
+    TcpClientConfig client(endpoints);
 
-    OutstationBuilder builder;
+    OutstationChannelBuilder builder;
     auto outstation = add_outstation(builder);
-    auto channel = builder.start_tcp_client(runtime, client);
+    auto channel = OutstationChannel::create_tcp_client(
+        runtime,
+        client,
+        builder,
+        client_state_listener([](ClientState state) { std::cout << "client state: " << to_string(state) << std::endl; })
+    );
+    // ANCHOR_END: create_tcp_client
 
     run_outstation(channel, outstation);
 }
@@ -145,12 +145,17 @@ void run_tcp_client(Runtime &runtime, const std::string &endpoint)
 // a TCP client whose connection handler chooses the endpoints and the delays between attempts
 void run_tcp_client_with_connection_handler(Runtime &runtime)
 {
-    auto client = TcpClient::create_with_handler(create_connection_handler(), "custom-outstation" /* span name for logging */);
-    client.set_listener(client_state_listener([](ClientState state) { std::cout << "client state: " << to_string(state) << std::endl; }));
+    TcpHandlerConfig client("custom-outstation"); // the name is for logging
 
-    OutstationBuilder builder;
+    OutstationChannelBuilder builder;
     auto outstation = add_outstation(builder);
-    auto channel = builder.start_tcp_client(runtime, client);
+    auto channel = OutstationChannel::create_tcp_client_with_handler(
+        runtime,
+        client,
+        builder,
+        create_connection_handler(),
+        client_state_listener([](ClientState state) { std::cout << "client state: " << to_string(state) << std::endl; })
+    );
 
     std::cout << "Outstation started with a connection handler: it tries several endpoints with exponential backoff" << std::endl;
     run_outstation(channel, outstation);
@@ -158,13 +163,14 @@ void run_tcp_client_with_connection_handler(Runtime &runtime)
 
 void run_udp(Runtime &runtime, const std::string &remote_endpoint)
 {
-    std::cout << "Starting UDP transport from " << UDP_LOCAL_ENDPOINT << " to " << remote_endpoint << std::endl;
+    std::cout << "Starting UDP transport from " << UDP_LOCAL_ADDRESS << ":" << UDP_LOCAL_PORT << " to " << remote_endpoint << std::endl;
+    const auto master = split_endpoint(remote_endpoint);
     // ANCHOR: create_udp
-    OutstationUdpConfig udp_config(UDP_LOCAL_ENDPOINT, remote_endpoint);
+    OutstationUdpConfig udp_config(UDP_LOCAL_ADDRESS, UDP_LOCAL_PORT, master.host, master.port);
 
-    OutstationBuilder builder;
+    OutstationChannelBuilder builder;
     auto outstation = add_outstation(builder);
-    auto channel = builder.start_udp(runtime, udp_config);
+    auto channel = OutstationChannel::create_udp(runtime, udp_config, builder);
     // ANCHOR_END: create_udp
 
     run_outstation(channel, outstation);
@@ -174,50 +180,69 @@ void run_serial(Runtime &runtime, const std::string &path)
 {
     std::cout << "Starting serial transport on " << path << std::endl;
     // ANCHOR: create_serial_server
-    SerialPort port(path, SerialSettings()); // 9600 8N1, no flow control
-    port.set_listener(port_state_listener([](PortState state) { std::cout << "port state: " << to_string(state) << std::endl; }));
+    SerialPortConfig port(path, SerialSettings()); // 9600 8N1, no flow control
 
-    OutstationBuilder builder;
+    OutstationChannelBuilder builder;
     auto outstation = add_outstation(builder);
-    auto channel = builder.start_serial(runtime, port);
+    auto channel = OutstationChannel::create_serial(
+        runtime,
+        port,
+        builder,
+        port_state_listener([](PortState state) { std::cout << "port state: " << to_string(state) << std::endl; })
+    );
     // ANCHOR_END: create_serial_server
 
     run_outstation(channel, outstation);
 }
 
-void run_tls_server(Runtime &runtime, const std::string &endpoint, const TlsServerConfig &config)
+void run_tls_server(Runtime &runtime, const std::string &endpoint, TlsServerConfig config)
 {
-    std::cout << "Starting TLS server on " << endpoint << std::endl;
-    auto server = create_server(runtime, endpoint);
-    // ANCHOR: create_tls_server
-    server.set_tls(config);
-    // ANCHOR_END: create_tls_server
-
-    run_server(server);
+    run_server(runtime, endpoint, &config);
 }
 
-void run_server(OutstationServer &server)
+// run a TLS server, or a TCP server if `tls` is null
+void run_server(Runtime &runtime, const std::string &endpoint, TlsServerConfig *tls)
 {
+    std::cout << "Starting " << (tls ? "TLS" : "TCP") << " server on " << endpoint << std::endl;
+    const auto local = split_endpoint(endpoint);
+    // ANCHOR: create_tcp_server
+    TcpServerConfig tcp(local.host, local.port);
+    OutstationServerBuilder server_builder(tcp, LinkErrorMode::close);
+    // ANCHOR_END: create_tcp_server
+
     // ANCHOR: tcp_server_add_outstation
-    OutstationBuilder builder;
+    OutstationChannelBuilder builder;
     auto outstation = add_outstation(builder);
     auto filter = AddressFilter::any();
-    auto channel = server.add_channel(
+    auto channel = server_builder.add_channel(
         builder,
         filter,
         connection_state_listener([](ConnectionState state) { std::cout << "connection state: " << to_string(state) << std::endl; })
     );
     // ANCHOR_END: tcp_server_add_outstation
 
-    // ANCHOR: tcp_server_bind
-    server.bind();
-    // ANCHOR_END: tcp_server_bind
-
+    // the server stops when this is destroyed
+    auto server = start_server(runtime, server_builder, tls);
     run_outstation(channel, outstation);
 }
 
+OutstationServer start_server(Runtime &runtime, OutstationServerBuilder &server_builder, TlsServerConfig *tls)
+{
+    if (tls) {
+        auto &tls_config = *tls;
+        // ANCHOR: create_tls_server
+        auto server = OutstationServer::start_tls(runtime, server_builder, tls_config);
+        // ANCHOR_END: create_tls_server
+        return server;
+    }
+    // ANCHOR: tcp_server_bind
+    auto server = OutstationServer::start_tcp(runtime, server_builder);
+    // ANCHOR_END: tcp_server_bind
+    return server;
+}
+
 // the example's one outstation, added to the channel `builder` builds, with its points
-Outstation add_outstation(OutstationBuilder &builder)
+Outstation add_outstation(OutstationChannelBuilder &builder)
 {
     // ANCHOR: outstation_builder
     // override the default application decoding level of the channel
@@ -236,7 +261,7 @@ Outstation add_outstation(OutstationBuilder &builder)
     // ANCHOR_END: outstation_builder
 
     // ANCHOR: database_init_transaction
-    // add the points before the channel starts
+    // add the points before the channel is enabled
     auto setup = database_transaction([](Database &db) {
         // initialize POINT_COUNT points of each type
         for (uint16_t i = 0; i < POINT_COUNT; ++i) {
@@ -426,31 +451,26 @@ EventBufferConfig get_event_buffer_config()
 TlsServerConfig get_tls_ca_config()
 {
     // ANCHOR: tls_ca_chain_config
-    // defaults to CA mode
-    TlsServerConfig config(
+    auto tls_config = TlsServerConfig::trust_ca(
         TLS_DOMAIN,
         CA_CHAIN_CA_CERT,
-        CA_CHAIN_ENTITY_CERT,
-        CA_CHAIN_ENTITY_KEY,
-        "" // no password
+        TlsIdentityFiles(CA_CHAIN_ENTITY_CERT, CA_CHAIN_ENTITY_KEY),
+        MinTlsVersion::v12
     );
     // ANCHOR_END: tls_ca_chain_config
-    return config;
+    return tls_config;
 }
 
 TlsServerConfig get_tls_self_signed_config()
 {
     // ANCHOR: tls_self_signed_config
-    TlsServerConfig config(
-        TLS_DOMAIN,
+    auto tls_config = TlsServerConfig::pin_certificate(
         SELF_SIGNED_PEER_CERT,
-        SELF_SIGNED_ENTITY_CERT,
-        SELF_SIGNED_ENTITY_KEY,
-        "" // no password
+        TlsIdentityFiles(SELF_SIGNED_ENTITY_CERT, SELF_SIGNED_ENTITY_KEY),
+        MinTlsVersion::v12
     );
-    config.certificate_mode = CertificateMode::self_signed;
     // ANCHOR_END: tls_self_signed_config
-    return config;
+    return tls_config;
 }
 
 // the methods that aren't overridden keep their default behavior
@@ -462,6 +482,12 @@ public:
         ApplicationIin iin;
         iin.need_time = need_time;
         return iin;
+    }
+
+    UtcTimestamp get_current_time() override
+    {
+        // the system time, which a READ of the time reports; a device without a clock returns an invalid time
+        return UtcTimestamp::valid(now_ms());
     }
 
     WriteTimeResult write_absolute_time(uint64_t time) override
@@ -540,15 +566,15 @@ public:
     }
 
     void end_assign_class() override { std::cout << "end assigning classes: save them here" << std::endl; }
-    // ANCHOR_END: save_changes
 
     bool write_string_attr(uint8_t set, uint8_t variation, StringAttr attr_type, const char *value) override
     {
         std::cout << "write device attribute: " << to_string(attr_type) << " set=" << static_cast<unsigned>(set)
                   << " variation=" << static_cast<unsigned>(variation) << " value=" << value << std::endl;
-        // allow writing any attribute that has been defined as writable
+        // accept the value: a device would check it and save it here
         return true;
     }
+    // ANCHOR_END: save_changes
 
     // ANCHOR: control_handler
     CommandStatus select_g12v1(const Group12Var1 &control, uint16_t index, DatabaseHandle &database) override
@@ -633,7 +659,7 @@ std::unique_ptr<OutstationApplication> create_outstation_application()
     return std::make_unique<ExampleOutstationApplication>();
 }
 
-// cycles through several endpoints, each with its own master address, backing off after disconnects
+// cycles through several endpoints, each with its own master address
 class ExampleConnectionHandler : public ClientConnectionHandler {
 public:
     void next(NextEndpointAction &action) override
@@ -647,22 +673,20 @@ public:
         }
 
         const auto target = endpoints[current_endpoint];
-        std::cout << "connection handler: connecting to " << target.endpoint << " (endpoint " << (current_endpoint + 1) << " of "
+        std::cout << "connection handler: connecting to " << target.host << ":" << target.port << " (endpoint " << (current_endpoint + 1) << " of "
                   << endpoints.size() << ")" << std::endl;
-        ConnectionInfo info;
-        if (info.set_endpoint(target.endpoint) != ParamError::ok) {
-            std::cout << "connection handler: invalid endpoint: " << target.endpoint << std::endl;
+        try {
+            ConnectionInfo info(target.host, target.port);
+            info.set_timeout(std::chrono::seconds(10));
+            // give each endpoint its own master address to demonstrate per-connection overrides
+            info.set_master_address(target.master_address);
+            action.connect_to(info);
+        }
+        catch (const ParamException &ex) {
+            std::cout << "connection handler: can't connect to " << target.host << ":" << target.port << ": " << ex.what() << std::endl;
             action.sleep_for(std::chrono::seconds(5));
             return;
         }
-        // give each endpoint its own master address to demonstrate per-connection overrides
-        if (info.set_master_address(target.master_address) != ParamError::ok) {
-            std::cout << "connection handler: invalid master address: " << target.master_address << std::endl;
-            action.sleep_for(std::chrono::seconds(5));
-            return;
-        }
-        info.set_timeout(std::chrono::seconds(10));
-        action.connect_to(info);
 
         // round-robin through the endpoints
         current_endpoint = (current_endpoint + 1) % endpoints.size();
@@ -673,19 +697,14 @@ public:
 
     std::chrono::steady_clock::duration disconnected(const char *addr, const char *hostname) override
     {
-        connection_attempts++;
-        // 1, 2, 4, 8, 16 and then at most 30 seconds
-        const auto delay_seconds = std::min(30, 1 << std::min(connection_attempts - 1, 5));
-        std::cout << "connection handler: disconnected from " << addr << ", reconnecting in " << delay_seconds << " seconds (attempt "
-                  << connection_attempts << ")" << std::endl;
-        return std::chrono::seconds(delay_seconds);
+        std::cout << "connection handler: disconnected from " << addr << ", reconnecting in 1 second" << std::endl;
+        return std::chrono::seconds(1);
     }
 
     void connecting(const char *addr, const char *hostname) override { std::cout << "connection handler: connecting to " << addr << std::endl; }
 
     void connected(const char *addr, const char *hostname) override
     {
-        connection_attempts = 0;
         std::cout << "connection handler: connected to " << addr << std::endl;
     }
 
@@ -701,13 +720,13 @@ public:
 
 private:
     struct Target {
-        std::string endpoint;
+        std::string host;
+        uint16_t port;
         uint16_t master_address;
     };
 
-    const std::vector<Target> endpoints = {{"127.0.0.1:20000", 1}, {"127.0.0.1:20001", 2}, {"127.0.0.1:20002", 3}};
+    const std::vector<Target> endpoints = {{"127.0.0.1", 20000, 1}, {"127.0.0.1", 20001, 2}, {"127.0.0.1", 20002, 3}};
     size_t current_endpoint = 0;
-    int connection_attempts = 0;
     bool cycle_completed = false;
 };
 
@@ -716,16 +735,43 @@ std::unique_ptr<ClientConnectionHandler> create_connection_handler()
     return std::make_unique<ExampleConnectionHandler>();
 }
 
+// current time, synchronized
+Timestamp now() { return Timestamp::synchronized_timestamp(now_ms()); }
+
 // current time in milliseconds since the UNIX epoch
-Timestamp now()
+uint64_t now_ms()
 {
     const auto time_since_epoch = std::chrono::system_clock::now().time_since_epoch();
-    return Timestamp::synchronized_timestamp(std::chrono::duration_cast<std::chrono::milliseconds>(time_since_epoch).count());
+    return std::chrono::duration_cast<std::chrono::milliseconds>(time_since_epoch).count();
 }
 
 Flags online()
 {
     return Flags(flag::online);
+}
+
+// split "host:port" at the last ':', and take the brackets off an IPv6 address
+HostAndPort split_endpoint(const std::string &endpoint)
+{
+    const auto colon = endpoint.rfind(':');
+    if (colon == std::string::npos) {
+        throw std::invalid_argument("invalid endpoint '" + endpoint + "', expected host:port");
+    }
+
+    const auto digits = endpoint.substr(colon + 1);
+    if (digits.empty() || digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos) {
+        throw std::invalid_argument("invalid port in endpoint '" + endpoint + "'");
+    }
+    const auto port = std::stoul(digits);
+    if (port > UINT16_MAX) {
+        throw std::invalid_argument("invalid port in endpoint '" + endpoint + "'");
+    }
+
+    auto host = endpoint.substr(0, colon);
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+        host = host.substr(1, host.size() - 2);
+    }
+    return HostAndPort{host, static_cast<uint16_t>(port)};
 }
 
 void print_usage()

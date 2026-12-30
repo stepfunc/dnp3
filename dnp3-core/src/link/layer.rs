@@ -17,7 +17,7 @@ use crate::link::header::{
     AnyAddress, BroadcastConfirmMode, ControlField, Destination, FrameInfo, FrameType, Header,
 };
 use crate::link::parser::FramePayload;
-use crate::link::reader::{log_frame, log_partial_datagram, Reader, Step};
+use crate::link::reader::{Reader, Step, log_frame, log_partial_datagram};
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 
 /// A link address the layer answers to, and whether it also answers the self address
@@ -164,10 +164,16 @@ impl core::fmt::Display for Ignored {
                 write!(f, "ignoring unconfirmed user data to {x} with FCV bit set")
             }
             Self::ResetWithFcv(x) => {
-                write!(f, "ignoring reset link states request to {x} with FCV bit set")
+                write!(
+                    f,
+                    "ignoring reset link states request to {x} with FCV bit set"
+                )
             }
             Self::ConfirmedWithoutFcv(x) => {
-                write!(f, "ignoring confirmed user data to {x} with FCV bit NOT set")
+                write!(
+                    f,
+                    "ignoring confirmed user data to {x} with FCV bit NOT set"
+                )
             }
             Self::ConfirmedBroadcast => f.write_str(
                 "ignoring confirmed user data sent to a broadcast address of several outstations",
@@ -177,7 +183,10 @@ impl core::fmt::Display for Ignored {
                 "ignoring {function:?} to {x} from a source that does not own its link secondary state",
             ),
             Self::RepeatedFcb(x) => {
-                write!(f, "ignoring confirmed user data to {x} with non-matching fcb")
+                write!(
+                    f,
+                    "ignoring confirmed user data to {x} with non-matching fcb"
+                )
             }
             Self::LinkStatusWithFcv(x) => {
                 write!(f, "ignoring request link status to {x} with FCV bit set")
@@ -249,8 +258,8 @@ impl Layer {
     }
 
     /// Prepare the space to read more bytes into, which [`Reader::read_space`] describes
-    pub(crate) fn prepare_read(&mut self, datagram_socket: bool) -> Result<(), LogicError> {
-        self.reader.read_space(datagram_socket).map(|_| ())
+    pub(crate) fn prepare_read(&mut self) -> Result<(), LogicError> {
+        self.reader.read_space().map(|_| ())
     }
 
     /// Record that `count` bytes from `source` were read into [`Self::space`], as
@@ -532,10 +541,13 @@ impl Reply {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::link::LinkErrorMode;
     use crate::util::test_support::{ACK_FROM_OUTSTATION, MASTER_REPLY, OUTSTATION_REPLY};
 
     const MASTER: EndpointAddress = EndpointAddress::raw(1);
     const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
+
+    const STREAM: LinkConfig = LinkConfig::Stream(LinkErrorMode::Close);
 
     const ACK_FROM_MASTER: [u8; 10] = [0x05, 0x64, 0x05, 0x80, 0x00, 0x04, 0x01, 0x00, 0x6D, 0xC7];
 
@@ -546,17 +558,12 @@ mod test {
     ];
 
     fn master() -> Layer {
-        Layer::new(
-            LinkConfig::test(),
-            2048,
-            LinkRole::Master,
-            &[Local::new(MASTER)],
-        )
+        Layer::new(STREAM, 2048, LinkRole::Master, &[Local::new(MASTER)])
     }
 
     fn outstation() -> Layer {
         Layer::new(
-            LinkConfig::test(),
+            STREAM,
             2048,
             LinkRole::Outstation,
             &[Local::new(OUTSTATION)],
@@ -628,7 +635,7 @@ mod test {
     #[test]
     fn confirmed_broadcast_without_fcv_reports_the_missing_fcv() {
         let mut layer = Layer::new(
-            LinkConfig::test(),
+            STREAM,
             2048,
             LinkRole::Outstation,
             &[
@@ -789,7 +796,7 @@ mod test {
             }
 
             fn layer(&self) -> Layer {
-                Layer::new(LinkConfig::test(), 2048, self.role, &self.locals)
+                Layer::new(STREAM, 2048, self.role, &self.locals)
             }
         }
 

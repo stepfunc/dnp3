@@ -4,9 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! A DNP3 master on a blocking TCP socket, with nothing but `std`: the whole integration of
-//! `dnp3-core` with your own I/O, in one loop that polls a session and does the one thing each
-//! poll returns. It's the master counterpart of `blocking_outstation`.
+//! A DNP3 master on a blocking TCP socket, with only the standard library: the whole
+//! integration of dnp3-core with your own I/O, in one loop that polls a session and does the
+//! one thing each poll returns. It's the master counterpart of `blocking_outstation`.
 //!
 //! It connects to 127.0.0.1:20000 as master 1 of outstation 1024. On each connection the master
 //! runs its startup sequence, which reads every class. A poll reads every class again: each run
@@ -15,7 +15,7 @@
 //! octet strings, go to the handlers it leaves empty. When the connection is lost, it connects
 //! again five seconds later.
 //!
-//! Start an outstation for it to talk to, either the `dnp3` crate's example or this crate's
+//! Start an outstation for it to talk to, either the dnp3 crate's example or this crate's
 //! `blocking_outstation`, then the master:
 //!
 //! ```text
@@ -38,7 +38,7 @@ use dnp3_core::app::measurement::{
     DoubleBitBinaryInput, Flags, FrozenCounter, Time,
 };
 use dnp3_core::app::{FunctionCode, Period, ResponseHeader, Sequence, Timestamp};
-use dnp3_core::driver::{Action, EndReason, MonotonicTime, Now, PhysAddr, Read, Transmit};
+use dnp3_core::driver::{Action, EndReason, MonotonicTime, Now, PhysAddr, Read};
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::master::{
     AssociationConfig, Classes, Complete, Completions, HeaderInfo, Master, MasterApplication,
@@ -123,9 +123,12 @@ fn run_until_ended(
 ) -> Result<!, EndReason> {
     loop {
         match session.poll(clock.now()) {
-            // a link-layer reply, or the frames of a request or a confirm. This loop lets a write
+            // a link-layer reply, or a frame of a request or a confirm. This loop lets a write
             // take as long as it takes: a write that fails ends the session
-            Action::Transmit { tx, .. } => transmit(stream, tx, clock)?,
+            Action::Transmit { tx, .. } => {
+                stream.write_all(tx.chunk().bytes()).map_err(io_fault)?;
+                tx.written(clock.now());
+            }
             // never cut short: it runs the application's callbacks, which print the measurements
             Action::Input { input, .. } => block_on(input.handle(clock.now())),
             // nothing else asks anything of this master, so only bytes and the deadline end the
@@ -137,21 +140,6 @@ fn run_until_ended(
             }
             Action::Close { fault, .. } => return Err(EndReason::Link(fault)),
         }
-    }
-}
-
-/// Write the bytes `tx` offers, and each frame that follows them in the same transmission
-fn transmit(
-    stream: &mut TcpStream,
-    mut tx: Transmit<'_, Core>,
-    clock: &Clock,
-) -> Result<(), EndReason> {
-    loop {
-        stream.write_all(tx.chunk().bytes()).map_err(io_fault)?;
-        let Some(next) = tx.written(clock.now()) else {
-            return Ok(());
-        };
-        tx = next;
     }
 }
 
@@ -183,8 +171,12 @@ fn read_until(
     }
 }
 
-/// Whether a read failed only because its timeout passed or a signal interrupted it, which
-/// leaves the connection as it was
+/// Whether a read failed only because its timeout passed or a signal interrupted it, so the
+/// loop goes on
+///
+/// Windows reports a timeout as `TimedOut`, and its documentation says that the connection is then
+/// in an indeterminate state and should be closed. A program for Windows needs another way to
+/// wait, such as a thread that reads.
 fn is_retry(kind: ErrorKind) -> bool {
     matches!(
         kind,
@@ -308,8 +300,7 @@ fn print_point<V: Display>(
 /// A program that makes requests gives each a sink it can wait on or look at afterwards, such as
 /// a channel or a shared cell
 impl Completions for NoRequests {
-    type Sink<T: 'static> = Discard;
-    type ReadSink<R> = Discard;
+    type Sink<T> = Discard;
 }
 
 /// A sink that drops the result it's completed with

@@ -5,13 +5,13 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::FreezeInterval;
-use core::future::{ready, Future};
+use core::future::{Future, ready};
 
-use crate::app::attr::Attribute;
 use crate::app::RequestHeader;
 use crate::app::Sequence;
-use crate::app::{control::*, Timestamp};
+use crate::app::attr::Attribute;
 use crate::app::{FunctionCode, Iin, Iin1, Iin2};
+use crate::app::{Timestamp, control::*};
 use crate::outstation::database::{DatabaseAccess, EventClass};
 
 /// Application-controlled IIN bits
@@ -27,21 +27,21 @@ pub struct ApplicationIin {
     pub config_corrupt: bool,
 }
 
-/// Enumeration returned for cold/warm restart
+/// How long a cold or warm restart will take
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum RestartDelay {
-    /// corresponds to g51v1
+    /// Seconds, reported as g52v1
     Seconds(u16),
-    /// corresponds to g52v2
+    /// Milliseconds, reported as g52v2
     Milliseconds(u16),
 }
 
-/// Enum describing the result of an operation
+/// Why the application refused a request
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum RequestError {
-    /// outstation supports this operation, but the parameter(s) are nonsensical (IIN2.2 PARAMETER_ERROR)
+    /// The operation is supported, but its parameters are invalid (IIN2.2 PARAMETER_ERROR)
     ParameterError,
-    /// outstation does not support this operation for the requested object (IIN2.1 OBJECT_UNKNOWN)
+    /// The operation isn't supported for the requested object (IIN2.1 OBJECT_UNKNOWN)
     NotSupported,
 }
 
@@ -93,14 +93,6 @@ impl ClassCount {
     /// true if the count of class 1, 2, and 3 events are all zero
     pub fn is_empty(&self) -> bool {
         self.num_class_1 == 0 && self.num_class_2 == 0 && self.num_class_3 == 0
-    }
-
-    pub(crate) fn get(&self, class: EventClass) -> usize {
-        match class {
-            EventClass::Class1 => self.num_class_1,
-            EventClass::Class2 => self.num_class_2,
-            EventClass::Class3 => self.num_class_3,
-        }
     }
 
     pub(crate) fn get_mut(&mut self, class: EventClass) -> &mut usize {
@@ -176,24 +168,23 @@ impl TypeCount {
 /// device is `impl OutstationApplication for Meter {}`, which refuses controls, restarts, freezes,
 /// time writes and every change the master requests.
 ///
-/// Methods that return `impl Future` can be written as `async fn`. The outstation awaits each one
-/// before it goes on, and the whole session waits with it: while a callback is pending, the
-/// outstation doesn't read from the link, so link status requests and confirms go unanswered, and
-/// its confirm, unsolicited retry and keep-alive timers are only checked afterwards. The other
-/// methods run synchronously, some inside the database lock or a timer.
+/// Methods that return `impl Future` can be written as `async fn`. The whole session waits for
+/// each one: while it's pending, nothing is read or sent, so keep them short. The other methods
+/// are synchronous, and some run with the database locked.
 ///
 /// # Application decisions
 ///
-/// [`Self::processing_delay_ms`], [`Self::application_iin`],
+/// [`Self::processing_delay_ms`], [`Self::application_iin`], [`Self::current_time`],
 /// [`Self::write_absolute_time`], [`Self::cold_restart`], [`Self::warm_restart`] and
 /// [`Self::freeze_counter`].
 ///
 /// # Saving changes
 ///
-/// The master can write analog dead-bands, assign event classes and write device attributes. The
-/// outstation applies each change to its database itself and reports it, so the application can
-/// save it: [`Self::support_write_analog_dead_bands`] and its batch, [`Self::support_assign_class`]
-/// and its batch, and [`Self::write_device_attr`].
+/// The master can write analog dead-bands and assign event classes. The outstation applies each
+/// change to its database itself and reports it, so the application can save it:
+/// [`Self::support_write_analog_dead_bands`] and its batch, and [`Self::support_assign_class`] and
+/// its batch. For a device attribute, it asks [`Self::write_device_attr`] first, and updates the
+/// database only if that returns true.
 ///
 /// # Controls
 ///
@@ -209,19 +200,14 @@ impl TypeCount {
 /// | g41v4 (double-precision analog output) | [`Self::select_analog_output_f64`], [`Self::operate_analog_output_f64`] |
 ///
 /// The controls of a request are called in request order, between one [`Self::begin_controls`]
-/// and one [`Self::end_controls`]; a request where no control reaches the application calls
-/// neither. Return [`CommandStatus::NotSupported`] for an index that doesn't exist: when it's the
-/// first control in the request that fails, the response also sets IIN2.2 (parameter error). The
-/// outstation answers a g41v3 or g41v4 control whose value is NaN or infinite with
-/// [`CommandStatus::NotSupported`] itself, without calling the application.
+/// and one [`Self::end_controls`]. Return [`CommandStatus::NotSupported`] for an index that
+/// doesn't exist. A control whose status in the request isn't [`CommandStatus::Success`], a CROB
+/// whose operation type is [`OpType::Unknown`](crate::app::control::OpType::Unknown) or that sets the
+/// obsolete queue bit, or a g41v3 or g41v4 value that is NaN or infinite, never reaches the
+/// application.
 ///
-/// The outstation finishes a request before it shuts down, is disabled, or switches to a new
-/// connection, so the controls of a request run to [`Self::end_controls`] unless the future
-/// running the outstation is dropped. Dropping it mid-request can leave the controls called so
-/// far applied, with the rest of the request and [`Self::end_controls`] never called. And a request
-/// in progress when a TCP connection is replaced gets its response on neither connection: a master
-/// that sends it again on the new connection has it executed again, since repeated requests are
-/// recognized per connection.
+/// If the future running the outstation is dropped mid-request, [`Self::end_controls`] may never
+/// be called.
 ///
 /// # Event confirmation
 ///
@@ -232,14 +218,11 @@ impl TypeCount {
 /// The `on_` methods report what the outstation does, for statistics or health monitoring. The
 /// outstation doesn't rely on them.
 pub trait OutstationApplication {
-    /// The value returned by this method is used in conjunction with the `Delay Measurement`
-    /// function code and returned in a g52v2 time delay object as part of a non-LAN time
-    /// synchronization procedure.
+    /// The delay, in milliseconds, between receiving a DELAY_MEASURE request and sending the
+    /// response, for non-LAN time synchronization
     ///
-    /// It represents the processing delay from receiving the request to sending the response.
-    /// This parameter should almost always use the default value of zero as only an RTOS
-    /// or bare metal system would have access to this level of timing. Modern hardware
-    /// can almost always respond in less than 1 millisecond anyway.
+    /// Keep the default of zero unless the device can measure it, such as on an RTOS or bare
+    /// metal.
     fn processing_delay_ms(&self) -> u16 {
         0
     }
@@ -249,9 +232,23 @@ pub trait OutstationApplication {
         ApplicationIin::default()
     }
 
-    /// Handle a write of the absolute time.
+    /// The outstation's current time, which a READ of the time and date object (g50v1) reports,
+    /// or `None` if it has no clock, which answers that READ with IIN2.1 (object unknown)
     ///
-    /// This is used during time synchronization procedures. The default refuses it.
+    /// Called once for an admitted READ with a time header within its header limit
+    /// ([`DatabaseConfig::max_read_selection`](crate::outstation::database::DatabaseConfig::max_read_selection)),
+    /// when the READ is selected, which for one held while the outstation waits for an unsolicited
+    /// confirm is when the wait ends. A READ rejected for the work it asks for never calls it, and
+    /// a time header past the limit isn't reported. Return the time even when it isn't
+    /// synchronized: the object has no quality, and IIN1.4 ([`ApplicationIin::need_time`]) tells
+    /// the master the clock needs setting. The default returns `None`.
+    fn current_time(&self) -> Option<Timestamp> {
+        None
+    }
+
+    /// Set the device's clock to the time the master writes to synchronize it
+    ///
+    /// The default refuses it.
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
@@ -263,28 +260,18 @@ pub trait OutstationApplication {
         ready(Err(RequestError::NotSupported))
     }
 
-    /// Request that the outstation perform a cold restart
+    /// The master requests a cold restart
     ///
-    /// If supported, return Some(RestartDelay) indicating how long the restart
-    /// will take to complete
-    ///
-    /// returning None, will cause the outstation to return IIN2.0 NO_FUNC_CODE_SUPPORT
-    ///
-    /// The outstation will not automatically restart. It is the responsibility of the user
-    /// application to handle this request and take the appropriate action.
+    /// Return how long the restart will take, or `None` (the default) if it isn't supported. The
+    /// outstation doesn't restart itself: the application does.
     fn cold_restart(&mut self) -> impl Future<Output = Option<RestartDelay>> {
         ready(None)
     }
 
-    /// Request that the outstation perform a warm restart
+    /// The master requests a warm restart
     ///
-    /// If supported, return Some(RestartDelay) indicating how long the restart
-    /// will take to complete
-    ///
-    /// returning None, will cause the outstation to return IIN2.0 NO_FUNC_CODE_SUPPORT
-    ///
-    /// The outstation will not automatically restart. It is the responsibility of the user
-    /// application to handle this request and take the appropriate action.
+    /// Return how long the restart will take, or `None` (the default) if it isn't supported. The
+    /// outstation doesn't restart itself: the application does.
     fn warm_restart(&mut self) -> impl Future<Output = Option<RestartDelay>> {
         ready(None)
     }
@@ -305,12 +292,10 @@ pub trait OutstationApplication {
         ready(Err(RequestError::NotSupported))
     }
 
-    /// Controls outstation support for writing group 34, analog input dead-bands
+    /// Whether the outstation accepts writes of analog input dead-bands (group 34); the default
+    /// returns false, which rejects them with IIN2.1 (OBJECT_UNKNOWN)
     ///
-    /// Returning false, indicates that the writes to group34 should not be processed and requests to
-    /// do so should be rejected with IIN2.1 OBJECT_UNKNOWN
-    ///
-    /// Returning true will allow the request to process the actual values with a sequence of calls:
+    /// When it returns true, each write is reported with:
     ///
     /// 1) A single call to [`Self::begin_write_analog_dead_bands`]
     /// 2) Zero or more calls to [`Self::write_analog_dead_band`]
@@ -322,16 +307,14 @@ pub trait OutstationApplication {
     /// Called when the outstation begins processing a header to write analog dead-bands
     fn begin_write_analog_dead_bands(&mut self) {}
 
-    /// Called for each analog dead-band in the write request where an analog input is defined
-    /// at the specified index.
+    /// Called for each dead-band written to an analog input that exists
     ///
-    /// The dead-band is automatically updated in the database. This callback allows application code
-    /// to persist the modified value to non-volatile memory if desired
+    /// The outstation has already updated the database; this lets the application save the value.
+    /// A negative dead-band is stored, and reported here, as 0.
     ///
-    /// A negative dead-band written by the master is stored, and reported here, as 0
-    ///
-    /// This runs with the database locked, so it must not call `transaction` on the same
-    /// outstation.
+    /// This runs with the database locked, so it must not lock the database again, for example
+    /// with `OutstationHandle::transaction` in the dnp3 crate, or through your own
+    /// [`DatabaseAccess`](crate::outstation::database::DatabaseAccess).
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
@@ -340,22 +323,18 @@ pub trait OutstationApplication {
 
     /// Called when the outstation completes processing a header to write analog dead-bands
     ///
-    /// Multiple dead-bands changes can be accumulated in calls to [`Self::write_analog_dead_band`] and
-    /// then be processed as a batch in this method.
+    /// Dead-bands accumulated in calls to [`Self::write_analog_dead_band`] can be saved here as a
+    /// batch.
     fn end_write_analog_dead_bands(&mut self) -> impl Future<Output = ()> {
         ready(())
     }
 
-    /// Whether the outstation processes ASSIGN_CLASS requests, which change the class of the
-    /// events that points generate. Returning false answers them with IIN2.0
-    /// NO_FUNC_CODE_SUPPORT. The default returns false.
+    /// Whether the outstation accepts ASSIGN_CLASS requests, which change the class of the events
+    /// that points generate (default: false)
     ///
-    /// The outstation applies an accepted request to its database itself, and only to events
-    /// generated afterwards: buffered events keep their class. It then reports the request with
-    /// a single call to [`Self::begin_assign_class`], a call to [`Self::assign_class`] for each
-    /// point header in request order (one for each index of an index list), and a single call to
-    /// [`Self::end_assign_class`]. A request with any error changes nothing and makes none of these
-    /// calls.
+    /// The outstation applies an accepted request to its database itself; buffered events keep
+    /// their class. It then reports the request through [`Self::begin_assign_class`],
+    /// [`Self::assign_class`] and [`Self::end_assign_class`].
     fn support_assign_class(&mut self) -> bool {
         false
     }
@@ -366,16 +345,11 @@ pub trait OutstationApplication {
     /// Called for each point header of an accepted ASSIGN_CLASS request, in request order, with
     /// the class the header assigns its points' events to, or `None` for no events
     ///
-    /// A header that names points by an index list is reported as one call for each index in the
-    /// list's order, with the range of that one index; an index listed twice is reported twice,
-    /// and an empty list isn't reported.
+    /// A header with an index list is reported as one call for each index. The calls come after
+    /// the request has been applied, outside the database lock, so they can't reject it.
     ///
-    /// Headers are reported even when they name the same points, which are then in more than one
-    /// call; the last header that names a point sets its class. The calls come after
-    /// the whole request has been applied to the database, outside its lock, and report it: they
-    /// can't reject it. This callback allows application code to persist the assignment; an
-    /// outstation that doesn't reverts to its configured classes when it restarts. Replaying the
-    /// calls in order reproduces the assignment.
+    /// Replaying the calls in order reproduces the assignment, so the application can save it; an
+    /// outstation that doesn't reverts to its configured classes when it restarts.
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
@@ -393,19 +367,12 @@ pub trait OutstationApplication {
         ready(())
     }
 
-    /// Called in response to a WRITE request containing a group 0 object to store
-    /// the value in non-volatile memory. The attribute is automatically updated in the
-    /// in-memory database.
+    /// Called for a WRITE of a device attribute (group 0) defined as writable, so the application
+    /// can save the value
     ///
-    /// This callback is only invoked for attributes that have been defined as write-able in the
-    /// database. The library automatically validates that the attribute has the same type as the
-    /// defined type. Writes to undefined or read-only attributes are rejected with IIN2.1 OBJECT_UNKNOWN,
-    /// and writes to an undefined set or with the wrong type with IIN2.2 PARAMETER_ERROR, within the library.
-    ///
-    /// This method may validate the value and reject the write by returning false, which answers
-    /// it with IIN2.2 PARAMETER_ERROR. If the method returns true, then the in memory copy of the
-    /// attribute will be modified. The default returns false, so writable attributes need an
-    /// implementation that accepts them.
+    /// The outstation has already checked the value's type. Return true to accept it, which updates
+    /// the database, or false to reject it with IIN2.2 (PARAMETER_ERROR). The default returns
+    /// false, so writable attributes need an implementation that accepts them.
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
@@ -580,23 +547,22 @@ pub trait OutstationApplication {
         ready(())
     }
 
-    /// Called when a CONFIRM is received to a response or unsolicited response, but before any
-    /// previously transmitted events are cleared from the buffer
+    /// Called before the events a confirm acknowledges are cleared
     fn begin_confirm(&mut self) {}
 
-    /// Called when an event is cleared from the buffer due to master confirmation
+    /// Called for each event the master's confirm clears, with the id
+    /// [`UpdateInfo`](crate::outstation::database::UpdateInfo) gave it
     ///
-    /// This runs with the database locked, so it must not call `transaction` on the same
-    /// outstation.
+    /// This runs with the database locked, so it must not lock the database again, for example
+    /// with `OutstationHandle::transaction` in the dnp3 crate, or through your own
+    /// [`DatabaseAccess`](crate::outstation::database::DatabaseAccess).
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
     )]
     fn event_cleared(&mut self, id: u64) {}
 
-    /// Called when all relevant events have been cleared due to confirmation
-    ///
-    /// * remaining - the events that remain in the buffer, by class and by type
+    /// Called after the confirmed events are cleared, with counts of the events that remain
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
@@ -651,7 +617,11 @@ pub trait OutstationApplication {
     )]
     fn on_wrong_solicited_confirm_seq(&mut self, ecsn: Sequence, seq: Sequence) {}
 
-    /// A confirm arrived when the outstation wasn't waiting for one
+    /// A confirm arrived that the outstation wasn't waiting for, and was ignored
+    ///
+    /// `unsolicited` is true for the confirm of an unsolicited response. After
+    /// [`Self::on_solicited_confirm_wait`], a solicited confirm with the wrong sequence number is
+    /// reported through [`Self::on_wrong_solicited_confirm_seq`] instead.
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
@@ -666,6 +636,9 @@ pub trait OutstationApplication {
     fn on_unsolicited_confirm_wait(&mut self, ecsn: Sequence) {}
 
     /// No unsolicited confirm arrived before the timeout
+    ///
+    /// `retry` is true if the outstation sends the same response again now, and false if it gives
+    /// up on it.
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
@@ -683,35 +656,36 @@ pub trait OutstationApplication {
     fn on_restart_iin_cleared(&mut self) {}
 }
 
-/// enumeration describing how the outstation processed a broadcast request
+/// How the outstation processed a broadcast request
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum BroadcastAction {
-    /// Outstation processed the broadcast, and a direct copy of the request would have been
-    /// answered without an error. For DIRECT_OPERATE_NR, the controls ran, even if some of them
-    /// returned a status other than success
+    /// The outstation processed the broadcast without error. For DIRECT_OPERATE_NR, it
+    /// executed the controls, but each may have failed, or been refused without reaching the
+    /// application
     Processed,
-    /// Outstation ignored the broadcast message b/c it is disabled by configuration
+    /// Ignored because the configuration disables broadcasts
     IgnoredByConfiguration,
-    /// Outstation was unable to parse the object headers and ignored the request
+    /// Ignored because the object headers couldn't be parsed
     BadObjectHeaders,
-    /// Outstation ignored the broadcast message b/c the function is not supported via Broadcast
+    /// Ignored because the function can't be processed in a broadcast, or this outstation doesn't
+    /// support it, as when its configuration turns the function off
     UnsupportedFunction(FunctionCode),
-    /// Outstation ignored the broadcast because the request exceeded its work budget
+    /// Ignored because the request has more object headers, or asks for more work, than the
+    /// outstation accepts in one request
     OverBudget,
-    /// Outstation refused all or part of the request, as a direct copy of it would have been
-    /// answered with IIN2.1 or IIN2.2; the parts it accepted ran, and their callbacks were called.
-    /// For DIRECT_OPERATE_NR and ASSIGN_CLASS, the whole request was rejected before any of it ran
+    /// The outstation refused all or part of the request, and the parts it accepted ran. A
+    /// DIRECT_OPERATE_NR or ASSIGN_CLASS is refused whole
     Refused,
 }
 
-/// enumeration describing how the master requested the control operation
+/// How the master requested a control operation
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum OperateType {
-    /// control point was properly selected before the operate request
+    /// An OPERATE of a control selected before it
     SelectBeforeOperate,
-    /// operate the control via a DirectOperate request
+    /// A DIRECT_OPERATE request
     DirectOperate,
-    /// operate the control via a DirectOperateNoAck request
+    /// A DIRECT_OPERATE_NR request
     DirectOperateNoAck,
 }
 
@@ -794,6 +768,7 @@ mod tests {
                 Err(RequestError::NotSupported)
             );
             assert_eq!(app.application_iin(), ApplicationIin::default());
+            assert_eq!(app.current_time(), None);
             assert_eq!(app.cold_restart().await, None);
             assert_eq!(app.warm_restart().await, None);
             assert_eq!(

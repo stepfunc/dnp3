@@ -4,9 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! A DNP3 outstation on a blocking TCP socket, with nothing but `std`: the whole integration of
-//! `dnp3-core` with your own I/O, in one loop that polls a session and does the one thing each
-//! poll returns.
+//! A DNP3 outstation on a blocking TCP socket, with only the standard library: the whole
+//! integration of dnp3-core with your own I/O, in one loop that polls a session and does the
+//! one thing each poll returns.
 //!
 //! It listens on 127.0.0.1:20000 as outstation 1024 for master 1, serves one master at a time, and
 //! changes analog input 0 every second, which creates a class 1 event that goes out in an
@@ -26,7 +26,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant, SystemTime};
 
 use dnp3_core::app::measurement::{AnalogInput, Flags, Time};
-use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr, Read, Transmit};
+use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr, Read};
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::outstation::database::{
     Add, AnalogInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass, Update,
@@ -97,9 +97,12 @@ fn run_session(
             updates.apply_due(database, clock.instant());
         }
         match session.poll(clock.now()) {
-            // a link-layer reply, or the frames of a response. This loop lets a write take as
-            // long as it takes: a write that fails ends the session
-            Action::Transmit { tx, .. } => transmit(&mut stream, tx, clock)?,
+            // a link-layer reply, or a frame of a response. This loop lets a write take as long
+            // as it takes: a write that fails ends the session
+            Action::Transmit { tx, .. } => {
+                stream.write_all(tx.chunk().bytes())?;
+                tx.written(clock.now());
+            }
             // never cut short: it runs the application's callbacks
             Action::Input { input, .. } => block_on(input.handle(clock.now())),
             Action::Wait { read, deadline, .. } => {
@@ -114,21 +117,6 @@ fn run_session(
             }
             Action::Close { fault, .. } => return Err(fault.into()),
         }
-    }
-}
-
-/// Write the bytes `tx` offers, and each frame that follows them in the same transmission
-fn transmit(
-    stream: &mut TcpStream,
-    mut tx: Transmit<'_, Core>,
-    clock: &Clock,
-) -> std::io::Result<()> {
-    loop {
-        stream.write_all(tx.chunk().bytes())?;
-        let Some(next) = tx.written(clock.now()) else {
-            return Ok(());
-        };
-        tx = next;
     }
 }
 
@@ -158,8 +146,12 @@ fn read_until(
     }
 }
 
-/// Whether a read failed only because its timeout passed or a signal interrupted it, which
-/// leaves the connection as it was
+/// Whether a read failed only because its timeout passed or a signal interrupted it, so the
+/// loop goes on
+///
+/// Windows reports a timeout as `TimedOut`, and its documentation says that the connection is then
+/// in an indeterminate state and should be closed. A program for Windows needs another way to
+/// wait, such as a thread that reads.
 fn is_retry(kind: ErrorKind) -> bool {
     matches!(
         kind,

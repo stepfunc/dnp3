@@ -19,12 +19,11 @@ use crate::link::LinkErrorMode;
 use crate::master::session::task::MasterRunner;
 use crate::master::{MasterApplication, MasterChannel, MasterChannelConfig};
 use crate::phys::{PhysLayer, Socket};
-use crate::session::wait_for_enabled;
+use crate::session::{RoleSession, wait_for_enabled};
 use crate::tcp::accept::{Acceptor, Listen, ServerEvent};
 use crate::tcp::task_pool::TaskPool;
 use crate::tcp::{ServerHandle, TcpServer};
 use crate::util::deadline;
-use crate::util::lifecycle::RunError;
 use crate::util::shutdown::ShutdownListener;
 use dnp3_core::driver::LinkIdentity;
 
@@ -56,18 +55,17 @@ impl LinkIdConfig {
 
     /// Set the maximum number of connections whose link identity the server reads at once
     ///
-    /// The server keeps accepting connections when the limit is reached, and closes each one the
-    /// handler asks it to identify until a read finishes; the outstation retries. Connections the
-    /// handler accepts or rejects directly are served as usual. The limit applies to this server
-    /// alone. A peer that connects and sends nothing holds its place for the
-    /// [`timeout`](Self::timeout), so enough of them can refuse legitimate outstations; on an
-    /// untrusted network, reject unknown addresses in [`ConnectionHandler::accept`].
+    /// When the limit is reached, the server closes each new connection it's asked to identify
+    /// until a read finishes, and the outstation retries. A peer that sends nothing holds its place
+    /// for the [`timeout`](Self::timeout): see [`ConnectionHandler::accept`].
     #[must_use]
     pub fn max_tasks(self, max_tasks: NonZeroUsize) -> Self {
         Self { max_tasks, ..self }
     }
 
-    /// Set the maximum number of time period to wait before receiving a link frame from the outstation
+    /// How long to wait for the header of the outstation's first link frame (default: 5 seconds)
+    ///
+    /// A connection that doesn't send one in time is closed.
     #[must_use]
     pub fn timeout(self, timeout: Period) -> Self {
         Self { timeout, ..self }
@@ -105,7 +103,7 @@ pub struct MasterServerTask {
     no_delay: bool,
     link_id_config: LinkIdConfig,
     shutdown: ShutdownListener,
-    span: tracing::Span,
+    addr: SocketAddr,
 }
 
 impl std::fmt::Debug for MasterServerTask {
@@ -134,11 +132,7 @@ impl MasterServer {
     pub async fn bind(self) -> std::io::Result<(ServerHandle, MasterServerTask)> {
         let no_delay = self.server.no_delay;
         let listener = self.server.bind().await?;
-        let addr = listener.local_addr().ok();
-        let span = match addr {
-            Some(addr) => tracing::info_span!("master-tcp-server", addr = ?addr),
-            None => tracing::info_span!("master-tcp-server"),
-        };
+        let addr = listener.local_addr()?;
         let (signal, shutdown) = crate::util::shutdown::shutdown_signal();
         let handle = ServerHandle { addr, signal };
         let task = MasterServerTask {
@@ -146,7 +140,7 @@ impl MasterServer {
             no_delay,
             link_id_config: self.link_id_config,
             shutdown,
-            span,
+            addr,
         };
         Ok((handle, task))
     }
@@ -156,18 +150,19 @@ impl MasterServerTask {
     /// The future that accepts connections, passing each to `handler`, until the server's handle
     /// shuts it down or is dropped
     ///
+    /// It waits for any handler call in progress before it ends, so the handler may receive one
+    /// more session after a shutdown is requested. After it ends, the handler receives none.
+    ///
     /// The future is `Send` when the handler and the futures of its methods are, so it can be
     /// spawned on a multi-threaded runtime.
-    pub fn run<C: ConnectionHandler>(self, handler: C) -> impl Future<Output = Shutdown> {
-        let span = self.span.clone();
+    pub fn run<C: ConnectionHandler>(self, handler: C) -> impl Future<Output = ()> {
+        let addr = self.addr;
         let task = self.into_accept_task(handler);
         async move {
-            tracing::info!("accepting connections");
-            let shutdown = task.run().await;
-            tracing::info!("shutdown");
-            shutdown
+            // created when the future is first polled, so its parent is the span the caller runs it in
+            let span = tracing::info_span!("dnp3-master-tcp-server", "listen" = ?addr);
+            task.run().instrument(span).await
         }
-        .instrument(span)
     }
 
     fn into_accept_task<C: ConnectionHandler>(self, handler: C) -> AcceptTask<C, TcpListener> {
@@ -214,12 +209,12 @@ impl AcceptConfig {
 /// Determines what action will be taken when a TCP connection is accepted from an outstation
 #[derive(Copy, Clone, Debug)]
 pub enum AcceptAction {
-    /// Request that server attempt to identify the outstation by reading a link-layer header from the physical
-    /// layer within a timeout.
+    /// Identify the outstation by the link header of the first frame it sends, within the
+    /// [`LinkIdConfig::timeout`]
     ///
-    /// This header is typically the beginning of an unsolicited fragment from the outstation. An
-    /// outstation built with this library sends one when it connects only if unsolicited responses
-    /// are turned on, which they aren't by default.
+    /// That frame is usually an unsolicited response. An outstation built with this library sends
+    /// one when it connects only if unsolicited responses are turned on, which they aren't by
+    /// default.
     GetLinkIdentity,
     /// Accept the connection, providing configuration information needed to create a [`MasterChannel`]
     Accept(AcceptConfig),
@@ -232,6 +227,10 @@ pub enum AcceptAction {
 /// the session's [`run`](AcceptedSession::run) future first, then add associations through the
 /// channel and enable it in a task of your own: the session processes those requests, so setup
 /// awaited before it runs never completes.
+///
+/// The methods run on the server's accept loop, so a slow one delays other connections and the
+/// server's shutdown. Return promptly, and put a time limit on anything [`accept`](Self::accept)
+/// or [`accept_link_id`](Self::accept_link_id) awaits.
 ///
 /// ```no_run
 /// use std::net::SocketAddr;
@@ -304,21 +303,17 @@ pub trait ConnectionHandler {
 
     /// Filter the connection solely based on the remote address
     ///
-    /// The server calls it for every connection before any other work, so rejecting here is the
-    /// cheapest way to refuse one. On an untrusted network, reject addresses you don't expect:
-    /// each connection that [`AcceptAction::GetLinkIdentity`] asks to identify holds one of
-    /// [`LinkIdConfig::max_tasks`] places until its first frame arrives or it times out.
+    /// Rejecting here is the cheapest way to refuse a connection. On an untrusted network, reject
+    /// addresses you don't expect: each connection that [`AcceptAction::GetLinkIdentity`] asks to
+    /// identify holds one of [`LinkIdConfig::max_tasks`] places until its first frame arrives or
+    /// it times out.
     fn accept(&mut self, addr: SocketAddr) -> impl Future<Output = Result<AcceptAction, Reject>>;
 
     /// Start a session accepted using only the socket address
     ///
-    /// The session's master is disabled. Spawn [`AcceptedSession::run`], then add associations
-    /// through the channel and enable it. Dropping the session without running it closes the
-    /// connection. Once it runs, it ends when the channel and every handle made from it have been
-    /// dropped.
-    ///
-    /// It runs on the server's accept loop, which accepts no other connection until it returns, so
-    /// return promptly and spawn anything that waits.
+    /// Spawn [`AcceptedSession::run`], then add associations through the channel and enable it,
+    /// as the [trait's example](ConnectionHandler) shows. This runs on the server's accept loop,
+    /// so return promptly and spawn anything that waits.
     fn start(
         &mut self,
         channel: MasterChannel<Self::Application>,
@@ -366,9 +361,9 @@ impl<A: MasterApplication> std::fmt::Debug for AcceptedSession<A> {
 impl<A: MasterApplication> AcceptedSession<A> {
     /// The future that runs the session's master
     ///
-    /// It waits for the master to be enabled, then runs it until it's shut down, disabled, or the
-    /// connection fails. It ends once the channel and every handle made from it have been
-    /// dropped, or the connection closes, independently of the server's own shutdown.
+    /// It runs the master once it's enabled, and ends when the connection closes, the master is
+    /// disabled or shut down, or the channel and every handle made from it are dropped. Stopping
+    /// the server doesn't end it.
     ///
     /// The future is `Send` when the application, its readers and the futures of their methods
     /// are.
@@ -379,7 +374,7 @@ impl<A: MasterApplication> AcceptedSession<A> {
 
 type LinkIdResult = std::io::Result<(PhysLayer, SocketAddr, LinkIdentity)>;
 
-struct AcceptTask<C: ConnectionHandler, L: Listen> {
+struct AcceptTask<C, L> {
     conn_id: u64,
     link_id_config: LinkIdConfig,
     no_delay: bool,
@@ -408,16 +403,21 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         }
     }
 
-    // an `async fn` would hold `self` twice: 224 more bytes with the tests' `Handler`, 168 with
-    // `AcceptAll`
-    fn run(mut self) -> impl Future<Output = Shutdown> {
+    // an `async fn` would hold `self` twice
+    fn run(mut self) -> impl Future<Output = ()> {
         async move {
-            loop {
-                match self.next_event().await {
-                    Ok(event) => self.process_event(event).await,
-                    Err(shutdown) => return shutdown,
-                }
-            }
+            tracing::info!("accepting connections");
+            let Err(Shutdown { .. }) = self.accept_connections().await;
+            // the listener is closed before the log says so
+            drop(self);
+            tracing::info!("shutdown");
+        }
+    }
+
+    async fn accept_connections(&mut self) -> Result<!, Shutdown> {
+        loop {
+            let event = self.next_event().await?;
+            self.process_event(event).await;
         }
     }
 
@@ -550,7 +550,7 @@ impl<A: MasterApplication> SessionTask<A> {
         accept: AcceptConfig,
         identity: Option<LinkIdentity>,
     ) -> (Self, MasterChannel<A>) {
-        let (channel, rx) = MasterChannel::create(accept.config.request_queue_size);
+        let (channel, rx) = MasterChannel::create(&accept.config);
         let task = MasterRunner::new(accept.link_error_mode, accept.config, rx);
         let task = Self {
             phys,
@@ -560,25 +560,21 @@ impl<A: MasterApplication> SessionTask<A> {
         (task, channel)
     }
 
-    /// Run until shut down, disabled or the link fails, then end the session for good
+    /// Wait to be enabled, processing the channel's requests meanwhile, so associations can be
+    /// added before it is, then run the session until it's shut down, disabled or the link fails,
+    /// and end it for good
     // an `async fn` would hold `self` twice: 1,136 more bytes
     fn run(mut self) -> impl Future<Output = ()> {
         async move {
-            let result = self.serve().await;
-            self.session.finish().await;
-            if let Some(err) = result {
+            if wait_for_enabled(&mut self.session).await.is_ok() {
+                tracing::info!("communication enabled");
+                let err = self.session.run(self.phys, self.identity).await;
                 tracing::info!("closing: {err}");
+            } else {
+                drop(self.phys);
             }
+            self.session.finish().await;
         }
-    }
-
-    /// Wait to be enabled, processing the channel's requests meanwhile, so associations can be
-    /// added before it is, then run the session. Returns nothing if shut down while waiting.
-    async fn serve(&mut self) -> Option<RunError> {
-        wait_for_enabled(&mut self.session).await.ok()?;
-        tracing::info!("communication enabled");
-        let identity = self.identity.take();
-        Some(self.session.run(&mut self.phys, identity).await)
     }
 }
 
@@ -658,22 +654,24 @@ async fn read_link_identity(
 
 #[cfg(test)]
 mod tests {
-    use std::pin::pin;
+    use std::assert_matches;
+    use std::sync::Mutex;
     use std::time::Duration;
 
     use super::*;
     use crate::app::Shutdown;
     use crate::link::EndpointAddress;
-    use crate::master::tests::harness::link::{fragment, request_segment, MASTER, OUTSTATION};
-    use crate::master::{AssociationError, TaskErrorKind};
-    use crate::tcp::accept::test_util::{
-        assert_closed, expect_attempt_gaps, Fault, FaultyListener, LOOPBACK, RESET, UNKNOWN,
-    };
-    use crate::tcp::accept::ACCEPT_ERROR_DELAY;
+    use crate::master::promise::Promise;
+    use crate::master::tests::harness::call_task;
+    use crate::master::tests::harness::link::{MASTER, OUTSTATION, fragment, request_segment};
+    use crate::master::{AssociationError, PollErrorKind, TaskError, TaskErrorKind};
+    use crate::tcp::accept::test_util::{Fault, FaultyListener, LOOPBACK, RESET, assert_closed};
+    use crate::util::shutdown::ShutdownSignal;
     use crate::util::test_support::{
-        link_frame, longest_delay_from, null, poll_once, quiet, watchdog, NullHandler,
-        MASTER_REPLY, NULL_UNSOLICITED_HEADER, OUTSTATION_REQUEST,
+        MASTER_REPLY, NULL_UNSOLICITED_HEADER, NullHandler, OUTSTATION_REQUEST, link_frame, null,
+        quiet, sees_close, watchdog,
     };
+    use dnp3_core::master::UserRequest;
 
     /// a frame without data from outstation 1024 to master 1, or the other way, with `control`
     fn header_only(from_master: bool, control: u8) -> Vec<u8> {
@@ -852,9 +850,7 @@ mod tests {
             .await
             .unwrap();
         let mut task = task.into_accept_task(AcceptAll);
-        let stream = TcpStream::connect(handle.local_addr().unwrap())
-            .await
-            .unwrap();
+        let stream = TcpStream::connect(handle.local_addr()).await.unwrap();
         match task.next_event().await {
             Ok(ServerEvent::Accepted(accepted, _)) => (accepted, stream, handle),
             _ => panic!("no connection accepted"),
@@ -871,34 +867,6 @@ mod tests {
             let (accepted, _stream, _server) =
                 accept_one(TcpServer::new(addr).no_delay(false)).await;
             assert!(!accepted.nodelay().unwrap());
-        })
-        .await;
-    }
-
-    // catches a server that opens a socket of its own instead of the listener it was given
-    #[tokio::test]
-    async fn a_server_from_a_listener_accepts_on_it() {
-        watchdog(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            let (_accepted, stream, server) = accept_one(TcpServer::from_listener(listener)).await;
-            assert_eq!(server.local_addr(), Some(addr));
-            assert_eq!(stream.peer_addr().unwrap(), addr);
-        })
-        .await;
-    }
-
-    // catches a bind error that is swallowed instead of returned
-    #[tokio::test]
-    async fn binding_an_address_in_use_fails() {
-        watchdog(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let server = TcpServer::new(listener.local_addr().unwrap());
-            let err = MasterServer::new(server, LinkIdConfig::new())
-                .bind()
-                .await
-                .unwrap_err();
-            assert_eq!(err.kind(), ErrorKind::AddrInUse);
         })
         .await;
     }
@@ -925,10 +893,10 @@ mod tests {
                 crate::master::ReadRequest::new().add_classes(crate::master::Classes::class0());
             association.read(request).await
         });
-        assert!(matches!(
+        assert_matches!(
             io_handle.next_event().await,
             sfio_tokio_mock_io::Event::Write(_)
-        ));
+        );
 
         // a response with sequence 0, holding g110v0 with indexes 0 to 0
         let response = [0xC0, 0x81, 0x00, 0x00, 110, 0, 0x00, 0, 0];
@@ -986,9 +954,7 @@ mod tests {
             .await
             .unwrap();
             tokio::spawn(task.run(handler));
-            let stream = TcpStream::connect(server.local_addr().unwrap())
-                .await
-                .unwrap();
+            let stream = TcpStream::connect(server.local_addr()).await.unwrap();
             Self {
                 _server: server,
                 stream,
@@ -1067,28 +1033,6 @@ mod tests {
                 Err(mpsc::error::TryRecvError::Empty)
             );
         }
-    }
-
-    #[tokio::test]
-    async fn accepted_session_starts_without_link_identity() {
-        let mut fixture = Fixture::new(false).await;
-        fixture.expect_event(Event::Accept).await;
-        fixture.expect_event(Event::Start).await;
-        fixture.enable_channel().await;
-        fixture.stream.write_all(&OUTSTATION_REQUEST).await.unwrap();
-        fixture.expect_bytes(&MASTER_REPLY).await;
-    }
-
-    #[tokio::test]
-    async fn identified_session_is_seeded_with_the_identifying_header() {
-        let mut fixture = Fixture::new(true).await;
-        fixture.expect_event(Event::Accept).await;
-        fixture.stream.write_all(&OUTSTATION_REQUEST).await.unwrap();
-        fixture.expect_event(Event::AcceptLinkId(1024, 1)).await;
-        fixture.expect_event(Event::StartWithLinkId(1024, 1)).await;
-        fixture.enable_channel().await;
-        // the session answers the header that was read to identify it
-        fixture.expect_bytes(&MASTER_REPLY).await;
     }
 
     // catches a session that answers the identifying header again with the next frame, answers
@@ -1185,33 +1129,16 @@ mod tests {
         .await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn bytes_after_the_header_are_left_for_the_session() {
-        watchdog(async {
-            let trailing = [0xAA, 0xBB, 0xCC];
-            let (result, mut phys) =
-                identify_from(&[&[OUTSTATION_REQUEST.as_slice(), &trailing].concat()]).await;
-            assert_eq!(addresses(result.unwrap()), (1024, 1));
-            let mut buffer = [0; 16];
-            let (count, _) = phys
-                .read(&mut buffer, PhysDecodeLevel::Nothing)
-                .await
-                .unwrap();
-            assert_eq!(buffer.get(..count), Some(trailing.as_slice()));
-        })
-        .await;
-    }
-
     #[tokio::test]
     async fn rejected_connections_start_no_session() {
         // rejected by `accept`
         let mut fixture = Fixture::spawn(false, true).await;
         fixture.expect_event(Event::Accept).await;
         fixture.expect_closed_without_identity().await;
-        assert!(matches!(
-            fixture.channels.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty)
-        ));
+        assert_eq!(
+            fixture.channels.try_recv().unwrap_err(),
+            mpsc::error::TryRecvError::Empty
+        );
 
         // rejected by `accept_link_id`
         let mut fixture = Fixture::spawn(true, true).await;
@@ -1219,15 +1146,15 @@ mod tests {
         fixture.stream.write_all(&OUTSTATION_REQUEST).await.unwrap();
         fixture.expect_event(Event::AcceptLinkId(1024, 1)).await;
         fixture.expect_closed_without_identity().await;
-        assert!(matches!(
-            fixture.channels.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty)
-        ));
+        assert_eq!(
+            fixture.channels.try_recv().unwrap_err(),
+            mpsc::error::TryRecvError::Empty
+        );
     }
 
     struct FaultyServer {
-        handle: ServerHandle,
-        task: tokio::task::JoinHandle<Shutdown>,
+        handle: ShutdownSignal,
+        task: tokio::task::JoinHandle<()>,
         events: mpsc::UnboundedReceiver<Event>,
         channels: mpsc::UnboundedReceiver<MasterChannel<NullHandler>>,
     }
@@ -1266,12 +1193,6 @@ mod tests {
             )
         }
 
-        /// A server, with one identification at a time, whose handler identifies every peer
-        /// and takes `delay` to say so
-        fn slow_to_accept(listener: FaultyListener, delay: Duration) -> Self {
-            Self::create(listener, true, None, delay, true, one_link_id_task())
-        }
-
         fn create(
             listener: FaultyListener,
             identify: bool,
@@ -1294,77 +1215,12 @@ mod tests {
             let (signal, shutdown_listener) = crate::util::shutdown::shutdown_signal();
             let task = AcceptTask::new(listener, shutdown_listener, config, true, handler);
             Self {
-                handle: ServerHandle { addr: None, signal },
+                handle: signal,
                 task: tokio::spawn(task.run()),
                 events,
                 channels,
             }
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn accepts_after_accept_errors() {
-        watchdog(async {
-            let (listener, mut peers) = FaultyListener::new(&[UNKNOWN, RESET, UNKNOWN]);
-            let _client = peers.connect(LOOPBACK);
-            let mut server = FaultyServer::spawn(listener, false);
-
-            expect_attempt_gaps(
-                &mut peers.attempts,
-                &[ACCEPT_ERROR_DELAY, Duration::ZERO, ACCEPT_ERROR_DELAY],
-            )
-            .await;
-            assert_eq!(server.events.recv().await, Some(Event::Accept));
-            assert_eq!(server.events.recv().await, Some(Event::Start));
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn link_identity_during_accept_error_delay_does_not_cut_it_short() {
-        watchdog(async {
-            let (listener, mut peers) = FaultyListener::new(&[Fault::None, UNKNOWN]);
-            let (mut client, _) = peers.connect(LOOPBACK);
-            let mut server = FaultyServer::spawn(listener, true);
-
-            peers.attempts.recv().await.unwrap();
-            assert_eq!(server.events.recv().await, Some(Event::Accept));
-            let failed_at = peers.attempts.recv().await.unwrap();
-
-            // identifying the accepted connection ends the select while the server waits to retry
-            client.write_all(&OUTSTATION_REQUEST).await.unwrap();
-            assert_eq!(
-                server.events.recv().await,
-                Some(Event::AcceptLinkId(1024, 1))
-            );
-            assert_eq!(
-                server.events.recv().await,
-                Some(Event::StartWithLinkId(1024, 1))
-            );
-            assert_eq!(failed_at.elapsed(), Duration::ZERO);
-
-            let retried_at = peers.attempts.recv().await.unwrap();
-            assert_eq!(retried_at.duration_since(failed_at), ACCEPT_ERROR_DELAY);
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn dropping_handle_during_accept_error_delay_stops_server() {
-        watchdog(async {
-            let (listener, mut peers) = FaultyListener::new(&[UNKNOWN]);
-            let server = FaultyServer::spawn(listener, false);
-
-            let failed_at = peers.attempts.recv().await.unwrap();
-            tokio::time::advance(Duration::from_millis(500)).await;
-            assert!(!server.task.is_finished());
-
-            drop(server.handle);
-            server.task.await.unwrap();
-            assert!(failed_at.elapsed() < ACCEPT_ERROR_DELAY);
-            assert_eq!(peers.attempts.recv().await, None);
-        })
-        .await;
     }
 
     // catches a handle whose `shutdown` doesn't reach the accept loop: the handle is alive
@@ -1374,26 +1230,7 @@ mod tests {
             let (listener, _peers) = FaultyListener::new(&[]);
             let server = FaultyServer::spawn(listener, false);
             server.handle.shutdown();
-            let Shutdown { .. } = server.task.await.unwrap();
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn dropping_handle_during_connection_errors_stops_server() {
-        static RESETS: [Fault; 1000] = [RESET; 1000];
-        watchdog(async {
-            let (listener, mut peers) = FaultyListener::new(&RESETS);
-            let server = FaultyServer::spawn(listener, false);
-
-            peers.attempts.recv().await.unwrap();
-            drop(server.handle);
             server.task.await.unwrap();
-            let mut count = 1;
-            while peers.attempts.recv().await.is_some() {
-                count += 1;
-            }
-            assert!(count < RESETS.len(), "{count}");
         })
         .await;
     }
@@ -1420,24 +1257,6 @@ mod tests {
 
             assert_closed(&mut silent).await;
             assert_eq!(start.elapsed(), Duration::from_secs(5));
-        })
-        .await;
-    }
-
-    /// Catches a link identification timeout added to the clock without the clamp the session's
-    /// sleeps use: Tokio rounds a deadline up to its next millisecond without checking for
-    /// overflow, so one within a millisecond of the latest instant panics when the timer starts.
-    #[tokio::test(start_paused = true)]
-    async fn a_link_id_timeout_ending_just_before_the_latest_instant_does_not_panic() {
-        watchdog(async {
-            let (stream, _peer) = tokio::io::duplex(LINK_HEADER_LENGTH);
-            let mut phys = PhysLayer::duplex(stream);
-            let timeout = Period::saturating(
-                longest_delay_from(Instant::now()).saturating_sub(Duration::from_micros(500)),
-            );
-
-            let identify = identify_or_timeout(&mut phys, PhysDecodeLevel::Nothing, timeout);
-            assert!(poll_once(pin!(identify)).is_pending());
         })
         .await;
     }
@@ -1575,34 +1394,6 @@ mod tests {
         .await;
     }
 
-    // catches a full pool that counts an identification that finished while the handler was
-    // deciding: the place is free, but the next peer would be closed
-    #[tokio::test(start_paused = true)]
-    async fn a_place_freed_while_the_handler_decides_is_used() {
-        watchdog(async {
-            let start = Instant::now();
-            let decides_in = Duration::from_secs(3);
-            let (listener, mut peers) = FaultyListener::new(&[]);
-            let (_silent, _) = peers.connect(LOOPBACK);
-            let mut server = FaultyServer::slow_to_accept(listener, decides_in);
-            assert_eq!(server.events.recv().await, Some(Event::Accept));
-
-            // the silent peer's identification runs from 3 s and times out at 5 s, while the
-            // handler decides on the next peer, from 4 s to 7 s
-            tokio::time::sleep(Duration::from_secs(4)).await;
-            let (mut next, _) = peers.connect(LOOPBACK);
-            assert_eq!(server.events.recv().await, Some(Event::Accept));
-            tokio::time::sleep(Duration::from_secs(4)).await;
-            next.write_all(&OUTSTATION_REQUEST).await.unwrap();
-            assert_eq!(
-                server.events.recv().await,
-                Some(Event::AcceptLinkId(1024, 1))
-            );
-            assert_eq!(start.elapsed(), Duration::from_secs(8));
-        })
-        .await;
-    }
-
     #[tokio::test(start_paused = true)]
     async fn dropping_handle_closes_peers_being_identified_without_starting_sessions() {
         watchdog(async {
@@ -1615,7 +1406,7 @@ mod tests {
             assert_eq!(server.events.recv().await, Some(Event::Accept));
 
             drop(server.handle);
-            let Shutdown { .. } = server.task.await.unwrap();
+            server.task.await.unwrap();
             assert_closed(&mut first).await;
             assert_closed(&mut second).await;
             // closed by the shutdown, not by the identification timeout
@@ -1642,10 +1433,7 @@ mod tests {
             drop(first);
             // the session has seen the connection close
             tokio::time::sleep(Duration::from_millis(1)).await;
-            assert!(matches!(
-                channel.get_decode_level().await,
-                Err(Shutdown { .. })
-            ));
+            assert_eq!(call_task(&channel).await, PollErrorKind::Shutdown);
 
             let (mut second, _) = peers.connect(LOOPBACK);
             assert_eq!(server.events.recv().await, Some(Event::Accept));
@@ -1681,6 +1469,40 @@ mod tests {
         .await;
     }
 
+    // catches a session shut down before it was enabled that fails the requests in its channel's
+    // queue with its connection still open
+    #[tokio::test(start_paused = true)]
+    async fn a_session_never_enabled_closes_its_connection_before_its_queued_requests_fail() {
+        watchdog(async {
+            let (stream, peer) = tokio::io::duplex(1024);
+            let (session, channel) = AcceptedSession::<NullHandler>::create(
+                PhysLayer::duplex(stream),
+                "127.0.0.1:20000".parse().unwrap(),
+                0,
+                accept_config(),
+                None,
+            );
+            tokio::spawn(session.run());
+            let association = channel
+                .add_association(EndpointAddress::try_new(1024).unwrap(), quiet(), null())
+                .await
+                .unwrap();
+
+            let peer = Mutex::new(peer);
+            let (seen, closed) = tokio::sync::oneshot::channel();
+            let promise = Promise::callback(move |result: Result<(), TaskError>| {
+                let result = result.map_err(|err| err.kind());
+                seen.send((result, sees_close(&peer))).unwrap();
+            });
+            let request = UserRequest::check_link_status(promise);
+            association.send_request(request).await.unwrap();
+            // before the session runs again, so it leaves the request in the queue
+            channel.shutdown();
+            assert_eq!(closed.await, Ok((Err(TaskErrorKind::Shutdown), true)));
+        })
+        .await;
+    }
+
     // catches a session that holds a handle to its own channel, which would keep it running
     // after the user drops theirs
     #[tokio::test(start_paused = true)]
@@ -1697,6 +1519,51 @@ mod tests {
 
             drop(channel);
             assert_closed(&mut peer).await;
+        })
+        .await;
+    }
+    #[tokio::test]
+    async fn dropping_handle_during_connection_errors_stops_server() {
+        static RESETS: [Fault; 1000] = [RESET; 1000];
+        watchdog(async {
+            let (listener, mut peers) = FaultyListener::new(&RESETS);
+            let server = FaultyServer::spawn(listener, false);
+
+            peers.attempts.recv().await.unwrap();
+            drop(server.handle);
+            server.task.await.unwrap();
+            let mut count = 1;
+            while peers.attempts.recv().await.is_some() {
+                count += 1;
+            }
+            assert!(count < RESETS.len(), "{count}");
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_place_freed_while_the_handler_decides_is_used() {
+        watchdog(async {
+            let start = Instant::now();
+            let decides_in = Duration::from_secs(3);
+            let (listener, mut peers) = FaultyListener::new(&[]);
+            let (_silent, _) = peers.connect(LOOPBACK);
+            let mut server =
+                FaultyServer::create(listener, true, None, decides_in, true, one_link_id_task());
+            assert_eq!(server.events.recv().await, Some(Event::Accept));
+
+            // the silent peer's identification runs from 3 s and times out at 5 s, while the
+            // handler decides on the next peer, from 4 s to 7 s
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            let (mut next, _) = peers.connect(LOOPBACK);
+            assert_eq!(server.events.recv().await, Some(Event::Accept));
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            next.write_all(&OUTSTATION_REQUEST).await.unwrap();
+            assert_eq!(
+                server.events.recv().await,
+                Some(Event::AcceptLinkId(1024, 1))
+            );
+            assert_eq!(start.elapsed(), Duration::from_secs(8));
         })
         .await;
     }

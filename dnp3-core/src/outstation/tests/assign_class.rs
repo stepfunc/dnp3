@@ -10,8 +10,8 @@
 
 use core::time::Duration;
 
-use crate::app::measurement::*;
 use crate::app::FunctionCode;
+use crate::app::measurement::*;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::header::ALL_BINARY;
 use crate::outstation::tests::harness::*;
@@ -280,6 +280,55 @@ fn a_range_of_octet_strings_is_assigned_with_the_default_parse_options() {
     ]);
 }
 
+/// Output command headers (g12v0, g41v0), all objects or a range, are accepted after a class
+/// header, g60v1 (no class) included, and assign nothing, and the assignments around them still
+/// apply in that set's class. No output points are installed and the ranges span more indices
+/// than any point type has. Catches a command header rejected, rejected after g60v1 only, checked
+/// against a point type's indices, reported to the application, ending the request, or starting
+/// a new assignment set
+#[test]
+fn output_commands_are_accepted_and_assign_nothing() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.transaction(binary_inputs(4));
+    let request = assign_class(
+        0,
+        &[
+            header::CLASS_2,
+            // g12v0 all objects, g41v0 8-bit 0 to 5
+            &[12, 0, 6],
+            &[41, 0, 0, 0, 5],
+            &binary_range(1, 2),
+            header::CLASS_0,
+            // g12v0 16-bit 0 to 300, g41v0 all objects
+            &[12, 0, 1, 0, 0, 0x2C, 0x01],
+            &[41, 0, 6],
+            &binary_range(3, 3),
+        ],
+    );
+    harness.test_request_response(&request, &empty_response(0, 0));
+    let class_2 = |start, stop| {
+        Event::AssignClass(
+            PointType::BinaryInput,
+            PointIndices::Range(start, stop),
+            Some(EventClass::Class2),
+        )
+    };
+    harness.check_events(&[
+        Event::BeginAssignClass,
+        class_2(1, 2),
+        Event::AssignClass(PointType::BinaryInput, PointIndices::Range(3, 3), None),
+        Event::EndAssignClass,
+    ]);
+
+    // binary input 1 now reports its events in class 2
+    harness.transaction(|db| set_binary(db, 1, true));
+    harness.test_request_response(
+        &read_class_3(1),
+        &solicited(1, false, iin1::RESTART | iin1::CLASS_2, 0),
+    );
+}
+
 /// An index list assigns exactly its points, reported one call per index in its order, repeated
 /// ones included: the points it names report their events in the new class and the others keep
 /// theirs, and a later list to no class turns off the events of a point an earlier list named.
@@ -379,11 +428,21 @@ fn request_errors_are_reported_with_iin2() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
     harness.transaction(binary_inputs(1));
-    let cases: [(&str, &[&[u8]], u8); 5] = [
+    let cases: [(&str, &[&[u8]], u8); 7] = [
         ("no object headers", &[], iin2::PARAMETER_ERROR),
         (
             "points before any class header: no class, which isn't supported",
             &[ALL_BINARY, header::CLASS_1],
+            iin2::PARAMETER_ERROR,
+        ),
+        (
+            "output commands before any class header, like points",
+            &[&[12, 0, 6], header::CLASS_1],
+            iin2::PARAMETER_ERROR,
+        ),
+        (
+            "a range of output commands before any class header",
+            &[&[41, 0, 0, 0, 5], header::CLASS_1],
             iin2::PARAMETER_ERROR,
         ),
         (
@@ -469,20 +528,42 @@ fn a_repeated_request_is_answered_again_without_being_applied_again() {
     );
 }
 
+/// An ASSIGN_CLASS is admitted with 16,384 units of work and rejected with one more, its class
+/// marker costing what a header of all points does: a marker and 15 headers of all binary inputs
+/// fit, and a range of one point more doesn't. Catches an off-by-one at the budget, a class marker
+/// or an ASSIGN_CLASS that isn't priced, and a rejected request that assigns any point, with the
+/// callbacks or silently in the database, which the class of the next event would show
 #[test]
-fn assignments_are_admitted_against_the_work_budget() {
-    // 1000 points allow 8000 records, and each all objects header names the 1000: 8 fit, 9 don't
+fn assignments_are_admitted_up_to_the_work_budget() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
-    harness.transaction(binary_inputs(1000));
+    harness.transaction(binary_inputs(1));
 
-    let eight = assign_class(0, &[header::CLASS_2, &ALL_BINARY.repeat(8)]);
-    harness.test_request_response(&eight, &empty_response(0, 0));
-    assert_eq!(harness.drain_events().len(), 10);
+    let at_budget = assign_class(0, &[header::CLASS_2, &ALL_BINARY.repeat(15)]);
+    harness.test_request_response(&at_budget, &empty_response(0, 0));
+    let assigned = Event::AssignClass(
+        PointType::BinaryInput,
+        PointIndices::All,
+        Some(EventClass::Class2),
+    );
+    let mut events = vec![Event::BeginAssignClass];
+    events.extend(vec![assigned; 15]);
+    events.push(Event::EndAssignClass);
+    harness.check_events(&events);
 
-    let nine = assign_class(1, &[header::CLASS_1, &ALL_BINARY.repeat(9)]);
-    harness.test_request_response(&nine, &empty_response(1, iin2::PARAMETER_ERROR));
+    let over = assign_class(
+        1,
+        &[header::CLASS_1, &ALL_BINARY.repeat(15), &binary_range(0, 0)],
+    );
+    harness.test_request_response(&over, &empty_response(1, iin2::PARAMETER_ERROR));
     harness.check_no_events();
+
+    // binary input 0 is still in class 2
+    harness.transaction(|db| set_binary(db, 0, true));
+    harness.test_request_response(
+        &read_class_3(2),
+        &solicited(2, false, iin1::RESTART | iin1::CLASS_2, 0),
+    );
 }
 
 #[test]

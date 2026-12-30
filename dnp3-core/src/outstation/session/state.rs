@@ -6,14 +6,16 @@
 
 //! State shared by the outstation protocol state machine.
 
-use super::admission::Priced;
-use super::deferred::DeferredRead;
+use super::queued::QueuedRead;
 use crate::app::EventClasses;
-use crate::app::{Iin1, ObjectParseError, Period, RequestHeader, ResponseHeader, Sequence};
-use crate::link::header::BroadcastConfirmMode;
+use crate::app::parse::parser::HeaderCollection;
+use crate::app::{
+    Iin1, ObjectParseError, Period, RequestHeader, ResponseFunction, ResponseHeader, Sequence,
+};
 use crate::link::EndpointAddress;
+use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::control::select::Selection;
-use crate::transport::{FragmentAddr, FragmentInfo};
+use crate::transport::FragmentAddr;
 use crate::util::clock::MonotonicTime;
 
 /// A control request, with what its function needs to know about the selection.
@@ -251,12 +253,6 @@ enum PendingBroadcast {
     },
 }
 
-#[derive(Copy, Clone)]
-pub(super) enum ResponseKind {
-    Solicited,
-    Unsolicited,
-}
-
 /// IIN1.0 for the last broadcast received. It ends with the first response that reports it, or,
 /// when the broadcast requires a confirm, once the master confirms a response that reported it.
 #[derive(Default)]
@@ -275,9 +271,17 @@ impl BroadcastIin {
         });
     }
 
+    /// IIN1.0 if a broadcast is pending, without reporting it
+    pub(super) fn iin(&self) -> Iin1 {
+        match self.0 {
+            Some(_) => Iin1::BROADCAST,
+            None => Iin1::default(),
+        }
+    }
+
     /// Report the broadcast in a response: IIN1.0, and in a solicited response, CON if the
     /// broadcast requires a confirm.
-    pub(super) fn report(&mut self, header: &mut ResponseHeader, kind: ResponseKind) {
+    pub(super) fn report(&mut self, header: &mut ResponseHeader) {
         let Some(pending) = &mut self.0 else {
             return;
         };
@@ -293,18 +297,18 @@ impl BroadcastIin {
             return;
         };
 
-        match kind {
-            ResponseKind::Solicited => {
+        match header.function {
+            ResponseFunction::Response => {
                 header.control.con = true;
                 *solicited_reported = true;
             }
-            ResponseKind::Unsolicited => *unsolicited_reported = true,
+            ResponseFunction::UnsolicitedResponse => *unsolicited_reported = true,
         }
     }
 
-    /// The master confirmed a response of this kind, which ends the IIN1.0 if such a response
+    /// The master confirmed a response of this function, which ends the IIN1.0 if such a response
     /// reported it.
-    pub(super) fn confirmed(&mut self, kind: ResponseKind) {
+    pub(super) fn confirmed(&mut self, function: ResponseFunction) {
         let Some(PendingBroadcast::Mandatory {
             solicited_reported,
             unsolicited_reported,
@@ -312,9 +316,9 @@ impl BroadcastIin {
         else {
             return;
         };
-        let reported = match kind {
-            ResponseKind::Solicited => solicited_reported,
-            ResponseKind::Unsolicited => unsolicited_reported,
+        let reported = match function {
+            ResponseFunction::Response => solicited_reported,
+            ResponseFunction::UnsolicitedResponse => unsolicited_reported,
         };
         if reported {
             self.0 = None;
@@ -330,13 +334,13 @@ pub(super) struct SessionState {
     pub(super) selection: Selection,
     pub(super) unsolicited: UnsolicitedState,
     pub(super) unsolicited_seq: Sequence,
-    pub(super) deferred_read: DeferredRead,
+    pub(super) queued_read: QueuedRead,
     pub(super) last_recorded_time: Option<MonotonicTime>,
     pub(super) broadcast: BroadcastIin,
 }
 
 impl SessionState {
-    pub(super) fn new(max_read_headers: u16, unsolicited: bool) -> Self {
+    pub(super) fn new(max_read_headers: usize, unsolicited: bool) -> Self {
         Self {
             enabled_unsolicited_classes: EventClasses::none(),
             restart_iin_asserted: true,
@@ -344,36 +348,39 @@ impl SessionState {
             selection: Selection::None,
             unsolicited: UnsolicitedState::new(unsolicited),
             unsolicited_seq: Sequence::default(),
-            deferred_read: DeferredRead::new(max_read_headers),
+            queued_read: QueuedRead::new(max_read_headers),
             last_recorded_time: None,
             broadcast: BroadcastIin::default(),
         }
     }
 
-    /// Reset items that should reset between communication (TCP) sessions.
+    /// Forget what doesn't outlive a communication (TCP) session or an abandoned input: the last
+    /// request, a held READ, and the first step of a two-step procedure, which is a SELECT or a
+    /// RECORD_CURRENT_TIME
     pub(super) fn reset(&mut self) {
         self.last_valid_request = None;
         self.selection = Selection::None;
-        self.deferred_read.clear();
+        self.last_recorded_time = None;
+        self.queued_read.clear();
     }
 }
 
 /// A request, classified against the last valid request.
 ///
-/// The headers of a request are priced, and only admission gives access to them.
+/// The headers of a request reach a handler or a selection only through admission.
 #[derive(Copy, Clone)]
 pub(super) enum FragmentType<'a> {
     MalformedRequest(u64, ObjectParseError),
-    NewRead(u64, Priced<'a>),
-    RepeatRead(u64, Priced<'a>),
+    NewRead(u64, HeaderCollection<'a>),
+    RepeatRead(u64, HeaderCollection<'a>),
     NewNonRead {
         hash: u64,
-        objects: Priced<'a>,
+        objects: HeaderCollection<'a>,
         selection: Selection,
     },
     /// A repeat of a request other than a READ, answered from the stored response.
     Resend,
-    Broadcast(Result<Priced<'a>, ObjectParseError>),
+    Broadcast(Result<HeaderCollection<'a>, ObjectParseError>),
 }
 
 /// A fragment from the master, after filtering and classification.
@@ -382,13 +389,13 @@ pub(super) enum Intake<'a> {
     UnknownFunction(FragmentAddr, Sequence),
     /// The confirm of a solicited or an unsolicited response.
     Confirm(FragmentAddr, RequestHeader),
-    /// A request, for the current phase to answer or defer.
+    /// A request, for the current phase to answer or hold.
     Request(Received<'a>),
 }
 
 #[derive(Copy, Clone)]
 pub(super) struct Received<'a> {
-    pub(super) info: FragmentInfo,
+    pub(super) from: FragmentAddr,
     pub(super) header: RequestHeader,
     pub(super) fragment: FragmentType<'a>,
 }

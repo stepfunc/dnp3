@@ -22,7 +22,6 @@ pub(crate) struct SharedDefinitions {
     pub event_classes: FunctionArgStructHandle,
     pub event_class: EnumHandle,
     pub class_count: UniversalStructHandle,
-    pub tls_client_config: FunctionArgStructHandle,
     pub levels: DecodeLevels,
     pub decode_level: UniversalStructHandle,
     pub serial_port_settings: FunctionArgStructHandle,
@@ -33,6 +32,7 @@ pub(crate) struct SharedDefinitions {
     pub function_code: EnumHandle,
     pub flags: UniversalStructHandle,
     pub timestamp: UniversalStructHandle,
+    pub utc_timestamp: UniversalStructHandle,
     pub binary_point: UniversalStructHandle,
     pub binary_it: AbstractIteratorHandle,
     pub double_bit_binary_point: UniversalStructHandle,
@@ -45,7 +45,6 @@ pub(crate) struct SharedDefinitions {
     pub frozen_counter_it: AbstractIteratorHandle,
     pub analog_point: UniversalStructHandle,
     pub analog_it: AbstractIteratorHandle,
-    pub _frozen_analog_point: UniversalStructHandle,
     pub frozen_analog_it: AbstractIteratorHandle,
     pub analog_output_status_point: UniversalStructHandle,
     pub analog_output_status_it: AbstractIteratorHandle,
@@ -53,12 +52,9 @@ pub(crate) struct SharedDefinitions {
     pub analog_command_event_it: AbstractIteratorHandle,
     pub unsigned_integer_it: AbstractIteratorHandle,
     pub analog_input_dead_band_it: AbstractIteratorHandle,
-    pub _octet_string: FunctionReturnStructHandle,
     pub octet_string_it: AbstractIteratorHandle,
     pub byte_it: AbstractIteratorHandle,
     pub byte_collection: CollectionHandle,
-    pub min_tls_version: EnumHandle,
-    pub certificate_mode: EnumHandle,
     pub attr: DeviceAttrTypes,
     pub file: FileDefinitions,
     pub nothing: EnumHandle,
@@ -66,9 +62,41 @@ pub(crate) struct SharedDefinitions {
     pub link_read_mode: EnumHandle,
 }
 
-/// The value doc of each timeout setter
+/// The value doc of each setter of a timeout that is always on
 pub(crate) const TIMEOUT_VALUE: &str =
     "Timeout; a value below 1 ms is raised to 1 ms (0 doesn't turn it off)";
+
+/// The value doc of each connect timeout setter
+pub(crate) const CONNECT_TIMEOUT_VALUE: &str =
+    "Time to wait for the connection; zero, or a value below 1 ms, restores the default";
+
+/// The value doc of each keep-alive setter
+pub(crate) const KEEP_ALIVE_VALUE: &str =
+    "Period; zero, or a value below 1 ms, turns keep-alives off";
+
+/// The documentation of each connect timeout setter
+pub(crate) fn connect_timeout_doc() -> Doc<Unvalidated> {
+    doc("Set how long to wait for the peer to accept a TCP connection (default: the operating system's limit, which can be minutes)")
+        .details("A host name that resolves to several addresses gives each of them this long. The time to look up the name isn't included, nor is the TLS handshake, which has a limit of its own. The operating system can give up sooner, by its own limit.")
+}
+
+/// The value doc of each parameter that takes the host of an endpoint to connect to
+pub(crate) const HOST_VALUE: &str =
+    "IP address (v4/v6) or host name, without the port. An IPv6 address has no brackets.";
+
+/// The value doc of the address that a client's socket binds
+pub(crate) const LOCAL_ADDRESS_VALUE: &str = "Local IP address (v4/v6) to bind, without the port";
+
+/// The value doc of the port that a client's socket binds
+pub(crate) const LOCAL_PORT_VALUE: &str =
+    "Local port to bind. With zero the system chooses one, which suits nearly every client.";
+
+/// How a function that takes the host of an endpoint refuses it
+pub(crate) const INVALID_HOST: &str = "Fails with {enum:param_error.invalid_host} if the host is empty, or is neither an IP address nor a host name.";
+
+/// How a function that takes an address and a port refuses an address
+pub(crate) const INVALID_IP_ADDRESS: &str =
+    "Fails with {enum:param_error.invalid_ip_address} if an address isn't an IP address.";
 
 pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> {
     let error_type = lib
@@ -77,8 +105,8 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             "param_exception",
             ExceptionType::UncheckedException,
         )?
-        .add_error("null_parameter", "Null parameter")?
-        .add_error("string_not_utf8", "Provided string argument is not UTF-8")?
+        .add_null_error("null_parameter", "Null parameter")?
+        .add_error("invalid_utf8", "String argument was not valid UTF-8")?
         .add_error(
             "no_support",
             "Native library was compiled without support for this feature",
@@ -91,18 +119,21 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             "association_duplicate_address",
             "Duplicate association address",
         )?
-        .add_error("invalid_socket_address", "Invalid socket address")?
+        .add_error("invalid_ip_address", "Invalid IP address")?
+        .add_error(
+            "invalid_host",
+            "The host is empty, or is neither an IP address nor a host name. The port is a separate argument.",
+        )?
         .add_error("invalid_dnp3_address", "Invalid link-layer DNP3 address")?
         .add_error(
             "address_filter_conflict",
-            "Conflict in the address filter specification",
+            "The filter was created with a wildcard or accepts any address, so no address can be added, or it overlaps the filter of another channel on the server",
         )?
-        .add_error("server_already_started", "Server already started")?
         .add_error(
             "server_bind_error",
             "Server failed to bind to the specified port",
         )?
-        .add_error("already_shutdown", "The object was already shut down")?
+        .add_error("shutdown", "The object was already shut down")?
         .add_error("runtime_creation_failure", "Failed to create Tokio runtime")?
         .add_error("runtime_destroyed", "Runtime has already been shut down")?
         .add_error(
@@ -113,9 +144,12 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             "logging_already_configured",
             "Logging can only be configured once",
         )?
-        .add_error("point_does_not_exist", "Point does not exist")?
-        .add_error("invalid_dns_name", "Invalid DNS name")?
-        .add_error("other_tls_error", "Other TLS error")?
+        .add_error("point_does_not_exist", "The database has no point of this type with this index")?
+        .add_error(
+            "invalid_server_name",
+            "The name of a TLS server or client is neither a DNS name nor an IP address",
+        )?
+        .add_error("bad_tls_config", "Bad TLS configuration")?
         .add_error(
             "wrong_channel_type",
             "This operation cannot be performed on this channel type",
@@ -183,7 +217,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
         .define_universal_struct(control_code)?
         .add(&tcc_field, trip_close_code, "This field is used in conjunction with {struct:control_code.op_type} to specify a control operation")?
         .add(&clear_field, Primitive::Bool, "Support for this field is optional. When the clear bit is set, the device shall remove pending control commands for that index and stop any control operation that is in progress for that index. The indexed point shall go to the state that it would have if the command were allowed to complete normally.")?
-        .add(&queue_field, Primitive::Bool, "This field is obsolete and should always be 0")?
+        .add(&queue_field, Primitive::Bool, "This field is obsolete: leave it false. The master sends it as it is set, and the outstation refuses a control that sets it")?
         .add("op_type", op_type, "This field is used in conjunction with the {struct:control_code.tcc} field to specify a control operation")?
         .doc("CROB ({struct:group12_var1}) control code")?
         .end_fields()?
@@ -289,7 +323,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
         &flags_struct,
         &timestamp_struct,
     )?;
-    let (frozen_analog_point, frozen_analog_it) = build_iterator(
+    let (_, frozen_analog_it) = build_iterator(
         "frozen_analog_input",
         Primitive::Double,
         lib,
@@ -313,11 +347,10 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
     let unsigned_integer_it = define_unsigned_integer_iterator(lib)?;
     let analog_input_dead_band_it = define_analog_input_dead_band_iterator(lib)?;
 
-    let (octet_string, octet_string_it, byte_it) = build_octet_string(lib)?;
+    let (octet_string_it, byte_it) = build_octet_string(lib)?;
 
     let connect_strategy = define_connect_strategy(lib)?;
     let endpoint_list = define_endpoint_list(lib, error_type.clone(), connect_strategy.clone())?;
-    let tls = define_tls_types(lib)?;
 
     let attr = crate::attributes::define(lib)?;
 
@@ -343,19 +376,17 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             .doc("Event class")?
             .build()?,
         class_count: define_class_count(lib)?,
-        tls_client_config: tls.tls_client_config,
         levels,
         decode_level,
         retry_strategy: define_retry_strategy(lib)?,
         serial_port_settings: define_serial_port_settings(lib)?,
         link_error_mode: define_link_error_mode(lib)?,
-        min_tls_version: tls.min_tls_version,
-        certificate_mode: tls.certificate_mode,
         control_field_struct,
         g12v1_struct,
         function_code: define_function_code(lib)?,
         flags: flags_struct,
         timestamp: timestamp_struct,
+        utc_timestamp: define_utc_timestamp(lib)?,
         binary_point,
         binary_it,
         double_bit_binary_point,
@@ -368,7 +399,6 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
         frozen_counter_it,
         analog_point,
         analog_it,
-        _frozen_analog_point: frozen_analog_point,
         frozen_analog_it,
         analog_output_status_point,
         analog_output_status_it,
@@ -376,7 +406,6 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
         analog_command_event_it,
         unsigned_integer_it,
         analog_input_dead_band_it,
-        _octet_string: octet_string,
         octet_string_it,
         byte_it,
         attr,
@@ -449,68 +478,6 @@ fn define_nothing_enum(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
     Ok(nothing)
 }
 
-struct TlsTypes {
-    min_tls_version: EnumHandle,
-    certificate_mode: EnumHandle,
-    tls_client_config: FunctionArgStructHandle,
-}
-
-fn define_tls_types(lib: &mut LibraryBuilder) -> BackTraced<TlsTypes> {
-    let min_tls_version = define_min_tls_version(lib)?;
-    let certificate_mode = define_certificate_mode(lib)?;
-
-    let min_tls_version_name = Name::create("min_tls_version")?;
-    let certificate_mode_name = Name::create("certificate_mode")?;
-    let allow_server_name_wildcard = Name::create("allow_server_name_wildcard")?;
-
-    let tls_client_config = lib.declare_function_argument_struct("tls_client_config")?;
-    let tls_client_config = lib.define_function_argument_struct(tls_client_config)?
-        .add("dns_name", StringType,
-             doc("Subject name which is verified in the presented server certificate, from the SAN extension or in the common name field.")
-                 .warning("This argument is only used when used with {enum:certificate_mode.authority_based}"))?
-        .add(
-            "peer_cert_path",
-            StringType,
-            "Path to the PEM-encoded certificate of the peer",
-        )?
-        .add(
-            "local_cert_path",
-            StringType,
-            "Path to the PEM-encoded local certificate",
-        )?
-        .add(
-            "private_key_path",
-            StringType,
-            "Path to the the PEM-encoded private key",
-        )?
-        .add(
-            "password",
-            StringType,
-            doc("Optional password if the private key file is encrypted").details("Only PKCS#8 encrypted files are supported.").details("Pass empty string if the file is not encrypted.")
-        )?
-        .add(
-            min_tls_version_name.clone(),
-            min_tls_version.clone(),
-            "Minimum TLS version allowed",
-        )?
-        .add(certificate_mode_name.clone(), certificate_mode.clone(), "Certificate validation mode")?
-        .add(allow_server_name_wildcard.clone(), Primitive::Bool, "If set to true, a '*' may be used for {struct:tls_client_config.dns_name} to bypass server name validation")?
-        .doc("TLS client configuration")?
-        .end_fields()?
-        .begin_initializer("init", InitializerType::Normal, "construct the configuration with defaults")?
-        .default_variant(&min_tls_version_name, "v12")?
-        .default_variant(&certificate_mode_name, "authority_based")?
-        .default(&allow_server_name_wildcard, false)?
-        .end_initializer()?
-        .build()?;
-
-    Ok(TlsTypes {
-        min_tls_version,
-        certificate_mode,
-        tls_client_config,
-    })
-}
-
 fn define_endpoint_list(
     lib: &mut LibraryBuilder,
     error_type: ErrorType<Unvalidated>,
@@ -518,9 +485,12 @@ fn define_endpoint_list(
 ) -> BackTraced<ClassHandle> {
     let endpoint_list = lib.declare_class("endpoint_list")?;
 
-    let constructor = lib.define_constructor(endpoint_list.clone())?
-        .param("main_endpoint", StringType, "Main endpoint")?
-        .doc(doc("Create a new list of IP endpoints.").details("You can write IP addresses or DNS names and the port to connect to. e.g. \"127.0.0.1:20000\" or \"dnp3.myorg.com:20000\"."))?
+    let constructor = lib
+        .define_constructor(endpoint_list.clone())?
+        .param("host", StringType, HOST_VALUE)?
+        .param("port", Primitive::U16, "Port of the main endpoint")?
+        .fails_with(error_type.clone())?
+        .doc(doc("Create a list with a main endpoint").details(INVALID_HOST))?
         .build()?;
 
     let destructor = lib.define_destructor(
@@ -528,10 +498,15 @@ fn define_endpoint_list(
         "Destroy a previously allocated endpoint list",
     )?;
 
-    let add_method = lib.define_method("add", endpoint_list.clone())?
-        .param("endpoint", StringType, "Endpoint to add to the list")?
-
-        .doc(doc("Add an IP endpoint to the list.").details("You can write IP addresses or DNS names and the port to connect to. e.g. \"127.0.0.1:20000\" or \"dnp3.myorg.com:20000\"."))?
+    let add_method = lib
+        .define_method("add", endpoint_list.clone())?
+        .param("host", StringType, HOST_VALUE)?
+        .param("port", Primitive::U16, "Port of the endpoint")?
+        .fails_with(error_type.clone())?
+        .doc(
+            doc("Add a fail-over endpoint, tried after those already in the list")
+                .details(INVALID_HOST),
+        )?
         .build()?;
 
     let set_connect_strategy = lib
@@ -546,15 +521,16 @@ fn define_endpoint_list(
 
     let set_local_endpoint = lib
         .define_method("set_local_endpoint", endpoint_list.clone())?
-        .param("endpoint", StringType, "String in 'address:port' format, where address can be IPv4 or IPv6. Using 0 for the port results in an OS assigned port")?
+        .param("address", StringType, LOCAL_ADDRESS_VALUE)?
+        .param("port", Primitive::U16, LOCAL_PORT_VALUE)?
         .fails_with(error_type)?
-        .doc(doc("Set the local address to which the socket is bound").details("If not specified, then any available adapter may be used with an OS assigned port."))?
+        .doc(doc("Set the local address to which the socket is bound").details("If not specified, then any available adapter may be used with an OS assigned port.").details(INVALID_IP_ADDRESS))?
         .build()?;
 
     let set_connect_timeout = lib
         .define_method("set_connect_timeout", endpoint_list.clone())?
-        .param("timeout", DurationType::Milliseconds, TIMEOUT_VALUE)?
-        .doc("Set a timeout for each TCP connection attempt that might be less than the default for the OS")?
+        .param("timeout", DurationType::Milliseconds, CONNECT_TIMEOUT_VALUE)?
+        .doc(connect_timeout_doc())?
         .build()?;
 
     let endpoint_list = lib.define_class(&endpoint_list)?
@@ -564,7 +540,7 @@ fn define_endpoint_list(
         .method(set_connect_strategy)?
         .method(set_local_endpoint)?
         .method(set_connect_timeout)?
-        .doc(doc("List of IP endpoints.").details("You can write IP addresses or DNS names and the port to connect to. e.g. \"127.0.0.1:20000\" or \"dnp3.myorg.com:20000\".").details("Not safe to use from more than one thread at a time."))?
+        .doc(doc("List of endpoints, each a host and a port, and how a client connects to them").details("After a connection is lost, the client tries the main endpoint first, then the others in the order they were added.").details("Not safe to use from more than one thread at a time."))?
         .build()?;
 
     Ok(endpoint_list)
@@ -743,40 +719,6 @@ fn define_serial_port_settings(lib: &mut LibraryBuilder) -> BackTraced<FunctionA
         .build()?;
 
     Ok(serial_settings)
-}
-
-fn define_min_tls_version(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
-    let handle = lib
-        .define_enum("min_tls_version")?
-        .push("v12", "Allow TLS 1.2 and 1.3")?
-        .push(
-            "v13",
-            "Only allow TLS 1.3. A peer that does not support TLS 1.3 will fail to complete the handshake.",
-        )?
-        .doc("Minimum TLS version to allow")?
-        .build()?;
-
-    Ok(handle)
-}
-
-fn define_certificate_mode(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
-    let handle = lib.define_enum("certificate_mode")?
-        .push("authority_based",
-              doc("Validates the peer certificate against one or more configured trust anchors")
-                  .details("This mode uses the default certificate verifier in `rustls` to ensure that the chain of certificates presented by the peer is valid against one of the configured trust anchors.")
-                  .details("The name verification is relaxed to allow for certificates that do not contain the SAN extension. In these cases the name is verified using the Common Name instead.")
-        )?
-        .push(
-            "self_signed",
-            doc("Validates that the peer presents a single certificate which is a byte-for-byte match against the configured peer certificate")
-                .details("The certificate is parsed only to ensure that the `NotBefore` and `NotAfter` are valid for the current system time.")
-        )?
-        .doc(
-            doc("Determines how the certificate(s) presented by the peer are validated")
-                .details("This validation always occurs **after** the handshake signature has been verified."))?
-        .build()?;
-
-    Ok(handle)
 }
 
 fn declare_flags_struct(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructHandle> {
@@ -1018,7 +960,7 @@ fn define_analog_output_command_iterator(
         .define_universal_struct(value_struct_decl)?
         .add("index", Primitive::U16, "Index of the command event")?
         .add("status", command_status.clone(), "Status from processing the command that triggered this event")?
-        .add("commanded_value", Primitive::Double, doc("Commanded state of the binary output")
+        .add("commanded_value", Primitive::Double, doc("Commanded value of the analog output")
             .details("All of the variations in group 43 are mapped to double-precision floats")
         )?
         .add("command_type", analog_command_type, "Describes how the value was encoded in the protocol")?
@@ -1086,14 +1028,7 @@ fn define_analog_input_dead_band_iterator(
 
 fn build_octet_string(
     lib: &mut LibraryBuilder,
-) -> Result<
-    (
-        FunctionReturnStructHandle,
-        AbstractIteratorHandle,
-        AbstractIteratorHandle,
-    ),
-    BindingError,
-> {
+) -> Result<(AbstractIteratorHandle, AbstractIteratorHandle), BindingError> {
     let byte_it = lib.define_iterator_with_lifetime("byte_iterator", Primitive::U8)?;
 
     let octet_string_struct_decl = lib.declare_function_return_struct("octet_string")?;
@@ -1107,9 +1042,9 @@ fn build_octet_string(
         .build()?;
 
     let octet_string_iterator =
-        lib.define_iterator_with_lifetime("octet_string_iterator", octet_string_struct.clone())?;
+        lib.define_iterator_with_lifetime("octet_string_iterator", octet_string_struct)?;
 
-    Ok((octet_string_struct, octet_string_iterator, byte_it))
+    Ok((octet_string_iterator, byte_it))
 }
 
 fn define_command_status(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
@@ -1117,7 +1052,7 @@ fn define_command_status(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
         .push("success", "command was accepted, initiated, or queued (value == 0)")?
         .push("timeout", "command timed out before completing (value == 1)")?
         .push("no_select", "command requires being selected before operate, configuration issue (value == 2)")?
-        .push("format_error", "bad control code or timing values (value == 3)")?
+        .push("format_error", "a formatting error in the control request, such as a bad control code, timing value or status (value == 3)")?
         .push("not_supported", "command is not implemented (value == 4)")?
         .push("already_active", "command is all ready in progress or its all ready in that mode (value == 5)")?
         .push("hardware_error", "something is stopping the command, often a local/remote interlock (value == 6)")?
@@ -1134,7 +1069,8 @@ fn define_command_status(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
         .push("blocked_other_master", "command not accepted because another master is communicating with the outstation and has exclusive rights to operate this control point (value == 17)")?
         .push("downstream_fail", "command not accepted because the outstation is forwarding the request to another downstream device which cannot be reached or is otherwise incapable of performing the request (value == 18)")?
         .push("non_participating", "(deprecated) indicates the outstation shall not issue or perform the control operation (value == 126)")?
-        .push("unknown", "captures any value not defined in the enumeration")?
+        .push("undefined", "command not accepted for a reason that no other status describes (value == 127)")?
+        .push("unknown", "captures any value not defined in the enumeration; an outstation that returns it sends undefined")?
         .doc("Enumeration received from an outstation in response to command request")?
         .build()?;
 
@@ -1144,7 +1080,7 @@ fn define_analog_command_type(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle
     let command_status = lib
         .define_enum("analog_command_type")?
         .push("i16", "16-bit integer")?
-        .push("i32", "16-bit integer")?
+        .push("i32", "32-bit integer")?
         .push("f32", "single-precision floating point")?
         .push("f64", "double-precision floating point")?
         .doc(doc("Describes the encoding of the commanded value"))?
@@ -1182,4 +1118,26 @@ fn define_line_read_mode(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
         .build()?;
 
     Ok(value)
+}
+
+fn define_utc_timestamp(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructHandle> {
+    let value = Name::create("value")?;
+    let is_valid = Name::create("is_valid")?;
+
+    let timestamp_utc = lib.declare_universal_struct("utc_timestamp")?;
+    let timestamp_utc = lib.define_universal_struct(timestamp_utc)?
+        .add(&value, Primitive::U64, doc("Count of milliseconds since UNIX epoch").warning("Only the lower 48-bits are used in DNP3 timestamps and time synchronization"))?
+        .add(&is_valid, Primitive::Bool, "True if the timestamp is valid, false otherwise.")?
+        .doc(doc("A time that may be unavailable, as {interface:master_application.get_current_time()} and {interface:outstation_application.get_current_time()} return it").details("{struct:utc_timestamp.value} is only valid if {struct:utc_timestamp.is_valid} is true."))?
+        .end_fields()?
+        .begin_initializer("valid", InitializerType::Static, "Construct a valid {struct:utc_timestamp}")?
+        .default(&is_valid, true)?
+        .end_initializer()?
+        .begin_initializer("invalid", InitializerType::Static, "Construct an invalid {struct:utc_timestamp}")?
+        .default(&is_valid, false)?
+        .default(&value, NumberValue::U64(0))?
+        .end_initializer()?
+        .build()?;
+
+    Ok(timestamp_utc)
 }

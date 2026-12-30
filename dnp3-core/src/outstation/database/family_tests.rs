@@ -26,6 +26,7 @@ use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2};
 use crate::outstation::database::*;
 use crate::outstation::{BufferState, ClassCount, PointType};
+use crate::util::test_support::select_read;
 
 /// the index of the point in most tests
 const INDEX: u16 = 3;
@@ -65,7 +66,7 @@ fn read(handle: &mut Database, objects: &[u8]) -> (Iin2, Vec<u8>) {
     )
     .unwrap();
     handle.with_database(|db| db.reset());
-    let iin2 = select_read(handle, &headers, true).unwrap();
+    let iin2 = select_read(handle, &headers);
     let mut buffer = [0u8; 4096];
     let mut cursor = WriteCursor::new(&mut buffer);
     let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
@@ -809,6 +810,12 @@ fn event_mode_and_class_apply_to_every_type() {
                 (family.update)(db, 2, UpdateOptions::no_event()),
                 UpdateInfo::NoEvent
             );
+            // a forced event is the last event that detection compares to
+            assert_eq!((family.update)(db, 1, forced), UpdateInfo::Created(3));
+            assert_eq!(
+                (family.update)(db, 1, UpdateOptions::default()),
+                UpdateInfo::NoEvent
+            );
         });
 
         // without a class, the point never produces events
@@ -846,6 +853,12 @@ fn update_can_leave_the_static_value_unchanged() {
         );
         assert_eq!(Get::<Counter>::get(db, INDEX), Some(value(2)));
     });
+
+    // the event has the value of the update, not the static value
+    assert_eq!(
+        read(&mut handle, &[22, 1, 0x06]),
+        (NONE, vec![22, 1, 40, 1, 0, 3, 0, 1, 2, 0, 0, 0])
+    );
 }
 
 #[test]
@@ -1103,7 +1116,7 @@ fn analog_deadband_written_to_the_database_applies_to_detection() {
             db.update(INDEX, &analog(10.0), options),
             UpdateInfo::Created(0)
         );
-        assert_eq!(db.inner.set_analog_deadband(INDEX, 2.0), Some(2.0));
+        assert_eq!(db.set_analog_deadband(INDEX, 2.0), Some(2.0));
         assert_eq!(
             db.update(INDEX, &analog(12.0), options),
             UpdateInfo::NoEvent
@@ -1157,7 +1170,7 @@ fn octet_strings_detect_any_change_in_their_bytes() {
 
 fn confirm(handle: &mut Database) -> (Vec<u64>, BufferState) {
     let mut cleared = Vec::new();
-    let remaining = handle.with_database(|db| db.inner.clear_written_events(|id| cleared.push(id)));
+    let remaining = handle.with_database(|db| db.clear_written_events(|id| cleared.push(id)));
     (cleared, remaining)
 }
 
@@ -1586,7 +1599,9 @@ fn unsync(ts: u64) -> Option<Time> {
 fn cto_holds_for_the_largest_difference_it_can_encode() {
     assert_eq!(
         binary_cto_events(&[sync(TIME), sync(TIME + 65535)]),
-        ok(&[51, 1, 7, 1, 1, 2, 3, 4, 5, 6, 2, 3, 40, 2, 0, 3, 0, 129, 0, 0, 3, 0, 1, 255, 255]),
+        ok(&[
+            51, 1, 7, 1, 1, 2, 3, 4, 5, 6, 2, 3, 40, 2, 0, 3, 0, 129, 0, 0, 3, 0, 1, 255, 255
+        ]),
     );
 }
 
@@ -1729,7 +1744,9 @@ fn double_bit_cto_holds_for_the_largest_difference_it_can_encode() {
     let times = [Time::synchronized(TIME), Time::synchronized(TIME + 65535)];
     assert_eq!(
         double_bit_cto_events(&times),
-        ok(&[51, 1, 7, 1, 1, 2, 3, 4, 5, 6, 4, 3, 40, 2, 0, 3, 0, 129, 0, 0, 3, 0, 65, 255, 255])
+        ok(&[
+            51, 1, 7, 1, 1, 2, 3, 4, 5, 6, 4, 3, 40, 2, 0, 3, 0, 129, 0, 0, 3, 0, 65, 255, 255
+        ])
     );
 }
 
@@ -1818,10 +1835,11 @@ fn read_fragments(handle: &mut Database, objects: &[u8], size: usize) -> Vec<(Ve
     )
     .unwrap();
     handle.with_database(|db| db.reset());
-    assert_eq!(select_read(handle, &headers, true), Ok(NONE));
+    assert_eq!(select_read(handle, &headers), NONE);
     let mut fragments = Vec::new();
     let mut buffer = vec![0u8; size];
-    loop {
+    // more than any of these reads needs, so a database that never completes fails the test
+    for _ in 0..MAX_FRAGMENTS {
         let mut cursor = WriteCursor::new(&mut buffer);
         let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
         let written = cursor.written().to_vec();
@@ -1831,7 +1849,11 @@ fn read_fragments(handle: &mut Database, objects: &[u8], size: usize) -> Vec<(Ve
             return fragments;
         }
     }
+    panic!("the read did not complete in {MAX_FRAGMENTS} fragments");
 }
+
+/// The most fragments [`read_fragments`] takes
+const MAX_FRAGMENTS: usize = 64;
 
 /// three g2v3 events at TIME, TIME + 1 and TIME + 2, which fill 30 bytes in one header
 fn three_relative_time_events() -> Database {
@@ -1876,11 +1898,15 @@ fn relative_time_header_one_byte_short_moves_the_last_event_to_a_new_cto() {
         read_fragments(&mut handle, &CLASS_1, 29),
         vec![
             (
-                vec![51, 1, 7, 1, 1, 2, 3, 4, 5, 6, 2, 3, 40, 2, 0, 3, 0, 129, 0, 0, 3, 0, 1, 1, 0],
+                vec![
+                    51, 1, 7, 1, 1, 2, 3, 4, 5, 6, 2, 3, 40, 2, 0, 3, 0, 129, 0, 0, 3, 0, 1, 1, 0
+                ],
                 false
             ),
             (
-                vec![51, 1, 7, 1, 3, 2, 3, 4, 5, 6, 2, 3, 40, 1, 0, 3, 0, 129, 0, 0],
+                vec![
+                    51, 1, 7, 1, 3, 2, 3, 4, 5, 6, 2, 3, 40, 1, 0, 3, 0, 129, 0, 0
+                ],
                 true
             )
         ]
@@ -1905,7 +1931,9 @@ fn relative_time_header_then_another_type_at_exact_fit_and_one_byte_short() {
         read_fragments(&mut handle, &CLASS_1, 31),
         vec![
             (
-                vec![51, 1, 7, 1, 2, 2, 3, 4, 5, 6, 2, 3, 40, 1, 0, 0, 0, 129, 0, 0],
+                vec![
+                    51, 1, 7, 1, 2, 2, 3, 4, 5, 6, 2, 3, 40, 1, 0, 0, 0, 129, 0, 0
+                ],
                 false
             ),
             (vec![32, 1, 40, 1, 0, 2, 0, 1, 2, 0, 0, 0], true)
@@ -1932,7 +1960,9 @@ fn double_bit_relative_time_header_at_exact_fit_and_one_byte_short() {
     assert_eq!(
         read_fragments(&mut handle, &CLASS_1, 25),
         vec![(
-            vec![51, 1, 7, 1, 2, 2, 3, 4, 5, 6, 4, 3, 40, 2, 0, 1, 0, 129, 0, 0, 1, 0, 65, 1, 0],
+            vec![
+                51, 1, 7, 1, 2, 2, 3, 4, 5, 6, 4, 3, 40, 2, 0, 1, 0, 129, 0, 0, 1, 0, 65, 1, 0
+            ],
             true
         )]
     );
@@ -1940,11 +1970,15 @@ fn double_bit_relative_time_header_at_exact_fit_and_one_byte_short() {
         read_fragments(&mut handle, &CLASS_1, 24),
         vec![
             (
-                vec![51, 1, 7, 1, 2, 2, 3, 4, 5, 6, 4, 3, 40, 1, 0, 1, 0, 129, 0, 0],
+                vec![
+                    51, 1, 7, 1, 2, 2, 3, 4, 5, 6, 4, 3, 40, 1, 0, 1, 0, 129, 0, 0
+                ],
                 false
             ),
             (
-                vec![51, 1, 7, 1, 3, 2, 3, 4, 5, 6, 4, 3, 40, 1, 0, 1, 0, 65, 0, 0],
+                vec![
+                    51, 1, 7, 1, 3, 2, 3, 4, 5, 6, 4, 3, 40, 1, 0, 1, 0, 65, 0, 0
+                ],
                 true
             )
         ]
@@ -2189,7 +2223,7 @@ fn select(handle: &mut Database, objects: &[u8]) -> Iin2 {
     )
     .unwrap();
     handle.with_database(|db| db.reset());
-    select_read(handle, &headers, true).unwrap()
+    select_read(handle, &headers)
 }
 
 /// write the next fragment of the selection into `size` bytes, returning whether it completed
@@ -2251,7 +2285,9 @@ fn point_added_between_fragments_is_not_in_the_response() {
     // the next READ reports it, with every current value
     assert_eq!(
         read(&mut handle, &[1, 0, 6]),
-        ok(&[1, 2, 1, 0, 0, 0, 0, 0x81, 1, 2, 1, 2, 0, 4, 0, 0x01, 0x81, 0x81])
+        ok(&[
+            1, 2, 1, 0, 0, 0, 0, 0x81, 1, 2, 1, 2, 0, 4, 0, 0x01, 0x81, 0x81
+        ])
     );
 }
 
@@ -2293,7 +2329,9 @@ fn point_removed_and_added_again_between_fragments_is_not_in_the_response() {
     });
     assert_eq!(
         read(&mut handle, &[1, 0, 6]),
-        ok(&[1, 2, 1, 0, 0, 0, 0, 0x81, 1, 2, 1, 2, 0, 2, 0, 0x01, 1, 2, 1, 4, 0, 4, 0, 0x81])
+        ok(&[
+            1, 2, 1, 0, 0, 0, 0, 0x81, 1, 2, 1, 2, 0, 2, 0, 0x01, 1, 2, 1, 4, 0, 4, 0, 0x81
+        ])
     );
 }
 

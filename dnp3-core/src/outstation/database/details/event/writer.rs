@@ -4,15 +4,16 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::measurement::*;
-use crate::app::parse::traits::{FixedSize, FixedSizeVariation};
-use crate::app::variations::{Group51Var1, Group51Var2, Variation};
 use crate::app::QualifierCode;
+use crate::app::format::patch::Patch;
+use crate::app::format::write::HeaderWriter;
+use crate::app::measurement::*;
+use crate::app::parse::traits::FixedSizeVariation;
+use crate::app::variations::{Group51Var1, Group51Var2, Variation};
 use crate::outstation::database::details::event::traits::{Encoder, EventVariation};
 use crate::outstation::database::details::event::write_fn::{
-    write_cto, write_cto_first, write_fixed_size, write_octet_string, Continue, ToVariationCto,
+    Continue, ToVariationCto, write_cto, write_cto_first, write_fixed_size, write_octet_string,
 };
-use crate::outstation::patch::Patch;
 
 use crate::util::BadWrite;
 use scursor::{WriteCursor, WriteError};
@@ -229,23 +230,13 @@ impl<T> Encoder<T> for StartHeader<'_, T> {
 }
 
 fn write_cto_header(cursor: &mut WriteCursor, cto: Time) -> Result<(), WriteError> {
+    let mut writer = HeaderWriter::new(cursor);
     let time = cto.timestamp();
     if cto.is_synchronized() {
-        write_cto_object(cursor, &Group51Var1 { time })
+        writer.write_count_of_one(Group51Var1 { time })
     } else {
-        write_cto_object(cursor, &Group51Var2 { time })
+        writer.write_count_of_one(Group51Var2 { time })
     }
-}
-
-fn write_cto_object<C>(cursor: &mut WriteCursor, cto: &C) -> Result<(), WriteError>
-where
-    C: FixedSize + FixedSizeVariation,
-{
-    C::VARIATION.write(cursor)?;
-    cursor.write_u8(QualifierCode::Count8.as_u8())?;
-    cursor.write_u8(1)?;
-    cto.write(cursor)?;
-    Ok(())
 }
 
 /// write an event as the first in the header it started
@@ -351,9 +342,11 @@ mod tests {
         let bytes = written(9, |writer| {
             write_g2v1(writer, 6);
             // not enough space to write analog header
-            assert!(writer
-                .write(&analog, 7, EventAnalogInputVariation::Group32Var1)
-                .is_err());
+            assert!(
+                writer
+                    .write(&analog, 7, EventAnalogInputVariation::Group32Var1)
+                    .is_err()
+            );
         });
         // written data should be the g2v1 event alone
         assert_eq!(

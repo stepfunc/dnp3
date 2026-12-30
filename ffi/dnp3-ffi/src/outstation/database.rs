@@ -4,9 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use dnp3::app::Timestamp;
 use dnp3::app::attr::{AttrProp, AttrSet, FloatType, OwnedAttrValue, OwnedAttribute};
 use dnp3::app::measurement::*;
-use dnp3::app::Timestamp;
 pub use dnp3::ffi::DatabaseHandle;
 pub use dnp3::outstation::database::Database;
 use dnp3::outstation::database::*;
@@ -59,7 +59,7 @@ impl From<dnp3::outstation::database::UpdateInfo> for ffi::UpdateInfo {
 
 macro_rules! implement_database_point_operations {
     (
-        $add_name:ident, $remove_name:ident, $update_name:ident, $update_name_2:ident, $get_name:ident,
+        $add_name:ident, $remove_name:ident, $update_name:ident, $get_name:ident,
         $lib_point_type:ty, $lib_config_type:ty,
         $ffi_point_type:ty, $ffi_config_type:ty,
     ) => {
@@ -69,7 +69,7 @@ macro_rules! implement_database_point_operations {
             point_class: ffi::EventClass,
             config: $ffi_config_type,
         ) -> bool {
-            let Some(database) = database.as_mut() else {
+            let Some(database) = (unsafe { database.as_mut() }) else {
                 return false;
             };
             match <$lib_config_type>::try_from(config) {
@@ -82,7 +82,7 @@ macro_rules! implement_database_point_operations {
         }
 
         pub(crate) unsafe fn $remove_name(database: *mut Database, index: u16) -> bool {
-            if let Some(database) = database.as_mut() {
+            if let Some(database) = unsafe { database.as_mut() } {
                 return Remove::<$lib_point_type>::remove(database, index);
             }
             false
@@ -92,23 +92,8 @@ macro_rules! implement_database_point_operations {
             database: *mut Database,
             value: $ffi_point_type,
             options: ffi::UpdateOptions,
-        ) -> bool {
-            if let Some(database) = database.as_mut() {
-                return database.update(
-                    value.index,
-                    &<$lib_point_type>::from(value),
-                    options.into(),
-                ) != UpdateInfo::NoPoint;
-            }
-            false
-        }
-
-        pub(crate) unsafe fn $update_name_2(
-            database: *mut Database,
-            value: $ffi_point_type,
-            options: ffi::UpdateOptions,
         ) -> ffi::UpdateInfo {
-            if let Some(database) = database.as_mut() {
+            if let Some(database) = unsafe { database.as_mut() } {
                 return database
                     .update(value.index, &<$lib_point_type>::from(value), options.into())
                     .into();
@@ -120,7 +105,7 @@ macro_rules! implement_database_point_operations {
             database: *mut Database,
             index: u16,
         ) -> Result<$ffi_point_type, ffi::ParamError> {
-            let database = database.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+            let database = unsafe { database.as_mut() }.ok_or(ffi::ParamError::NullParameter)?;
 
             if let Some(point) = Get::<$lib_point_type>::get(database, index) {
                 Ok(<$ffi_point_type>::new(index, point))
@@ -135,7 +120,7 @@ pub(crate) unsafe fn database_discard_unselected_events(
     instance: *mut crate::Database,
     classes: ffi::EventClasses,
 ) -> ffi::ClassCount {
-    let db = match instance.as_mut() {
+    let db = match unsafe { instance.as_mut() } {
         None => return dnp3::outstation::ClassCount::default().into(),
         Some(db) => db,
     };
@@ -156,7 +141,7 @@ pub(crate) unsafe fn database_update_flags(
     time: ffi::Timestamp,
     options: ffi::UpdateOptions,
 ) -> ffi::UpdateInfo {
-    let db = match instance.as_mut() {
+    let db = match unsafe { instance.as_mut() } {
         None => return ffi::UpdateInfoFields::default().into(),
         Some(db) => db,
     };
@@ -189,7 +174,6 @@ implement_database_point_operations!(
     database_add_binary_input,
     database_remove_binary_input,
     database_update_binary_input,
-    database_update_binary_input_2,
     database_get_binary_input,
     BinaryInput,
     BinaryInputConfig,
@@ -201,7 +185,6 @@ implement_database_point_operations!(
     database_add_double_bit_binary_input,
     database_remove_double_bit_binary_input,
     database_update_double_bit_binary_input,
-    database_update_double_bit_binary_input_2,
     database_get_double_bit_binary_input,
     DoubleBitBinaryInput,
     DoubleBitBinaryInputConfig,
@@ -213,7 +196,6 @@ implement_database_point_operations!(
     database_add_binary_output_status,
     database_remove_binary_output_status,
     database_update_binary_output_status,
-    database_update_binary_output_status_2,
     database_get_binary_output_status,
     BinaryOutputStatus,
     BinaryOutputStatusConfig,
@@ -225,7 +207,6 @@ implement_database_point_operations!(
     database_add_counter,
     database_remove_counter,
     database_update_counter,
-    database_update_counter_2,
     database_get_counter,
     Counter,
     CounterConfig,
@@ -237,7 +218,6 @@ implement_database_point_operations!(
     database_add_frozen_counter,
     database_remove_frozen_counter,
     database_update_frozen_counter,
-    database_update_frozen_counter_2,
     database_get_frozen_counter,
     FrozenCounter,
     FrozenCounterConfig,
@@ -249,7 +229,6 @@ implement_database_point_operations!(
     database_add_analog_input,
     database_remove_analog_input,
     database_update_analog_input,
-    database_update_analog_input_2,
     database_get_analog_input,
     AnalogInput,
     AnalogInputConfig,
@@ -261,7 +240,6 @@ implement_database_point_operations!(
     database_add_analog_output_status,
     database_remove_analog_output_status,
     database_update_analog_output_status,
-    database_update_analog_output_status_2,
     database_get_analog_output_status,
     AnalogOutputStatus,
     AnalogOutputStatusConfig,
@@ -274,49 +252,36 @@ pub(crate) unsafe fn database_add_octet_string(
     index: u16,
     point_class: ffi::EventClass,
 ) -> bool {
-    if let Some(database) = database.as_mut() {
+    if let Some(database) = unsafe { database.as_mut() } {
         return database.add(index, point_class.into(), OctetStringConfig::default());
     }
     false
 }
 
 pub(crate) unsafe fn database_remove_octet_string(database: *mut Database, index: u16) -> bool {
-    if let Some(database) = database.as_mut() {
+    if let Some(database) = unsafe { database.as_mut() } {
         return Remove::<OctetString>::remove(database, index);
     }
     false
 }
 
 pub(crate) unsafe fn database_update_octet_string(
-    database: *mut Database,
-    index: u16,
-    value: *mut OctetStringValue,
-    options: ffi::UpdateOptions,
-) -> bool {
-    if let Some(database) = database.as_mut() {
-        if let Some(value) = value.as_ref() {
-            if let Some(value) = value.into() {
-                return database.update(index, &value, options.into()) != UpdateInfo::NoPoint;
-            }
-        }
-    }
-    false
-}
-
-pub(crate) unsafe fn database_update_octet_string_2(
     database: *mut crate::Database,
     index: u16,
     value: *mut crate::OctetStringValue,
     options: ffi::UpdateOptions,
 ) -> ffi::UpdateInfo {
-    if let Some(database) = database.as_mut() {
-        if let Some(value) = value.as_ref() {
-            if let Some(value) = value.into() {
-                return database.update(index, &value, options.into()).into();
-            }
+    let Some(database) = (unsafe { database.as_mut() }) else {
+        return ffi::UpdateInfoFields::default().into();
+    };
+    let Some(value) = unsafe { value.as_ref() }.and_then(OctetStringValue::into) else {
+        return ffi::UpdateInfoFields {
+            result: ffi::UpdateResult::BadValue,
+            ..Default::default()
         }
-    }
-    ffi::UpdateInfoFields::default().into()
+        .into();
+    };
+    database.update(index, &value, options.into()).into()
 }
 
 pub(crate) unsafe fn database_define_string_attr(
@@ -326,8 +291,14 @@ pub(crate) unsafe fn database_define_string_attr(
     variation: u8,
     value: &CStr,
 ) -> ffi::AttrDefError {
-    let value = || OwnedAttrValue::VisibleString(value.to_string_lossy().to_string());
-    define_any_attr(instance, set, writable, variation, value)
+    let Ok(value) = value.to_str() else {
+        return ffi::AttrDefError::BadValue;
+    };
+    unsafe {
+        define_any_attr(instance, set, writable, variation, || {
+            OwnedAttrValue::VisibleString(value.to_string())
+        })
+    }
 }
 
 pub(crate) unsafe fn database_define_uint_attr(
@@ -337,9 +308,11 @@ pub(crate) unsafe fn database_define_uint_attr(
     variation: u8,
     value: u32,
 ) -> ffi::AttrDefError {
-    define_any_attr(instance, set, writable, variation, || {
-        OwnedAttrValue::UnsignedInt(value)
-    })
+    unsafe {
+        define_any_attr(instance, set, writable, variation, || {
+            OwnedAttrValue::UnsignedInt(value)
+        })
+    }
 }
 
 pub(crate) unsafe fn database_define_int_attr(
@@ -349,9 +322,11 @@ pub(crate) unsafe fn database_define_int_attr(
     variation: u8,
     value: i32,
 ) -> ffi::AttrDefError {
-    define_any_attr(instance, set, writable, variation, || {
-        OwnedAttrValue::SignedInt(value)
-    })
+    unsafe {
+        define_any_attr(instance, set, writable, variation, || {
+            OwnedAttrValue::SignedInt(value)
+        })
+    }
 }
 
 pub(crate) unsafe fn database_define_time_attr(
@@ -361,9 +336,11 @@ pub(crate) unsafe fn database_define_time_attr(
     variation: u8,
     value: u64,
 ) -> ffi::AttrDefError {
-    define_any_attr(instance, set, writable, variation, || {
-        OwnedAttrValue::Dnp3Time(Timestamp::new(value))
-    })
+    unsafe {
+        define_any_attr(instance, set, writable, variation, || {
+            OwnedAttrValue::Dnp3Time(Timestamp::new(value))
+        })
+    }
 }
 
 pub(crate) unsafe fn database_define_bool_attr(
@@ -373,9 +350,11 @@ pub(crate) unsafe fn database_define_bool_attr(
     variation: u8,
     value: bool,
 ) -> ffi::AttrDefError {
-    define_any_attr(instance, set, writable, variation, || {
-        OwnedAttrValue::SignedInt(value.into())
-    })
+    unsafe {
+        define_any_attr(instance, set, writable, variation, || {
+            OwnedAttrValue::SignedInt(value.into())
+        })
+    }
 }
 
 pub(crate) unsafe fn database_define_float_attr(
@@ -385,9 +364,11 @@ pub(crate) unsafe fn database_define_float_attr(
     variation: u8,
     value: f32,
 ) -> ffi::AttrDefError {
-    define_any_attr(instance, set, writable, variation, || {
-        OwnedAttrValue::FloatingPoint(FloatType::F32(value))
-    })
+    unsafe {
+        define_any_attr(instance, set, writable, variation, || {
+            OwnedAttrValue::FloatingPoint(FloatType::F32(value))
+        })
+    }
 }
 
 pub(crate) unsafe fn database_define_double_attr(
@@ -397,9 +378,11 @@ pub(crate) unsafe fn database_define_double_attr(
     variation: u8,
     value: f64,
 ) -> ffi::AttrDefError {
-    define_any_attr(instance, set, writable, variation, || {
-        OwnedAttrValue::FloatingPoint(FloatType::F64(value))
-    })
+    unsafe {
+        define_any_attr(instance, set, writable, variation, || {
+            OwnedAttrValue::FloatingPoint(FloatType::F64(value))
+        })
+    }
 }
 
 unsafe fn define_any_attr<F>(
@@ -412,8 +395,8 @@ unsafe fn define_any_attr<F>(
 where
     F: FnOnce() -> OwnedAttrValue,
 {
-    let db = match instance.as_mut() {
-        None => return ffi::AttrDefError::Ok,
+    let db = match unsafe { instance.as_mut() } {
+        None => return ffi::AttrDefError::BadValue,
         Some(x) => x,
     };
 
@@ -446,14 +429,6 @@ impl From<AttrDefError> for ffi::AttrDefError {
     }
 }
 
-pub fn update_options_default() -> ffi::UpdateOptions {
-    ffi::UpdateOptionsFields {
-        update_static: true,
-        event_mode: ffi::EventMode::Detect,
-    }
-    .into()
-}
-
 pub struct OctetStringValue {
     inner: Vec<u8>,
 }
@@ -468,18 +443,18 @@ impl OctetStringValue {
     }
 }
 
-pub unsafe fn octet_string_value_create() -> *mut OctetStringValue {
+pub(crate) unsafe fn octet_string_value_create() -> *mut OctetStringValue {
     Box::into_raw(Box::new(OctetStringValue::new()))
 }
 
-pub unsafe fn octet_string_value_destroy(octet_string: *mut OctetStringValue) {
+pub(crate) unsafe fn octet_string_value_destroy(octet_string: *mut OctetStringValue) {
     if !octet_string.is_null() {
-        drop(Box::from_raw(octet_string));
+        drop(unsafe { Box::from_raw(octet_string) });
     }
 }
 
-pub unsafe fn octet_string_value_add(octet_string: *mut OctetStringValue, value: u8) {
-    if let Some(octet_string) = octet_string.as_mut() {
+pub(crate) unsafe fn octet_string_value_add(octet_string: *mut OctetStringValue, value: u8) {
+    if let Some(octet_string) = unsafe { octet_string.as_mut() } {
         octet_string.inner.push(value);
     }
 }
@@ -673,7 +648,7 @@ pub(crate) unsafe fn database_handle_transaction(
     instance: *mut crate::DatabaseHandle,
     callback: crate::ffi::DatabaseTransaction,
 ) {
-    if let Some(db) = instance.as_mut() {
+    if let Some(db) = unsafe { instance.as_mut() } {
         db.transaction(|db| callback.execute(db))
     }
 }

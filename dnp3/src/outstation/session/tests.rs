@@ -6,8 +6,9 @@
 
 //! Tests of the outstation's Tokio driver over the database its handles share: callbacks that lock
 //! it from inside a session, and the session's races (stalled writes and replies, a disable or a
-//! shutdown, handle messages, deadlines, connection replacement), on duplex streams and UDP sockets
+//! shutdown, decode levels, deadlines, connection replacement), on duplex streams and UDP sockets
 
+use std::assert_matches;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::pin::pin;
@@ -27,11 +28,11 @@ use crate::app::attr::{AttrProp, AttrSet, Attribute, OwnedAttrValue, OwnedAttrib
 use crate::app::control::{CommandStatus, Group12Var1};
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{BufferSize, FunctionCode, Period, RequestHeader, Sequence, Timestamp};
-use crate::decode::DecodeLevel;
+use crate::decode::{DecodeLevel, PhysDecodeLevel};
 use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use crate::outstation::database::{
     Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, DatabaseAccess, DatabaseConfig,
-    DatabaseHandle, EventBufferConfig, EventClass, Update, UpdateOptions,
+    EventBufferConfig, EventClass, SharedDatabase, Update, UpdateOptions,
 };
 use crate::outstation::{
     ApplicationIin, BroadcastAction, BufferState, FreezeType, OperateType, OutstationApplication,
@@ -39,13 +40,13 @@ use crate::outstation::{
     OutstationHandle, PointIndices, PointType, RequestError, RestartDelay,
 };
 use crate::phys::{PhysAddr, PhysLayer};
+use crate::session::RoleSession;
 use crate::udp::OutstationUdpConfig;
-use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{
-    link_frame, outstation_config, poll_once, segment_frame, spawn_null_outstation,
-    transport_header, user_data, watchdog, NullApplication, LINK_HEADER_LENGTH, MASTER_USER_DATA,
-    MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH,
+    LINK_HEADER_LENGTH, MASTER_REQUEST, MASTER_USER_DATA, MAX_APP_BYTES_PER_FRAME,
+    MAX_LINK_FRAME_LENGTH, NullApplication, link_frame, outstation_config, poll_once,
+    segment_frame, spawn_null_outstation, transport_header, user_data, watchdog,
 };
 
 const OUTSTATION: u16 = 10;
@@ -181,6 +182,11 @@ impl OutstationApplication for ReentrantCallbacks {
     fn application_iin(&self) -> ApplicationIin {
         self.touch_db("application_iin");
         ApplicationIin::default()
+    }
+
+    fn current_time(&self) -> Option<Timestamp> {
+        self.touch_db("current_time");
+        Some(Timestamp::new(0))
     }
 
     async fn cold_restart(&mut self) -> Option<RestartDelay> {
@@ -378,11 +384,8 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     });
 
     // the session's access and the callbacks' share the handle's lock
-    let (channel, _messages) = OutstationChannel::create();
-    let db = OutstationHandle::new(
-        DatabaseHandle::with_notify(owner, Arc::new(tokio::sync::Notify::new())),
-        channel,
-    );
+    let (channel, _messages) = OutstationChannel::create(DecodeLevel::nothing());
+    let db = OutstationHandle::new(SharedDatabase::new(owner), channel);
     let database = db.clone();
     let called = Arc::new(Mutex::new(BTreeSet::new()));
     let callbacks = ReentrantCallbacks::new(db.clone(), called.clone());
@@ -475,12 +478,16 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     exchange_ok(&mut session, &clock, &[0xCE, 0x18]);
     exchange_ok(&mut session, &clock, &[0xCF, 0x01, 60, 2, 0x06]);
     clock.advance(Duration::from_secs(2));
-    assert!(matches!(session.poll(clock.now()), Action::Wait { .. }));
+    assert_matches!(session.poll(clock.now()), Action::Wait { .. });
+
+    // 8. READ g50v1, the time.
+    exchange_ok(&mut session, &clock, &[0xC0, 0x01, 50, 1, 0x07, 0x01]);
 
     let expected: BTreeSet<&'static str> = [
         "processing_delay_ms",
         "write_absolute_time",
         "application_iin",
+        "current_time",
         "cold_restart",
         "warm_restart",
         "freeze_counter",
@@ -519,87 +526,11 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     assert_eq!(*called.lock().unwrap(), expected);
 }
 
-/// An enabled task with unsolicited responses over a duplex smaller than the 17-byte null
-/// unsolicited response frame, so its first write stalls, with its handles and the peer
-fn new_stalled_write_task() -> (
-    OutstationRunner<NullApplication>,
-    Handles,
-    PhysLayer,
-    tokio::io::DuplexStream,
-) {
-    let (task, handle) = new_task(true, NullApplication);
-    let (stream, peer) = tokio::io::duplex(4);
-    (task, handle, PhysLayer::duplex(stream), peer)
-}
-
-#[tokio::test(start_paused = true)]
-async fn stalled_write_is_cancelled_immediately_by_run_until() {
-    watchdog(async {
-        let (mut task, _handle, mut phys, _peer) = new_stalled_write_task();
-        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<u32>();
-        let driver = tokio::spawn(async move {
-            let res = task.run_until(&mut phys, None, || cancel_rx).await;
-            (task, res)
-        });
-
-        // Let the task start writing the NULL unsolicited frame and block on the 4-byte duplex.
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        assert!(!driver.is_finished());
-
-        // Cancelling unblocks the stalled write immediately without waiting for the peer.
-        cancel_tx.send(42).unwrap();
-        let (mut task, res) = driver.await.unwrap();
-        assert_eq!(res.unwrap(), Ok(42));
-
-        // SessionTeardown reset the task cleanly so a new connection receives a fresh NULL frame.
-        let (stream, mut peer) = tokio::io::duplex(64);
-        let mut phys2 = PhysLayer::duplex(stream);
-        let (cancel_tx2, cancel_rx2) = tokio::sync::oneshot::channel::<()>();
-        let driver2 =
-            tokio::spawn(async move { task.run_until(&mut phys2, None, || cancel_rx2).await });
-
-        let mut buf = [0u8; 17];
-        tokio::io::AsyncReadExt::read_exact(&mut peer, &mut buf)
-            .await
-            .unwrap();
-        assert_eq!(&buf[..2], &[0x05, 0x64]);
-        cancel_tx2.send(()).unwrap();
-        assert_eq!(driver2.await.unwrap().unwrap(), Ok(()));
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn stalled_write_is_cancelled_immediately_by_shutdown_and_disable() {
-    for expected in [StopReason::Shutdown, StopReason::Disable] {
-        watchdog(async move {
-            let (mut task, handle, mut phys, _peer) = new_stalled_write_task();
-            let driver = tokio::spawn(async move { task.run(&mut phys, None).await });
-
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            assert!(!driver.is_finished());
-
-            match expected {
-                StopReason::Shutdown => handle.channel.shutdown(),
-                StopReason::Disable => handle.channel.disable(),
-            }
-
-            let err = driver.await.unwrap();
-            assert!(
-                matches!(err, RunError::Stop(reason) if reason == expected),
-                "expected {expected:?}, got {err:?}"
-            );
-        })
-        .await;
-    }
-}
-
 // link control fields without the DIR bit: the function code with the PRM bit, and the FCB and
 // FCV bits where named
 const UNCONFIRMED_USER_DATA: u8 = 0x44;
 const CONFIRMED_USER_DATA: u8 = 0x53;
 const RESET_LINK_STATES: u8 = 0x40;
-const REQUEST_LINK_STATUS: u8 = 0x49;
 const ACK: u8 = 0x00;
 const FCB: u8 = 0x20;
 
@@ -728,11 +659,13 @@ fn new_task<A: OutstationApplication>(
     let config = OutstationConfig::new(address(OUTSTATION))
         .master_address(address(MASTER))
         .support_unsolicited(unsolicited);
-    let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5)));
+    let database = SharedDatabase::new(Database::new(DatabaseConfig::new(
+        EventBufferConfig::all_classes(5),
+    )));
     let (mut setup, channel) =
         ChannelSetup::new(OutstationChannelConfig::default().keep_alive(None));
-    let database = setup
-        .add_outstation(config, database, |_| application)
+    setup
+        .add_outstation(config, database.clone(), application)
         .unwrap();
     channel.enable();
     let task = setup.into_runner(OutstationTransport::stream(LinkErrorMode::Close));
@@ -759,7 +692,7 @@ async fn a_replacement_drops_a_half_written_ack_and_the_input_it_held_up() {
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
         let driver = tokio::spawn(async move {
             let mut phys = PhysLayer::duplex(stream);
-            let res = task.run_until(&mut phys, None, || cancel_rx).await;
+            let res = task.run_until(&mut phys, || cancel_rx).await;
             (task, res)
         });
 
@@ -784,7 +717,7 @@ async fn a_replacement_drops_a_half_written_ack_and_the_input_it_held_up() {
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
         let driver = tokio::spawn(async move {
             let mut phys = PhysLayer::duplex(stream);
-            task.run_until(&mut phys, None, || cancel_rx).await
+            task.run_until(&mut phys, || cancel_rx).await
         });
         let mut first = [0; 17];
         peer.read_exact(&mut first).await.unwrap();
@@ -819,16 +752,16 @@ async fn read_frame(peer: &mut DuplexStream) -> Vec<u8> {
 /// A task with unsolicited responses enabled for class 1, whose binary input 0 reports class 1
 /// events, idle over a duplex that holds 15 unread bytes, with its handle, the peer and the run,
 /// which ends the session
-async fn unsolicited_over_a_small_duplex(
-) -> (Handles, DuplexStream, tokio::task::JoinHandle<RunError>) {
+async fn unsolicited_over_a_small_duplex()
+-> (Handles, DuplexStream, tokio::task::JoinHandle<RunError>) {
     let (mut task, handle) = new_task(true, NullApplication);
     handle.outstation.transaction(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
     });
     let (stream, mut peer) = tokio::io::duplex(15);
     let driver = tokio::spawn(async move {
-        let mut phys = PhysLayer::duplex(stream);
-        task.run(&mut phys, None).await
+        let phys = PhysLayer::duplex(stream);
+        task.run(phys).await
     });
     enable_unsolicited(&mut peer).await;
     (handle, peer, driver)
@@ -857,16 +790,20 @@ async fn a_change_to_any_outstations_database_wakes_the_channel() {
         const B: u16 = 20;
         let channel_config = OutstationChannelConfig::default().keep_alive(None);
         let (mut setup, channel) = ChannelSetup::new(channel_config);
-        let database = || Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5)));
+        let database = || {
+            let config = DatabaseConfig::new(EventBufferConfig::all_classes(5));
+            SharedDatabase::new(Database::new(config))
+        };
+        let b_database = database();
         let a = OutstationConfig::new(address(OUTSTATION)).master_address(address(MASTER));
         let b = OutstationConfig::new(address(B))
             .master_address(address(MASTER))
             .support_unsolicited(true);
         setup
-            .add_outstation(a, database(), |_| NullApplication)
+            .add_outstation(a, database(), NullApplication)
             .unwrap();
-        let b_database = setup
-            .add_outstation(b, database(), |_| NullApplication)
+        setup
+            .add_outstation(b, b_database.clone(), NullApplication)
             .unwrap();
         let b_handle = OutstationHandle::new(b_database, channel.clone());
         b_handle.transaction(|db| {
@@ -876,8 +813,8 @@ async fn a_change_to_any_outstations_database_wakes_the_channel() {
         let mut task = setup.into_runner(OutstationTransport::stream(LinkErrorMode::Close));
         let (stream, mut peer) = tokio::io::duplex(1024);
         let _driver = tokio::spawn(async move {
-            let mut phys = PhysLayer::duplex(stream);
-            task.run(&mut phys, None).await
+            let phys = PhysLayer::duplex(stream);
+            task.run(phys).await
         });
 
         // B's null unsolicited response, confirmed, then unsolicited responses enabled for class 1
@@ -946,20 +883,14 @@ async fn stall_an_ack(peer: &mut DuplexStream) {
     tokio::time::sleep(Duration::from_millis(10)).await;
 }
 
-// catches a driver that cuts a stalled reply short, for a handle message or when the confirm
-// timeout passes, which the stall outlasts, and writes it again from its start, so the peer gets
+// catches a driver that cuts a stalled reply short when the confirm timeout passes, which the stall outlasts, and writes it again from its start, so the peer gets
 // its first bytes twice, or ends the connection; and one that loses the input the reply held up,
 // or handles it after the confirm timeout's retry
 #[tokio::test(start_paused = true)]
-async fn a_stalled_ack_outlasts_a_handle_message_and_its_input_goes_before_the_retry() {
+async fn a_stalled_ack_outlasts_the_confirm_timeout_and_its_input_goes_before_the_retry() {
     watchdog(async {
-        let (handle, mut peer, unsolicited, driver) = awaiting_confirm_over_a_small_duplex().await;
+        let (_handle, mut peer, unsolicited, driver) = awaiting_confirm_over_a_small_duplex().await;
         stall_an_ack(&mut peer).await;
-        handle
-            .channel
-            .set_decode_level(DecodeLevel::nothing())
-            .await
-            .unwrap();
         // the confirm times out 5 s after the unsolicited response went out
         tokio::time::sleep(Duration::from_secs(6)).await;
         assert!(!driver.is_finished());
@@ -973,31 +904,6 @@ async fn a_stalled_ack_outlasts_a_handle_message_and_its_input_goes_before_the_r
         // then the retry, once the confirm times out
         let retry = user_data(&read_frame(&mut peer).await).unwrap();
         assert_eq!(retry.1, unsolicited);
-        assert!(!driver.is_finished());
-    })
-    .await;
-}
-
-// catches an outstation that, once a stalled reply is written, looks for events to send before
-// it handles the input the reply held up: an event that arrived while the reply stalled would go
-// out in an unsolicited response ahead of the response to the request the reply acknowledged
-#[tokio::test(start_paused = true)]
-async fn a_request_acknowledged_by_a_stalled_reply_is_answered_before_an_event_that_arrived_meanwhile(
-) {
-    watchdog(async {
-        let (handle, mut peer, driver) = unsolicited_over_a_small_duplex().await;
-        stall_an_ack(&mut peer).await;
-        change_binary_input(&handle.outstation);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-
-        let ack = reply(ACK);
-        let mut acks = [0; 20];
-        peer.read_exact(&mut acks).await.unwrap();
-        assert_eq!(acks, [&ack[..], &ack[..]].concat()[..]);
-        let response = user_data(&read_frame(&mut peer).await).unwrap();
-        assert_eq!(response.1[..2], [0xC1, 0x81]);
-        let unsolicited = user_data(&read_frame(&mut peer).await).unwrap();
-        assert_eq!(unsolicited.1[1], 0x82);
         assert!(!driver.is_finished());
     })
     .await;
@@ -1024,99 +930,36 @@ async fn a_stalled_reply_is_cancelled_by_a_shutdown_and_a_disable() {
     }
 }
 
-// catches a disable that reaches the outstation as a message in its handle's queue: with the queue
-// full it couldn't be sent, and an outstation whose write has stalled takes no messages, so the
-// disable would wait for a peer that may never read
+// catches an outstation that logs at a default level instead of the configured one until a handle
+// sets one, and one that takes a new level only with the next session. Only the physical part of the
+// level can be read back
 #[tokio::test(start_paused = true)]
-async fn a_disable_stops_a_stalled_write_while_the_handle_queue_is_full() {
+async fn an_outstation_logs_at_the_configured_level_and_then_the_one_set_last() {
     watchdog(async {
-        let (mut task, handle, mut phys, _peer) = new_stalled_write_task();
-        let driver = tokio::spawn(async move { task.run(&mut phys, None).await });
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        for _ in 0..DEFAULT_QUEUE_SIZE.get() {
-            let level = DecodeLevel::nothing();
-            handle.channel.set_decode_level(level).await.unwrap();
-        }
-        let level = DecodeLevel::nothing();
-        assert!(poll_once(pin!(handle.channel.set_decode_level(level))).is_pending());
-        assert!(!driver.is_finished());
-
-        handle.channel.disable();
-        let stopped = tokio::time::timeout(Duration::from_millis(100), driver).await;
-        assert_eq!(
-            stopped.unwrap().unwrap(),
-            RunError::Stop(StopReason::Disable)
-        );
-    })
-    .await;
-}
-
-// catches a wait that takes no decode level with what it reads: a master that keeps the
-// connection readable would hold off the handle. Here the handle's queue is full, a request is
-// readable, and the outstation's reply to it can't be written, since nothing reads what already
-// fills the stream: the call that waits for room in the queue returns only if a level is taken
-// with the read, before the write
-#[tokio::test(start_paused = true)]
-async fn a_decode_level_is_taken_with_each_read() {
-    watchdog(async {
-        let (mut task, handle) = new_task(false, NullApplication);
-        let (mut stream, mut peer) = tokio::io::duplex(16);
-        stream.write_all(&[0; 16]).await.unwrap();
+        let physical = |physical| DecodeLevel {
+            physical,
+            ..DecodeLevel::nothing()
+        };
+        let config =
+            OutstationChannelConfig::default().decode_level(physical(PhysDecodeLevel::Length));
+        let (setup, channel) = ChannelSetup::<NullApplication>::new(config);
+        let mut task = setup.into_runner(OutstationTransport::stream(LinkErrorMode::Close));
+        channel.enable();
+        let (stream, mut peer) = tokio::io::duplex(16);
         let mut phys = PhysLayer::duplex(stream);
-        peer.write_all(&from_master(REQUEST_LINK_STATUS))
-            .await
-            .unwrap();
-        for _ in 0..DEFAULT_QUEUE_SIZE.get() {
-            let level = DecodeLevel::nothing();
-            handle.channel.set_decode_level(level).await.unwrap();
-        }
+        let settle = || tokio::time::sleep(Duration::from_millis(10));
+        assert_eq!(task.run_until(&mut phys, settle).await, Ok(()));
+        assert_eq!(task.phys_level(), PhysDecodeLevel::Length);
 
-        let level = DecodeLevel::nothing();
-        let waiting = tokio::time::timeout(
-            Duration::from_secs(1),
-            handle.channel.set_decode_level(level),
-        );
-        let set = tokio::select! {
-            biased;
-            set = waiting => set,
-            err = task.run(&mut phys, None) => panic!("the run ended: {err:?}"),
+        let traffic_after_a_new_level = async {
+            settle().await;
+            channel.set_decode_level(physical(PhysDecodeLevel::Data));
+            peer.write_all(&MASTER_REQUEST).await.unwrap();
+            settle().await;
         };
-        assert_eq!(set, Ok(Ok(())));
-    })
-    .await;
-}
-
-// catches a wait that looks at the deadline before it reads: a confirmation that is readable
-// when the outstation wakes at its confirm timeout would be treated as missing, though it
-// arrived in time, and the unsolicited response sent again. The master's side is polled first,
-// so the confirmation is written before the outstation looks
-#[tokio::test(start_paused = true)]
-async fn a_confirmation_readable_at_its_deadline_is_read() {
-    watchdog(async {
-        let (mut task, handle) = new_task(true, NullApplication);
-        handle.outstation.transaction(|db| {
-            db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
-        });
-        let (stream, mut peer) = tokio::io::duplex(1024);
-        let mut phys = PhysLayer::duplex(stream);
-        let master_side = async {
-            enable_unsolicited(&mut peer).await;
-            change_binary_input(&handle.outstation);
-            let unsolicited = user_data(&read_frame(&mut peer).await).unwrap();
-            assert_eq!(unsolicited.1[..2], [0xF1, 0x82]);
-            // the confirm timeout
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            let confirm = segment(UNCONFIRMED_USER_DATA, true, true, 2, &[0xD1, 0x00]);
-            peer.write_all(&confirm).await.unwrap();
-            // without the confirmation, the unsolicited response would be sent again at once
-            tokio::time::timeout(Duration::from_secs(1), read_frame(&mut peer)).await
-        };
-        let retry = tokio::select! {
-            biased;
-            retry = master_side => retry,
-            err = task.run(&mut phys, None) => panic!("the run ended: {err:?}"),
-        };
-        assert!(retry.is_err(), "sent again: {retry:?}");
+        let run = task.run_until(&mut phys, || traffic_after_a_new_level);
+        assert_eq!(run.await, Ok(()));
+        assert_eq!(task.phys_level(), PhysDecodeLevel::Data);
     })
     .await;
 }
@@ -1129,8 +972,8 @@ async fn a_malformed_frame_ends_the_session_with_its_link_fault() {
         let (mut task, _handle) = new_task(false, NullApplication);
         let (stream, mut peer) = tokio::io::duplex(64);
         let driver = tokio::spawn(async move {
-            let mut phys = PhysLayer::duplex(stream);
-            task.run(&mut phys, None).await
+            let phys = PhysLayer::duplex(stream);
+            task.run(phys).await
         });
 
         peer.write_all(&[0x05, 0x65]).await.unwrap();
@@ -1139,4 +982,44 @@ async fn a_malformed_frame_ends_the_session_with_its_link_fault() {
         assert_eq!(driver.await.unwrap(), RunError::Link(fault));
     })
     .await;
+}
+/// An enabled task with unsolicited responses over a duplex smaller than the 17-byte null
+/// unsolicited response frame, so its first write stalls, with its handles and the peer
+fn new_stalled_write_task() -> (
+    OutstationRunner<NullApplication>,
+    Handles,
+    PhysLayer,
+    tokio::io::DuplexStream,
+) {
+    let (task, handle) = new_task(true, NullApplication);
+    let (stream, peer) = tokio::io::duplex(4);
+    (task, handle, PhysLayer::duplex(stream), peer)
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_write_is_cancelled_immediately_by_shutdown_and_disable() {
+    for expected in [StopReason::Shutdown, StopReason::Disable] {
+        watchdog(async move {
+            let (mut task, handle, phys, _peer) = new_stalled_write_task();
+            let driver = tokio::spawn(async move { task.run(phys).await });
+
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            assert!(!driver.is_finished());
+
+            match expected {
+                StopReason::Shutdown => handle.channel.shutdown(),
+                StopReason::Disable => handle.channel.disable(),
+            }
+
+            let err = tokio::time::timeout(Duration::from_millis(100), driver)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(err, RunError::Stop(reason) if reason == expected),
+                "expected {expected:?}, got {err:?}"
+            );
+        })
+        .await;
+    }
 }

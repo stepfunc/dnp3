@@ -7,13 +7,13 @@
 //! Checks that run the master core directly, without dnp3's Tokio I/O loop
 
 use crate::driver::token::commit;
-use crate::driver::Transmit;
-use crate::link::parser::LinkIdentity;
 use crate::link::LinkReadMode;
+use crate::link::parser::LinkIdentity;
+use crate::master::MasterSetup;
 use crate::master::session::core_harness::link_status_request_from;
 use crate::master::session::core_harness::stream_master;
-use crate::master::MasterSetup;
 use alloc::rc::Rc;
+use core::assert_matches;
 use core::cell::Cell;
 use core::future::Future;
 use core::marker::PhantomData;
@@ -34,17 +34,17 @@ use super::core_harness::{
     link_status_from, read_input, response_frames, session_ends, write_transmission,
 };
 use crate::app::control::{Group12Var1, OpType};
-use crate::app::gen::count::CountVariation;
+use crate::app::generated::count::CountVariation;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::app::{
     BufferSize, EventClasses, FileStatus, FunctionCode, Group70Var4, Group70Var5, Iin, Iin1, Iin2,
     Period, ResponseHeader, RetryStrategy, Sequence, Timestamp, Variation,
 };
-use crate::driver::token::Action;
 use crate::driver::PhysAddr;
+use crate::driver::token::Action;
 use crate::link::header::{ControlField, Header};
-use crate::link::{test_data, EndpointAddress, LinkErrorMode};
+use crate::link::{EndpointAddress, LinkErrorMode, test_data};
 use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
 use crate::master::error::{
@@ -56,22 +56,22 @@ use crate::master::request::{
     TimeSyncProcedure,
 };
 use crate::master::tasks::file::directory::DirectoryResult;
-use crate::master::test_fixtures::{null, test_result, NullHandler, TestCompletions, TestSink};
+use crate::master::test_fixtures::{NullHandler, TestCompletions, TestSink, null, test_result};
 use crate::master::tests::harness::requests::{
     class_0_request, delay_measure_response, empty_response, free_format_response, unsol_confirm,
-    unsol_null,
+    unsol_null, with_con,
 };
 use crate::master::{
     BlockNumber, FileAction, FileError, FileHandle, FileReadConfig, FileReader, MasterApplication,
-    MasterConfig, NoReader, ReadAction, ReadHandler, ReadType, TaskError, TaskType,
+    MasterConfig, NoReader, ReadAction, ReadHandler, ReadType, TaskError, TaskType, UserRequest,
 };
 use crate::transport::sequence::Sequence as TransportSequence;
 use crate::transport::writer::{Chunk, Transmission};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
 use crate::util::test_support::{
-    feed, fill, poll_once, proptest_config, Sent, WallClockBound, MASTER_REPLY, MASTER_REQUEST,
-    OUTSTATION_REQUEST,
+    MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST, Sent, WallClockBound, feed, fill, named_case,
+    poll_once, proptest_config,
 };
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -209,10 +209,7 @@ fn last_block_response(seq: u8) -> Vec<u8> {
 
 /// Write the request the core staged at `now`, returning what it was
 fn send<A: MasterApplication, S: Completions>(session: &mut Session<'_, A, S>, now: Now) -> Sent {
-    match session.poll(now) {
-        Action::Transmit { tx, .. } => write_transmission(tx, now).1,
-        action => panic!("nothing to transmit: {action:?}"),
-    }
+    write_transmission(session, now).1
 }
 
 /// Give the core's reads `frames` at `now`, and handle the input they complete in one poll
@@ -223,7 +220,7 @@ fn receive_frames<A: MasterApplication, S: Completions>(
 ) {
     let input = read_input(session, now, frames).expect("the frames held no input");
     let fut = pin!(input.handle(now));
-    assert!(matches!(poll_once(fut), Poll::Ready(())));
+    assert_eq!(poll_once(fut), Poll::Ready(()));
 }
 
 /// Pass the outstation's fragment to the core at `now`, which handles it in one poll
@@ -317,12 +314,9 @@ fn core_runs_a_borrowed_application_and_reader_that_are_not_send() {
         let mut session = master.begin_session(None);
         let config = FileReadConfig::default();
         session
-            .read_file(
+            .request(
                 OUTSTATION,
-                "f.txt".to_string(),
-                config,
-                None,
-                Box::new(reader),
+                UserRequest::read_file("f.txt".to_string(), config, None, Box::new(reader)),
             )
             .unwrap();
 
@@ -407,7 +401,10 @@ fn queue_time_sync<A: MasterApplication>(
 ) -> Receiver<Result<(), TimeSyncError>> {
     let (promise, rx) = test_result();
     session
-        .synchronize_time(OUTSTATION, procedure, promise)
+        .request(
+            OUTSTATION,
+            UserRequest::synchronize_time(procedure, promise),
+        )
         .unwrap();
     rx
 }
@@ -425,10 +422,7 @@ fn send_request<A: MasterApplication, S: Completions>(
         .unwrap()
         .to_request()
         .unwrap();
-    let header = request
-        .objects
-        .ok()
-        .and_then(|(x, _)| x.get_only_header().ok());
+    let header = request.objects.ok().and_then(|x| x.get_only_header().ok());
     let time = match header.as_ref().and_then(|x| x.count()) {
         Some(CountVariation::Group50Var1(seq)) => seq.single().map(|x| x.time),
         Some(CountVariation::Group50Var3(seq)) => seq.single().map(|x| x.time),
@@ -548,6 +542,107 @@ impl MasterApplication for SlowFailures<'_> {
     }
 }
 
+// catches a read, or another automatic task, that fails and runs again a period or a retry delay
+// after the time read before the application's callbacks rather than after them
+#[test]
+fn a_task_that_fails_runs_again_from_after_the_callbacks() {
+    let period = Duration::from_secs(10);
+    let retry = Duration::from_secs(1);
+    let quiet = AssociationConfig::quiet().auto_tasks_retry_strategy(RetryStrategy::new(
+        Period::saturating(retry),
+        Period::saturating(retry),
+    ));
+    let disable_unsolicited = quiet.disable_unsol_classes(EventClasses::all());
+    // the outstation still reports a restart
+    let restarted: &[u8] = &[0xC0, 0x81, 0x80, 0x00];
+    let cases = [
+        ("a poll times out", quiet, period, None),
+        (
+            "DISABLE_UNSOLICITED times out",
+            disable_unsolicited,
+            retry,
+            None,
+        ),
+        ("the restart bit stays set", quiet, retry, Some(restarted)),
+    ];
+    for (name, config, delay, response) in cases {
+        named_case(name, || {
+            let _bound = WallClockBound::new();
+            let clock = TestClock::new();
+            let app = SlowFailures {
+                clock: &clock,
+                delay: Duration::from_secs(5),
+            };
+            let mut master: Master<_, TestCompletions> = core_with(app, config);
+            if delay == period {
+                let (request, period) = class0_poll(period);
+                master
+                    .manage()
+                    .add_poll(OUTSTATION, request, period, START.monotonic)
+                    .unwrap();
+                clock.advance(delay);
+            }
+            let mut session = master.begin_session(None);
+            if response.is_some() {
+                let mut unsolicited = unsol_null(Sequence::new(0), false);
+                unsolicited[2] = 0x80;
+                receive(&mut session, &unsolicited, clock.now());
+                // its confirm
+                send(&mut session, clock.now());
+            }
+            send(&mut session, clock.now());
+
+            match response {
+                Some(response) => receive(&mut session, response, clock.now()),
+                None => {
+                    clock.advance(RESPONSE_TIMEOUT);
+                    let timed_out = clock.now();
+                    assert_eq!(poll(&mut session, timed_out), due(timed_out));
+                }
+            }
+            let told = clock.now().monotonic;
+            assert_eq!(
+                poll(&mut session, clock.now()),
+                Polled::Wait(Some(told.saturating_add(delay)))
+            );
+        });
+    }
+}
+
+// catches a failed time sync whose retry delay runs while its last response's confirm is written:
+// on a link so slow that the delay is over by then, it would be retried at once each time, and
+// never let a poll run
+#[test]
+fn a_failed_time_sync_is_retried_a_delay_after_its_confirm_is_written() {
+    let _bound = WallClockBound::new();
+    let clock = TestClock::with_wall_time(Some(Timestamp::new(0)));
+    let retry = Duration::from_secs(1);
+    let config = AssociationConfig::quiet()
+        .auto_time_sync(Some(TimeSyncProcedure::DirectWriteAbsTime))
+        .auto_tasks_retry_strategy(RetryStrategy::new(
+            Period::saturating(retry),
+            Period::saturating(retry),
+        ));
+    let mut master: Master<_, TestCompletions> = core_with(null(), config);
+    let mut session = master.begin_session(None);
+    let Ok(association) = session.associations().get_mut(OUTSTATION) else {
+        panic!("no association");
+    };
+    association.on_need_time_observed();
+
+    send(&mut session, clock.now());
+    // FIR, FIN and CON, and the outstation still needs the time
+    receive(&mut session, &[0xE0, 0x81, 0x10, 0x00], clock.now());
+    assert_eq!(poll(&mut session, clock.now()), Polled::Transmit);
+    clock.advance(Duration::from_secs(2));
+    send(&mut session, clock.now());
+    let confirmed = clock.now().monotonic;
+    assert_eq!(
+        poll(&mut session, clock.now()),
+        Polled::Wait(Some(confirmed.saturating_add(retry)))
+    );
+}
+
 // catches a time sync that fails to start, and arms its retry from the time read before the
 // application's callbacks rather than after them, and a scheduler that goes on to the retry in the
 // same poll as the failure
@@ -605,31 +700,11 @@ fn a_user_time_sync_that_fails_to_start_leaves_the_next_to_another_poll() {
     let not_started = Err(TaskErrorDetail::SystemTimeNotAvailable.into());
 
     assert_eq!(poll(&mut session, START), due(START));
-    assert_eq!(poll(&mut session, START), due(START));
-    // each requester is told at the entry after its failure
     assert_eq!(first.try_recv(), Ok(not_started));
     assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
-    assert_eq!(poll(&mut session, START), Polled::Wait(None));
-    assert_eq!(second.try_recv(), Ok(not_started));
-}
-
-// catches a removal that drops the requester of a time sync whose failure to start is left for
-// the next entry, which no longer finds the association to tell it
-#[test]
-fn removing_an_association_tells_the_requester_of_a_time_sync_that_failed_to_start() {
-    let _bound = WallClockBound::new();
-    // without a wall time, it fails to start
-    let mut master = core(null());
-    let mut session = master.begin_session(None);
-    let rx = queue_time_sync(&mut session, TimeSyncProcedure::Lan);
-
     assert_eq!(poll(&mut session, START), due(START));
-    session.manage().remove_association(OUTSTATION);
+    assert_eq!(second.try_recv(), Ok(not_started));
     assert_eq!(poll(&mut session, START), Polled::Wait(None));
-    assert_eq!(
-        rx.try_recv(),
-        Ok(Err(TaskErrorDetail::SystemTimeNotAvailable.into()))
-    );
 }
 
 /// Queue a read of `request`, returning the receiver of its outcome
@@ -638,7 +713,9 @@ fn queue_read<A: MasterApplication>(
     request: ReadRequest,
 ) -> Receiver<Result<(), TaskError>> {
     let (promise, rx) = test_result();
-    session.read(OUTSTATION, request, promise).unwrap();
+    session
+        .request(OUTSTATION, UserRequest::read(request, promise))
+        .unwrap();
     rx
 }
 
@@ -678,7 +755,8 @@ fn an_expired_response_deadline_fails_its_task_and_leaves_the_next_to_another_po
     let Action::Transmit { tx, .. } = session.poll(START) else {
         panic!("nothing to transmit");
     };
-    write_transmission(tx, written);
+    // offered at the start, and written later, in one frame
+    tx.written(written);
     assert_eq!(
         poll(&mut session, written),
         Polled::Wait(Some(deadline.monotonic))
@@ -908,10 +986,10 @@ impl MasterApplication for SlowSuccess<'_> {
     }
 }
 
-// catches a periodic poll whose response it confirms, and whose next run counts from after the
-// callback that reports its success rather than from the confirm's write
+// catches a periodic poll whose response it confirms, and whose next run counts from the confirm's
+// write rather than from after the callback that reports its success
 #[test]
-fn a_confirmed_periodic_poll_runs_again_one_period_after_its_confirm() {
+fn a_confirmed_periodic_poll_runs_again_one_period_after_its_callbacks() {
     let _bound = WallClockBound::new();
     let clock = TestClock::new();
     let app = SlowSuccess {
@@ -926,11 +1004,11 @@ fn a_confirmed_periodic_poll_runs_again_one_period_after_its_confirm() {
     send(&mut session, clock.now());
     // FIR, FIN and CON
     receive(&mut session, &[0xE0, 0x81, 0x00, 0x00], clock.now());
-    let confirmed = clock.now();
-    send(&mut session, confirmed);
+    send(&mut session, clock.now());
+    let reported = clock.now();
     assert_eq!(
-        poll(&mut session, clock.now()),
-        Polled::Wait(Some(confirmed.monotonic.saturating_add(period)))
+        poll(&mut session, reported),
+        Polled::Wait(Some(reported.monotonic.saturating_add(period)))
     );
 }
 
@@ -1286,7 +1364,9 @@ fn queue_logged_read(
     log: &Log,
     name: &'static str,
 ) {
-    session.read(OUTSTATION, class0(), log.sink(name)).unwrap();
+    session
+        .request(OUTSTATION, UserRequest::read(class0(), log.sink(name)))
+        .unwrap();
 }
 
 // catches a read whose requester is told before the read's callbacks run, before the confirm its
@@ -1311,7 +1391,7 @@ fn a_read_completes_once_its_confirm_is_written_and_before_its_success_is_report
     };
     // offered, but not yet written
     assert_eq!(log.take(), []);
-    write_transmission(confirm, START);
+    confirm.written(START);
     assert_eq!(
         log.take(),
         [
@@ -1351,7 +1431,7 @@ fn a_restart_completes_before_its_success_is_reported() {
     let mut master = logged_core(&log, AssociationConfig::quiet());
     let mut session = master.begin_session(None);
     session
-        .cold_restart(OUTSTATION, log.sink("restart"))
+        .request(OUTSTATION, UserRequest::cold_restart(log.sink("restart")))
         .unwrap();
 
     send(&mut session, START);
@@ -1379,7 +1459,7 @@ fn a_restart_that_times_out_completes_before_its_failure_is_reported() {
     let mut master = logged_core(&log, AssociationConfig::quiet());
     let mut session = master.begin_session(None);
     session
-        .cold_restart(OUTSTATION, log.sink("restart"))
+        .request(OUTSTATION, UserRequest::cold_restart(log.sink("restart")))
         .unwrap();
 
     send(&mut session, START);
@@ -1395,6 +1475,54 @@ fn a_restart_that_times_out_completes_before_its_failure_is_reported() {
     );
 }
 
+// catches a task whose response asks for a confirm that isn't reported until the confirm is
+// written, is reported again then, or whose requester is told after its application
+#[test]
+fn a_restart_whose_response_asks_for_a_confirm_is_reported_before_the_confirm() {
+    let rejected = Iin::new(Iin1::default(), Iin2::PARAMETER_ERROR);
+    let done = with_con(delay_measure_response(Sequence::new(0), 100));
+    let error = TaskErrorDetail::RejectedByIin2(rejected);
+    let restart = TaskType::Restart;
+    let cases: [(&str, &[u8], [Event; 3]); 2] = [
+        (
+            "done",
+            &done,
+            [
+                Event::Start(restart),
+                Event::Completed("restart", true),
+                Event::Success(restart),
+            ],
+        ),
+        (
+            "rejected",
+            &[0xE0, 0x81, 0x00, 0x04],
+            [
+                Event::Start(restart),
+                Event::Completed("restart", false),
+                Event::Fail(restart, error),
+            ],
+        ),
+    ];
+    for (name, response, events) in cases {
+        named_case(name, || {
+            let _bound = WallClockBound::new();
+            let log = Log::default();
+            let mut master = logged_core(&log, AssociationConfig::quiet());
+            let mut session = master.begin_session(None);
+            session
+                .request(OUTSTATION, UserRequest::cold_restart(log.sink("restart")))
+                .unwrap();
+            send(&mut session, START);
+            receive(&mut session, response, START);
+            assert_eq!(log.take(), events);
+
+            // the confirm
+            send(&mut session, START);
+            assert_eq!(log.take(), []);
+        });
+    }
+}
+
 // catches a time sync whose requester is told after its success is reported
 #[test]
 fn a_user_time_sync_completes_before_its_success_is_reported() {
@@ -1404,7 +1532,10 @@ fn a_user_time_sync_completes_before_its_success_is_reported() {
     let mut session = master.begin_session(None);
     let procedure = TimeSyncProcedure::DirectWriteAbsTime;
     session
-        .synchronize_time(OUTSTATION, procedure, log.sink("time"))
+        .request(
+            OUTSTATION,
+            UserRequest::synchronize_time(procedure, log.sink("time")),
+        )
         .unwrap();
     let now = Now {
         wall: Some(FIRST_WALL_TIME),
@@ -1423,23 +1554,26 @@ fn a_user_time_sync_completes_before_its_success_is_reported() {
     );
 }
 
-// catches a user's time sync that fails to start and tells its requester in the poll that
-// started it, or reports it to the application as a task
+// catches a user's time sync that fails to start and is reported to the application as a task, or
+// whose requester isn't told
 #[test]
-fn a_user_time_sync_that_fails_to_start_completes_at_the_next_entry_without_task_callbacks() {
+fn a_user_time_sync_that_fails_to_start_completes_without_task_callbacks() {
     let _bound = WallClockBound::new();
     let log = Log::default();
     let mut master = logged_core(&log, AssociationConfig::quiet());
     let mut session = master.begin_session(None);
     session
-        .synchronize_time(OUTSTATION, TimeSyncProcedure::Lan, log.sink("time"))
+        .request(
+            OUTSTATION,
+            UserRequest::synchronize_time(TimeSyncProcedure::Lan, log.sink("time")),
+        )
         .unwrap();
 
     // without a wall time, it fails to start
     assert_eq!(poll(&mut session, START), due(START));
-    assert_eq!(log.take(), []);
-    assert_eq!(poll(&mut session, START), Polled::Wait(None));
     assert_eq!(log.take(), [Event::Completed("time", false)]);
+    assert_eq!(poll(&mut session, START), Polled::Wait(None));
+    assert_eq!(log.take(), []);
 }
 
 // catches a command without acknowledgement whose requester is told before it's written, or
@@ -1452,7 +1586,10 @@ fn a_command_without_acknowledgement_completes_once_written_before_its_success_i
     let mut session = master.begin_session(None);
     let headers = CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
     session
-        .operate_no_ack(OUTSTATION, headers, log.sink("command"))
+        .request(
+            OUTSTATION,
+            UserRequest::operate_no_ack(headers, log.sink("command")),
+        )
         .unwrap();
 
     assert_eq!(poll(&mut session, START), Polled::Transmit);
@@ -1476,7 +1613,7 @@ fn a_link_status_request_completes_on_its_answer_without_task_callbacks() {
     let mut master = logged_core(&log, AssociationConfig::quiet());
     let mut session = master.begin_session(None);
     session
-        .check_link_status(OUTSTATION, log.sink("link"))
+        .request(OUTSTATION, UserRequest::check_link_status(log.sink("link")))
         .unwrap();
 
     send(&mut session, START);
@@ -1496,7 +1633,10 @@ fn a_directory_read_completes_with_its_last_block_before_the_file_is_closed() {
     let config = FileReadConfig::default();
     let done = log.sink("directory");
     session
-        .read_directory(OUTSTATION, "dir".to_string(), config, None, done)
+        .request(
+            OUTSTATION,
+            UserRequest::read_directory("dir".to_string(), config, None, done),
+        )
         .unwrap();
 
     send(&mut session, START);
@@ -1535,12 +1675,18 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
     let unknown = EndpointAddress::raw(2048);
 
     assert_eq!(
-        session.read(OUTSTATION, class0(), log.task_sink("queued")),
+        session.request(
+            OUTSTATION,
+            UserRequest::read(class0(), log.task_sink("queued"))
+        ),
         Ok(())
     );
     assert_eq!(log.take(), []);
     assert_eq!(
-        session.read(OUTSTATION, class0(), log.task_sink("full")),
+        session.request(
+            OUTSTATION,
+            UserRequest::read(class0(), log.task_sink("full"))
+        ),
         Err(TaskErrorDetail::TooManyRequests.into())
     );
     assert_eq!(
@@ -1548,7 +1694,10 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
         [Event::Failed("full", TaskErrorDetail::TooManyRequests)]
     );
     assert_eq!(
-        session.read(unknown, class0(), log.task_sink("unknown")),
+        session.request(
+            unknown,
+            UserRequest::read(class0(), log.task_sink("unknown"))
+        ),
         Err(TaskErrorDetail::NoSuchAssociation(unknown).into())
     );
     assert_eq!(
@@ -1563,7 +1712,10 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
     drop(session.manage().remove_association(OUTSTATION));
     assert_eq!(log.take(), [Event::Failed("queued", removed)]);
     assert_eq!(
-        session.check_link_status(OUTSTATION, log.task_sink("removed")),
+        session.request(
+            OUTSTATION,
+            UserRequest::check_link_status(log.task_sink("removed"))
+        ),
         Err(removed.into())
     );
     assert_eq!(log.take(), [Event::Failed("removed", removed)]);
@@ -1584,12 +1736,18 @@ fn a_file_read_refused_when_queued_tells_its_reader_once_why() {
     let dir_config = FileReadConfig::default();
 
     assert_eq!(
-        session.read_file(unknown, "f".to_string(), config, None, log.reader("file")),
+        session.request(
+            unknown,
+            UserRequest::read_file("f".to_string(), config, None, log.reader("file"))
+        ),
         Err(TaskErrorDetail::NoSuchAssociation(unknown).into())
     );
     let done = log.directory_sink("dir");
     assert_eq!(
-        session.read_directory(unknown, "d".to_string(), dir_config, None, done),
+        session.request(
+            unknown,
+            UserRequest::read_directory("d".to_string(), dir_config, None, done)
+        ),
         Err(TaskErrorDetail::NoSuchAssociation(unknown).into())
     );
     let err = FileError::from(TaskErrorDetail::NoSuchAssociation(unknown));
@@ -1621,7 +1779,7 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
         .unwrap();
     for name in ["active", "first", "second"] {
         session
-            .read(OUTSTATION, class0(), log.task_sink(name))
+            .request(OUTSTATION, UserRequest::read(class0(), log.task_sink(name)))
             .unwrap();
     }
     send(&mut session, START);
@@ -1676,19 +1834,23 @@ fn ending_a_session_fails_the_running_task_then_each_associations_queue_in_addre
             .unwrap();
         // started, it sends its association to the back of the line, behind the higher address
         session
-            .read(OUTSTATION, class0(), log.read_done(0))
+            .request(OUTSTATION, UserRequest::read(class0(), log.read_done(0)))
             .unwrap();
         send(&mut session, START);
-        session.check_link_status(higher, log.read_done(1)).unwrap();
         session
-            .read(OUTSTATION, class0(), log.read_done(2))
-            .unwrap();
-        session.read(higher, class0(), log.read_done(3)).unwrap();
-        session
-            .check_link_status(OUTSTATION, log.read_done(4))
+            .request(higher, UserRequest::check_link_status(log.read_done(1)))
             .unwrap();
         session
-            .read(OUTSTATION, class0(), log.read_done(5))
+            .request(OUTSTATION, UserRequest::read(class0(), log.read_done(2)))
+            .unwrap();
+        session
+            .request(higher, UserRequest::read(class0(), log.read_done(3)))
+            .unwrap();
+        session
+            .request(OUTSTATION, UserRequest::check_link_status(log.read_done(4)))
+            .unwrap();
+        session
+            .request(OUTSTATION, UserRequest::read(class0(), log.read_done(5)))
             .unwrap();
         log.take();
 
@@ -1726,26 +1888,6 @@ fn a_new_session_keeps_the_keep_alive_deadline() {
     );
 }
 
-// catches a session end that leaves what the last task left for the next entry: the requester of a
-// time sync that failed to start just before the connection was lost would be told only when the
-// next session begins, which may be never
-#[test]
-fn ending_a_session_tells_the_requester_of_a_time_sync_that_failed_to_start() {
-    let _bound = WallClockBound::new();
-    let log = Log::default();
-    let mut master = logged_core(&log, AssociationConfig::quiet());
-    let mut session = master.begin_session(None);
-    // without a wall time, it fails to start, and its requester is told at the next entry
-    session
-        .synchronize_time(OUTSTATION, TimeSyncProcedure::Lan, log.sink("sync"))
-        .unwrap();
-    assert_eq!(poll(&mut session, START), due(START));
-    assert_eq!(log.take(), []);
-
-    session.end(EndReason::Disconnected);
-    assert_eq!(log.take(), [Event::Completed("sync", false)]);
-}
-
 /// A master with a quiet association whose application, requesters and file readers record to
 /// `log`
 fn logged_reader_core(log: &Log) -> Master<Logged<LoggedReader>, TestCompletions> {
@@ -1772,14 +1914,23 @@ fn dropping_a_session_fails_its_work_as_shut_down() {
             let reader = log.reader("file");
             if !file_first {
                 session
-                    .read(OUTSTATION, class0(), log.task_sink("read"))
+                    .request(
+                        OUTSTATION,
+                        UserRequest::read(class0(), log.task_sink("read")),
+                    )
                     .unwrap();
             }
             session
-                .read_file(OUTSTATION, "f".to_string(), config, None, reader)
+                .request(
+                    OUTSTATION,
+                    UserRequest::read_file("f".to_string(), config, None, reader),
+                )
                 .unwrap();
             session
-                .read(OUTSTATION, class0(), log.task_sink("queued"))
+                .request(
+                    OUTSTATION,
+                    UserRequest::read(class0(), log.task_sink("queued")),
+                )
                 .unwrap();
             send(&mut session, START);
             log.take();
@@ -1898,7 +2049,8 @@ fn run_queue_case(capacity: NonZeroU16, sessions: &[QueueSession]) -> Result<(),
                         } else {
                             Err(TaskErrorDetail::TooManyRequests.into())
                         };
-                        let result = session.read(OUTSTATION, class0(), log.read_done(id));
+                        let result = session
+                            .request(OUTSTATION, UserRequest::read(class0(), log.read_done(id)));
                         prop_assert_eq!(result, expected);
                         let told: Vec<_> = expected
                             .err()
@@ -2018,7 +2170,7 @@ fn a_queue_larger_than_a_byte_holds_its_capacity() {
     let session = QueueSession {
         steps: vec![QueueStep::Burst(258)],
         end: Some(EndReason::Disconnected),
-        err: TaskErrorDetail::NoConnection,
+        err: TaskErrorDetail::Disconnected,
     };
     run_queue_case(NonZeroU16::new(257).unwrap(), &[session]).unwrap();
 }
@@ -2041,11 +2193,26 @@ fn each_association_queues_up_to_its_own_capacity() {
     let mut session = master.begin_session(None);
     let full = Err(TaskErrorDetail::TooManyRequests.into());
 
-    assert_eq!(session.read(OUTSTATION, class0(), log.read_done(0)), Ok(()));
-    assert_eq!(session.read(OUTSTATION, class0(), log.read_done(1)), full);
-    assert_eq!(session.read(other, class0(), log.read_done(2)), Ok(()));
-    assert_eq!(session.read(other, class0(), log.read_done(3)), Ok(()));
-    assert_eq!(session.read(other, class0(), log.read_done(4)), full);
+    assert_eq!(
+        session.request(OUTSTATION, UserRequest::read(class0(), log.read_done(0))),
+        Ok(())
+    );
+    assert_eq!(
+        session.request(OUTSTATION, UserRequest::read(class0(), log.read_done(1))),
+        full
+    );
+    assert_eq!(
+        session.request(other, UserRequest::read(class0(), log.read_done(2))),
+        Ok(())
+    );
+    assert_eq!(
+        session.request(other, UserRequest::read(class0(), log.read_done(3))),
+        Ok(())
+    );
+    assert_eq!(
+        session.request(other, UserRequest::read(class0(), log.read_done(4))),
+        full
+    );
     assert_eq!(
         log.take(),
         [Event::ReadDone(1, full), Event::ReadDone(4, full)]
@@ -2085,7 +2252,10 @@ fn a_file_read_dropped_while_its_reader_takes_a_block_tells_the_reader_it_was_sh
     let reader = Box::new(HoldsBlock(log.clone()));
     let config = FileReadConfig::default();
     session
-        .read_file(OUTSTATION, "f".to_string(), config, None, reader)
+        .request(
+            OUTSTATION,
+            UserRequest::read_file("f".to_string(), config, None, reader),
+        )
         .unwrap();
     send(&mut session, START);
     receive(&mut session, &open_response(0), START);
@@ -2318,11 +2488,9 @@ fn queue_forty_crobs<A: MasterApplication>(
 ) -> Receiver<Result<(), CommandError>> {
     let (promise, rx) = test_result();
     session
-        .operate(
+        .request(
             OUTSTATION,
-            CommandMode::DirectOperate,
-            forty_crobs(),
-            promise,
+            UserRequest::operate(CommandMode::DirectOperate, forty_crobs(), promise),
         )
         .unwrap();
     rx
@@ -2346,49 +2514,13 @@ fn write_frame<A: MasterApplication, S: Completions>(
         panic!("nothing to transmit");
     };
     let frame = tx.chunk().bytes.to_vec();
-    let more = commit(tx, now).is_some();
+    let more = commit(tx, now);
     (frame, more)
 }
 
 /// The transport header of a frame the master wrote
 fn transport_header(frame: &[u8]) -> u8 {
     frame[10]
-}
-
-/// Each frame of the transmission `tx` offers at `now`, taken through [`Transmit::written`] alone,
-/// as an I/O loop that follows its continuation does
-fn written_frames<A: MasterApplication, S: Completions>(
-    tx: Transmit<'_, Master<A, S>>,
-    now: Now,
-) -> Vec<Vec<u8>> {
-    let mut frames = Vec::new();
-    let mut next = Some(tx);
-    while let Some(tx) = next {
-        frames.push(tx.chunk().bytes.to_vec());
-        next = tx.written(now);
-    }
-    frames
-}
-
-// catches a `Transmit::written` that ends the transmission after its first frame, or that hands
-// out the same frame again, so an I/O loop following it would write part of a request
-#[test]
-fn written_hands_out_each_frame_of_a_request_and_nothing_after_the_last() {
-    let _bound = WallClockBound::new();
-    let mut master = multi_frame_core(null());
-    let mut session = master.begin_session(None);
-    let _rx = queue_forty_crobs(&mut session);
-    let Action::Transmit { tx, .. } = session.poll(START) else {
-        panic!("expected the request");
-    };
-    let frames = written_frames(tx, START);
-    let headers: Vec<u8> = frames.iter().map(|frame| transport_header(frame)).collect();
-    // FIR with sequence 0, then 1, then FIN with sequence 2
-    assert_eq!(headers, [0x40, 0x01, 0x82]);
-    assert_eq!(
-        poll(&mut session, START),
-        Polled::Wait(Some(after(RESPONSE_TIMEOUT).monotonic))
-    );
 }
 
 // catches a request formatted again from its task for each frame, which starts it over at its
@@ -2454,7 +2586,7 @@ fn a_dropped_middle_frame_is_offered_again_and_the_response_timer_starts_after_t
     };
     let last = tx.chunk().bytes.to_vec();
     let written = after(Duration::from_secs(12));
-    assert!(commit(tx, written).is_none());
+    assert!(!commit(tx, written));
 
     // FIR with sequence 0, then 1, then FIN with 2
     assert_eq!(
@@ -2475,7 +2607,10 @@ fn a_command_without_acknowledgement_completes_once_its_last_frame_is_written() 
     let mut session = master.begin_session(None);
     let (promise, rx) = test_result();
     session
-        .operate_no_ack(OUTSTATION, forty_crobs(), promise)
+        .request(
+            OUTSTATION,
+            UserRequest::operate_no_ack(forty_crobs(), promise),
+        )
         .unwrap();
 
     for _ in 0..2 {
@@ -2486,7 +2621,7 @@ fn a_command_without_acknowledgement_completes_once_its_last_frame_is_written() 
         panic!("nothing to transmit");
     };
     assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
-    assert!(commit(last, START).is_none());
+    assert!(!commit(last, START));
     assert_eq!(rx.try_recv(), Ok(Ok(())));
     assert_eq!(poll(&mut session, START), due(START));
     assert_eq!(poll(&mut session, START), Polled::Wait(None));
@@ -2505,7 +2640,7 @@ fn a_command_completed_by_its_write_is_followed_by_a_wait_before_the_next_task()
         let headers =
             CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
         session
-            .operate_no_ack(OUTSTATION, headers, promise)
+            .request(OUTSTATION, UserRequest::operate_no_ack(headers, promise))
             .unwrap();
         rx
     };
@@ -2532,12 +2667,14 @@ fn a_request_in_more_frames_than_the_default_buffer_holds_is_collected_whole() {
     let block = vec![0x55; 3000];
     let (promise, _rx) = test_result();
     session
-        .write_file_block(
+        .request(
             OUTSTATION,
-            FileHandle::new(HANDLE),
-            BlockNumber::default(),
-            block.clone(),
-            promise,
+            UserRequest::write_file_block(
+                FileHandle::new(HANDLE),
+                BlockNumber::default(),
+                block.clone(),
+                promise,
+            ),
         )
         .unwrap();
 
@@ -2612,7 +2749,7 @@ fn a_session_that_ends_mid_request_fails_it_and_the_next_session_starts_over() {
     let rx = queue_forty_crobs(&mut session);
     assert!(write_frame(&mut session, START).1);
     // the second frame offered, not written
-    assert!(matches!(session.poll(START), Action::Transmit { .. }));
+    assert_matches!(session.poll(START), Action::Transmit { .. });
 
     #[cfg(feature = "std")]
     let lost = EndReason::Io(std::io::ErrorKind::ConnectionReset.into());
@@ -2699,12 +2836,12 @@ fn write_owed_reply<A: MasterApplication, S: Completions>(
     assert_eq!(&owned(tx.chunk()), reply);
     // no task is started, so no request is formatted and no sequence number taken
     assert_eq!(tx.core().formatting(), (None, 0));
-    assert!(tx.written(now).is_none());
+    assert!(!commit(tx, now));
 }
 
 // catches a poll that runs the scheduler while a link-layer reply is owed, which would start,
-// number and format a request ahead of the reply; a reply's `written` that hands out the frame of
-// a request, ahead of the input the reply's frame carried; a reply or that input lost when its
+// number and format a request ahead of the reply; a written reply followed by the frame of a
+// request, ahead of the input the reply's frame carried; a reply or that input lost when its
 // token is dropped; and input taken by a handling future dropped before it's polled
 #[test]
 fn an_owed_reply_goes_before_the_scheduler_and_its_input_before_a_request_queued_meanwhile() {
@@ -2726,10 +2863,7 @@ fn an_owed_reply_goes_before_the_scheduler_and_its_input_before_a_request_queued
     let Action::Input { input, .. } = session.poll(START) else {
         panic!("the link status request was lost with an unpolled future");
     };
-    assert!(matches!(
-        poll_once(pin!(input.handle(START))),
-        Poll::Ready(())
-    ));
+    assert_eq!(poll_once(pin!(input.handle(START))), Poll::Ready(()));
     // only then the READ, with sequence 0, class 0
     assert_eq!(
         send(&mut session, START),
@@ -2760,10 +2894,7 @@ fn a_request_that_cannot_be_formatted_fails_once_an_owed_reply_is_written() {
     let Action::Input { input, .. } = session.poll(START) else {
         panic!("the link status request was lost");
     };
-    assert!(matches!(
-        poll_once(pin!(input.handle(START))),
-        Poll::Ready(())
-    ));
+    assert_eq!(poll_once(pin!(input.handle(START))), Poll::Ready(()));
     assert_eq!(poll(&mut session, START), due(START));
     let undefined = BadEncoding::UndefinedVariation(Variation::Group0(0));
     assert_eq!(rx.try_recv(), Ok(Err(undefined.into())));
@@ -2817,15 +2948,12 @@ fn a_response_held_behind_its_acks_completes_its_read_though_its_deadline_passed
         let Action::Transmit { tx, .. } = session.poll(now) else {
             panic!("expected an ACK");
         };
-        assert!(tx.written(late).is_none());
+        assert!(!commit(tx, late));
     }
     let Action::Input { input, .. } = session.poll(late) else {
         panic!("expected the response, not its timeout");
     };
-    assert!(matches!(
-        poll_once(pin!(input.handle(late))),
-        Poll::Ready(())
-    ));
+    assert_eq!(poll_once(pin!(input.handle(late))), Poll::Ready(()));
     assert_eq!(rx.try_recv(), Ok(Ok(())));
     assert_eq!(poll(&mut session, late), Polled::Wait(None));
 }
@@ -2855,10 +2983,7 @@ fn a_response_read_before_its_deadline_completes_its_read_at_a_poll_that_comes_a
     let Action::Input { input, .. } = session.poll(late) else {
         panic!("expected the response");
     };
-    assert!(matches!(
-        poll_once(pin!(input.handle(late))),
-        Poll::Ready(())
-    ));
+    assert_eq!(poll_once(pin!(input.handle(late))), Poll::Ready(()));
     assert_eq!(rx.try_recv(), Ok(Ok(())));
 }
 
@@ -2911,7 +3036,7 @@ fn the_write_of_a_link_layer_reply_counts_as_the_last_entry() {
         panic!("expected a reply");
     };
     let written = after(Duration::from_secs(13));
-    assert!(tx.written(written).is_none());
+    assert!(!commit(tx, written));
 
     let master = session.end(EndReason::Disabled);
     let mut session = master.begin_session(None);
@@ -2921,12 +3046,11 @@ fn the_write_of_a_link_layer_reply_counts_as_the_last_entry() {
     );
 }
 
-// catches a master that leaves what a task left for the next entry until an owed link-layer
-// reply is written: a periodic poll whose READ completed would count its next run from the
-// entry after the reply's write, however long that took, not from the first entry after the
-// READ's callbacks
+// catches a periodic poll whose next run counts from an entry before the master looks for its next
+// task, such as one that only offers a link-layer reply, or is counted only once no request is
+// queued, so the read queued behind it would delay it further
 #[test]
-fn a_periodic_poll_counts_its_next_run_from_the_entry_that_offers_an_owed_reply() {
+fn a_periodic_poll_counts_its_next_run_from_when_the_master_looks_for_the_next_task() {
     let _bound = WallClockBound::new();
     let period = Duration::from_secs(10);
     let mut master = core_with_polls(null(), [class0_poll(period)]);
@@ -2942,31 +3066,30 @@ fn a_periodic_poll_counts_its_next_run_from_the_entry_that_offers_an_owed_reply(
         OUTSTATION_REQUEST.to_vec(),
     ]
     .concat();
-    let read = after(Duration::from_secs(11));
-    let input = read_input(&mut session, read, &frames).expect("the response");
-    assert!(matches!(
-        poll_once(pin!(input.handle(read))),
-        Poll::Ready(())
-    ));
+    let completed = after(Duration::from_secs(11));
+    let input = read_input(&mut session, completed, &frames).expect("the response");
+    assert_eq!(poll_once(pin!(input.handle(completed))), Poll::Ready(()));
+    let _read = queue_read(&mut session, class0_poll(period).0);
 
-    // the first entry after the READ's callbacks offers the reply, which is written 5 s later
-    let offered = after(Duration::from_secs(12));
-    let Action::Transmit { tx, .. } = session.poll(offered) else {
+    // the link-layer reply goes first, and its write takes 5 s
+    let Action::Transmit { tx, .. } = session.poll(after(Duration::from_secs(12))) else {
         panic!("expected a reply");
     };
     let written = after(Duration::from_secs(17));
-    assert!(tx.written(written).is_none());
+    assert!(!commit(tx, written));
     let Action::Input { input, .. } = session.poll(written) else {
         panic!("the link status request was lost");
     };
-    assert!(matches!(
-        poll_once(pin!(input.handle(written))),
-        Poll::Ready(())
-    ));
+    assert_eq!(poll_once(pin!(input.handle(written))), Poll::Ready(()));
 
+    // the master looks for the next task, which is the read
+    let looked = after(Duration::from_secs(19));
+    send(&mut session, looked);
+    let answered = after(Duration::from_secs(20));
+    receive(&mut session, &empty_response(Sequence::new(1)), answered);
     assert_eq!(
-        poll(&mut session, written),
-        Polled::Wait(Some(offered.monotonic.saturating_add(period)))
+        poll(&mut session, answered),
+        Polled::Wait(Some(looked.monotonic.saturating_add(period)))
     );
 }
 
@@ -2998,16 +3121,15 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
     let reply = hold_reply(&mut session, START, &OUTSTATION_REQUEST, other);
     assert_eq!(reply, (MASTER_REPLY.to_vec(), other));
     let (promise, _rx) = test_result();
-    session.check_link_status(OUTSTATION, promise).unwrap();
+    session
+        .request(OUTSTATION, UserRequest::check_link_status(promise))
+        .unwrap();
 
     write_owed_reply(&mut session, START, &reply);
     let Action::Input { input, .. } = session.poll(START) else {
         panic!("the link status request was lost");
     };
-    assert!(matches!(
-        poll_once(pin!(input.handle(START))),
-        Poll::Ready(())
-    ));
+    assert_eq!(poll_once(pin!(input.handle(START))), Poll::Ready(()));
     let Action::Transmit { tx, .. } = session.poll(START) else {
         panic!("nothing to transmit");
     };
@@ -3038,7 +3160,9 @@ fn a_udp_master_on_a_connected_socket_sends_its_requests_without_a_destination()
         )
         .unwrap();
     let (promise, _rx) = test_result();
-    session.check_link_status(OUTSTATION, promise).unwrap();
+    session
+        .request(OUTSTATION, UserRequest::check_link_status(promise))
+        .unwrap();
 
     let Action::Transmit { tx, .. } = session.poll(START) else {
         panic!("nothing to transmit");
@@ -3078,10 +3202,7 @@ fn a_udp_unsolicited_confirm_goes_to_the_sender_of_the_response() {
         &unsol_null(unsolicited, false),
     );
     let input = feed(&mut session, START, &frames, sender).expect("the frames held no input");
-    assert!(matches!(
-        poll_once(pin!(input.handle(START))),
-        Poll::Ready(())
-    ));
+    assert_eq!(poll_once(pin!(input.handle(START))), Poll::Ready(()));
 
     let Action::Transmit { tx, .. } = session.poll(START) else {
         panic!("expected the confirm");
@@ -3124,4 +3245,46 @@ fn a_new_session_starts_without_what_the_last_one_read() {
         let mut session = master.begin_session(None);
         assert_eq!(read_space(&mut session), whole);
     }
+}
+
+// catches a request dropped with a driver's queue whose requester never hears of it, and one failed
+// with another error than the driver's
+#[test]
+fn an_unsubmitted_request_reports_shutdown_unless_explicitly_failed() {
+    let _bound = WallClockBound::new();
+    type R = UserRequest<Logged<LoggedReader>, TestCompletions>;
+    let log = Log::default();
+    drop(R::read(class0(), log.task_sink("read")));
+    drop(R::synchronize_time(
+        TimeSyncProcedure::Lan,
+        log.sink("time"),
+    ));
+    drop(R::read_directory(
+        "d".to_string(),
+        FileReadConfig::default(),
+        None,
+        log.directory_sink("dir"),
+    ));
+    drop(R::read_file(
+        "f".to_string(),
+        FileReadConfig::default(),
+        None,
+        log.reader("file"),
+    ));
+    let err = FileError::from(TaskErrorDetail::Shutdown);
+    assert_eq!(
+        log.take(),
+        [
+            Event::Failed("read", TaskErrorDetail::Shutdown),
+            Event::Completed("time", false),
+            Event::Aborted("dir", err),
+            Event::Aborted("file", err),
+        ]
+    );
+    let master = logged_core(&log, AssociationConfig::quiet());
+    R::read(class0(), log.task_sink("refused")).fail(master.refusal(OUTSTATION));
+    assert_eq!(
+        log.take(),
+        [Event::Failed("refused", TaskErrorDetail::NoConnection)]
+    );
 }

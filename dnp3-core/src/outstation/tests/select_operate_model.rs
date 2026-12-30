@@ -19,6 +19,9 @@
 //! 4-9 row 2: a request whose objects don't parse is still a request, answered with IIN2.2, which
 //! replaces the last request and ends the selection (TB2016-001 4.5.11).
 //!
+//! An object whose status in the request isn't 0 is invalid (TB2014-002): it's answered with
+//! FORMAT_ERROR without reaching the handler, so a SELECT with one selects nothing.
+//!
 //! A CONFIRM keeps the selection: Table 4-2 classes it as a confirmation, not a request, so it
 //! isn't the "next request" of Rule 4. So does a fragment that isn't a valid request (FIR=0).
 //!
@@ -108,17 +111,7 @@ impl Obj {
     /// the control as the handler receives it
     fn control(self) -> Control {
         match self {
-            Obj::G41V2 {
-                index,
-                value,
-                status,
-            } => Control::G41V2(
-                Group41Var2 {
-                    value,
-                    status: CommandStatus::from(status),
-                },
-                index,
-            ),
+            Obj::G41V2 { index, value, .. } => Control::G41V2(Group41Var2::new(value), index),
             Obj::Crob { index } => Control::G12V1(
                 Group12Var1 {
                     code: ControlCode::from_tcc_and_op_type(TripCloseCode::Close, OpType::PulseOn),
@@ -420,26 +413,39 @@ impl Model {
         }
     }
 
-    fn handler_status(&self, obj: Obj) -> CommandStatus {
-        if obj.index() == STATUS_INDEX {
+    /// the status of an executed object: the handler's, unless the request's makes it invalid
+    fn executed_status(&self, obj: Obj) -> CommandStatus {
+        if obj.request_status() != 0 {
+            CommandStatus::FormatError
+        } else if obj.index() == STATUS_INDEX {
             self.handler_status
         } else {
             CommandStatus::Success
         }
     }
 
-    /// the handler executes every object, and the response echoes each with its status
+    /// the handler executes every object whose request status is 0, and the response echoes each
+    /// with its status
     fn execute(&self, set: usize, seq: u8, event: impl Fn(Control) -> Event) -> (Outcome, bool) {
         let objects = SETS[set].objects;
         let mut events = vec![Event::BeginControls];
-        events.extend(objects.iter().map(|obj| event(obj.control())));
+        events.extend(
+            objects
+                .iter()
+                .filter(|obj| obj.request_status() == 0)
+                .map(|obj| event(obj.control())),
+        );
         events.push(Event::EndControls);
+        // begin and end are called only around a control
+        if events.len() == 2 {
+            events.clear();
+        }
         let response = echo(seq, set, objects.len(), |obj| {
-            self.handler_status(obj).as_u8()
+            self.executed_status(obj).as_u8()
         });
         let success = objects
             .iter()
-            .all(|obj| self.handler_status(*obj) == CommandStatus::Success);
+            .all(|obj| self.executed_status(*obj) == CommandStatus::Success);
         (
             Outcome {
                 response: Some(response),
@@ -472,9 +478,12 @@ impl Model {
 
         match request {
             // not requests: no response, and nothing changes
-            Request::Confirm { .. } | Request::NotFirst(_) => {
-                return vec![(Outcome::nothing(), next)];
+            Request::Confirm { uns, seq } => {
+                let mut outcome = Outcome::nothing();
+                outcome.events.push(Event::UnexpectedConfirm(uns, seq));
+                return vec![(outcome, next)];
             }
+            Request::NotFirst(_) => return vec![(Outcome::nothing(), next)],
             // TB2016-001: answered with IIN2.0, and not the last valid request. It isn't a
             // SELECT or OPERATE, so it ends the selection (Table 4-9, last row)
             Request::UnknownFunction(_) => {
@@ -488,30 +497,30 @@ impl Model {
         }
 
         // a repeat of the last request gets its response again, byte for byte, and only a retry of the selection's SELECT keeps the selection (Table 4-9, row 1)
-        if let Some(last) = &self.last_request {
-            if last.bytes == bytes {
-                if self
-                    .selection
-                    .as_ref()
-                    .is_some_and(|selection| selection.request != bytes)
-                {
-                    next.selection = None;
-                }
-                let outcome = match &last.response {
-                    Some(response) => Outcome::response(response.clone()),
-                    None => Outcome::nothing(),
-                };
-                return vec![(outcome, next)];
+        if let Some(last) = &self.last_request
+            && last.bytes == bytes
+        {
+            if self
+                .selection
+                .as_ref()
+                .is_some_and(|selection| selection.request != bytes)
+            {
+                next.selection = None;
             }
+            let outcome = match &last.response {
+                Some(response) => Outcome::response(response.clone()),
+                None => Outcome::nothing(),
+            };
+            return vec![(outcome, next)];
         }
 
         let selected_seq = self.selection.as_ref().map(|selection| selection.seq);
 
         // Table 4-9, row 2: a different SELECT with the selection's sequence number is discarded
-        if let Request::Select(_, seq) = request {
-            if selected_seq == Some(seq) {
-                return vec![(Outcome::nothing(), next)];
-            }
+        if let Request::Select(_, seq) = request
+            && selected_seq == Some(seq)
+        {
+            return vec![(Outcome::nothing(), next)];
         }
 
         let mut alternatives = Vec::new();
@@ -875,7 +884,7 @@ fn select_timeout_ms() -> impl Strategy<Value = u64> {
 
 fn config(select_timeout_ms: u64) -> ChannelOfOne {
     let mut config = get_default_config();
-    config.select_timeout = Period::from_millis(select_timeout_ms);
+    config.session.select_timeout = Period::from_millis(select_timeout_ms);
     without_keep_alive(config)
 }
 

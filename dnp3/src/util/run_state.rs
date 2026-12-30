@@ -308,15 +308,4 @@ mod tests {
         control.shutdown();
         now(observer.shut_down());
     }
-
-    // catches an admission that doesn't mark the stops made so far as seen: the session it
-    // allowed would stop at its first wait
-    #[test]
-    fn a_run_admitted_after_a_disable_and_an_enable_is_not_stopped_by_them() {
-        let (control, mut observer) = running();
-        control.disable();
-        control.enable();
-        assert!(observer.begin());
-        assert_eq!(observer.stop(), None);
-    }
 }

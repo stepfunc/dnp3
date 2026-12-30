@@ -17,16 +17,3 @@ impl From<scursor::WriteError> for WriteError {
         Self::WriteError(value)
     }
 }
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Overflow;
-
-pub(crate) fn to_u16<X: TryInto<u16>>(x: X) -> Result<u16, Overflow> {
-    x.try_into().map_err(|_| Overflow)
-}
-
-impl From<Overflow> for WriteError {
-    fn from(_: Overflow) -> Self {
-        WriteError::Overflow
-    }
-}

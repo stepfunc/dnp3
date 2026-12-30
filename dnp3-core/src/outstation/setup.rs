@@ -14,13 +14,12 @@ use crate::outstation::{OutstationApplication, OutstationConfig};
 /// The outstations of a channel, collected before its [`Outstation`](crate::outstation::Outstation)
 /// exists, in the order they were added
 ///
-/// The order matters: the first outstation added sends the channel's keep-alive, the first that
-/// enables the self address answers it, and broadcasts and timers go to the outstations in this
-/// order.
+/// The order matters: the first outstation added sends the channel's keep-alive, and broadcasts
+/// go to the outstations in this order.
 pub struct OutstationSetup<A: OutstationApplication, D: DatabaseAccess>(Vec<StationSetup<A, D>>);
 
 /// An outstation added to an [`OutstationSetup`]
-pub(crate) struct StationSetup<A: OutstationApplication, D: DatabaseAccess> {
+pub(crate) struct StationSetup<A, D> {
     pub(crate) config: OutstationConfig,
     pub(crate) database: D,
     pub(crate) application: A,
@@ -32,10 +31,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationSetup<A, D> {
         Self(Vec::new())
     }
 
-    /// Just the outstation `config` describes, with its `database` and `application`: the setup
-    /// of a channel of one outstation
+    /// A setup of one outstation, which `config` describes, with its `database` and `application`
     ///
-    /// [`Self::add_outstation`] can still add more, after this one.
+    /// [`Self::add_outstation`] can still add more.
     pub fn single(config: OutstationConfig, database: D, application: A) -> Self {
         Self(vec![StationSetup {
             config,
@@ -53,11 +51,11 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationSetup<A, D> {
         database: D,
         application: A,
     ) -> Result<(), OutstationError> {
-        let address = config.outstation_address;
+        let address = config.session.outstation_address;
         if self
             .0
             .iter()
-            .any(|x| x.config.outstation_address == address)
+            .any(|x| x.config.session.outstation_address == address)
         {
             return Err(OutstationError(OutstationErrorDetail::DuplicateAddress(
                 address,

@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::Listener;
+use crate::app::BoxedListener;
 use dnp3_core::app::ExponentialBackOff;
 use std::fmt::Display;
 use std::future::Future;
@@ -14,12 +14,11 @@ use tokio_serial::SerialStream;
 
 use crate::phys::PhysLayer;
 use crate::serial::{PortState, SerialPort, SerialSettings};
-use crate::session::connection::{run_connection, Connection, OpenError};
-use crate::session::{RoleSession, SessionSettings};
-use crate::util::run_state::RunObserver;
-use dnp3_core::driver::EndReason;
+use crate::session::RoleSession;
+use crate::session::connection::{Connection, OpenError, run_connection};
+use crate::util::lifecycle::RunError;
 
-pub(crate) struct SerialTask<S: RoleSession> {
+pub(crate) struct SerialTask<S> {
     session: S,
     port: SerialLink,
 }
@@ -31,7 +30,7 @@ struct SerialLink {
     /// a port opened before the task ran, used for the first session
     held: Option<SerialStream>,
     back_off: ExponentialBackOff,
-    listener: Box<dyn Listener<PortState>>,
+    listener: Box<dyn BoxedListener<PortState>>,
 }
 
 impl<S: RoleSession> SerialTask<S> {
@@ -49,7 +48,7 @@ impl<S: RoleSession> SerialTask<S> {
         }
     }
 
-    // an `async fn` would hold `self` twice: 1,200 more bytes for a master, 848 for an outstation
+    // an `async fn` would hold `self` twice, about 1 KB more
     pub(crate) fn run(mut self) -> impl Future<Output = ()> {
         async move {
             run_connection(&mut self).await;
@@ -57,7 +56,7 @@ impl<S: RoleSession> SerialTask<S> {
             // hears of the shutdown
             self.port.held = None;
             self.session.finish().await;
-            self.port.listener.update(PortState::Shutdown).get().await;
+            self.port.listener.update_boxed(PortState::Shutdown).await;
         }
     }
 }
@@ -66,30 +65,22 @@ impl SerialLink {
     async fn wait(&mut self, err: impl Display) -> Duration {
         let delay = self.back_off.on_failure();
         tracing::warn!("{} - waiting {} ms to re-open port", err, delay.as_millis());
-        self.listener.update(PortState::Wait(delay)).get().await;
+        self.listener.update_boxed(PortState::Wait(delay)).await;
         delay
     }
 
-    async fn open(&mut self, stop: &RunObserver) -> Result<PhysLayer, OpenError> {
+    async fn open(&mut self) -> Result<PhysLayer, OpenError> {
         let result = match self.held.take() {
             Some(stream) => Ok(stream),
-            // opening is synchronous and can't be interrupted, so a stop is looked for before it,
-            // by the caller, and after it
             None => crate::serial::open(self.path.as_str(), self.serial_settings),
         };
         match result {
-            Err(err) => {
-                // a stop requested during the open isn't a failure to report and retry
-                if let Some(reason) = stop.stop() {
-                    return Err(OpenError::Stop(reason));
-                }
-                Err(OpenError::Retry(self.wait(err).await))
-            }
+            Err(err) => Err(OpenError::Retry(self.wait(err).await)),
             Ok(serial) => {
                 self.back_off.on_success();
                 tracing::info!("serial port open");
                 // a stop its callback requests is seen once the session runs
-                self.listener.update(PortState::Open).get().await;
+                self.listener.update_boxed(PortState::Open).await;
                 Ok(PhysLayer::serial(serial))
             }
         }
@@ -105,15 +96,14 @@ impl<S: RoleSession> Connection for SerialTask<S> {
     }
 
     async fn disabled(&mut self) {
-        self.port.listener.update(PortState::Disabled).get().await;
+        self.port.listener.update_boxed(PortState::Disabled).await;
     }
 
-    async fn open(&mut self) -> Result<(PhysLayer, (), SessionSettings), OpenError> {
-        let stop = &self.session.messages().run;
-        Ok((self.port.open(stop).await?, (), SessionSettings::default()))
+    async fn open(&mut self) -> Result<(PhysLayer, ()), OpenError> {
+        Ok((self.port.open().await?, ()))
     }
 
-    async fn failed(&mut self, _: (), err: EndReason) -> Duration {
+    async fn failed(&mut self, _: (), err: RunError) -> Duration {
         // we wait here to prevent any kind of rapid retry scenario if the port opens and then immediately fails
         self.port.wait(err).await
     }

@@ -7,46 +7,29 @@
 //! Shared termination types for sessions and connection runners.
 
 use crate::app::Shutdown;
-use dnp3_core::driver::LinkFault;
-use dnp3_core::driver::{EndReason, IoFault};
+use dnp3_core::driver::{EndReason, LinkFault};
 
 /// Communication sessions might be stopped due to being disabled, or due to being shutdown permanently
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum StopReason {
     /// Communication channel is temporarily disabled
+    #[error("disabled")]
     Disable,
     /// Communication channel is permanently shut down
+    #[error("shutdown")]
     Shutdown,
 }
 
-impl std::fmt::Display for StopReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            StopReason::Disable => write!(f, "disabled"),
-            StopReason::Shutdown => write!(f, "shutdown"),
-        }
-    }
-}
-
 /// Why a session run ended: stopped by the user, or failed at the link layer or in I/O
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
 pub(crate) enum RunError {
     /// Stopped by the user
     Stop(StopReason),
     /// The link layer failed
     Link(LinkFault),
     /// The underlying channel failed or closed
-    Io(IoFault),
-}
-
-impl std::fmt::Display for RunError {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            RunError::Stop(err) => write!(f, "{err}"),
-            RunError::Link(fault) => write!(f, "{fault}"),
-            RunError::Io(fault) => write!(f, "{fault}"),
-        }
-    }
+    Io(std::io::Error),
 }
 
 impl From<Shutdown> for StopReason {
@@ -69,7 +52,7 @@ impl From<LinkFault> for RunError {
 
 impl From<std::io::Error> for RunError {
     fn from(err: std::io::Error) -> Self {
-        RunError::Io(err.kind().into())
+        RunError::Io(err)
     }
 }
 
@@ -88,12 +71,24 @@ impl From<StopReason> for EndReason {
     }
 }
 
-impl From<RunError> for EndReason {
-    fn from(err: RunError) -> Self {
+impl From<&RunError> for EndReason {
+    fn from(err: &RunError) -> Self {
         match err {
-            RunError::Stop(reason) => reason.into(),
-            RunError::Link(fault) => EndReason::Link(fault),
-            RunError::Io(fault) => EndReason::Io(fault),
+            RunError::Stop(reason) => (*reason).into(),
+            RunError::Link(fault) => EndReason::Link(*fault),
+            RunError::Io(err) => EndReason::Io(err.kind().into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether two runs ended for the same reason, since an I/O error can't be compared itself
+    impl PartialEq for RunError {
+        fn eq(&self, other: &Self) -> bool {
+            EndReason::from(self) == EndReason::from(other)
         }
     }
 }

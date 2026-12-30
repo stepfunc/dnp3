@@ -4,7 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::master::poll::PollMsg;
 use crate::master::AssociationConfig;
 use crate::master::CommandHeaders;
 use crate::master::CommandMode;
@@ -14,7 +13,7 @@ use crate::master::PollHandle;
 use crate::master::ReadRequest;
 use crate::master::TimeSyncProcedure;
 use dnp3_core::driver::PhysAddr;
-use dnp3_core::master::PollId;
+use dnp3_core::master::{PollId, UserRequest};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
@@ -24,16 +23,15 @@ use crate::app::*;
 
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::messages::{MasterMsg, Message, RequestMsg};
+use crate::master::messages::{MasterRequest, Message};
 use crate::master::promise::Promise;
 use crate::master::{AssociationError, CommandError, PollError, TaskError, TimeSyncError};
 use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
-    FileReadConfig, OpenFile, OpenMode, Request,
+    FileReadConfig, OpenFile, OpenFileRequest, Request,
 };
 use crate::phys::DEFAULT_WRITE_TIMEOUT;
-use crate::util::channel::{RequestReceiver, RequestSender};
-use dnp3_core::master::OpenFileRequest;
+use crate::util::channel::{RequestReceiver, RequestSender, request_queue};
 
 /// Handle to a master task on a stream-based channel (TCP, TLS or serial)
 ///
@@ -41,27 +39,30 @@ use dnp3_core::master::OpenFileRequest;
 /// The task shuts down when every clone, and every [`AssociationHandle`] and [`PollHandle`] made
 /// from it, has been dropped.
 pub struct MasterChannel<A: MasterApplication> {
-    inner: Channel<A>,
+    /// the queue to the master's task, which the handles made from the channel share
+    pub(crate) sender: RequestSender<Message<A>>,
 }
 
 /// Handle to a master task on a UDP channel
 ///
 /// Like [`MasterChannel`], except that each association also names the outstation's UDP address.
 pub struct UdpMasterChannel<A: MasterApplication> {
-    inner: Channel<A>,
+    /// the same handle as a stream's, which users don't get, because its `add_association` takes no
+    /// destination
+    inner: MasterChannel<A>,
 }
 
 /// Handle used to make requests against a particular outstation associated with the master channel
 pub struct AssociationHandle<A: MasterApplication> {
     address: EndpointAddress,
-    channel: Channel<A>,
+    channel: MasterChannel<A>,
 }
 
 // written out, since a derive would require `A: Clone`
 impl<A: MasterApplication> Clone for MasterChannel<A> {
     fn clone(&self) -> Self {
         Self {
-            inner: self.inner.clone(),
+            sender: self.sender.clone(),
         }
     }
 }
@@ -86,7 +87,7 @@ impl<A: MasterApplication> Clone for AssociationHandle<A> {
 impl<A: MasterApplication> std::fmt::Debug for MasterChannel<A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MasterChannel")
-            .field("inner", &self.inner)
+            .field("sender", &self.sender)
             .finish()
     }
 }
@@ -140,8 +141,7 @@ impl MasterChannelConfig {
 
     /// How many requests the channel's queue holds, at most what Tokio supports (default: 16)
     ///
-    /// A Rust caller waits for space in a full queue. The bindings can't wait, so they fail the
-    /// request with `TooManyRequests` instead.
+    /// A request waits for space when the queue is full.
     #[must_use]
     pub fn request_queue_size(self, value: NonZeroUsize) -> Self {
         Self {
@@ -152,10 +152,7 @@ impl MasterChannelConfig {
 
     /// How long the master waits for one write to the channel to complete (default: 30 seconds)
     ///
-    /// A write takes this long only when the peer has stopped reading, or a serial line has
-    /// stalled. It then fails, which ends the session as any I/O failure does: a channel that
-    /// reconnects retries as it does after one, and the channel of a connection that a master
-    /// server accepted ends for good.
+    /// A write that takes longer fails and ends the session, as any I/O error does.
     #[must_use]
     pub fn write_timeout(self, value: Period) -> Self {
         Self {
@@ -165,187 +162,59 @@ impl MasterChannelConfig {
     }
 }
 
-/// The queue to a master task that both kinds of channel, and the handles made from them, share
-pub(crate) struct Channel<A: MasterApplication> {
-    pub(crate) sender: RequestSender<Message<A>>,
-}
-
-impl<A: MasterApplication> Clone for Channel<A> {
-    fn clone(&self) -> Self {
-        Self {
-            sender: self.sender.clone(),
-        }
-    }
-}
-
-impl<A: MasterApplication> std::fmt::Debug for Channel<A> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Channel")
-            .field("sender", &self.sender)
-            .finish()
-    }
-}
-
-impl<A: MasterApplication> Channel<A> {
-    /// Create a channel and the queue its task receives from, holding `queue_size` requests
-    pub(crate) fn create(queue_size: NonZeroUsize) -> (Self, RequestReceiver<Message<A>>) {
-        let (sender, receiver) = crate::util::channel::request_queue(queue_size);
-        (Self { sender }, receiver)
-    }
-
-    pub(crate) fn shutdown(&self) {
-        self.sender.control().shutdown();
-    }
-
-    pub(crate) fn enable(&self) {
-        self.sender.control().enable();
-    }
-
-    pub(crate) fn disable(&self) {
-        self.sender.control().disable();
-    }
-
-    async fn set_decode_level(&self, decode_level: DecodeLevel) -> Result<(), Shutdown> {
-        self.send_master_message(MasterMsg::SetDecodeLevel(decode_level))
-            .await
-    }
-
-    pub(crate) async fn get_decode_level(&self) -> Result<DecodeLevel, Shutdown> {
-        self.request(move |promise| Message::Master(MasterMsg::GetDecodeLevel(promise)))
-            .await
-    }
-
-    async fn add_association(
-        &self,
-        address: EndpointAddress,
-        destination: PhysAddr,
-        config: AssociationConfig,
-        app: A,
-    ) -> Result<AssociationHandle<A>, AssociationError> {
-        let app = Box::new(app);
-        self.request(move |promise| {
-            Message::Master(MasterMsg::AddAssociation(
-                address,
-                destination,
-                config,
-                app,
-                promise,
-            ))
-        })
-        .await
-        .map(|()| AssociationHandle::new(address, self.clone()))
-    }
-
-    pub(crate) async fn remove_association(
-        &self,
-        address: EndpointAddress,
-    ) -> Result<(), Shutdown> {
-        self.send_master_message(MasterMsg::RemoveAssociation(address))
-            .await
-    }
-
-    /// Send the message that `build` makes from the promise of its reply, and wait for the
-    /// reply: the result, or `Shutdown` if the master can't take the message or can't answer
-    async fn request<R, E, F>(&self, build: F) -> Result<R, E>
-    where
-        E: From<Shutdown>,
-        F: FnOnce(Promise<Result<R, E>>) -> Message<A>,
-    {
-        let (promise, rx) = Promise::one_shot();
-        self.sender.send(build(promise)).await?;
-        self.sender.reply(rx).await
-    }
-
-    pub(crate) fn send_poll_message(
-        &self,
-        msg: PollMsg,
-    ) -> impl Future<Output = Result<(), Shutdown>> + '_ {
-        self.sender.send(Message::Poll(msg))
-    }
-
-    fn send_master_message(
-        &self,
-        msg: MasterMsg<A>,
-    ) -> impl Future<Output = Result<(), Shutdown>> + '_ {
-        self.sender.send(Message::Master(msg))
-    }
-}
-
 impl<A: MasterApplication> MasterChannel<A> {
-    /// Create a channel and the queue its task receives from, holding `queue_size` requests
-    pub(crate) fn create(queue_size: NonZeroUsize) -> (Self, RequestReceiver<Message<A>>) {
-        let (inner, rx) = Channel::create(queue_size);
-        (Self { inner }, rx)
-    }
-
-    pub(crate) fn inner(&self) -> &Channel<A> {
-        &self.inner
+    /// Create a channel and what its task receives from it, with the queue size and the decode
+    /// level of `config`
+    pub(crate) fn create(config: &MasterChannelConfig) -> (Self, RequestReceiver<Message<A>>) {
+        let (sender, receiver) = request_queue(config.request_queue_size, config.decode_level);
+        (Self { sender }, receiver)
     }
 
     /// Shut down the master task
     ///
-    /// The task observes the request at its next wait: for a request queue, a timer, or the
-    /// physical layer. A callback in progress completes first, and a request that overlaps this call
-    /// can still complete. Requests still queued or waiting when the task observes it fail with
-    /// [`Shutdown`], as does any later request. Shutdown is final: [`Self::enable`] and
-    /// [`Self::disable`] do nothing afterwards. Calling it again, or after the task has ended,
-    /// does nothing.
-    ///
-    /// Dropping every clone of the handle has the same effect. A Rust caller that holds a pending
-    /// request future which has already been given a slot in the queue, and neither polls nor
-    /// drops it, delays the task's exit until it does.
-    ///
-    /// This covers protocol shutdown only. When the Tokio runtime itself shuts down, it drops the
-    /// task at its next yield, including inside a user callback that is awaiting.
+    /// Requests still queued, and any made later, fail with [`Shutdown`]. Shutdown is final:
+    /// [`Self::enable`] and [`Self::disable`] do nothing afterwards. The call doesn't wait for the
+    /// task.
     pub fn shutdown(&self) {
-        self.inner.shutdown();
+        self.sender.control().shutdown();
     }
 
     /// Enable communications
     ///
-    /// A master starts disabled. Once enabled, its task connects, or opens its serial port, and
-    /// runs the master until it's disabled or shut down. The call returns without waiting for the
-    /// task, and does nothing if the master is enabled already or was shut down.
+    /// A master starts disabled. Once enabled, it connects, or opens its serial port, and runs
+    /// until it's disabled or shut down. The call doesn't wait for the task.
     ///
-    /// A request that the master takes while its TCP or TLS client is still connecting fails
-    /// with [`TaskErrorKind::NoConnection`](crate::master::TaskErrorKind::NoConnection) instead of
-    /// waiting for the connection, so one made right after this call can fail: to be sure a
-    /// request runs, wait for [`ClientState::Connected`](crate::tcp::ClientState::Connected). A
-    /// serial port opens at once, so there the same request runs, and the channel of a connection
-    /// that a master server accepted is connected already.
+    /// A request made right after this call can fail with
+    /// [`TaskErrorKind::NoConnection`](crate::master::TaskErrorKind::NoConnection) while a TCP or
+    /// TLS client is still connecting: wait for
+    /// [`ClientState::Connected`](crate::tcp::ClientState::Connected) first.
     pub fn enable(&self) {
-        self.inner.enable();
+        self.sender.control().enable();
     }
 
     /// Disable communications
     ///
-    /// Ends whatever the master is doing when this is called: a session, a connection attempt, or
-    /// the wait before the next one. The task observes it at its next wait, after any application
-    /// callback that is running, closes the connection, and fails the requests in progress, except
-    /// one whose final response, or the fragment its read handler aborted a read on, was
-    /// processed and only awaits its confirm, which keeps that response's outcome. It then waits
-    /// to be enabled, so `disable()` followed by `enable()` always reconnects, while `enable()`
-    /// followed by `disable()` before the task has seen either starts nothing.
+    /// The master closes its connection, or stops connecting, fails the requests whose outcome is
+    /// still pending, and waits to be enabled again. The call doesn't wait for the task.
     ///
-    /// The channel of a connection that a master server accepted is the exception: it has that
-    /// one connection, so a disable that stops its session ends it for good, and its later calls
-    /// fail with [`Shutdown`].
-    ///
-    /// The call returns without waiting for the task, and does nothing if the master is disabled
-    /// already or was shut down. It isn't ordered with requests made through other calls: a
-    /// request made just before it can still fail.
+    /// Disabling the channel of a connection that a master server accepted ends it for good: its
+    /// later requests fail with [`Shutdown`].
     pub fn disable(&self) {
-        self.inner.disable();
+        self.sender.control().disable();
     }
 
-    /// Set the decoding level used by this master
-    pub async fn set_decode_level(&self, decode_level: DecodeLevel) -> Result<(), Shutdown> {
-        self.inner.set_decode_level(decode_level).await
+    /// Set the decode level of the channel
+    ///
+    /// It replaces the level the channel was configured with, and takes effect once the channel
+    /// finishes what it's doing. The call doesn't wait for that. Once the channel has
+    /// stopped, there is nothing more to log.
+    pub fn set_decode_level(&self, decode_level: DecodeLevel) {
+        self.sender.set_decode_level(decode_level);
     }
 
-    /// Get the current decoding level used by this master
-    pub async fn get_decode_level(&self) -> Result<DecodeLevel, Shutdown> {
-        self.inner.get_decode_level().await
+    /// The decode level set last, or the one the channel was configured with
+    pub fn get_decode_level(&self) -> DecodeLevel {
+        self.sender.decode_level()
     }
 
     /// Add an association
@@ -359,8 +228,7 @@ impl<A: MasterApplication> MasterChannel<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
-        self.inner
-            .add_association(address, PhysAddr::NONE, config, app)
+        self.add_association_at(address, PhysAddr::NONE, config, app)
             .await
     }
 
@@ -368,18 +236,48 @@ impl<A: MasterApplication> MasterChannel<A> {
     ///
     /// * `address` is the DNP3 link-layer address of the outstation
     pub async fn remove_association(&self, address: EndpointAddress) -> Result<(), Shutdown> {
-        self.inner.remove_association(address).await
+        self.sender.send(Message::RemoveAssociation(address)).await
+    }
+
+    /// Add an association whose outstation is at `destination`, which only a UDP channel names
+    async fn add_association_at(
+        &self,
+        address: EndpointAddress,
+        destination: PhysAddr,
+        config: AssociationConfig,
+        app: A,
+    ) -> Result<AssociationHandle<A>, AssociationError> {
+        let app = Box::new(app);
+        self.request(move |promise| {
+            Message::AddAssociation(address, destination, config, app, promise)
+        })
+        .await
+        .map(|()| AssociationHandle::new(address, self.clone()))
+    }
+
+    /// Send the message that `build` makes from the promise of its reply, and wait for the
+    /// reply: the result, or `Shutdown` if the master can't take the message or can't answer
+    async fn request<R, E, F>(&self, build: F) -> Result<R, E>
+    where
+        E: From<Shutdown>,
+        F: FnOnce(Promise<Result<R, E>>) -> Message<A>,
+    {
+        let (promise, rx) = Promise::one_shot();
+        self.sender.send(build(promise)).await?;
+        self.sender.reply(rx).await
     }
 }
 
 impl<A: MasterApplication> UdpMasterChannel<A> {
-    /// Create a channel and the queue its task receives from, holding `queue_size` requests
-    pub(crate) fn create(queue_size: NonZeroUsize) -> (Self, RequestReceiver<Message<A>>) {
-        let (inner, rx) = Channel::create(queue_size);
+    /// Create a channel and what its task receives from it, with the queue size and the decode
+    /// level of `config`
+    pub(crate) fn create(config: &MasterChannelConfig) -> (Self, RequestReceiver<Message<A>>) {
+        let (inner, rx) = MasterChannel::create(config);
         (Self { inner }, rx)
     }
 
-    pub(crate) fn inner(&self) -> &Channel<A> {
+    /// The channel without the destination its associations need
+    pub(crate) fn inner(&self) -> &MasterChannel<A> {
         &self.inner
     }
 
@@ -399,14 +297,18 @@ impl<A: MasterApplication> UdpMasterChannel<A> {
         self.inner.disable();
     }
 
-    /// Set the decoding level used by this master
-    pub async fn set_decode_level(&self, decode_level: DecodeLevel) -> Result<(), Shutdown> {
-        self.inner.set_decode_level(decode_level).await
+    /// Set the decode level of the channel
+    ///
+    /// It replaces the level the channel was configured with, and takes effect once the channel
+    /// finishes what it's doing. The call doesn't wait for that. Once the channel has
+    /// stopped, there is nothing more to log.
+    pub fn set_decode_level(&self, decode_level: DecodeLevel) {
+        self.inner.set_decode_level(decode_level);
     }
 
-    /// Get the current decoding level used by this master
-    pub async fn get_decode_level(&self) -> Result<DecodeLevel, Shutdown> {
-        self.inner.get_decode_level().await
+    /// The decode level set last, or the one the channel was configured with
+    pub fn get_decode_level(&self) -> DecodeLevel {
+        self.inner.get_decode_level()
     }
 
     /// Add an association
@@ -423,7 +325,7 @@ impl<A: MasterApplication> UdpMasterChannel<A> {
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
         self.inner
-            .add_association(address, PhysAddr::from(destination), config, app)
+            .add_association_at(address, PhysAddr::from(destination), config, app)
             .await
     }
 
@@ -436,21 +338,19 @@ impl<A: MasterApplication> UdpMasterChannel<A> {
 }
 
 impl<A: MasterApplication> AssociationHandle<A> {
-    pub(crate) fn new(address: EndpointAddress, channel: Channel<A>) -> Self {
+    pub(crate) fn new(address: EndpointAddress, channel: MasterChannel<A>) -> Self {
         Self { address, channel }
     }
 
-    /// retrieve the outstation address of the association
+    /// The outstation address of the association
     pub fn address(&self) -> EndpointAddress {
         self.address
     }
 
-    /// Add a poll to the association
-    /// * `request` defines what data is being requested
-    /// * `period` defines how often the READ operation is performed
+    /// Add a poll that sends `request`, waiting `period` before each run
     ///
-    /// A poll whose request doesn't fit in the master's transmit buffer fails the first time it runs
-    /// and is never run again.
+    /// A poll whose request can't be encoded, or doesn't fit in the master's transmit buffer, fails
+    /// the first time it runs and is never run again.
     pub async fn add_poll(
         &self,
         request: ReadRequest,
@@ -461,7 +361,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
         // the task alive after every other handle is dropped
         let id = self
             .channel
-            .request(move |promise| Message::Poll(PollMsg::Add(address, request, period, promise)))
+            .request(move |promise| Message::AddPoll(address, request, period, promise))
             .await?;
         Ok(self.poll(id))
     }
@@ -480,41 +380,36 @@ impl<A: MasterApplication> AssociationHandle<A> {
     ///
     /// The association's application receives the measurements
     pub async fn read(&self, request: ReadRequest) -> Result<(), TaskError> {
-        self.request(move |promise| RequestMsg::Read(request, promise))
+        self.request(move |promise| UserRequest::read(request, promise))
             .await
     }
 
-    /// Perform an asynchronous request with the specified function code and object headers
+    /// Send a request with the function code and object headers given, expecting an empty response
     ///
-    /// This is useful for constructing various types of WRITE and FREEZE operations where
-    /// an empty response is expected from the outstation, and the only indication of success
-    /// are bits in IIN.2
-    ///
-    /// The function code must be one whose response is empty, such as WRITE or a freeze: the
-    /// master fails a request with another, without sending it, with an error of the kind
-    /// `TaskErrorKind::BadEncoding`. Reads go through [`AssociationHandle::read`] with a
-    /// [`ReadRequest`], which can't carry values.
+    /// Use it for WRITE and freeze requests. A function code whose response isn't empty fails
+    /// with `TaskErrorKind::BadEncoding` without being sent; reads go through
+    /// [`AssociationHandle::read`].
     pub async fn send_and_expect_empty_response(
         &self,
         function: FunctionCode,
         request: Request,
     ) -> Result<(), TaskError> {
-        self.request(move |promise| RequestMsg::ExpectEmptyResponse(function, request, promise))
+        let address = self.address;
+        self.channel
+            .request(move |done| Message::empty_response_request(address, function, request, done))
             .await
     }
 
     /// Perform an asynchronous READ request whose measurements go to `reader` instead of the
     /// association's application, returning the reader when the read succeeds
     ///
-    /// When it returns `Ok`, every callback of the reader has run and the master no longer holds
-    /// it. If the read fails, the reader is dropped. The application still receives the task's
-    /// `on_` notifications.
+    /// If the read fails, the reader is dropped. The application still receives the task's `on_`
+    /// notifications.
     ///
-    /// The master passes the response to the reader one fragment at a time, each at most
-    /// [`MasterConfig::rx_buffer_size`] bytes, and doesn't limit the number of fragments: the
-    /// outstation decides when the response ends. So a reader that collects values needs a limit
-    /// of its own. When a response would go past it, end the read from [`ReadHandler::end_fragment`](crate::master::ReadHandler::end_fragment), which fails
-    /// it with [`TaskErrorKind::ReadAborted`] rather than returning part of the response:
+    /// The outstation decides how many fragments a response has, so a reader that collects values
+    /// needs a limit of its own. When a response goes past it, abort the read from
+    /// [`ReadHandler::end_fragment`](crate::master::ReadHandler::end_fragment), which fails it with
+    /// [`TaskErrorKind::ReadAborted`]:
     ///
     /// ```no_run
     /// use dnp3::app::measurement::AnalogInput;
@@ -576,7 +471,6 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// }
     /// ```
     ///
-    /// [`MasterConfig::rx_buffer_size`]: crate::master::MasterConfig::rx_buffer_size
     /// [`TaskErrorKind::ReadAborted`]: crate::master::TaskErrorKind::ReadAborted
     pub async fn read_with(
         &self,
@@ -584,7 +478,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
         reader: A::RequestReader,
     ) -> Result<A::RequestReader, TaskError> {
         let reader = Box::new(reader);
-        self.request(move |promise| RequestMsg::ReadWith(request, reader, promise))
+        self.request(move |promise| UserRequest::read_with(request, reader, promise))
             .await
             .map(|reader| *reader)
     }
@@ -597,18 +491,16 @@ impl<A: MasterApplication> AssociationHandle<A> {
         mode: CommandMode,
         headers: CommandHeaders,
     ) -> Result<(), CommandError> {
-        self.request(move |promise| RequestMsg::Operate(mode, headers, promise))
+        self.request(move |promise| UserRequest::operate(mode, headers, promise))
             .await
     }
 
     /// Perform an asynchronous `DIRECT_OPERATE_NO_ACK` (function code 0x06) request
     ///
-    /// The outstation never responds to this function code, even on error. The returned future
-    /// completes successfully once the request has been written to the transport. Success does
-    /// NOT mean that the outstation received, accepted, or executed the command, and gives no
-    /// guarantee about the order or rate at which the outstation can process commands.
+    /// The outstation never responds to this function code, so success means only that the
+    /// request was written, not that the outstation received or executed the command.
     pub async fn operate_no_ack(&self, headers: CommandHeaders) -> Result<(), TaskError> {
-        self.request(move |promise| RequestMsg::OperateNoAck(headers, promise))
+        self.request(move |promise| UserRequest::operate_no_ack(headers, promise))
             .await
     }
 
@@ -616,14 +508,14 @@ impl<A: MasterApplication> AssociationHandle<A> {
     ///
     /// Returns the delay from the outstation's response as a [Duration]
     pub async fn warm_restart(&self) -> Result<Duration, TaskError> {
-        self.request(RequestMsg::WarmRestart).await
+        self.request(UserRequest::warm_restart).await
     }
 
     /// Perform a COLD_RESTART operation
     ///
     /// Returns the delay from the outstation's response as a [Duration]
     pub async fn cold_restart(&self) -> Result<Duration, TaskError> {
-        self.request(RequestMsg::ColdRestart).await
+        self.request(UserRequest::cold_restart).await
     }
 
     /// Perform the specified time synchronization operation
@@ -631,25 +523,22 @@ impl<A: MasterApplication> AssociationHandle<A> {
         &self,
         procedure: TimeSyncProcedure,
     ) -> Result<(), TimeSyncError> {
-        self.request(move |promise| RequestMsg::SynchronizeTime(procedure, promise))
+        self.request(move |promise| UserRequest::synchronize_time(procedure, promise))
             .await
     }
 
-    /// Perform write one or more headers of analog input dead-bands to the outstation
+    /// Write one or more headers of analog input dead-bands to the outstation
     pub async fn write_dead_bands(&self, headers: Vec<DeadBandHeader>) -> Result<(), TaskError> {
-        self.request(move |promise| RequestMsg::WriteDeadBands(headers, promise))
+        self.request(move |promise| UserRequest::write_dead_bands(headers, promise))
             .await
     }
 
-    /// Trigger the master to issue a REQUEST_LINK_STATUS function in advance of the link status timeout
+    /// Send a `REQUEST_LINK_STATUS` now, without waiting for the keep-alive period
     ///
-    /// This function is provided for testing purposes. Using the configured link status timeout
-    /// is the preferred so that the master automatically issues these requests.
-    ///
-    /// If the link answers with something other than the expected `LINK_STATUS`, this returns a
-    /// [`TaskError`] even though the link may still be alive.
+    /// This is meant for testing. Configure [`AssociationConfig::keep_alive`] to have the master
+    /// send these requests on its own.
     pub async fn check_link_status(&self) -> Result<(), TaskError> {
-        self.request(RequestMsg::CheckLinkStatus).await
+        self.request(UserRequest::check_link_status).await
     }
 
     /// Obtain an [`AuthKey`] from the outstation which may then be used to open the file.
@@ -657,26 +546,15 @@ impl<A: MasterApplication> AssociationHandle<A> {
         &self,
         credentials: FileCredentials,
     ) -> Result<AuthKey, FileError> {
-        self.request(move |promise| RequestMsg::GetFileAuthKey(credentials, promise))
+        self.request(move |promise| UserRequest::get_file_auth_key(credentials, promise))
             .await
     }
 
-    /// Open a file on the outstation with the requested parameters
-    pub async fn open_file<T: ToString>(
-        &self,
-        file_name: T,
-        auth_key: AuthKey,
-        permissions: Permissions,
-        file_size: u32,
-        file_mode: OpenMode,
-        max_block_size: u16,
-    ) -> Result<OpenFile, FileError> {
-        let request = OpenFileRequest::new(file_name.to_string(), file_mode)
-            .auth_key(auth_key)
-            .permissions(permissions)
-            .file_size(file_size)
-            .max_block_size(max_block_size);
-        self.request(move |promise| RequestMsg::OpenFile(request, promise))
+    /// Open a file on the outstation, to write blocks to it with [`Self::write_file_block`]
+    ///
+    /// To read a file, use [`Self::read_file`], which opens and closes it.
+    pub async fn open_file(&self, request: OpenFileRequest) -> Result<OpenFile, FileError> {
+        self.request(move |promise| UserRequest::open_file(request, promise))
             .await
     }
 
@@ -694,14 +572,14 @@ impl<A: MasterApplication> AssociationHandle<A> {
         block_data: Vec<u8>,
     ) -> Result<(), FileError> {
         self.request(move |promise| {
-            RequestMsg::WriteFileBlock(handle, block_number, block_data, promise)
+            UserRequest::write_file_block(handle, block_number, block_data, promise)
         })
         .await
     }
 
     /// Close a file on the outstation
     pub async fn close_file(&self, handle: FileHandle) -> Result<(), FileError> {
-        self.request(move |promise| RequestMsg::CloseFile(handle, promise))
+        self.request(move |promise| UserRequest::close_file(handle, promise))
             .await
     }
 
@@ -725,16 +603,11 @@ impl<A: MasterApplication> AssociationHandle<A> {
         let path = remote_file_path.to_string();
         // armed before waiting for room, so a call cancelled while it waits still tells the
         // reader. A call dropped before its first poll drops the reader untold
-        let request = RequestMsg::read_file(path, config, credentials, reader);
+        let request = UserRequest::read_file(path, config, credentials, Box::new(reader));
         self.send_request(request).await
     }
 
     /// Read a file directory
-    ///
-    /// The returned result is the source of truth for the read. Entries that fail to parse after
-    /// the transfer completes return a [`FileError`], while
-    /// [`MasterApplication::on_task_success`] may still report the
-    /// [`TaskType::FileRead`](crate::master::TaskType::FileRead) task.
     ///
     /// It needs no [`FileReader`](crate::master::FileReader), so it works with
     /// [`NoReader`](crate::master::NoReader).
@@ -745,14 +618,14 @@ impl<A: MasterApplication> AssociationHandle<A> {
         credentials: Option<FileCredentials>,
     ) -> Result<Vec<FileInfo>, FileError> {
         let path = dir_path.to_string();
-        self.request(move |promise| RequestMsg::ReadDirectory(path, config, credentials, promise))
+        self.request(move |promise| UserRequest::read_directory(path, config, credentials, promise))
             .await
     }
 
     /// Get information about a file
     pub async fn get_file_info<T: ToString>(&self, file_path: T) -> Result<FileInfo, FileError> {
         let path = file_path.to_string();
-        self.request(move |promise| RequestMsg::GetFileInfo(path, promise))
+        self.request(move |promise| UserRequest::get_file_info(path, promise))
             .await
     }
 
@@ -764,7 +637,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
         build: F,
     ) -> impl Future<Output = Result<R, E>> + 'a
     where
-        F: FnOnce(Promise<Result<R, E>>) -> RequestMsg<A> + 'a,
+        F: FnOnce(Promise<Result<R, E>>) -> MasterRequest<A> + 'a,
     {
         let address = self.address;
         self.channel
@@ -775,7 +648,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// request's promise
     pub(crate) fn send_request(
         &self,
-        request: RequestMsg<A>,
+        request: MasterRequest<A>,
     ) -> impl Future<Output = Result<(), Shutdown>> + '_ {
         self.channel
             .sender

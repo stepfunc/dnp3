@@ -4,14 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::{
-    is_reserved_variation, AnyAttribute, AttrDataType, AttrItem, AttrProp, AttrSet, Attribute,
-    OwnedAttribute, TypeError,
-};
 use crate::app::Iin2;
+use crate::app::attr::{
+    AnyAttribute, AttrDataType, AttrItem, AttrProp, AttrSet, Attribute, OwnedAttribute, TypeError,
+    is_reserved_variation,
+};
 use crate::outstation::database::AttrDefErrorDetail;
-use alloc::collections::btree_map::Entry;
 use alloc::collections::BTreeMap;
+use alloc::collections::btree_map::Entry;
 
 /// restricted to non-reserved attribute variations
 #[derive(Copy, Clone, PartialOrd, Ord, PartialEq, Eq)]
@@ -66,42 +66,23 @@ pub(crate) struct SetMap {
 }
 
 /// Errors that can occur when manipulating attributes
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum AttrError {
     /// An attribute with this value has not been defined for this variation
+    #[error("Attribute with set = {0:?} is not defined for variation {1}")]
     AttrNotDefined(AttrSet, u8),
     /// No set with this value has been defined
+    #[error("Attribute set not defined: {0:?}")]
     SetNotDefined(AttrSet),
     /// The attribute does not match the type expected for set 0
+    #[error("The type {:?} does not match the expected type {:?}", .0.actual, .0.expected)]
     BadType(TypeError),
     /// The variation is reserved (0, 254 or 255) and cannot be defined, written, or retrieved
+    #[error("Reserved variation cannot be defined or written: {0}")]
     ReservedVariation(u8),
     /// The attribute is not writable
+    #[error("Attribute with set = {0:?} and var = {1} cannot be written")]
     NotWritable(AttrSet, u8),
-}
-
-impl core::fmt::Display for AttrError {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        match self {
-            Self::AttrNotDefined(set, x) => write!(
-                f,
-                "Attribute with set = {set:?} is not defined for variation {x}"
-            ),
-            Self::SetNotDefined(x) => write!(f, "Attribute set not defined: {x:?}"),
-            Self::BadType(x) => write!(
-                f,
-                "The type {:?} does not match the expected type {:?}",
-                x.actual, x.expected
-            ),
-            Self::ReservedVariation(x) => {
-                write!(f, "Reserved variation cannot be defined or written: {x}")
-            }
-            Self::NotWritable(set, var) => write!(
-                f,
-                "Attribute with set = {set:?} and var = {var} cannot be written"
-            ),
-        }
-    }
 }
 
 impl From<TypeError> for AttrError {
@@ -145,18 +126,6 @@ impl SetMap {
             return Err(AttrDefErrorDetail::NotWritable(attr.set, attr.variation));
         }
 
-        self.insert(variation, prop, attr)
-    }
-
-    /// Define an attribute without validating its value, to test how values that can't be
-    /// encoded are handled
-    #[cfg(test)]
-    pub(super) fn define_unchecked(
-        &mut self,
-        prop: AttrProp,
-        attr: OwnedAttribute,
-    ) -> Result<(), AttrDefErrorDetail> {
-        let variation = Variation::create(attr.variation)?;
         self.insert(variation, prop, attr)
     }
 
@@ -234,12 +203,13 @@ impl SetMap {
     pub(crate) fn variations(
         &self,
         set: AttrSet,
-    ) -> Option<impl ExactSizeIterator<Item = AttrItem> + '_> {
+    ) -> Option<(usize, impl Iterator<Item = AttrItem> + '_)> {
         self.sets.get(&set).map(|x| {
-            x.iter().map(|(k, (prop, _))| AttrItem {
+            let items = x.iter().map(|(k, (prop, _))| AttrItem {
                 variation: k.value,
                 properties: *prop,
-            })
+            });
+            (x.len(), items)
         })
     }
 
@@ -248,8 +218,9 @@ impl SetMap {
         self.sets.keys().copied()
     }
 
-    pub(crate) fn set_count(&self) -> usize {
-        self.sets.len()
+    /// Whether the set is defined
+    pub(crate) fn defines(&self, set: AttrSet) -> bool {
+        self.sets.contains_key(&set)
     }
 
     fn get_set_mut(&mut self, set: AttrSet) -> Result<&mut VarMap, AttrError> {
@@ -272,6 +243,19 @@ mod test {
     use super::*;
     use crate::app::attr::*;
 
+    impl SetMap {
+        /// Define an attribute without validating its value, to test how values that can't be
+        /// encoded are handled
+        pub(crate) fn define_unchecked(
+            &mut self,
+            prop: AttrProp,
+            attr: OwnedAttribute,
+        ) -> Result<(), AttrDefErrorDetail> {
+            let variation = Variation::create(attr.variation)?;
+            self.insert(variation, prop, attr)
+        }
+    }
+
     #[test]
     fn can_iterate_over_defined_attributes() {
         let mut map = SetMap::default();
@@ -283,7 +267,8 @@ mod test {
         // any other set will be NONE
         assert!(map.variations(AttrSet::new(1)).is_none());
 
-        let mut items = map.variations(AttrSet::Default).unwrap();
+        let (count, mut items) = map.variations(AttrSet::Default).unwrap();
+        assert_eq!(count, 2);
 
         assert_eq!(
             items.next().unwrap(),

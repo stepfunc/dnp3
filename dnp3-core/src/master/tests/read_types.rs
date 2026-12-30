@@ -10,11 +10,11 @@ use core::time::Duration;
 
 use crate::app::EventClasses;
 use crate::app::{ControlField, Iin, Iin1, Iin2, Sequence};
+use crate::master::ReadType;
 use crate::master::association::AssociationConfig;
 use crate::master::session::core_harness::create_association;
 use crate::master::tests::harness::requests::*;
-use crate::master::tests::harness::{fragment_with_data, ReadEvent};
-use crate::master::ReadType;
+use crate::master::tests::harness::{ReadEvent, fragment_with_data};
 
 const SECOND: Duration = Duration::from_secs(1);
 

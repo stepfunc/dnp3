@@ -29,48 +29,16 @@ pub struct AssociationConfig {
 }
 
 impl AssociationConfig {
-    const fn default_max_queued_user_requests() -> NonZeroU16 {
-        match NonZeroU16::new(16) {
-            Some(value) => value,
-            None => NonZeroU16::MIN,
-        }
-    }
+    const DEFAULT_MAX_QUEUED_USER_REQUESTS: NonZeroU16 = NonZeroU16::new(16).unwrap();
 
     const DEFAULT_KEEP_ALIVE: Option<Period> = Some(Period::from_secs(60));
 
     const DEFAULT_RESPONSE_TIMEOUT: Period = Period::from_secs(5);
 
-    /// A configuration with no startup integrity poll, no unsolicited setup and no automatic
-    /// scans, so tests see only the requests they make
-    #[cfg(test)]
-    pub(crate) fn quiet() -> Self {
-        Self {
-            response_timeout: Self::DEFAULT_RESPONSE_TIMEOUT,
-            disable_unsol_classes: EventClasses::none(),
-            enable_unsol_classes: EventClasses::none(),
-            startup_integrity_classes: Classes::none(),
-            auto_time_sync: None,
-            auto_tasks_retry_strategy: RetryStrategy::default(),
-            keep_alive: None,
-            auto_integrity_scan_on_buffer_overflow: false,
-            event_scan_on_events_available: EventClasses::none(),
-            max_queued_user_requests: Self::default_max_queued_user_requests(),
-        }
-    }
-
-    /// Timeout for responses on this association (default: 5 seconds)
+    /// Timeout for each fragment of a response (default: 5 seconds)
     ///
-    /// An outstation waiting for the confirm of an unsolicited response holds a READ until the
-    /// confirm arrives or its confirm timeout passes, and the master confirms no unsolicited
-    /// response until its startup integrity poll completes. Set this above the outstation's
-    /// unsolicited confirm timeout, or that poll may time out once and be retried when the
-    /// outstation has events to report as the master connects.
-    ///
-    /// The timeout applies to each fragment of a response, not to the whole response. An
-    /// outstation that keeps sending fragments that aren't the last can keep a READ, and every
-    /// other task on the channel, waiting indefinitely. A read handler can end such a READ by
-    /// returning [`ReadAction::Abort`](crate::master::ReadAction::Abort) from
-    /// [`ReadHandler::end_fragment`](crate::master::ReadHandler::end_fragment).
+    /// Set it above the outstation's unsolicited confirm timeout, or the startup integrity poll
+    /// can time out when the outstation has events to report as the master connects.
     #[must_use]
     pub fn response_timeout(self, value: Period) -> Self {
         Self {
@@ -130,7 +98,8 @@ impl AssociationConfig {
 
     /// Keep-alive period (default: 60 seconds)
     ///
-    /// When no bytes are received for this period, a `REQUEST_LINK_STATUS` request is sent.
+    /// When nothing valid is received from the outstation for this period, a
+    /// `REQUEST_LINK_STATUS` request is sent.
     /// `None` disables keep-alives.
     #[must_use]
     pub fn keep_alive(self, value: Option<Period>) -> Self {
@@ -158,11 +127,12 @@ impl AssociationConfig {
         }
     }
 
-    /// Maximum number of user requests (commands, ad hoc reads, ...) queued before
-    /// back-pressure fails additional requests with a [`crate::master::TaskError`] (default: 16)
+    /// Maximum number of user requests, such as commands and reads, queued on the association
+    /// (default: 16)
     ///
-    /// The association allocates its queue at this size when it's added, so a running master
-    /// doesn't allocate to queue a request.
+    /// A request beyond it fails with
+    /// [`TaskErrorKind::TooManyRequests`](crate::master::TaskErrorKind::TooManyRequests). The
+    /// queue is allocated at this size when the association is added.
     #[must_use]
     pub fn max_queued_user_requests(self, value: NonZeroU16) -> Self {
         Self {
@@ -184,7 +154,7 @@ impl Default for AssociationConfig {
             keep_alive: Self::DEFAULT_KEEP_ALIVE,
             auto_integrity_scan_on_buffer_overflow: true,
             event_scan_on_events_available: EventClasses::none(),
-            max_queued_user_requests: Self::default_max_queued_user_requests(),
+            max_queued_user_requests: Self::DEFAULT_MAX_QUEUED_USER_REQUESTS,
         }
     }
 }

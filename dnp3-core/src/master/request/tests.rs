@@ -11,7 +11,7 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::variations::*;
-use crate::app::{FreezeInterval, FunctionCode};
+use crate::app::{FreezeInterval, FunctionCode, Timestamp};
 use crate::master::error::{BadEncoding, CommandResponseError, TaskErrorDetail};
 use scursor::WriteCursor;
 
@@ -108,7 +108,7 @@ fn echo_with_the_other_signed_zero_is_an_object_value_mismatch() {
 
 #[test]
 fn attribute_with_a_variation_that_cannot_carry_a_value_leaves_the_cursor_untouched() {
-    use crate::app::attr::{var, BadAttribute, OwnedAttrValue};
+    use crate::app::attr::{BadAttribute, OwnedAttrValue, var};
 
     let request = |variation| {
         Request::new()
@@ -145,6 +145,63 @@ fn attribute_with_a_variation_that_cannot_carry_a_value_leaves_the_cursor_untouc
         cursor.written(),
         &[60, 1, 0x06, 0, 252, 0x00, 0, 0, 2, 1, 0]
     );
+}
+
+/// a g50v2 with a count of one: the 48-bit time, then the 32-bit interval
+fn freeze_bytes(time: u64, interval: u32) -> Vec<u8> {
+    [
+        &[50, 2, 0x07, 1][..],
+        &time.to_le_bytes()[..6],
+        &interval.to_le_bytes(),
+    ]
+    .concat()
+}
+
+// catches a freeze interval whose zero time or interval makes it decode as another one, such as a
+// periodic freeze sent as a freeze once, that is sent instead of rejected; and one that decodes as
+// itself, one past each zero, rejected
+#[test]
+fn freeze_interval_that_encodes_as_another_leaves_the_cursor_untouched() {
+    let zero = Timestamp::zero();
+    let one = Timestamp::new(1);
+    let request = |interval| {
+        Request::new()
+            .add_all_objects(Variation::Group20Var0)
+            .add_freeze_interval(interval)
+    };
+
+    for interval in [
+        FreezeInterval::FreezeOnceAtTime(zero),
+        FreezeInterval::PeriodicallyFreeze(zero, 1),
+        FreezeInterval::PeriodicallyFreeze(one, 0),
+        FreezeInterval::PeriodicallyFreezeRelative(0),
+    ] {
+        let mut buffer = [0u8; 64];
+        let mut cursor = WriteCursor::new(&mut buffer);
+        cursor.write_u8(0xAA).unwrap();
+
+        assert_eq!(
+            request(interval).write(&mut HeaderWriter::new(&mut cursor)),
+            Err(BadEncoding::AliasedFreezeInterval(interval).into()),
+            "{interval:?}"
+        );
+        assert_eq!(cursor.written(), &[0xAA]);
+    }
+
+    for (interval, time, period) in [
+        (FreezeInterval::FreezeOnceImmediately, 0, 0),
+        (FreezeInterval::FreezeOnceAtTime(one), 1, 0),
+        (FreezeInterval::PeriodicallyFreeze(one, 1), 1, 1),
+        (FreezeInterval::PeriodicallyFreezeRelative(1), 0, 1),
+    ] {
+        let mut buffer = [0u8; 64];
+        let mut cursor = WriteCursor::new(&mut buffer);
+        request(interval)
+            .write(&mut HeaderWriter::new(&mut cursor))
+            .unwrap();
+        let expected = [&[20, 0, 0x06][..], &freeze_bytes(time, period)].concat();
+        assert_eq!(cursor.written(), expected, "{interval:?}");
+    }
 }
 
 #[test]
@@ -217,11 +274,10 @@ mod round_trip {
     //! longer than the write buffer.
 
     use super::*;
-    use crate::app::gen::count::CountVariation;
-    use crate::app::parse::header_identity_tests::{read_accepts, ReadKind};
-    use crate::app::parse::parser::{ReadQualifier, Width};
     use crate::app::EventClasses;
-    use crate::app::Timestamp;
+    use crate::app::generated::count::CountVariation;
+    use crate::app::parse::header_identity_tests::{ReadKind, read_accepts};
+    use crate::app::parse::parser::{HeaderOnlyQualifier, Width};
     use crate::app::{ObjectParseError, QualifierCode};
 
     use proptest::prelude::*;
@@ -260,18 +316,18 @@ mod round_trip {
             }
         }
 
-        fn parsed(qualifier: ReadQualifier) -> Self {
+        fn parsed(qualifier: HeaderOnlyQualifier) -> Self {
             let narrow = |x: u16| u8::try_from(x).unwrap();
             match qualifier {
-                ReadQualifier::AllObjects => Qualifier::AllObjects,
-                ReadQualifier::Range(Width::One, range) => {
+                HeaderOnlyQualifier::AllObjects => Qualifier::AllObjects,
+                HeaderOnlyQualifier::Range(Width::One, range) => {
                     Qualifier::Range8(narrow(range.get_start()), narrow(range.get_stop()))
                 }
-                ReadQualifier::Range(Width::Two, range) => {
+                HeaderOnlyQualifier::Range(Width::Two, range) => {
                     Qualifier::Range16(range.get_start(), range.get_stop())
                 }
-                ReadQualifier::Count(Width::One, count) => Qualifier::Count8(narrow(count)),
-                ReadQualifier::Count(Width::Two, count) => Qualifier::Count16(count),
+                HeaderOnlyQualifier::Count(Width::One, count) => Qualifier::Count8(narrow(count)),
+                HeaderOnlyQualifier::Count(Width::Two, count) => Qualifier::Count16(count),
             }
         }
     }
@@ -549,16 +605,6 @@ mod round_trip {
                 request.add_freeze_interval(FreezeInterval::new(Timestamp::new(time), interval))
             }
         }
-    }
-
-    /// a g50v2 with a count of one: the 48-bit time, then the 32-bit interval
-    fn freeze_bytes(time: u64, interval: u32) -> Vec<u8> {
-        [
-            &[50, 2, 0x07, 1][..],
-            &time.to_le_bytes()[..6],
-            &interval.to_le_bytes(),
-        ]
-        .concat()
     }
 
     /// found by `read_requests_parse_to_the_headers_written`: variation 0 names no device

@@ -9,7 +9,9 @@ import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
 A UDP channel isn't connected to one outstation, so each association on it also needs the outstation's address and port.
-Create the channel with the local address and port it listens on, then add each association with its remote endpoint:
+Create a `MasterUdpConfig` (Rust: `UdpEndpoint`) with the local address and port the channel listens on, create the channel
+from it with `MasterChannel.createUdp` (Rust: `UdpMasterBuilder::udp`), and add each association with the address and port of
+its outstation:
 
 <Tabs
 groupId="language"
@@ -35,8 +37,12 @@ remote endpoint.
 
 ```c
 {{#include ../ffi/bindings/c/master_example.c:create_udp_channel}}
+// check error
+```
 
+```c
 {{#include ../ffi/bindings/c/master_example.c:association_create_udp}}
+// check error
 ```
 
 </TabItem>
@@ -44,7 +50,9 @@ remote endpoint.
 
 ```cpp
 {{#include ../ffi/bindings/c/master_example.cpp:create_udp_channel}}
+```
 
+```cpp
 {{#include ../ffi/bindings/c/master_example.cpp:association_create_udp}}
 ```
 
@@ -74,3 +82,17 @@ the address the datagram came from, so an outstation may answer from a port othe
 if you remove an association and add another at the same link address with a different endpoint, a datagram the old
 endpoint sends late can be taken as the answer to the new association's request. Give a replacement a new link address
 if the old endpoint may still be answering.
+
+## The socket
+
+The master binds its socket when the channel is enabled. If the bind fails, or the socket fails later, the master binds
+it again after the delay set by its `RetryStrategy`, with `MasterUdpConfig.setRetryStrategy` (Rust: `UdpEndpoint::retry`;
+default: 1 second, backing off to 10).
+
+An IPv4 socket can't reach an IPv6 outstation, nor the reverse: requests to it time out, and the master logs a warning for
+each datagram it can't send. To reach both IPv4 and IPv6 outstations, use one master for each. On Linux, one master bound
+to `::` reaches both by default.
+
+By default, each link frame must arrive within one datagram. For an outstation that splits frames across datagrams, set
+the `LinkReadMode` to `Stream` with `MasterUdpConfig.setReadMode` (Rust: `UdpEndpoint::read_mode`). The master
+discards a malformed frame either way.

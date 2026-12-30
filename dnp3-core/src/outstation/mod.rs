@@ -9,13 +9,13 @@ pub use session::*;
 pub use setup::*;
 pub use traits::*;
 
-/// database API to add/remove/update values
+/// An outstation's database: its points, their configuration and events, and the updates
+/// that change them
 pub mod database;
 
 mod config;
 /// functionality for processing control requests
 pub(crate) mod control;
-pub(crate) mod patch;
 /// the diagnostics of a READ
 pub(crate) mod read_log;
 pub(crate) mod session;

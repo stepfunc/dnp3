@@ -59,7 +59,7 @@ impl<T: Send + 'static> TaskPool<T> {
         task: F,
     ) -> Option<Result<T, JoinError>> {
         let finished = if self.is_full() {
-            self.tasks.try_join_next()
+            self.tasks.try_join_next().map(|result| self.joined(result))
         } else {
             None
         };
@@ -81,6 +81,11 @@ impl<T: Send + 'static> TaskPool<T> {
         let Some(result) = self.tasks.join_next().await else {
             return std::future::pending().await;
         };
+        self.joined(result)
+    }
+
+    /// The output of a joined task. A pool left empty forgets its refusals, so the next one warns.
+    fn joined(&mut self, result: Result<T, JoinError>) -> Result<T, JoinError> {
         if self.tasks.is_empty() {
             self.limit.refusing = false;
         }

@@ -4,35 +4,39 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use super::admission::Admitted;
 use super::context::SessionContext;
 use super::response::{Prepared, ResponseSlot};
 use super::state::{ControlRequest, LastValidRequest, UnsolicitedState};
+use crate::app::FreezeInterval;
 use crate::app::format::write::HeaderWriter;
-use crate::app::gen::count::CountVariation;
+use crate::app::generated::count::CountVariation;
 use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::{Group52Var1, Group52Var2};
-use crate::app::FreezeInterval;
 use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence, Variation};
 use crate::outstation::control::select::Selection;
-use crate::outstation::database::assign::Assignments;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::database::EventClass;
+use crate::outstation::database::assign::Assignments;
 use crate::outstation::target::{FreezeTarget, Refusal, Selector};
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::traits::{FreezeType, RestartDelay};
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
+    /// Run an admitted request other than a READ, returning its response, or none for a function
+    /// that's never answered
     pub(super) async fn handle_non_read<'a>(
         &mut self,
         sol: &'a mut ResponseSlot,
-        function: FunctionCode,
         request: LastValidRequest,
         selection: Selection,
-        object_headers: HeaderCollection<'_>,
+        objects: Admitted<'_>,
     ) -> Option<Prepared<'a>> {
         let LastValidRequest { seq, request_hash } = request;
-        let extra_iin2 = get_iin2(function, object_headers);
+        let object_headers = objects.headers();
+        let function = object_headers.function();
+        let extra_iin2 = get_iin2(object_headers);
 
         let mut response = match function {
             // These functions don't process objects.
@@ -70,12 +74,12 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 return None;
             }
             _ => {
-                let header = self.handle_header_only(function, seq, object_headers).await;
+                let iin2 = self.handle_header_only(object_headers).await;
                 // the freezes that aren't answered
                 if function.is_no_response() {
                     return None;
                 }
-                sol.empty(header)
+                sol.empty(ResponseHeader::solicited(seq, Iin::default() | iin2))
             }
         };
 
@@ -83,70 +87,55 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         Some(response)
     }
 
-    /// Run a request answered with a response header and no objects, returning the header. A
-    /// freeze that's never answered runs the same way.
+    /// Run a request answered with a response header and no objects, returning the IIN2 bits of
+    /// that header. A freeze that's never answered runs the same way.
     pub(super) async fn handle_header_only(
         &mut self,
-        function: FunctionCode,
-        seq: Sequence,
         object_headers: HeaderCollection<'_>,
-    ) -> ResponseHeader {
+    ) -> Iin2 {
+        let function = object_headers.function();
         match function {
-            FunctionCode::Write => self.handle_write(seq, object_headers).await,
-            FunctionCode::RecordCurrentTime => self.handle_record_current_time(seq),
+            FunctionCode::Write => self.handle_write(object_headers).await,
+            FunctionCode::RecordCurrentTime => {
+                self.state.last_recorded_time = Some(self.now);
+                Iin2::default()
+            }
             FunctionCode::ImmediateFreeze | FunctionCode::ImmediateFreezeNoResponse => {
-                let freeze_type = FreezeType::ImmediateFreeze;
-                self.handle_freeze(seq, object_headers, function, freeze_type)
+                self.handle_freeze(object_headers, FreezeType::ImmediateFreeze)
                     .await
             }
             FunctionCode::FreezeClear | FunctionCode::FreezeClearNoResponse => {
-                let freeze_type = FreezeType::FreezeAndClear;
-                self.handle_freeze(seq, object_headers, function, freeze_type)
+                self.handle_freeze(object_headers, FreezeType::FreezeAndClear)
                     .await
             }
             FunctionCode::FreezeAtTime | FunctionCode::FreezeAtTimeNoResponse => {
-                self.handle_freeze_at_time(seq, object_headers, function)
-                    .await
+                self.handle_freeze_at_time(object_headers).await
             }
-            FunctionCode::EnableUnsolicited => {
-                self.handle_enable_or_disable_unsolicited(true, seq, object_headers)
+            FunctionCode::EnableUnsolicited | FunctionCode::DisableUnsolicited => {
+                self.handle_unsolicited_classes(object_headers)
             }
-            FunctionCode::DisableUnsolicited => {
-                self.handle_enable_or_disable_unsolicited(false, seq, object_headers)
-            }
-            FunctionCode::AssignClass => self.handle_assign_class(seq, object_headers).await,
+            FunctionCode::AssignClass => self.handle_assign_class(object_headers).await,
             _ => {
                 warn!("unsupported function code: {:?}", function);
-                ResponseHeader::solicited(seq, Iin::default() | Iin2::NO_FUNC_CODE_SUPPORT)
+                Iin2::NO_FUNC_CODE_SUPPORT
             }
         }
     }
 
-    pub(super) fn handle_record_current_time(&mut self, seq: Sequence) -> ResponseHeader {
-        self.state.last_recorded_time = Some(self.now);
-        ResponseHeader::solicited(seq, Iin::default())
-    }
-
-    pub(super) fn handle_enable_or_disable_unsolicited(
-        &mut self,
-        enable: bool,
-        seq: Sequence,
-        object_headers: HeaderCollection,
-    ) -> ResponseHeader {
-        let function = if enable {
-            FunctionCode::EnableUnsolicited
-        } else {
-            FunctionCode::DisableUnsolicited
-        };
-
+    /// Enable or disable the classes an ENABLE_UNSOLICITED or DISABLE_UNSOLICITED names
+    fn handle_unsolicited_classes(&mut self, object_headers: HeaderCollection) -> Iin2 {
+        let function = object_headers.function();
         if self.state.unsolicited == UnsolicitedState::Disabled {
-            warn!("received {function:?} request, but unsolicited support is disabled by configuration");
-            return ResponseHeader::solicited(seq, Iin::default() | Iin2::NO_FUNC_CODE_SUPPORT);
+            warn!(
+                "received {function:?} request, but unsolicited support is disabled by configuration"
+            );
+            return Iin2::NO_FUNC_CODE_SUPPORT;
         }
 
         let mut iin2 = Iin2::default();
         let mut selector = Selector::new(function);
 
+        let enable = function == FunctionCode::EnableUnsolicited;
         let classes = &mut self.state.enabled_unsolicited_classes;
         for header in object_headers.iter() {
             match selector.select::<EventClass>(header) {
@@ -158,29 +147,25 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }
         selector.log();
 
-        ResponseHeader::solicited(seq, Iin::default() | iin2)
+        iin2
     }
 
     /// Apply an ASSIGN_CLASS request to the database, then report it to the application.
-    async fn handle_assign_class(
-        &mut self,
-        seq: Sequence,
-        object_headers: HeaderCollection<'_>,
-    ) -> ResponseHeader {
+    async fn handle_assign_class(&mut self, object_headers: HeaderCollection<'_>) -> Iin2 {
         if !self.application.support_assign_class() {
             warn!("received ASSIGN_CLASS request, but the application doesn't support it");
-            return ResponseHeader::solicited(seq, Iin::default() | Iin2::NO_FUNC_CODE_SUPPORT);
+            return Iin2::NO_FUNC_CODE_SUPPORT;
         }
         // An assignment set needs at least a class header.
         if object_headers.is_empty() {
             warn!("ASSIGN_CLASS request has no object headers");
-            return ResponseHeader::solicited(seq, Iin::default() | Iin2::PARAMETER_ERROR);
+            return Iin2::PARAMETER_ERROR;
         }
         if let Err(iin2) = self
             .db
-            .with_database(|db| db.inner.assign_classes(&object_headers))
+            .with_database(|db| db.assign_classes(&object_headers))
         {
-            return ResponseHeader::solicited(seq, Iin::default() | iin2);
+            return iin2;
         }
 
         self.application.begin_assign_class();
@@ -192,39 +177,32 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             );
         }
         self.application.end_assign_class().await;
-        ResponseHeader::solicited(seq, Iin::default())
+        Iin2::default()
     }
 
-    pub(super) async fn handle_freeze(
+    async fn handle_freeze(
         &mut self,
-        seq: Sequence,
         object_headers: HeaderCollection<'_>,
-        function: FunctionCode,
         freeze_type: FreezeType,
-    ) -> ResponseHeader {
-        let mut iin = Iin::default();
-        let mut selector = Selector::new(function);
+    ) -> Iin2 {
+        let mut iin2 = Iin2::default();
+        let mut selector = Selector::new(object_headers.function());
 
         for header in object_headers.iter() {
-            iin |= self
+            iin2 |= self
                 .handle_freeze_header(&mut selector, freeze_type, header)
                 .await;
         }
         selector.log();
 
-        ResponseHeader::solicited(seq, iin)
+        iin2
     }
 
-    pub(super) async fn handle_freeze_at_time(
-        &mut self,
-        seq: Sequence,
-        object_headers: HeaderCollection<'_>,
-        function: FunctionCode,
-    ) -> ResponseHeader {
-        let mut iin = Iin::default();
+    async fn handle_freeze_at_time(&mut self, object_headers: HeaderCollection<'_>) -> Iin2 {
+        let mut iin2 = Iin2::default();
 
         let mut timing: Option<FreezeInterval> = None;
-        let mut selector = Selector::new(function);
+        let mut selector = Selector::new(object_headers.function());
 
         for header in object_headers.iter() {
             match header {
@@ -235,12 +213,11 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                     Some(x) => timing = Some(x.into()),
                     None => {
                         timing = None;
-                        iin.iin2 |= selector.refuse(Refusal::NotOneTime(Variation::Group50Var2));
+                        iin2 |= selector.refuse(Refusal::NotOneTime(Variation::Group50Var2));
                     }
                 },
                 // Other variations require that there be a preceding g50v2.
-                ObjectHeader::AllObjects(_)
-                | ObjectHeader::Range(..)
+                ObjectHeader::Range(..)
                 | ObjectHeader::Count(..)
                 | ObjectHeader::CountAndPrefix8(..)
                 | ObjectHeader::CountAndPrefix16(..)
@@ -248,10 +225,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 | ObjectHeader::HeaderOnly(..)
                 | ObjectHeader::IndexList(..) => match timing {
                     None => {
-                        iin.iin2 |= selector.refuse(Refusal::NoFreezeTime(header.variation()));
+                        iin2 |= selector.refuse(Refusal::NoFreezeTime(header.variation()));
                     }
                     Some(x) => {
-                        iin |= self
+                        iin2 |= self
                             .handle_freeze_header(
                                 &mut selector,
                                 FreezeType::FreezeAtTime(x),
@@ -265,7 +242,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
         selector.log();
 
-        ResponseHeader::solicited(seq, iin)
+        iin2
     }
 
     async fn handle_freeze_header(
@@ -286,7 +263,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 }
 
 /// PARAMETER_ERROR if a request of a function that takes no objects has object headers
-pub(super) fn get_iin2(function: FunctionCode, object_headers: HeaderCollection) -> Iin2 {
+pub(super) fn get_iin2(object_headers: HeaderCollection) -> Iin2 {
+    let function = object_headers.function();
     if function.objects_allowed() {
         return Iin2::default();
     }

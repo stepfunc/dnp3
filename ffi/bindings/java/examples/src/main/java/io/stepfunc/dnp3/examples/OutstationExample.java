@@ -32,7 +32,8 @@ public class OutstationExample {
   private static final int MASTER_ADDRESS = 1;
   private static final String TCP_ENDPOINT = "127.0.0.1:20000";
   private static final String TLS_ENDPOINT = "127.0.0.1:20001";
-  private static final String UDP_LOCAL_ENDPOINT = "127.0.0.1:20000";
+  private static final String UDP_LOCAL_ADDRESS = "127.0.0.1";
+  private static final int UDP_LOCAL_PORT = 20000;
   private static final String UDP_REMOTE_ENDPOINT = "127.0.0.1:20001";
   private static final String SERIAL_PORT = "/dev/ttyS0";
   private static final String CA_CERT = "./certs/ca_chain/ca_cert.pem";
@@ -69,7 +70,8 @@ public class OutstationExample {
   private static void run(Runtime runtime, String[] args) throws IOException {
     final String transport = args[0];
     if (transport.equals("tcp-server")) {
-      runTcpServer(runtime, argumentOr(args, TCP_ENDPOINT));
+      System.out.println("Starting TCP server on " + argumentOr(args, TCP_ENDPOINT));
+      runServer(runtime, argumentOr(args, TCP_ENDPOINT), null);
     } else if (transport.equals("tcp-client")) {
       runTcpClient(runtime, argumentOr(args, TCP_ENDPOINT));
     } else if (transport.equals("udp")) {
@@ -78,49 +80,38 @@ public class OutstationExample {
       runSerial(runtime, argumentOr(args, SERIAL_PORT));
     } else if (transport.equals("tls-ca")) {
       System.out.println("Starting TLS server with CA chain on " + argumentOr(args, TLS_ENDPOINT));
-      runTlsServer(runtime, argumentOr(args, TLS_ENDPOINT), getCaTlsConfig());
+      runServer(runtime, argumentOr(args, TLS_ENDPOINT), getCaTlsConfig());
     } else {
       System.out.println("Starting TLS server with self-signed certificates on " + argumentOr(args, TLS_ENDPOINT));
-      runTlsServer(runtime, argumentOr(args, TLS_ENDPOINT), getSelfSignedTlsConfig());
-    }
-  }
-
-  private static OutstationServer createServer(Runtime runtime, String endpoint) {
-    // ANCHOR: create_tcp_server
-    OutstationServer server = OutstationServer.create(runtime, new TcpServer(endpoint), LinkErrorMode.CLOSE);
-    // ANCHOR_END: create_tcp_server
-    return server;
-  }
-
-  private static void runTcpServer(Runtime runtime, String endpoint) throws IOException {
-    System.out.println("Starting TCP server on " + endpoint);
-    OutstationServer server = createServer(runtime, endpoint);
-    try {
-      runServer(server);
-    } finally {
-      server.shutdown();
+      runServer(runtime, argumentOr(args, TLS_ENDPOINT), getSelfSignedTlsConfig());
     }
   }
 
   private static void runTcpClient(Runtime runtime, String endpoint) throws IOException {
     System.out.println("Starting TCP client to " + endpoint);
-    TcpClient client = new TcpClient(new EndpointList(endpoint));
-    client.setListener(state -> System.out.println("client state: " + state));
-    OutstationBuilder builder = new OutstationBuilder();
+    final String host = getHost(endpoint);
+    final UShort port = getPort(endpoint);
+    // ANCHOR: create_tcp_client
+    TcpClientConfig client = new TcpClientConfig(new EndpointList(host, port));
+    OutstationChannelBuilder builder = new OutstationChannelBuilder();
     Outstation outstation = addOutstation(builder);
-    OutstationChannel channel = builder.startTcpClient(runtime, client);
+    OutstationChannel channel = OutstationChannel.createTcpClient(
+            runtime, client, builder, state -> System.out.println("client state: " + state));
+    // ANCHOR_END: create_tcp_client
 
     runOutstation(channel, outstation);
   }
 
   private static void runUdp(Runtime runtime, String remoteEndpoint) throws IOException {
-    System.out.println("Starting UDP transport from " + UDP_LOCAL_ENDPOINT + " to " + remoteEndpoint);
+    System.out.println("Starting UDP transport from " + UDP_LOCAL_ADDRESS + ":" + UDP_LOCAL_PORT + " to " + remoteEndpoint);
+    final String host = getHost(remoteEndpoint);
+    final UShort port = getPort(remoteEndpoint);
     // ANCHOR: create_udp
-    OutstationUdpConfig udpConfig = new OutstationUdpConfig(UDP_LOCAL_ENDPOINT, remoteEndpoint);
+    OutstationUdpConfig udpConfig = new OutstationUdpConfig(UDP_LOCAL_ADDRESS, ushort(UDP_LOCAL_PORT), host, port);
 
-    OutstationBuilder builder = new OutstationBuilder();
+    OutstationChannelBuilder builder = new OutstationChannelBuilder();
     Outstation outstation = addOutstation(builder);
-    OutstationChannel channel = builder.startUdp(runtime, udpConfig);
+    OutstationChannel channel = OutstationChannel.createUdp(runtime, udpConfig, builder);
     // ANCHOR_END: create_udp
 
     runOutstation(channel, outstation);
@@ -130,38 +121,24 @@ public class OutstationExample {
     System.out.println("Starting serial transport on " + path);
     // ANCHOR: create_serial_server
     // 9600 baud, 8 data bits, 1 stop bit, no parity, no flow control
-    SerialPort port = new SerialPort(path, new SerialSettings());
-    port.setListener(state -> System.out.println("port state: " + state));
-    OutstationBuilder builder = new OutstationBuilder();
+    SerialPortConfig port = new SerialPortConfig(path, new SerialSettings());
+    OutstationChannelBuilder builder = new OutstationChannelBuilder();
     Outstation outstation = addOutstation(builder);
-    OutstationChannel channel = builder.startSerial(runtime, port);
+    OutstationChannel channel = OutstationChannel.createSerial(
+            runtime, port, builder, state -> System.out.println("port state: " + state));
     // ANCHOR_END: create_serial_server
 
     runOutstation(channel, outstation);
   }
 
-  private static void runTlsServer(Runtime runtime, String endpoint, TlsServerConfig config) throws IOException {
-    OutstationServer server = createServer(runtime, endpoint);
-    // ANCHOR: create_tls_server
-    server.setTls(config);
-    // ANCHOR_END: create_tls_server
-
-    try {
-      runServer(server);
-    } finally {
-      server.shutdown();
-    }
-  }
-
   private static TlsServerConfig getCaTlsConfig() {
     // ANCHOR: tls_ca_chain_config
     TlsServerConfig config =
-            new TlsServerConfig(
+            TlsServerConfig.trustCa(
                     "test.com",
                     CA_CERT,
-                    CA_ENTITY_CERT,
-                    CA_ENTITY_KEY,
-                    "" // no password
+                    new TlsIdentityFiles(CA_ENTITY_CERT, CA_ENTITY_KEY),
+                    MinTlsVersion.V12
             );
     // ANCHOR_END: tls_ca_chain_config
     return config;
@@ -170,33 +147,56 @@ public class OutstationExample {
   private static TlsServerConfig getSelfSignedTlsConfig() {
     // ANCHOR: tls_self_signed_config
     TlsServerConfig config =
-            new TlsServerConfig(
-                    "test.com",
+            TlsServerConfig.pinCertificate(
                     SELF_SIGNED_PEER_CERT,
-                    SELF_SIGNED_ENTITY_CERT,
-                    SELF_SIGNED_ENTITY_KEY,
-                    "" // no password
-            ).withCertificateMode(CertificateMode.SELF_SIGNED);
+                    new TlsIdentityFiles(SELF_SIGNED_ENTITY_CERT, SELF_SIGNED_ENTITY_KEY),
+                    MinTlsVersion.V12
+            );
     // ANCHOR_END: tls_self_signed_config
     return config;
   }
 
-  private static void runServer(OutstationServer server) throws IOException {
+  // run a TLS server, or a TCP server if `tls` is null
+  private static void runServer(Runtime runtime, String endpoint, TlsServerConfig tls) throws IOException {
+    final String host = getHost(endpoint);
+    final UShort port = getPort(endpoint);
+    // ANCHOR: create_tcp_server
+    TcpServerConfig tcp = new TcpServerConfig(host, port);
+    OutstationServerBuilder serverBuilder = new OutstationServerBuilder(tcp, LinkErrorMode.CLOSE);
+    // ANCHOR_END: create_tcp_server
+
     // ANCHOR: tcp_server_add_outstation
-    OutstationBuilder builder = new OutstationBuilder();
+    OutstationChannelBuilder builder = new OutstationChannelBuilder();
     Outstation outstation = addOutstation(builder);
     OutstationChannel channel =
-            server.addChannel(
+            serverBuilder.addChannel(
                     builder,
                     AddressFilter.any(),
                     state -> System.out.println("connection state: " + state));
     // ANCHOR_END: tcp_server_add_outstation
 
-    // ANCHOR: tcp_server_bind
-    server.bind();
-    // ANCHOR_END: tcp_server_bind
+    OutstationServer server = startServer(runtime, serverBuilder, tls);
+    try {
+      runOutstation(channel, outstation);
+    } finally {
+      // shutting the server down here also keeps a reference to it while the console loop runs, so it isn't
+      // garbage collected, which would stop it
+      server.shutdown();
+    }
+  }
 
-    runOutstation(channel, outstation);
+  private static OutstationServer startServer(
+          Runtime runtime, OutstationServerBuilder serverBuilder, TlsServerConfig config) {
+    if (config != null) {
+      // ANCHOR: create_tls_server
+      OutstationServer server = OutstationServer.startTls(runtime, serverBuilder, config);
+      // ANCHOR_END: create_tls_server
+      return server;
+    }
+    // ANCHOR: tcp_server_bind
+    OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
+    // ANCHOR_END: tcp_server_bind
+    return server;
   }
 
   private static OutstationConfig getOutstationConfig() {
@@ -215,7 +215,7 @@ public class OutstationExample {
   }
 
   // the example's one outstation, added to the channel the builder builds, with its points
-  private static Outstation addOutstation(OutstationBuilder builder) {
+  private static Outstation addOutstation(OutstationChannelBuilder builder) {
     // ANCHOR: outstation_builder
     // override the default application decoding level of the channel
     builder.setDecodeLevel(new DecodeLevel().withApplication(AppDecodeLevel.OBJECT_VALUES));
@@ -229,7 +229,7 @@ public class OutstationExample {
     // ANCHOR_END: outstation_builder
 
     // ANCHOR: database_init
-    // add the points before the channel starts
+    // add the points before the channel is enabled
     outstation.transaction(db -> initializeDatabase(db));
     // ANCHOR_END: database_init
     return outstation;
@@ -376,6 +376,28 @@ public class OutstationExample {
   private static String argumentOr(String[] args, String defaultValue) {
     return args.length > 1 ? args[1] : defaultValue;
   }
+
+  // the bindings take an IPv6 address without its brackets
+  private static String getHost(String endpoint) {
+    final String host = endpoint.substring(0, getPortSeparator(endpoint));
+    if (host.startsWith("[") && host.endsWith("]")) {
+      return host.substring(1, host.length() - 1);
+    }
+    return host;
+  }
+
+  private static UShort getPort(String endpoint) {
+    return ushort(Integer.parseInt(endpoint.substring(getPortSeparator(endpoint) + 1)));
+  }
+
+  // the bindings take the host and the port separately: split "host:port" at the last ':'
+  private static int getPortSeparator(String endpoint) {
+    final int separator = endpoint.lastIndexOf(':');
+    if (separator < 0) {
+      throw new IllegalArgumentException("endpoint is not host:port: " + endpoint);
+    }
+    return separator;
+  }
 }
 
 // the methods that aren't overridden keep their default behavior
@@ -388,6 +410,12 @@ class ExampleOutstationApplication implements OutstationApplication {
   @Override
   public ApplicationIin getApplicationIin() {
     return new ApplicationIin().withNeedTime(needTime);
+  }
+
+  @Override
+  public UtcTimestamp getCurrentTime() {
+    // the system time, which a READ of the time reports; a device without a clock returns an invalid time
+    return UtcTimestamp.valid(ulong(System.currentTimeMillis()));
   }
 
   @Override
@@ -481,14 +509,14 @@ class ExampleOutstationApplication implements OutstationApplication {
   public void endAssignClass() {
     System.out.println("end assigning classes: save them here");
   }
-  // ANCHOR_END: save_changes
 
   @Override
   public boolean writeStringAttr(UByte set, UByte variation, StringAttr attrType, String value) {
     System.out.println("write device attribute: set=" + set + " variation=" + variation + " value=" + value);
-    // allow writing any string attribute that has been defined as writable
+    // accept the value: a device would check it and save it here
     return true;
   }
+  // ANCHOR_END: save_changes
 
   // ANCHOR: control_handler
   @Override

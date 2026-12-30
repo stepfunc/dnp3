@@ -17,12 +17,12 @@ use dnp3_core::driver::{Action, MonotonicTime, Now, Transmit};
 use super::app::Record;
 use super::assembly::{Assembly, Delivery};
 use super::case::{
-    Case, ChannelCase, Corruption, Header, KnownFunction, Op, Request, SegmentCase, SegmentData,
-    SegmentSeq, BROADCAST, MASTER, OTHER_MASTER, SELF_ADDRESS, STATIONS,
+    BROADCAST, Case, ChannelCase, Corruption, Header, KnownFunction, MASTER, OTHER_MASTER, Op,
+    Request, SELF_ADDRESS, STATIONS, SegmentCase, SegmentData, SegmentSeq,
 };
 use super::channel::{
-    channel, endpoint, max_events, select_timeout, self_station, Channel, ChannelSession, POINTS,
-    POINT_NUMBERS,
+    Channel, ChannelSession, POINT_NUMBERS, POINTS, channel, endpoint, max_events, select_timeout,
+    self_station,
 };
 use super::events::Events;
 use super::links::{Links, Owed};
@@ -30,8 +30,9 @@ use super::observer::Observer;
 use super::requests::Requests;
 use super::updates::Points;
 use crate::wire::{
-    block_on, could_begin_frame, is_valid_frame, read_from, Control, OutFrame, Segmenter, CONFIRM,
-    ENABLE_UNSOLICITED, MASTER_USER_DATA, MAX_SEGMENT_DATA, NO_RESPONSE, READ, SELECT, START,
+    CONFIRM, Control, ENABLE_UNSOLICITED, FIRST_RESERVED, MASTER_USER_DATA, MAX_SEGMENT_DATA,
+    NO_RESPONSE, OutFrame, READ, SELECT, START, Segmenter, block_on, could_begin_frame,
+    is_valid_frame, read_from,
 };
 
 /// How often the channel may be polled at one instant, besides [`POLLS_PER_BYTE`] for each byte
@@ -48,9 +49,6 @@ const MAX_REQUEST: usize = 2048;
 
 /// The broadcast address whose requests ask for a confirm of the response that reports them
 const BROADCAST_CONFIRM: u16 = 0xFFFE;
-
-/// The lowest address that isn't an endpoint's: reserved, self and broadcast addresses
-const FIRST_RESERVED: u16 = 0xFFF0;
 
 /// Run `case` and check every oracle
 pub fn run(case: &Case) {
@@ -785,13 +783,10 @@ impl Harness {
         );
     }
 
-    /// Write the frames of the transmission `tx` begins
+    /// Write the frame `tx` offers
     fn transmit(&mut self, tx: Transmit<'_, Channel>, now: Now) {
         let master = self.master_address();
-        let mut next = Some(tx);
-        while let Some(tx) = next {
-            self.observer.frame(tx.chunk().bytes(), master);
-            next = tx.written(now);
-        }
+        self.observer.frame(tx.chunk().bytes(), master);
+        tx.written(now);
     }
 }

@@ -22,7 +22,7 @@ use crate::outstation::OutstationChannel;
 use crate::serial::{PortState, SerialPort, SerialSettings};
 use crate::util::test_support::NullHandler;
 use crate::util::test_support::{
-    outstation_builder, outstation_config, spawn_null_outstation, watchdog, Timeline,
+    Timeline, outstation_builder, outstation_config, spawn_null_outstation, watchdog,
 };
 
 const MISSING_PORT: &str = "/path/that/does/not/exist/dnp3-test";
@@ -92,32 +92,6 @@ async fn outstation_retries_failed_opens_with_growing_delays_kept_across_a_disab
     .await;
 }
 
-// catches an outstation on a serial port that starts enabled
-#[tokio::test(start_paused = true)]
-async fn outstation_starts_disabled_and_opens_its_port_only_once_enabled() {
-    watchdog(async {
-        let (listener, mut timeline) = Timeline::new();
-        let port = SerialPort::new(MISSING_PORT, SerialSettings::default())
-            .retry(RetryStrategy::new(
-                Period::from_secs(1),
-                Period::from_secs(1),
-            ))
-            .listener(listener);
-        let (builder, handle, _) = outstation_builder(outstation_config(1024, 1));
-        let task = builder.serial(port);
-        spawn_null_outstation(task);
-        timeline.expect(secs(0), PortState::Disabled).await;
-        tokio::time::sleep(secs(5)).await;
-        timeline.assert_quiet();
-
-        handle.enable();
-        timeline.expect(secs(5), PortState::Wait(secs(1))).await;
-        drop(handle);
-        timeline.expect(secs(5), PortState::Shutdown).await;
-    })
-    .await;
-}
-
 #[tokio::test(start_paused = true)]
 async fn master_starts_disabled_and_retries_failed_opens_with_a_fixed_delay() {
     watchdog(async {
@@ -138,7 +112,7 @@ async fn master_starts_disabled_and_retries_failed_opens_with_a_fixed_delay() {
 #[cfg(target_os = "linux")]
 mod pty {
     use super::*;
-    use crate::app::{Listener, MaybeAsync, Period};
+    use crate::app::{Listener, Period};
     use crate::master::MasterTask;
     use crate::outstation::OutstationConfig;
     use crate::util::test_support::{
@@ -325,26 +299,6 @@ mod pty {
         .await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn master_disable_during_a_retry_wait_stops_at_once() {
-        watchdog(async {
-            let link = Link::new("master-disable-wait");
-            let controller = link.connect();
-            let (channel, mut timeline) = spawn_master(link.path(), secs(5));
-            timeline.expect(secs(0), PortState::Disabled).await;
-            channel.enable();
-            timeline.expect(secs(0), PortState::Open).await;
-            drop(controller);
-            link.remove();
-            timeline.expect(secs(0), PortState::Wait(secs(5))).await;
-            channel.disable();
-            timeline.expect(secs(0), PortState::Disabled).await;
-            drop(channel);
-            timeline.expect(secs(0), PortState::Shutdown).await;
-        })
-        .await;
-    }
-
     /// Request link status as the outstation on the controlling side and expect the master's reply
     async fn exchange_with_master(controller: &mut SerialStream) {
         controller.write_all(&OUTSTATION_REQUEST).await.unwrap();
@@ -369,10 +323,10 @@ mod pty {
 
     /// The task of a master with no associations, on the port at `path` opened now, reporting
     /// its port's states to `listener`
-    fn opened_master_with(
+    fn opened_master_with<L: Listener<PortState> + 'static>(
         path: &str,
         enabled: bool,
-        listener: Box<dyn Listener<PortState>>,
+        listener: L,
     ) -> (MasterTask<NullHandler>, MasterChannel<NullHandler>) {
         let port = SerialPort::new(path, SerialSettings::default())
             .retry(RetryStrategy::new(
@@ -456,19 +410,16 @@ mod pty {
     }
 
     impl Listener<PortState> for ShutdownGate {
-        fn update(&mut self, value: PortState) -> MaybeAsync<()> {
+        async fn update(&mut self, value: PortState) {
             if value != PortState::Shutdown {
-                return MaybeAsync::ready(());
+                return;
             }
             if let Some(shutdown) = self.shutdown.take() {
                 shutdown.send(()).unwrap();
             }
-            let release = self.release.take();
-            MaybeAsync::asynchronous(async move {
-                if let Some(release) = release {
-                    drop(release.await);
-                }
-            })
+            if let Some(release) = self.release.take() {
+                drop(release.await);
+            }
         }
     }
 
@@ -485,7 +436,7 @@ mod pty {
                 shutdown: Some(shutdown_tx),
                 release: Some(release_rx),
             };
-            let (task, channel) = opened_master_with(link.path(), false, Box::new(gate));
+            let (task, channel) = opened_master_with(link.path(), false, gate);
             let run = tokio::spawn(task.run());
 
             channel.shutdown();

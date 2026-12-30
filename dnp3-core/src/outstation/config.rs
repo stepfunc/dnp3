@@ -10,8 +10,7 @@ use core::net::SocketAddr;
 use core::num::NonZeroU16;
 
 use crate::driver::PhysAddr;
-use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
-use crate::transport::reader::ReceiveConfig;
+use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode, LinkReadMode};
 use crate::util::clock::MonotonicTime;
 
 /// The settings of a channel, which its outstations share
@@ -33,8 +32,7 @@ impl Default for ChannelConfig {
 }
 
 impl ChannelConfig {
-    /// Size of the buffer for received requests, i.e. the transport reassembly buffer
-    /// (default: [`BufferSize::default`])
+    /// Size of the buffer for received requests (default: [`BufferSize::default`])
     #[must_use]
     pub fn rx_buffer_size(self, value: BufferSize) -> Self {
         Self {
@@ -46,8 +44,7 @@ impl ChannelConfig {
     /// Period without any message from the master before the channel sends REQUEST_LINK_STATUS;
     /// `None` disables keep-alives (default: 60 seconds)
     ///
-    /// The first outstation added to the channel sends it, from its address, once that outstation
-    /// has no response or confirm wait in progress, ahead of its next unsolicited response.
+    /// The first outstation added to the channel sends it, from its address.
     #[must_use]
     pub fn keep_alive(self, value: Option<Period>) -> Self {
         Self {
@@ -62,38 +59,41 @@ impl ChannelConfig {
 /// Built with [`OutstationConfig::new`] and consuming setters for everything that has a default.
 #[derive(Copy, Clone, Debug)]
 pub struct OutstationConfig {
-    pub(crate) outstation_address: EndpointAddress,
-    pub(crate) master_address: EndpointAddress,
-    pub(crate) solicited_buffer_size: BufferSize,
+    /// what a session reads while it runs
+    pub(crate) session: SessionConfig,
     pub(crate) unsolicited_buffer_size: BufferSize,
+    pub(crate) support_unsolicited: bool,
+    pub(crate) respond_to_self_address: bool,
+    pub(crate) parse_zero_length_strings: bool,
+}
+
+/// The settings an outstation session reads while it runs; the rest of [`OutstationConfig`] is
+/// read only when the session is built
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct SessionConfig {
+    /// the station's own link address, which its frames come from
+    pub(crate) outstation_address: EndpointAddress,
+    /// the master a session accepts requests from when `begin_session` names none
+    pub(crate) master_address: EndpointAddress,
+    /// the size of a solicited response, which bounds the controls of a request by their echo
+    pub(crate) solicited_buffer_size: BufferSize,
     pub(crate) confirm_timeout: Period,
     pub(crate) select_timeout: Period,
-    pub(crate) respond_to_self_address: bool,
     pub(crate) process_broadcast: bool,
-    pub(crate) support_unsolicited: bool,
     pub(crate) respond_to_any_master: bool,
     pub(crate) max_unsolicited_retries: Option<usize>,
     pub(crate) unsolicited_retry_delay: Period,
     pub(crate) unsolicited_hold: Option<UnsolicitedHold>,
     pub(crate) max_controls_per_request: Option<u16>,
     pub(crate) max_non_read_headers: u16,
-    pub(crate) parse_zero_length_strings: bool,
 }
 
 /// How long the outstation gathers events before it starts an unsolicited response series
 ///
 /// The first event queued in a class the master enabled starts the hold, and later events don't
-/// restart it. When the hold expires, the outstation reports every event queued in the enabled
-/// classes. With a count, it reports them as soon as that many are queued in the enabled classes
-/// together, without waiting for the hold to expire.
-///
-/// Events that don't fit one response go right after its confirm. The hold applies only to the
-/// start of a new series: the null unsolicited response at startup, retries, and the series after
-/// a failed one's retry delay aren't held.
-///
-/// An event never goes later than its hold. It can go sooner when the events held before it leave
-/// the queue (taken by a READ, returned and read again, disabled, or dropped when their class
-/// overflows) before the outstation looks again, since it then keeps their deadline.
+/// restart it. When the hold expires, or with a count once that many events are queued, the
+/// outstation reports every event queued in the enabled classes. Retries and the null unsolicited
+/// response at startup aren't held.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct UnsolicitedHold {
     hold: Period,
@@ -150,21 +150,23 @@ impl OutstationConfig {
     /// An outstation at `outstation_address`, with defaults for everything else
     pub fn new(outstation_address: EndpointAddress) -> Self {
         Self {
-            outstation_address,
-            master_address: Self::DEFAULT_MASTER_ADDRESS,
-            solicited_buffer_size: BufferSize::default(),
+            session: SessionConfig {
+                outstation_address,
+                master_address: Self::DEFAULT_MASTER_ADDRESS,
+                solicited_buffer_size: BufferSize::default(),
+                confirm_timeout: Self::DEFAULT_TIMEOUT,
+                select_timeout: Self::DEFAULT_TIMEOUT,
+                process_broadcast: false,
+                respond_to_any_master: false,
+                max_unsolicited_retries: None,
+                unsolicited_retry_delay: Self::DEFAULT_UNSOLICITED_RETRY_DELAY,
+                unsolicited_hold: None,
+                max_controls_per_request: None,
+                max_non_read_headers: Self::DEFAULT_MAX_NON_READ_HEADERS,
+            },
             unsolicited_buffer_size: BufferSize::default(),
-            confirm_timeout: Self::DEFAULT_TIMEOUT,
-            select_timeout: Self::DEFAULT_TIMEOUT,
-            respond_to_self_address: false,
-            process_broadcast: false,
             support_unsolicited: false,
-            respond_to_any_master: false,
-            max_unsolicited_retries: None,
-            unsolicited_retry_delay: Self::DEFAULT_UNSOLICITED_RETRY_DELAY,
-            unsolicited_hold: None,
-            max_controls_per_request: None,
-            max_non_read_headers: Self::DEFAULT_MAX_NON_READ_HEADERS,
+            respond_to_self_address: false,
             parse_zero_length_strings: false,
         }
     }
@@ -172,98 +174,76 @@ impl OutstationConfig {
     /// Address of the master the outstation answers (default: 1)
     ///
     /// The outstation discards a request from any other master, unless
-    /// [`respond_to_any_master`](Self::respond_to_any_master) is on. A session begun with a master
-    /// address ([`Outstation::begin_session`](crate::outstation::Outstation::begin_session)) uses
-    /// that address instead.
+    /// [`respond_to_any_master`](Self::respond_to_any_master) is on. A session can use another
+    /// master address: in the dnp3 crate, a TCP client's `ConnectionInfo::master_address`, and in
+    /// this crate, [`Outstation::begin_session`](crate::outstation::Outstation::begin_session).
     #[must_use]
-    pub fn master_address(self, value: EndpointAddress) -> Self {
-        Self {
-            master_address: value,
-            ..self
-        }
+    pub fn master_address(mut self, value: EndpointAddress) -> Self {
+        self.session.master_address = value;
+        self
     }
 
     /// Size of the buffer for transmitted solicited responses (default: [`BufferSize::default`])
     ///
-    /// If an event can't fit as the first event in an empty response fragment, the outstation
-    /// drops it with a warning and goes on with the events after it. The size of the solicited or
-    /// unsolicited buffer being written decides whether it fits. Only an octet string event can
-    /// be that large: one of 255 bytes needs a buffer of 266 bytes.
+    /// An event that can't fit an empty response is dropped with a warning. Only an octet string
+    /// event can be that large: one of 255 bytes needs a buffer of 266 bytes.
     #[must_use]
-    pub fn solicited_buffer_size(self, value: BufferSize) -> Self {
-        Self {
-            solicited_buffer_size: value,
-            ..self
-        }
+    pub fn solicited_buffer_size(mut self, value: BufferSize) -> Self {
+        self.session.solicited_buffer_size = value;
+        self
     }
 
     /// Size of the buffer for transmitted unsolicited responses (default: [`BufferSize::default`])
     ///
-    /// An event that can't fit an empty unsolicited response fragment is dropped when an
-    /// unsolicited response meets it, as [`solicited_buffer_size`](Self::solicited_buffer_size)
-    /// describes.
+    /// An event that can't fit an empty unsolicited response is dropped, as
+    /// [`solicited_buffer_size`](Self::solicited_buffer_size) describes.
     #[must_use]
-    pub fn unsolicited_buffer_size(self, value: BufferSize) -> Self {
-        Self {
-            unsolicited_buffer_size: value,
-            ..self
-        }
+    pub fn unsolicited_buffer_size(mut self, value: BufferSize) -> Self {
+        self.unsolicited_buffer_size = value;
+        self
     }
 
     /// Confirm timeout for solicited and unsolicited responses (default: 5 seconds)
     #[must_use]
-    pub fn confirm_timeout(self, value: Period) -> Self {
-        Self {
-            confirm_timeout: value,
-            ..self
-        }
+    pub fn confirm_timeout(mut self, value: Period) -> Self {
+        self.session.confirm_timeout = value;
+        self
     }
 
     /// Timeout after which a matching OPERATE fails with
     /// [`CommandStatus::Timeout`](crate::app::control::CommandStatus::Timeout)
     /// (default: 5 seconds)
     #[must_use]
-    pub fn select_timeout(self, value: Period) -> Self {
-        Self {
-            select_timeout: value,
-            ..self
-        }
+    pub fn select_timeout(mut self, value: Period) -> Self {
+        self.session.select_timeout = value;
+        self
     }
 
     /// Respond to requests sent to the self address (default: `false`)
     ///
-    /// On a channel of several outstations, only the first one added that enables it answers the
-    /// self address, from its own address; enabling it on the others has no effect.
+    /// On a channel of several outstations, only the first one added that enables it answers.
     #[must_use]
-    pub fn respond_to_self_address(self, value: bool) -> Self {
-        Self {
-            respond_to_self_address: value,
-            ..self
-        }
+    pub fn respond_to_self_address(mut self, value: bool) -> Self {
+        self.respond_to_self_address = value;
+        self
     }
 
     /// Process valid broadcast requests (default: `false`)
     #[must_use]
-    pub fn process_broadcast(self, value: bool) -> Self {
-        Self {
-            process_broadcast: value,
-            ..self
-        }
+    pub fn process_broadcast(mut self, value: bool) -> Self {
+        self.session.process_broadcast = value;
+        self
     }
 
     /// Process ENABLE/DISABLE UNSOLICITED requests and produce unsolicited responses
     /// (default: `false`)
     ///
-    /// When enabled, the outstation sends a null unsolicited response when it starts, repeating it
-    /// until the master confirms it, and reports events in unsolicited responses only for the
-    /// classes the master enables. Both carry over from one session to the next. When disabled, it
-    /// answers ENABLE/DISABLE UNSOLICITED requests with IIN2.0 (NO_FUNC_CODE_SUPPORT).
+    /// When enabled, the outstation sends a null unsolicited response at startup until the master
+    /// confirms it, then reports events unsolicited for the classes the master enables.
     #[must_use]
-    pub fn support_unsolicited(self, value: bool) -> Self {
-        Self {
-            support_unsolicited: value,
-            ..self
-        }
+    pub fn support_unsolicited(mut self, value: bool) -> Self {
+        self.support_unsolicited = value;
+        self
     }
 
     /// Process every request as if it came from the configured master address (default: `false`)
@@ -271,43 +251,33 @@ impl OutstationConfig {
     /// This can make the configuration of some systems easier, but shouldn't be used when
     /// unsolicited reporting is also required.
     #[must_use]
-    pub fn respond_to_any_master(self, value: bool) -> Self {
-        Self {
-            respond_to_any_master: value,
-            ..self
-        }
+    pub fn respond_to_any_master(mut self, value: bool) -> Self {
+        self.session.respond_to_any_master = value;
+        self
     }
 
     /// Number of non-regenerated unsolicited retries to perform; `None` retries without limit
     /// (default: `None`)
     #[must_use]
-    pub fn max_unsolicited_retries(self, value: Option<usize>) -> Self {
-        Self {
-            max_unsolicited_retries: value,
-            ..self
-        }
+    pub fn max_unsolicited_retries(mut self, value: Option<usize>) -> Self {
+        self.session.max_unsolicited_retries = value;
+        self
     }
 
     /// Time to wait after a failed unsolicited response series before starting another series
     /// (default: 5 seconds)
     #[must_use]
-    pub fn unsolicited_retry_delay(self, value: Period) -> Self {
-        Self {
-            unsolicited_retry_delay: value,
-            ..self
-        }
+    pub fn unsolicited_retry_delay(mut self, value: Period) -> Self {
+        self.session.unsolicited_retry_delay = value;
+        self
     }
 
     /// How long to gather events before starting an unsolicited response series; `None` sends as
     /// soon as an event is queued (default: `None`)
-    ///
-    /// An event never goes later than its hold, and can go sooner as [`UnsolicitedHold`] says.
     #[must_use]
-    pub fn unsolicited_hold(self, value: Option<UnsolicitedHold>) -> Self {
-        Self {
-            unsolicited_hold: value,
-            ..self
-        }
+    pub fn unsolicited_hold(mut self, value: Option<UnsolicitedHold>) -> Self {
+        self.session.unsolicited_hold = value;
+        self
     }
 
     /// The most controls of one request that are selected or operated; `None` means no limit
@@ -315,46 +285,35 @@ impl OutstationConfig {
     ///
     /// The controls past it don't reach the application and are echoed with
     /// [`CommandStatus::TooManyOps`](crate::app::control::CommandStatus::TooManyOps). A SELECT
-    /// with any of them selects nothing, so the OPERATE that follows it echoes every control with
-    /// [`CommandStatus::NoSelect`](crate::app::control::CommandStatus::NoSelect).
+    /// with any of them selects nothing.
     ///
-    /// Whatever the limit, the outstation accepts a control request, even a
-    /// DIRECT_OPERATE_NO_RESPONSE, only if the echo of its controls fits a solicited response
-    /// ([`solicited_buffer_size`](Self::solicited_buffer_size)). It refuses a longer one whole,
-    /// without passing any of its controls to the application.
+    /// Whatever the limit, a control request, even one that gets no response, is refused whole if
+    /// its echo wouldn't fit a solicited response
+    /// ([`solicited_buffer_size`](Self::solicited_buffer_size)).
     #[must_use]
-    pub fn max_controls_per_request(self, value: Option<u16>) -> Self {
-        Self {
-            max_controls_per_request: value,
-            ..self
-        }
+    pub fn max_controls_per_request(mut self, value: Option<u16>) -> Self {
+        self.session.max_controls_per_request = value;
+        self
     }
 
     /// The most object headers a request other than a READ may carry (default: 128)
     ///
-    /// A request with more is rejected whole: none of it is processed. It's answered with IIN2.2
-    /// (PARAMETER_ERROR), unless it's a broadcast or its function has no response.
+    /// A request with more is rejected whole; any response to it sets IIN2.2 (PARAMETER_ERROR).
     #[must_use]
-    pub fn max_non_read_headers(self, value: u16) -> Self {
-        Self {
-            max_non_read_headers: value,
-            ..self
-        }
+    pub fn max_non_read_headers(mut self, value: u16) -> Self {
+        self.session.max_non_read_headers = value;
+        self
     }
 
     /// Parse empty octet strings encoded as g110v0 or g111v0 (default: false)
     ///
-    /// The specification doesn't permit this encoding for values, but some legacy devices report or
-    /// write empty strings with it. Leave this off unless a device needs it: a g110v0 range carries
-    /// no value bytes, so a header of a few bytes names up to 65,536 empty values.
-    ///
-    /// An ASSIGN_CLASS of octet strings by range doesn't depend on this setting.
+    /// The specification doesn't permit this encoding for values, but some legacy devices write
+    /// empty strings with it. Leave this off unless a device needs it: a header of a few bytes can
+    /// name up to 65,536 empty values.
     #[must_use]
-    pub fn parse_zero_length_strings(self, value: bool) -> Self {
-        Self {
-            parse_zero_length_strings: value,
-            ..self
-        }
+    pub fn parse_zero_length_strings(mut self, value: bool) -> Self {
+        self.parse_zero_length_strings = value;
+        self
     }
 }
 
@@ -402,11 +361,11 @@ impl OutstationTransport {
     }
 
     /// What the outstation reads, and where it sends what it starts
-    pub(crate) fn into_parts(self) -> (ReceiveConfig, PhysAddr) {
+    pub(crate) fn into_parts(self) -> (LinkConfig, PhysAddr) {
         match self.0 {
-            Transport::Stream(error_mode) => (ReceiveConfig::stream(error_mode), PhysAddr::NONE),
+            Transport::Stream(error_mode) => (LinkConfig::Stream(error_mode), PhysAddr::NONE),
             Transport::Udp { read_mode, remote } => (
-                ReceiveConfig::udp(read_mode),
+                LinkConfig::Udp(read_mode),
                 remote.map_or(PhysAddr::NONE, PhysAddr::from),
             ),
         }

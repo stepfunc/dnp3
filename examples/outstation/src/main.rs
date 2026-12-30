@@ -25,8 +25,8 @@ use tokio_util::codec::LinesCodec;
 use dnp3::serial::*;
 use dnp3::tcp::tls::*;
 use dnp3::udp::OutstationUdpConfig;
-use dnp3_cli_utils::serial::{DataBitsArg, FlowControlArg, ParityArg, StopBitsArg};
 use dnp3_cli_utils::LogLevel;
+use dnp3_cli_utils::serial::{DataBitsArg, FlowControlArg, ParityArg, StopBitsArg};
 
 /// Number of points of each type in the example's database
 const POINT_COUNT: u16 = 10;
@@ -293,8 +293,10 @@ async fn run_tcp_client(
     let outstation = add_outstation(&mut builder, cli.outstation_address, cli)?;
     // ANCHOR_END: outstation_builder
 
-    let client = TcpClient::new(EndpointList::new(endpoint.to_string()))
-        .listener(LogListener::create("client"));
+    // ANCHOR: create_tcp_client
+    let client =
+        TcpClient::new(EndpointList::new(endpoint)).listener(LogListener { name: "client" });
+    // ANCHOR_END: create_tcp_client
     // ANCHOR: run_outstation_task
     tokio::spawn(builder.tcp_client(client).run());
     // ANCHOR_END: run_outstation_task
@@ -342,7 +344,7 @@ async fn run_serial(
             Period::from_secs(1),
             Period::from_secs(60),
         ))
-        .listener(LogListener::create("port"));
+        .listener(LogListener { name: "port" });
     tokio::spawn(builder.serial(port).run());
     // ANCHOR_END: create_serial_server
     run_outstation(channel, vec![outstation]).await
@@ -375,7 +377,7 @@ async fn run_server(
     let task = server.add_channel(
         builder,
         AddressFilter::Any,
-        LogListener::create("connection"),
+        LogListener { name: "connection" },
     )?;
     tokio::spawn(task.run());
     // ANCHOR_END: tcp_server_add_outstation
@@ -656,14 +658,8 @@ fn get_ca_chain_config(
     entity_key: &Path,
 ) -> Result<TlsServerConfig, Box<dyn std::error::Error>> {
     // ANCHOR: tls_ca_chain_config
-    let config = TlsServerConfig::full_pki(
-        Some(domain.to_string()),
-        ca_cert,
-        entity_cert,
-        entity_key,
-        None, // no password
-        MinTlsVersion::V12,
-    )?;
+    let identity = TlsIdentityFiles::new(entity_cert, entity_key);
+    let config = TlsServerConfig::trust_ca(domain, ca_cert, &identity, MinTlsVersion::V1_2)?;
     // ANCHOR_END: tls_ca_chain_config
 
     Ok(config)
@@ -675,13 +671,8 @@ fn get_self_signed_config(
     entity_key: &Path,
 ) -> Result<TlsServerConfig, Box<dyn std::error::Error>> {
     // ANCHOR: tls_self_signed_config
-    let config = TlsServerConfig::self_signed(
-        peer_cert,
-        entity_cert,
-        entity_key,
-        None, // no password
-        MinTlsVersion::V12,
-    )?;
+    let identity = TlsIdentityFiles::new(entity_cert, entity_key);
+    let config = TlsServerConfig::pin_certificate(peer_cert, &identity, MinTlsVersion::V1_2)?;
     // ANCHOR_END: tls_self_signed_config
 
     Ok(config)
@@ -705,6 +696,12 @@ impl OutstationApplication for ExampleOutstationApplication {
             need_time: self.need_time,
             ..Default::default()
         }
+    }
+
+    fn current_time(&self) -> Option<Timestamp> {
+        // the system time, which a READ of the time reports, or None (no clock) if it's before
+        // 1970 or past what DNP3 can represent
+        Timestamp::try_from_system_time(std::time::SystemTime::now())
     }
 
     async fn write_absolute_time(&mut self, time: Timestamp) -> Result<(), RequestError> {
@@ -787,13 +784,13 @@ impl OutstationApplication for ExampleOutstationApplication {
     async fn end_assign_class(&mut self) {
         tracing::info!("end assigning classes: save them here");
     }
-    // ANCHOR_END: save_changes
 
     async fn write_device_attr(&mut self, attr: Attribute<'_>) -> bool {
         tracing::info!("write device attribute: {:?}", attr);
-        // Allow writing any attribute that has been defined as writable
+        // accept the value: a device would check it and save it here
         true
     }
+    // ANCHOR_END: save_changes
 
     // ANCHOR: control_handler
     async fn select_crob(
@@ -949,16 +946,9 @@ struct LogListener {
     name: &'static str,
 }
 
-impl LogListener {
-    fn create<T: std::fmt::Debug>(name: &'static str) -> Box<dyn Listener<T>> {
-        Box::new(Self { name })
-    }
-}
-
-impl<T: std::fmt::Debug> Listener<T> for LogListener {
-    fn update(&mut self, value: T) -> MaybeAsync<()> {
+impl<T: std::fmt::Debug + Send> Listener<T> for LogListener {
+    async fn update(&mut self, value: T) {
         tracing::info!("{} state: {value:?}", self.name);
-        MaybeAsync::ready(())
     }
 }
 

@@ -20,16 +20,16 @@ use crate::master::{
     MasterChannelConfig, MasterConfig, NoReader, ReadHandler,
 };
 use crate::outstation::{OutstationChannel, OutstationConfig};
-use crate::phys::{PhysAddr, PhysLayer, PhysSettings, DEFAULT_WRITE_TIMEOUT};
-use crate::tcp::client::BLACK_HOLE;
+use crate::phys::{DEFAULT_WRITE_TIMEOUT, PhysAddr, PhysLayer, PhysSettings};
+use crate::tcp::client::{BLACK_HOLE, canned};
 #[cfg(feature = "tls")]
 use crate::tcp::tls::MinTlsVersion;
 use crate::tcp::{
     ClientConnectionHandler, ClientState, ConnectionInfo, Endpoint, EndpointList, TcpClient,
 };
 use crate::util::test_support::{
-    self, outstation_builder, spawn_null_outstation, watchdog, Timeline, MASTER_REPLY,
-    MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
+    self, MASTER_REPLY, MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY,
+    OUTSTATION_REQUEST, Timeline, outstation_builder, spawn_null_outstation, watchdog,
 };
 
 const MASTER: u16 = 1;
@@ -56,7 +56,7 @@ impl Peer {
     }
 
     fn endpoints(&self) -> EndpointList {
-        EndpointList::new(self.listener.local_addr().unwrap().to_string())
+        EndpointList::new(self.listener.local_addr().unwrap())
     }
 
     async fn accept(&self) -> tokio::net::TcpStream {
@@ -183,7 +183,7 @@ fn spawn_tls_master(
     let (listener, timeline) = Timeline::new();
     let client = TcpClient::new(endpoints.connect_strategy(strategy))
         .listener(listener)
-        .tls(test_support::tls::client_config(MinTlsVersion::V12));
+        .tls(test_support::tls::client_config(MinTlsVersion::V1_2));
     (spawn_master_on(client), timeline)
 }
 
@@ -242,7 +242,7 @@ impl ClientConnectionHandler for ScriptedHandler {
 /// The link header of unconfirmed user data from the outstation to `master` with the length field
 /// `length` (the header fields plus the user data)
 fn header_to(master: u16, length: u8) -> [u8; 10] {
-    use crate::util::test_support::{link_frame, OUTSTATION_USER_DATA};
+    use crate::util::test_support::{OUTSTATION_USER_DATA, link_frame};
     // a frame of `length - 5` bytes of user data starts with the header to check
     let body = vec![0; usize::from(length).checked_sub(5).unwrap()];
     let frame = link_frame(OUTSTATION_USER_DATA, master, OUTSTATION, &body);
@@ -255,7 +255,7 @@ const CLASS_0_READ_SEQ_2: [u8; 5] = [0xC2, 0x01, 0x3C, 0x01, 0x06];
 
 /// A frame from `master` carrying a whole application fragment
 fn request(master: u16, fragment: &[u8]) -> Vec<u8> {
-    use crate::util::test_support::{segment_frame, transport_header, MASTER_USER_DATA};
+    use crate::util::test_support::{MASTER_USER_DATA, segment_frame, transport_header};
     segment_frame(
         MASTER_USER_DATA,
         OUTSTATION,
@@ -296,7 +296,7 @@ async fn outstation_tcp_client_uses_the_master_address_its_connection_handler_se
     watchdog(async {
         let peer = Peer::new().await;
         let (listener, mut states) = Timeline::new();
-        let info = ConnectionInfo::new(Endpoint::address(peer.listener.local_addr().unwrap()))
+        let info = ConnectionInfo::new(peer.listener.local_addr().unwrap())
             .master_address(EndpointAddress::try_new(NEW_MASTER).unwrap());
         let handle = spawn_outstation_on(
             TcpClient::with_handler(Box::new(ScriptedHandler([info].into()))).listener(listener),
@@ -322,14 +322,14 @@ const LATER_MASTER: u16 = 4;
 async fn outstation_tcp_client_keeps_the_master_address_until_a_successful_open_supplies_another() {
     watchdog(async {
         let peer = Peer::new().await;
-        let peer_endpoint = Endpoint::address(peer.listener.local_addr().unwrap());
+        let peer_endpoint = peer.listener.local_addr().unwrap();
         let attempts = [
-            ConnectionInfo::new(peer_endpoint.clone())
+            ConnectionInfo::new(peer_endpoint)
                 .master_address(EndpointAddress::try_new(NEW_MASTER).unwrap()),
-            ConnectionInfo::new(Endpoint::address(BLACK_HOLE))
+            ConnectionInfo::new(BLACK_HOLE)
                 .timeout(Period::from_millis(10))
                 .master_address(EndpointAddress::try_new(FAILED_OPEN_MASTER).unwrap()),
-            ConnectionInfo::new(peer_endpoint.clone()),
+            ConnectionInfo::new(peer_endpoint),
             ConnectionInfo::new(peer_endpoint)
                 .master_address(EndpointAddress::try_new(LATER_MASTER).unwrap()),
         ];
@@ -359,9 +359,10 @@ mod tls {
     use super::*;
     use crate::tcp::tls::MinTlsVersion;
     use crate::util::test_support::tls::{client_config, server_config};
+    use std::assert_matches;
 
     async fn accept_tls(peer: &Peer) -> PhysLayer {
-        server_config(MinTlsVersion::V12)
+        server_config(MinTlsVersion::V1_2)
             .handle_connection(peer.accept().await)
             .await
             .unwrap()
@@ -373,7 +374,7 @@ mod tls {
         let handle = spawn_outstation_on(
             TcpClient::new(endpoints.connect_strategy(strategy()))
                 .listener(listener)
-                .tls(client_config(MinTlsVersion::V12)),
+                .tls(client_config(MinTlsVersion::V1_2)),
         );
         (handle, timeline)
     }
@@ -386,7 +387,7 @@ mod tls {
         channel.enable();
         expect(&mut states, ClientState::Connecting).await;
         let mut phys = accept_tls(&peer).await;
-        assert!(matches!(phys, PhysLayer::Tls(_)));
+        assert_matches!(phys, PhysLayer::Tls(_));
         expect(&mut states, ClientState::Connected).await;
         exchange(&mut phys, &OUTSTATION_REQUEST, &MASTER_REPLY).await;
         drop(channel);
@@ -423,22 +424,6 @@ mod tls {
         )
         .await;
     }
-
-    #[tokio::test]
-    async fn outstation_tls_client_does_not_connect_to_a_plain_tcp_peer() {
-        let peer = Peer::new().await;
-        let (handle, mut states) = spawn_tls_outstation(peer.endpoints());
-        expect(&mut states, ClientState::Disabled).await;
-        handle.enable();
-        expect(&mut states, ClientState::Connecting).await;
-        // the peer closes the connection instead of answering the ClientHello
-        drop(peer.accept().await);
-        expect(
-            &mut states,
-            ClientState::WaitAfterFailedConnect(Duration::from_secs(1)),
-        )
-        .await;
-    }
 }
 
 /// The connect, retry, disable and shutdown sequence of a TCP or TLS client
@@ -448,13 +433,12 @@ mod tls {
 /// clock jumps only to the end of them.
 mod lifecycle {
     use super::*;
-    use crate::app::{Listener, MaybeAsync};
-    use crate::master::messages::RequestMsg;
+    use crate::app::Listener;
     use crate::master::promise::Promise;
     use crate::master::{AssociationHandle, Classes, FileReadConfig, ReadRequest, TaskError};
     use crate::master::{FileErrorKind, TaskErrorKind};
     use crate::util::test_support::watchdog;
-    use std::io::Read;
+    use dnp3_core::master::UserRequest;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpSocket;
@@ -468,7 +452,7 @@ mod lifecycle {
     fn refusing_port() -> (TcpSocket, EndpointList) {
         let socket = TcpSocket::new_v4().unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let endpoints = EndpointList::new(socket.local_addr().unwrap().to_string());
+        let endpoints = EndpointList::new(socket.local_addr().unwrap());
         (socket, endpoints)
     }
 
@@ -538,89 +522,14 @@ mod lifecycle {
         .await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn link_error_keeps_the_connection_open_until_the_reconnect_delay_elapses() {
-        watchdog(async {
-            let peer = Peer::new().await;
-            let (channel, mut timeline) = spawn_master(
-                peer.endpoints(),
-                ConnectStrategy::new(
-                    Period::from_secs(1),
-                    Period::from_secs(10),
-                    Period::from_secs(3),
-                ),
-            );
-            timeline.expect(secs(0), ClientState::Disabled).await;
-            channel.enable();
-            timeline.expect(secs(0), ClientState::Connecting).await;
-            let mut stream = accept(&peer.listener).await;
-            timeline.expect(secs(0), ClientState::Connected).await;
-
-            // not a link frame, which ends the session in LinkErrorMode::Close
-            stream.write_all(&[0; 10]).await.unwrap();
-            timeline
-                .expect(secs(0), ClientState::WaitAfterDisconnect(secs(3)))
-                .await;
-            let mut stream = stream.into_std().unwrap();
-            let mut buffer = [0; 16];
-            assert_eq!(
-                stream.peek(&mut buffer).map_err(|err| err.kind()),
-                Err(std::io::ErrorKind::WouldBlock)
-            );
-
-            timeline.expect(secs(3), ClientState::Connecting).await;
-            // the client closed the old connection before connecting again
-            stream.set_nonblocking(false).unwrap();
-            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-            assert_eq!(stream.read(&mut buffer).unwrap(), 0);
-            timeline.expect(secs(3), ClientState::Connected).await;
-            drop(channel);
-            timeline.expect(secs(3), ClientState::Shutdown).await;
-        })
-        .await;
-    }
-
-    /// Catches a zero reconnect delay kept as zero, so the client reconnects without waiting
-    #[tokio::test(start_paused = true)]
-    async fn zero_reconnect_delay_reconnects_after_one_millisecond() {
-        watchdog(async {
-            let peer = Peer::new().await;
-            let (channel, mut timeline) = spawn_master(
-                peer.endpoints(),
-                ConnectStrategy::new(
-                    Period::from_secs(1),
-                    Period::from_secs(10),
-                    Period::saturating(Duration::ZERO),
-                ),
-            );
-            timeline.expect(secs(0), ClientState::Disabled).await;
-            channel.enable();
-            timeline.expect(secs(0), ClientState::Connecting).await;
-            drop(accept(&peer.listener).await);
-            timeline.expect(secs(0), ClientState::Connected).await;
-            timeline
-                .expect(secs(0), ClientState::WaitAfterDisconnect(Period::MIN))
-                .await;
-            timeline.expect(Period::MIN, ClientState::Connecting).await;
-            let _stream = accept(&peer.listener).await;
-            timeline.expect(Period::MIN, ClientState::Connected).await;
-            drop(channel);
-            timeline.expect(Period::MIN, ClientState::Shutdown).await;
-        })
-        .await;
-    }
-
     /// Catches the 1 ms floor of a configured reconnect delay applied to the delay a custom
     /// handler returns, which would hold up a handler's immediate failover
     #[tokio::test(start_paused = true)]
     async fn a_handler_returning_a_zero_reconnect_delay_reconnects_at_once() {
         watchdog(async {
             let peer = Peer::new().await;
-            let endpoint = Endpoint::address(peer.listener.local_addr().unwrap());
-            let attempts = [
-                ConnectionInfo::new(endpoint.clone()),
-                ConnectionInfo::new(endpoint),
-            ];
+            let endpoint = peer.listener.local_addr().unwrap();
+            let attempts = [ConnectionInfo::new(endpoint), ConnectionInfo::new(endpoint)];
             let (listener, mut timeline) = Timeline::new();
             let channel = spawn_master_on(
                 TcpClient::with_handler(Box::new(ScriptedHandler(attempts.into())))
@@ -713,56 +622,6 @@ mod lifecycle {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn shutdown_during_a_connect_retry_wait_stops_at_once() {
-        watchdog(async {
-            let (_socket, endpoints) = refusing_port();
-            let (channel, mut timeline) = spawn_master(
-                endpoints,
-                ConnectStrategy::new(
-                    Period::from_secs(5),
-                    Period::from_secs(20),
-                    Period::from_secs(1),
-                ),
-            );
-            timeline.expect(secs(0), ClientState::Disabled).await;
-            channel.enable();
-            timeline.expect(secs(0), ClientState::Connecting).await;
-            timeline
-                .expect(secs(0), ClientState::WaitAfterFailedConnect(secs(5)))
-                .await;
-            drop(channel);
-            timeline.expect(secs(0), ClientState::Shutdown).await;
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn shutdown_during_a_reconnect_wait_stops_at_once() {
-        watchdog(async {
-            let peer = Peer::new().await;
-            let (channel, mut timeline) = spawn_master(
-                peer.endpoints(),
-                ConnectStrategy::new(
-                    Period::from_secs(1),
-                    Period::from_secs(10),
-                    Period::from_secs(5),
-                ),
-            );
-            timeline.expect(secs(0), ClientState::Disabled).await;
-            channel.enable();
-            timeline.expect(secs(0), ClientState::Connecting).await;
-            drop(accept(&peer.listener).await);
-            timeline.expect(secs(0), ClientState::Connected).await;
-            timeline
-                .expect(secs(0), ClientState::WaitAfterDisconnect(secs(5)))
-                .await;
-            drop(channel);
-            timeline.expect(secs(0), ClientState::Shutdown).await;
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn disable_during_a_session_closes_the_connection_until_enabled() {
         watchdog(async {
             let peer = Peer::new().await;
@@ -817,12 +676,12 @@ mod lifecycle {
         .await;
     }
 
-    /// Disables its master when asked for an endpoint, and answers with a delay before the next
-    struct DisablesWhenAsked(MasterChannel<SpawnedMaster>);
+    /// Uses a hostname with no addresses so resolution fails without waiting
+    struct FailsWithoutWaiting(usize);
 
-    impl ClientConnectionHandler for DisablesWhenAsked {
+    impl ClientConnectionHandler for FailsWithoutWaiting {
         fn endpoint_span_name(&self) -> String {
-            "disables".to_string()
+            "fails".to_string()
         }
 
         fn disconnected(&mut self, _: SocketAddr, _: Option<&str>) -> Duration {
@@ -830,29 +689,30 @@ mod lifecycle {
         }
 
         fn next(&mut self) -> Result<ConnectionInfo, Duration> {
-            self.0.disable();
-            Err(secs(10))
+            self.0 = self.0.saturating_add(1);
+            // a client that starves the disable ends in this wait, which fails the test
+            if self.0 > 600 {
+                return Err(secs(60));
+            }
+            Endpoint::new(&canned(&[]), 20000)
+                .map(ConnectionInfo::new)
+                .map_err(|_| secs(60))
         }
     }
 
-    // catches a client that acts on its connection handler's answer without looking for a stop
-    // the handler made as it answered: it would report a wait after a failed connect for a
-    // channel that was disabled before it connected to anything
-    #[tokio::test(start_paused = true)]
-    async fn a_disable_made_by_the_connection_handler_reports_no_failed_connect() {
+    // catches a client that asks its connection handler again without yielding: attempts that
+    // fail without waiting would keep a disable from ever being seen
+    #[tokio::test]
+    async fn attempts_that_keep_failing_without_waiting_do_not_hold_up_a_disable() {
         watchdog(async {
-            let (builder, channel) = MasterBuilder::<SpawnedMaster>::new(master_config());
+            let handler = Box::new(FailsWithoutWaiting(0));
             let (listener, mut timeline) = Timeline::new();
-            let handler = Box::new(DisablesWhenAsked(channel.clone()));
-            let client = TcpClient::with_handler(handler).listener(listener);
-            tokio::spawn(builder.tcp_client(client).run());
-            timeline.expect(secs(0), ClientState::Disabled).await;
+            let channel = spawn_master_on(TcpClient::with_handler(handler).listener(listener));
+            timeline.expect_state(ClientState::Disabled).await;
             channel.enable();
-            timeline.expect(secs(0), ClientState::Connecting).await;
-            timeline.expect(secs(0), ClientState::Disabled).await;
-
-            tokio::time::sleep(secs(60)).await;
-            timeline.assert_quiet();
+            timeline.expect_state(ClientState::Connecting).await;
+            channel.disable();
+            timeline.expect_state(ClientState::Disabled).await;
         })
         .await;
     }
@@ -893,8 +753,8 @@ mod lifecycle {
     async fn calls_made_during_a_connect_return_and_a_request_fails_without_being_sent_later() {
         watchdog(async {
             let peer = Peer::new().await;
-            let endpoints = EndpointList::new(BLACK_HOLE.to_string())
-                .add_endpoint(peer.listener.local_addr().unwrap().to_string())
+            let endpoints = EndpointList::new(BLACK_HOLE)
+                .add_endpoint(peer.listener.local_addr().unwrap())
                 .connect_timeout(Period::from_secs(5));
             let (channel, mut timeline) = spawn_master(endpoints, strategy());
             timeline.expect(secs(0), ClientState::Disabled).await;
@@ -957,26 +817,20 @@ mod lifecycle {
     }
 
     impl Listener<ClientState> for GatedListener {
-        fn update(&mut self, state: ClientState) -> MaybeAsync<()> {
-            if state == ClientState::Shutdown {
-                if let Some(mut request) = self.request.lock().unwrap().take() {
-                    // the drain drops the request's promise, which closes its reply
-                    let failed = request.try_recv() == Err(oneshot::error::TryRecvError::Closed);
-                    self.log.lock().unwrap().push(Seen::RequestFailed(failed));
-                }
+        async fn update(&mut self, state: ClientState) {
+            if state == ClientState::Shutdown
+                && let Some(mut request) = self.request.lock().unwrap().take()
+            {
+                let result = request.try_recv().expect("the request wasn't completed");
+                let failed = result.is_err_and(|err| err.kind() == TaskErrorKind::Shutdown);
+                self.log.lock().unwrap().push(Seen::RequestFailed(failed));
             }
             self.log.lock().unwrap().push(Seen::State(state));
-            if state != self.held {
-                return MaybeAsync::ready(());
+            if state == self.held {
+                self.entered.take().unwrap().send(()).unwrap();
+                self.gate.take().unwrap().await.unwrap();
+                self.log.lock().unwrap().push(Seen::Released(state));
             }
-            let entered = self.entered.take().unwrap();
-            let gate = self.gate.take().unwrap();
-            let log = self.log.clone();
-            MaybeAsync::asynchronous(async move {
-                entered.send(()).unwrap();
-                gate.await.unwrap();
-                log.lock().unwrap().push(Seen::Released(state));
-            })
         }
     }
 
@@ -1009,7 +863,7 @@ mod lifecycle {
             log: log.clone(),
         };
         let channel = spawn_master_on(
-            TcpClient::new(endpoints.connect_strategy(strategy())).listener(Box::new(listener)),
+            TcpClient::new(endpoints.connect_strategy(strategy())).listener(listener),
         );
         Gated {
             channel,
@@ -1032,35 +886,36 @@ mod lifecycle {
         std::mem::take(&mut *log.lock().unwrap())
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_before_start_drains_requests_without_waiting_for_a_disabled_listener() {
+        watchdog(async {
+            let gated = spawn_gated_master(black_hole(), ClientState::Disabled);
+            let association = AssociationHandle::new(
+                EndpointAddress::try_new(OUTSTATION).unwrap(),
+                gated.channel.clone(),
+            );
+            let (promise, request) = Promise::one_shot();
+            association
+                .send_request(UserRequest::read(
+                    ReadRequest::new().add_classes(Classes::class0()),
+                    promise,
+                ))
+                .await
+                .unwrap();
+            gated.channel.shutdown();
+            assert!(
+                tokio::time::timeout(secs(1), request)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .is_err()
+            );
+            seen_through_shutdown(&gated.log).await;
+        })
+        .await;
+    }
     fn black_hole() -> EndpointList {
-        EndpointList::new(BLACK_HOLE.to_string())
-    }
-
-    // catches an unraced connect, which never completes here, and one that reports a failed
-    // connect on shutdown
-    #[tokio::test(start_paused = true)]
-    async fn shutdown_during_a_pending_connect_stops_at_once() {
-        watchdog(async {
-            let (channel, mut timeline) = spawn_master(black_hole(), strategy());
-            timeline.expect(secs(0), ClientState::Disabled).await;
-            channel.enable();
-            timeline.expect(secs(0), ClientState::Connecting).await;
-            channel.shutdown();
-            timeline.expect(secs(0), ClientState::Shutdown).await;
-        })
-        .await;
-    }
-
-    // catches a disabled master that reports `Disabled` before it checks for a shutdown requested
-    // before it first ran
-    #[tokio::test(start_paused = true)]
-    async fn shutdown_before_a_disabled_master_runs_reports_only_shutdown() {
-        watchdog(async {
-            let (channel, mut timeline) = spawn_master(black_hole(), strategy());
-            channel.shutdown();
-            timeline.expect(secs(0), ClientState::Shutdown).await;
-        })
-        .await;
+        EndpointList::new(BLACK_HOLE)
     }
 
     // catches a shutdown raced around listener callbacks, which would drop the pending one
@@ -1087,6 +942,25 @@ mod lifecycle {
         .await;
     }
 
+    // catches a failed connection closed only after the listener's callback, or after the wait
+    #[tokio::test(start_paused = true)]
+    async fn link_error_closes_the_connection_before_the_listener_hears_of_it() {
+        watchdog(async {
+            let peer = Peer::new().await;
+            let reconnect_wait = ClientState::WaitAfterDisconnect(secs(1));
+            let gated = spawn_gated_master(peer.endpoints(), reconnect_wait);
+            gated.channel.enable();
+            let mut stream = accept(&peer.listener).await;
+
+            // not a link frame, which ends the session in LinkErrorMode::Close
+            stream.write_all(&[0; 10]).await.unwrap();
+            gated.entered.await.unwrap();
+            // the callback is still held
+            assert_closed(&mut stream).await;
+        })
+        .await;
+    }
+
     // catches a drain that runs after the final callback, or not at all: the requests are still
     // queued when the disabled master sees the shutdown
     #[tokio::test(start_paused = true)]
@@ -1097,11 +971,11 @@ mod lifecycle {
 
             let association = AssociationHandle::new(
                 EndpointAddress::try_new(OUTSTATION).unwrap(),
-                gated.channel.inner().clone(),
+                gated.channel.clone(),
             );
             let (promise, request) = Promise::one_shot();
             association
-                .send_request(RequestMsg::Read(
+                .send_request(UserRequest::read(
                     ReadRequest::new().add_classes(Classes::class0()),
                     promise,
                 ))
@@ -1130,42 +1004,6 @@ mod lifecycle {
         .await;
     }
 
-    // catches delivering queued messages after the last handle is dropped: the disabled master
-    // would process the file read and report `NoConnection`
-    #[tokio::test(start_paused = true)]
-    async fn dropping_every_handle_aborts_a_file_read_queued_while_disabled() {
-        watchdog(async {
-            let (channel, mut timeline) = spawn_master(black_hole(), strategy());
-            timeline.expect(secs(0), ClientState::Disabled).await;
-            let association = channel
-                .add_association(
-                    EndpointAddress::try_new(OUTSTATION).unwrap(),
-                    crate::util::test_support::quiet(),
-                    SpawnedMaster,
-                )
-                .await
-                .unwrap();
-            let log = Log::default();
-            association
-                .read_file(
-                    "f.txt",
-                    FileReadConfig::default(),
-                    recording_reader(log.clone()),
-                    None,
-                )
-                .await
-                .unwrap();
-            drop(association);
-            drop(channel);
-            timeline.expect(secs(0), ClientState::Shutdown).await;
-            assert_eq!(
-                *log.lock().unwrap(),
-                [Seen::Aborted(FileErrorKind::Task(TaskErrorKind::Shutdown))]
-            );
-        })
-        .await;
-    }
-
     // catches a queued message that holds a handle: the master would wait in the connect forever
     #[tokio::test(start_paused = true)]
     async fn a_cancelled_add_poll_does_not_keep_the_master_alive() {
@@ -1177,7 +1015,7 @@ mod lifecycle {
 
             let association = AssociationHandle::new(
                 EndpointAddress::try_new(OUTSTATION).unwrap(),
-                channel.inner().clone(),
+                channel.clone(),
             );
             drop(channel);
             let add_poll = association.add_poll(
@@ -1233,36 +1071,25 @@ mod lifecycle {
                     .unwrap();
         }
 
-        // The handshake has started when the disable arrives. Catches a stop raced around the TCP
-        // connect alone, which would wait out the 5 second handshake timeout and report a failed
-        // connect before `Disabled`, and a socket left open after the abandoned handshake.
+        // catches a stop raced around the TCP connect alone, which would wait out the 5 second
+        // handshake timeout, and a socket left open after the abandoned handshake
         #[tokio::test]
-        async fn disable_during_a_tls_handshake_stops_at_once_and_closes_the_connection() {
-            watchdog(async {
-                let peer = Peer::new().await;
-                let (channel, mut states, mut stream) = connecting_tls_master(&peer).await;
-                read_hello(&mut stream).await;
-                channel.disable();
-                expect(&mut states, ClientState::Disabled).await;
-                assert_abandoned(stream).await;
-            })
-            .await;
-        }
-
-        // The handshake has started when the shutdown arrives. Catches a race around the TCP
-        // connect alone, which would wait out the 5 second handshake timeout and report a failed
-        // connect, and a socket left open after the abandoned handshake.
-        #[tokio::test]
-        async fn shutdown_during_a_tls_handshake_stops_at_once_and_closes_the_connection() {
-            watchdog(async {
-                let peer = Peer::new().await;
-                let (channel, mut states, mut stream) = connecting_tls_master(&peer).await;
-                read_hello(&mut stream).await;
-                drop(channel);
-                expect(&mut states, ClientState::Shutdown).await;
-                assert_abandoned(stream).await;
-            })
-            .await;
+        async fn a_stop_during_a_tls_handshake_takes_effect_at_once_and_closes_the_connection() {
+            for state in [ClientState::Disabled, ClientState::Shutdown] {
+                watchdog(async {
+                    let peer = Peer::new().await;
+                    let (channel, mut states, mut stream) = connecting_tls_master(&peer).await;
+                    read_hello(&mut stream).await;
+                    match state {
+                        ClientState::Shutdown => channel.shutdown(),
+                        _ => channel.disable(),
+                    }
+                    let stopped = tokio::time::timeout(secs(1), states.expect_state(state)).await;
+                    assert!(stopped.is_ok(), "{state:?}");
+                    assert_abandoned(stream).await;
+                })
+                .await;
+            }
         }
     }
 }

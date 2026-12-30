@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{file, ObjectParseError, QualifierCode, Variation};
+use crate::app::{ObjectParseError, QualifierCode, Variation, file};
 use scursor::ReadCursor;
 
 #[derive(Debug)]
@@ -49,7 +49,7 @@ impl<'a> FreeFormatVariation<'a> {
                 return Err(ObjectParseError::InvalidQualifierForVariation(
                     v,
                     QualifierCode::FreeFormat16,
-                ))
+                ));
             }
         };
 

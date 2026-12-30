@@ -19,7 +19,7 @@ use crate::app::{
 };
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
-use crate::master::session::core_harness::{create_association, MasterHarness, TestMaster};
+use crate::master::session::core_harness::{MasterHarness, TestMaster, create_association};
 use crate::master::test_fixtures::Slot;
 use crate::master::test_objects::{RELATIVE_TIME_EVENT, SYNCHRONIZED_CTO, TRUNCATED_ANALOG_EVENT};
 use crate::master::tests::harness::requests::{

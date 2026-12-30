@@ -8,9 +8,11 @@ use std::net::SocketAddr;
 
 use tokio::net::TcpListener;
 
-use crate::app::{Listener, NullListener};
+use crate::app::{BoxedListener, Listener, NullListener};
 use crate::link::LinkErrorMode;
-use crate::tcp::{ClientConnectionHandler, ClientState, EndpointList, PostConnectionHandler};
+use crate::tcp::{
+    ChannelLoggingMode, ClientConnectionHandler, ClientState, EndpointList, PostConnectionHandler,
+};
 
 /// A TCP or TLS client: where it connects, and how it treats the connection
 ///
@@ -20,7 +22,8 @@ pub struct TcpClient {
     pub(crate) handler: Box<dyn ClientConnectionHandler>,
     pub(crate) link_error_mode: LinkErrorMode,
     pub(crate) no_delay: bool,
-    pub(crate) listener: Box<dyn Listener<ClientState>>,
+    pub(crate) channel_logging: ChannelLoggingMode,
+    pub(crate) listener: Box<dyn BoxedListener<ClientState>>,
     pub(crate) post_connection: PostConnectionHandler,
 }
 
@@ -30,6 +33,7 @@ impl std::fmt::Debug for TcpClient {
             .field("endpoint", &self.handler.endpoint_span_name())
             .field("link_error_mode", &self.link_error_mode)
             .field("no_delay", &self.no_delay)
+            .field("channel_logging", &self.channel_logging)
             .finish_non_exhaustive()
     }
 }
@@ -46,7 +50,8 @@ impl TcpClient {
             handler,
             link_error_mode: LinkErrorMode::Close,
             no_delay: true,
-            listener: NullListener::create(),
+            channel_logging: ChannelLoggingMode::default(),
+            listener: Box::new(NullListener),
             post_connection: PostConnectionHandler::Tcp,
         }
     }
@@ -73,17 +78,29 @@ impl TcpClient {
         }
     }
 
+    /// How the client logs its failed attempts to connect (default: [`ChannelLoggingMode::Verbose`])
+    #[must_use]
+    pub fn channel_logging(self, value: ChannelLoggingMode) -> Self {
+        Self {
+            channel_logging: value,
+            ..self
+        }
+    }
+
     /// Receives the client's connection state (default: none)
     #[must_use]
-    pub fn listener(self, value: Box<dyn Listener<ClientState>>) -> Self {
+    pub fn listener<L: Listener<ClientState> + 'static>(self, value: L) -> Self {
         Self {
-            listener: value,
+            listener: Box::new(value),
             ..self
         }
     }
 
     /// Secure the connection with TLS (default: plain TCP)
+    ///
+    /// A handshake that takes longer than 5 seconds fails the attempt.
     #[cfg(feature = "tls")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
     #[must_use]
     pub fn tls(self, value: crate::tcp::tls::TlsClientConfig) -> Self {
         Self {
@@ -138,14 +155,6 @@ impl TcpServer {
         Self {
             no_delay: value,
             ..self
-        }
-    }
-
-    /// The address it binds, or the listener's own, for the spans of its outstations
-    pub(crate) fn address(&self) -> Option<SocketAddr> {
-        match &self.bind {
-            Bind::Address(addr) => Some(*addr),
-            Bind::Listener(listener) => listener.local_addr().ok(),
         }
     }
 

@@ -11,31 +11,30 @@
 use core::future::Future;
 
 use super::read::ReadOutcome;
-use super::started::{LinkCheck, NextRun, Started, TaskMeta};
+use super::started::{LinkCheck, Started, TaskMeta};
 use crate::app::format::write;
 use crate::app::parse::options::ParseOptions;
-use crate::app::parse::parser::{parse_fragment, Response};
+use crate::app::parse::parser::{Response, parse_fragment};
 use crate::app::{ControlField, FunctionCode, Period, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
 use crate::fmt::{Instrument, Span};
-use crate::link::error::{LinkFault, LogicError};
 use crate::link::EndpointAddress;
-use crate::master::association::{AssociationMap, Next as Scheduled, StartFailed};
+use crate::link::error::{LinkFault, LogicError};
+use crate::master::association::{AssociationMap, Next as Scheduled};
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
 use crate::master::extract::ProcessableResponse;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
+use crate::master::tasks::time::{PendingTimeSync, TimeSyncSink};
 use crate::master::tasks::{
-    respond, AssociationTask, NonReadDone, NonReadStep, NonReadTask, ReadTask, RequestWriter,
-    SolicitedTask, Task, TaskSink,
+    AssociationTask, NonReadTask, ReadTask, RequestWriter, SolicitedTask, Task, TaskSink, respond,
 };
 use crate::master::{MasterApplication, TaskType};
 use crate::transport::reader::{Frame, Receiver, Stack};
 use crate::transport::writer::Transmission;
 use crate::transport::{
     FragmentAddr, LinkLayerMessage, LinkLayerMessageType, Outbound, TransportData,
-    TransportResponse, TransportResponseError,
 };
 use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicTime, Now};
@@ -46,7 +45,7 @@ static NO_TASK: Span = Span::none();
 /// Encapsulated master application-layer phase state machine.
 ///
 /// All phase reads and transitions live in this module. What it does for a task runs in the
-/// task's span, which the task's states carry, so it ends with the task.
+/// task's span, which the task's states carry, up to the write of its last confirm.
 pub(super) struct Phase<A: MasterApplication, S: Completions> {
     state: State<A, S>,
 }
@@ -66,9 +65,9 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     }
 
     /// Settle the task wherever the phase holds it, as the session ends with `err`, ending its span
-    /// with it: a task whose final response was processed, or a read whose handler aborted it on
-    /// a fragment, with only the confirm of it unsent, keeps the outcome that response
-    /// established, and any other fails with `err`
+    /// with it: a read whose last fragment was processed, or whose handler aborted it on a
+    /// fragment, with only the confirm of that unsent, keeps its outcome, and any other task
+    /// fails with `err`
     pub(super) fn settle(&mut self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self.take() {
             State::Idle | State::Sent => {}
@@ -79,10 +78,9 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     }
 
     /// Settle what the phase holds for the association with `address`, which was removed: its task
-    /// fails, or ends with the outcome of its final response, or of the fragment its read handler
-    /// aborted it on, if only the confirm of that is unsent, and a transmission
-    /// for it is dropped, even partly written, so the peer drops a
-    /// fragment it got part of. A request already written keeps its response window, without its
+    /// fails, or a read whose last fragment was processed, or whose handler aborted it on a
+    /// fragment, keeps its outcome if only the confirm of that is unsent. A transmission for it is
+    /// dropped, even partly written, so the peer drops a fragment it got part of. A request already written keeps its response window, without its
     /// task. Dropping the confirm of an unsolicited response leaves what the master was doing as
     /// it was, and another association's confirm is kept, though the task behind it fails. What
     /// is left without a task drops the failed task's span, so later input isn't logged under it
@@ -109,16 +107,6 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             State::Sent => State::Sent,
         };
         self.state = state.without_task_span();
-    }
-
-    /// The length of the fragment the transmission being sent carries, or none for a link status
-    /// request, and how far its frames have got, if one is being sent
-    #[cfg(test)]
-    pub(super) fn transmission(&self) -> Option<(Option<usize>, Transmission)> {
-        match &self.state {
-            State::Sending(sending, _) => Some((sending.fragment_len, sending.frames)),
-            State::Idle | State::Sent | State::Waiting(..) | State::Staged(..) => None,
-        }
     }
 
     /// Have `stack` process the frames read so far, then expire a passed deadline, or start the
@@ -148,10 +136,10 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         source: EndpointAddress,
         associations: &mut AssociationMap<A, S>,
     ) -> PollOutcome {
-        if self.takes_input() {
-            if let Some(outcome) = self.span().in_scope(|| PollOutcome::received(stack)) {
-                return outcome;
-            }
+        if self.takes_input()
+            && let Some(outcome) = self.span().in_scope(|| PollOutcome::received(stack))
+        {
+            return outcome;
         }
         let (staged, span) = match self.take() {
             State::Idle => match start(stack, associations) {
@@ -237,13 +225,11 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                 return;
             };
             let next = match input {
-                TransportResponse::Response(source, response) => {
+                Input::Response(source, response) => {
                     waiting.on_response(associations, source, response).await
                 }
-                TransportResponse::LinkLayerMessage(msg) => waiting.on_link_message(msg),
-                TransportResponse::Error(source, err) => {
-                    waiting.on_malformed(associations, source, err)
-                }
+                Input::LinkLayerMessage(msg) => waiting.on_link_message(msg),
+                Input::Malformed(source) => waiting.on_malformed(associations, source),
             };
             self.state = next.with(span);
         }
@@ -254,11 +240,11 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     /// transmission continues; after its last frame, commits the post-send transition. The
     /// transmit token's borrow keeps the transmission in the phase until then.
     pub(super) fn written(&mut self, associations: &mut AssociationMap<A, S>, now: Now) -> bool {
-        if let State::Sending(sending, _) = &mut self.state {
-            if let Some(next) = sending.frames.written() {
-                sending.frames = next;
-                return true;
-            }
+        if let State::Sending(sending, _) = &mut self.state
+            && let Some(next) = sending.frames.written()
+        {
+            sending.frames = next;
+            return true;
         }
         match self.take() {
             State::Sending(sending, span) => {
@@ -307,23 +293,22 @@ fn take_input<'a, A: MasterApplication, S: Completions>(
     receiver: &'a mut Receiver,
     options: ParseOptions,
     level: AppDecodeLevel,
-) -> Option<TransportResponse<'a>> {
-    let input = to_response(receiver.pop()?, options, level);
+) -> Option<Input<'a>> {
+    let input = Input::parse(receiver.pop()?, options, level);
     credit_link_activity(associations, &input);
     Some(input)
 }
 
-/// Run the scheduler, staging the first request of the task it starts in that task's span, which
-/// it returns with it, or return what the I/O loop does instead
+/// Run the scheduler and start the task it picks, in that task's span, staging its first request,
+/// which is returned with the span, or return what the I/O loop does instead
 fn start<A: MasterApplication, S: Completions>(
     stack: &mut Stack,
     associations: &mut AssociationMap<A, S>,
 ) -> Result<(StagedTx<A, S>, Span), PollOutcome> {
     let task = match associations.next_task() {
-        Ok(Scheduled::Now(task)) => task,
-        Ok(Scheduled::NotBefore(time)) => return Err(PollOutcome::Wait(Some(time))),
-        Ok(Scheduled::None) => return Err(PollOutcome::Wait(None)),
-        Err(StartFailed) => return Err(due(stack, associations)),
+        Scheduled::Now(task) => task,
+        Scheduled::NotBefore(time) => return Err(PollOutcome::Wait(Some(time))),
+        Scheduled::None => return Err(PollOutcome::Wait(None)),
     };
     let id = task.details.get_id();
     let span = info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
@@ -355,8 +340,9 @@ enum State<A: MasterApplication, S: Completions> {
     Sent,
     /// A task waiting for a response
     Waiting(Waiting<A, S>, Span),
-    /// A transmission not yet formatted: a task's, or a confirm of an unsolicited response that
-    /// arrived while no task was in progress, whose span is none
+    /// A transmission not yet formatted: a task's, the confirm of the response that ended a task,
+    /// or one of an unsolicited response that arrived while no task was in progress, whose span
+    /// is none
     Staged(StagedTx<A, S>, Span),
     /// A transmission formatted into the transmit buffer, whose frames are being written
     Sending(Sending<A, S>, Span),
@@ -397,7 +383,7 @@ enum Next<A: MasterApplication, S: Completions> {
 
 impl<A: MasterApplication, S: Completions> Next<A, S> {
     /// The phase's state, with `span`, the span of the task that led here, which is dropped once
-    /// no task is in progress
+    /// the task ended and nothing of it is left to write
     fn with(self, span: Span) -> State<A, S> {
         match self {
             Self::Idle => State::Idle,
@@ -422,13 +408,8 @@ impl<A: MasterApplication, S: Completions> Next<A, S> {
         associations: &mut AssociationMap<A, S>,
     ) -> Self {
         match confirm {
-            Some(control) => Self::Staged(StagedTx::Fragment(FragmentTx::Confirm {
-                to,
-                control,
-                then,
-            })),
-            // input ran the application's callbacks since the master was entered
-            None => then.proceed(associations, NextRun::FromNextEntry),
+            Some(control) => Self::Staged(StagedTx::Confirm { to, control, then }),
+            None => then.proceed(associations),
         }
     }
 }
@@ -437,9 +418,9 @@ impl<A: MasterApplication, S: Completions> Next<A, S> {
 /// confirmed if it asks to be, while anything else is dropped
 async fn on_idle_input<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
-    input: TransportResponse<'_>,
+    input: Input<'_>,
 ) -> Next<A, S> {
-    let TransportResponse::Response(source, response) = input else {
+    let Input::Response(source, response) = input else {
         return Next::Idle;
     };
     if !response.header.function.is_unsolicited() {
@@ -456,11 +437,7 @@ fn request<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
 ) -> Option<StagedTx<A, S>> {
     match next_request(associations, task.meta.dest().link) {
-        Ok((seq, timeout)) => Some(StagedTx::Fragment(FragmentTx::Request {
-            task,
-            seq,
-            timeout,
-        })),
+        Ok((seq, timeout)) => Some(StagedTx::Request { task, seq, timeout }),
         Err(err) => {
             task.fail(associations, err);
             None
@@ -594,19 +571,13 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
                 // discarded without a confirm, and the wait keeps its deadline (IEEE 1815-2012
                 // Table 6-2 row 3). It's solicited: an unsolicited one without FIR is malformed
                 // and never gets here
-                waiting @ (Self::AwaitFirst { .. } | Self::AwaitLinkStatus { .. })
-                    if !response.header.control.fir =>
-                {
+                waiting @ Self::AwaitFirst { .. } if !response.header.control.fir => {
                     warn!(
                         "ignoring a response fragment without FIR from {} with seq: {} while awaiting a response",
                         source.link,
                         response.header.control.seq.value()
                     );
                     Next::Waiting(waiting)
-                }
-                Self::AwaitLinkStatus { check, deadline } => {
-                    Self::on_link_check_fragment(check, deadline, associations, source, response)
-                        .await
                 }
                 waiting if response.header.function.is_unsolicited() => {
                     let confirm = handle_unsolicited(associations, source, response).await;
@@ -636,35 +607,20 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
                     }
                 }
                 Self::Unanswered { link, .. } if source.link == link => Next::Idle,
+                // a response isn't the reply a link status check waits for, whatever its source
+                waiting @ Self::AwaitLinkStatus { .. } => {
+                    warn!(
+                        "ignoring a response from {} with seq: {} while awaiting a link status reply",
+                        source.link,
+                        response.header.control.seq.value()
+                    );
+                    Next::Waiting(waiting)
+                }
                 // a response from another source, or with another sequence, leaves the wait as it
                 // was
                 waiting => Next::Waiting(waiting),
             }
         }
-    }
-
-    /// Any fragment from the outstation a link status request checks fails the check, once it's
-    /// processed and any confirm it needs is written, except one without FIR, which
-    /// [`Self::on_response`] discards. One from another outstation leaves the wait as it was
-    async fn on_link_check_fragment(
-        check: LinkCheck<TaskSink<S>>,
-        deadline: Deadline,
-        associations: &mut AssociationMap<A, S>,
-        source: FragmentAddr,
-        response: Response<'_>,
-    ) -> Next<A, S> {
-        let confirm = if response.header.function.is_unsolicited() {
-            handle_unsolicited(associations, source, response).await
-        } else {
-            warn_unexpected(response);
-            None
-        };
-        let then = if source.link == check.dest.link {
-            Then::FailLinkCheck(check)
-        } else {
-            Then::Wait(Self::AwaitLinkStatus { check, deadline })
-        };
-        Next::confirm_then(confirm, source, then, associations)
     }
 
     fn on_link_message(self, msg: LinkLayerMessage) -> Next<A, S> {
@@ -687,27 +643,30 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
     }
 
     /// A malformed fragment from the awaited outstation fails the task. One from another source,
-    /// or one while idle, is dropped
+    /// or while idle or awaiting a link status reply, is dropped
     fn on_malformed(
         self,
         associations: &mut AssociationMap<A, S>,
         source: FragmentAddr,
-        err: TransportResponseError,
     ) -> Next<A, S> {
         match self {
             Self::AwaitFirst { task, .. } if fails_task(source, task.meta.dest()) => {
-                task.fail(associations, err.into());
+                task.fail(associations, TaskErrorDetail::MalformedHeader);
                 Next::Idle
             }
             Self::Assembly { read, .. } if fails_task(source, read.read.meta.dest()) => {
-                read.read.fail(associations, err.into());
-                Next::Idle
-            }
-            Self::AwaitLinkStatus { check, .. } if fails_task(source, check.dest) => {
-                check.fail(TaskErrorDetail::UnexpectedResponseHeaders);
+                read.read
+                    .fail(associations, TaskErrorDetail::MalformedHeader);
                 Next::Idle
             }
             Self::Unanswered { link, .. } if source.link == link => Next::Idle,
+            waiting @ Self::AwaitLinkStatus { .. } => {
+                warn!(
+                    "ignoring a malformed fragment from {} while awaiting a link status reply",
+                    source.link
+                );
+                Next::Waiting(waiting)
+            }
             waiting => Next::Waiting(waiting),
         }
     }
@@ -754,10 +713,28 @@ impl<A: MasterApplication, S: Completions> Sending<A, S> {
     }
 }
 
-/// A transmission not yet formatted, and what follows once it's written: a fragment, or a link
-/// status request
+/// A transmission not yet formatted, and what follows once it's written
 enum StagedTx<A: MasterApplication, S: Completions> {
-    Fragment(FragmentTx<A, S>),
+    /// a request whose response the task waits for, for up to `timeout` after it's written
+    Request {
+        task: Started<SolicitedTask<A, S>>,
+        seq: Sequence,
+        timeout: Period,
+    },
+    /// a command that completes once it's written
+    NoResponse {
+        task: Started<CommandNoAckTask<TaskSink<S>>>,
+        seq: Sequence,
+    },
+    /// a confirm to `to` of the response to the task that goes on after it, of the response that
+    /// ended a task, or of an unsolicited response, which isn't the task's
+    Confirm {
+        to: FragmentAddr,
+        control: ControlField,
+        then: Then<A, S>,
+    },
+    /// a link status request, which carries no fragment, whose answer the check waits for, for up
+    /// to `timeout` after it's written
     LinkStatus {
         check: LinkCheck<TaskSink<S>>,
         timeout: Period,
@@ -771,6 +748,7 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         let AssociationTask { dest, details } = task;
         match details {
             Task::Solicited(task) => Self::start_solicited(dest, task, associations),
+            Task::TimeSync(task) => Self::start_time_sync(dest, task, associations),
             Task::NoResponse(task) => Self::start_no_response(dest, task, associations),
             Task::LinkStatus(done) => {
                 Self::start_link_check(LinkCheck { done, dest }, associations)
@@ -788,6 +766,25 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         request(Started { task, meta }, associations)
     }
 
+    /// A time synchronization starts once it has the time its first request is based on. One that
+    /// can't have it has failed
+    fn start_time_sync(
+        dest: FragmentAddr,
+        task: PendingTimeSync<TimeSyncSink<S>>,
+        associations: &mut AssociationMap<A, S>,
+    ) -> Option<Self> {
+        let now = associations.now();
+        let association = match associations.get_mut(dest.link) {
+            Ok(association) => association,
+            Err(err) => {
+                task.on_task_error(err.into());
+                return None;
+            }
+        };
+        let task = NonReadTask::TimeSync(association.start_time_sync(now, task)?);
+        Self::start_solicited(dest, SolicitedTask::NonRead(task), associations)
+    }
+
     /// A command that completes once it's written takes a sequence, and waits for no response
     fn start_no_response(
         dest: FragmentAddr,
@@ -797,7 +794,7 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         let meta = TaskMeta::start(dest, TaskType::Command, task.function(), associations);
         let task = Started { task, meta };
         match next_request(associations, dest.link) {
-            Ok((seq, _)) => Some(Self::Fragment(FragmentTx::NoResponse { task, seq })),
+            Ok((seq, _)) => Some(Self::NoResponse { task, seq }),
             Err(err) => {
                 task.fail(associations, err);
                 None
@@ -830,134 +827,37 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         tx: &mut Buffer,
         associations: &mut AssociationMap<A, S>,
     ) -> Option<Sending<A, S>> {
-        match self {
-            Self::Fragment(fragment) => match fragment.serialize(tx) {
-                Ok(len) => {
-                    fragment.take_sequence(associations);
-                    Some(Sending::new(Self::Fragment(fragment), Some(len)))
-                }
-                Err(err) => {
-                    fragment.fail_format(associations, err);
-                    None
-                }
-            },
-            link_status @ Self::LinkStatus { .. } => Some(Sending::new(link_status, None)),
-        }
-    }
-
-    /// Where the transmission goes
-    fn destination(&self) -> FragmentAddr {
-        match self {
-            Self::Fragment(fragment) => fragment.destination(),
-            Self::LinkStatus { check, .. } => check.dest,
-        }
-    }
-
-    /// Commit the transition once this transmission is written
-    fn on_sent(self, associations: &mut AssociationMap<A, S>) -> Next<A, S> {
-        match self {
-            Self::Fragment(fragment) => fragment.on_sent(associations),
-            Self::LinkStatus { check, timeout } => Next::Waiting(Waiting::AwaitLinkStatus {
-                check,
-                deadline: Deadline::after_write(timeout, associations.now()),
-            }),
-        }
-    }
-
-    /// Settle the transmission's task, as [`FragmentTx::settle`] does
-    fn settle(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
-        match self {
-            Self::Fragment(fragment) => fragment.settle(associations, err),
-            Self::LinkStatus { check, .. } => check.fail(err),
-        }
-    }
-
-    /// Whether a task goes on with the transmission, which a confirm of an unsolicited response
-    /// may have none of
-    fn has_task(&self) -> bool {
-        match self {
-            Self::Fragment(FragmentTx::Confirm { then, .. }) => then.has_task(),
-            Self::Fragment(FragmentTx::Request { .. } | FragmentTx::NoResponse { .. })
-            | Self::LinkStatus { .. } => true,
-        }
-    }
-
-    /// Settle the transmission as the association with `address` is removed. One for another
-    /// association is kept, though a confirm no longer goes on with a task of the removed one.
-    /// One for it is dropped, settling its task as [`Then::settle`] does, and what follows goes on, which after the confirm
-    /// of an unsolicited response is whatever the master was doing
-    fn remove(
-        self,
-        address: EndpointAddress,
-        associations: &mut AssociationMap<A, S>,
-    ) -> Settled<A, S> {
-        match self {
-            Self::Fragment(FragmentTx::Confirm { to, control, then }) => {
-                let then = then.remove(address, associations);
-                if to.link == address {
-                    return Settled::Dropped(then.proceed(associations, NextRun::FromEntry));
-                }
-                Settled::Kept(Self::Fragment(FragmentTx::Confirm { to, control, then }))
+        match self.serialize(tx) {
+            Ok(fragment_len) => {
+                self.take_sequence(associations);
+                Some(Sending::new(self, fragment_len))
             }
-            tx @ (Self::Fragment(FragmentTx::Request { .. } | FragmentTx::NoResponse { .. })
-            | Self::LinkStatus { .. }) => {
-                if tx.destination().link != address {
-                    return Settled::Kept(tx);
-                }
-                tx.settle(associations, TaskErrorDetail::NoSuchAssociation(address));
-                Settled::Dropped(Next::Idle)
+            Err(err) => {
+                self.fail_format(associations, err);
+                None
             }
         }
     }
-}
 
-/// A transmission as an association's removal leaves it
-enum Settled<A: MasterApplication, S: Completions> {
-    /// another association's, which goes on
-    Kept(StagedTx<A, S>),
-    /// dropped, and what follows instead
-    Dropped(Next<A, S>),
-}
-
-/// A transmission that carries an application fragment, and what follows once it's written
-enum FragmentTx<A: MasterApplication, S: Completions> {
-    /// a request whose response the task waits for, for up to `timeout` after it's written
-    Request {
-        task: Started<SolicitedTask<A, S>>,
-        seq: Sequence,
-        timeout: Period,
-    },
-    /// a command that completes once it's written
-    NoResponse {
-        task: Started<CommandNoAckTask<TaskSink<S>>>,
-        seq: Sequence,
-    },
-    /// a confirm to `to` of the response to the task that goes on after it, or of an unsolicited
-    /// response, which isn't the task's
-    Confirm {
-        to: FragmentAddr,
-        control: ControlField,
-        then: Then<A, S>,
-    },
-}
-
-impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
-    /// Format the fragment into `tx`, returning its length
-    fn serialize(&self, tx: &mut Buffer) -> Result<usize, TaskErrorDetail> {
+    /// Format the transmission's fragment into `tx`, returning its length, or none for a link
+    /// status request
+    fn serialize(&self, tx: &mut Buffer) -> Result<Option<usize>, TaskErrorDetail> {
         match self {
-            Self::Request { task, seq, .. } => format(tx, *seq, &task.task),
-            Self::NoResponse { task, seq } => format(tx, *seq, &task.task),
-            Self::Confirm { control, .. } => format_confirm(tx, *control),
+            Self::Request { task, seq, .. } => format(tx, *seq, &task.task).map(Some),
+            Self::NoResponse { task, seq } => format(tx, *seq, &task.task).map(Some),
+            Self::Confirm { control, .. } => format_confirm(tx, *control).map(Some),
+            Self::LinkStatus { .. } => Ok(None),
         }
     }
 
     /// Advance the association's sequence past a request's, once the request is formatted: from
     /// then on its frames may reach the outstation, so the sequence isn't used again even if the
     /// session ends before they're all written. A confirm echoes the response's sequence and takes
-    /// none
+    /// none, and a link status request has none
     fn take_sequence(&self, associations: &mut AssociationMap<A, S>) {
-        if let Self::Confirm { .. } = self {
-            return;
+        match self {
+            Self::Request { .. } | Self::NoResponse { .. } => {}
+            Self::Confirm { .. } | Self::LinkStatus { .. } => return,
         }
         // a staged request is dropped with its association, so the association is there
         if let Ok(association) = associations.get_mut(self.destination().link) {
@@ -977,20 +877,21 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
                     },
                 ..
             } => Started { task, meta }.fail_format(associations, err),
-            fragment => fragment.settle(associations, err),
+            tx => tx.settle(associations, err),
         }
     }
 
-    /// Where the fragment goes
+    /// Where the transmission goes
     fn destination(&self) -> FragmentAddr {
         match self {
             Self::Request { task, .. } => task.meta.dest(),
             Self::NoResponse { task, .. } => task.meta.dest(),
             Self::Confirm { to, .. } => *to,
+            Self::LinkStatus { check, .. } => check.dest,
         }
     }
 
-    /// Commit the transition once the fragment is written
+    /// Commit the transition once this transmission is written
     fn on_sent(self, associations: &mut AssociationMap<A, S>) -> Next<A, S> {
         match self {
             Self::Request { task, seq, timeout } => Next::Waiting(Waiting::AwaitFirst {
@@ -1002,8 +903,11 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
                 task.complete(associations, seq);
                 Next::Sent
             }
-            // the confirm was written after the callbacks of what it confirms
-            Self::Confirm { then, .. } => then.proceed(associations, NextRun::FromEntry),
+            Self::Confirm { then, .. } => then.proceed(associations),
+            Self::LinkStatus { check, timeout } => Next::Waiting(Waiting::AwaitLinkStatus {
+                check,
+                deadline: Deadline::after_write(timeout, associations.now()),
+            }),
         }
     }
 
@@ -1014,8 +918,56 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
             Self::Request { task, .. } => task.fail(associations, err),
             Self::NoResponse { task, .. } => task.fail(associations, err),
             Self::Confirm { then, .. } => then.settle(associations, err),
+            Self::LinkStatus { check, .. } => check.fail(err),
         }
     }
+
+    /// Whether the transmission is still of the task whose span it has, which the confirm of an
+    /// unsolicited response isn't once that task's association was removed
+    fn has_task(&self) -> bool {
+        match self {
+            Self::Confirm {
+                then: Then::Wait(waiting),
+                ..
+            } => waiting.has_task(),
+            _ => true,
+        }
+    }
+
+    /// Settle the transmission as the association with `address` is removed. One for another
+    /// association is kept, though a confirm no longer goes on with a task of the removed one.
+    /// One for it is dropped, settling its task as [`Then::settle`] does, and what follows goes on,
+    /// which after the confirm of an unsolicited response is whatever the master was doing
+    fn remove(
+        self,
+        address: EndpointAddress,
+        associations: &mut AssociationMap<A, S>,
+    ) -> Settled<A, S> {
+        match self {
+            Self::Confirm { to, control, then } => {
+                let then = then.remove(address, associations);
+                if to.link == address {
+                    return Settled::Dropped(then.proceed(associations));
+                }
+                Settled::Kept(Self::Confirm { to, control, then })
+            }
+            tx @ (Self::Request { .. } | Self::NoResponse { .. } | Self::LinkStatus { .. }) => {
+                if tx.destination().link != address {
+                    return Settled::Kept(tx);
+                }
+                tx.settle(associations, TaskErrorDetail::NoSuchAssociation(address));
+                Settled::Dropped(Next::Idle)
+            }
+        }
+    }
+}
+
+/// A transmission as an association's removal leaves it
+enum Settled<A: MasterApplication, S: Completions> {
+    /// another association's, which goes on
+    Kept(StagedTx<A, S>),
+    /// dropped, and what follows instead
+    Dropped(Next<A, S>),
 }
 
 /// Format a confirm with `control` into `tx`, returning its length
@@ -1040,7 +992,7 @@ fn format<T: RequestWriter>(
 
 /// What follows a confirm, or the response that needed none
 enum Then<A: MasterApplication, S: Completions> {
-    /// an unsolicited confirm that arrived while no task was in progress: still none
+    /// no task: none was in progress, or the response ended it
     Idle,
     /// an unsolicited confirm resumes the same state and deadline
     Wait(Waiting<A, S>),
@@ -1048,42 +1000,25 @@ enum Then<A: MasterApplication, S: Completions> {
     Assemble(ReadProgress<A, S>),
     /// the read's final fragment, or the one its handler aborted it on: the read ends
     FinishRead(ReadProgress<A, S>),
-    /// a non-read task sends its next request, or completes; its last request had this sequence
-    NonRead(Started<NonReadStep<A, S>>, Sequence),
-    /// a fragment from the outstation being checked fails the check
-    FailLinkCheck(LinkCheck<TaskSink<S>>),
+    /// a non-read task sends its next request
+    Request(Started<NonReadTask<A, S>>),
 }
 
 impl<A: MasterApplication, S: Completions> Then<A, S> {
-    /// Go on, ending a read with a periodic poll's next run or an automatic scan's retry counted
-    /// from `next_run`
-    fn proceed(self, associations: &mut AssociationMap<A, S>, next_run: NextRun) -> Next<A, S> {
+    /// Do what follows, ending a task that finished
+    fn proceed(self, associations: &mut AssociationMap<A, S>) -> Next<A, S> {
         match self {
             Self::Idle => Next::Idle,
             Self::Wait(waiting) => Next::Waiting(waiting),
             Self::Assemble(read) => read.await_next(associations.now()),
             Self::FinishRead(read) => {
-                read.read
-                    .complete(associations, &read.outcome, read.seq, next_run);
+                read.finish(associations);
                 Next::Idle
             }
-            Self::NonRead(step, seq) => step.proceed(associations, seq),
-            Self::FailLinkCheck(check) => {
-                check.fail(TaskErrorDetail::UnexpectedResponseHeaders);
-                Next::Idle
+            Self::Request(Started { task, meta }) => {
+                let task = SolicitedTask::NonRead(task);
+                request(Started { task, meta }, associations).map_or(Next::Idle, Next::Staged)
             }
-        }
-    }
-
-    /// Whether a task goes on
-    fn has_task(&self) -> bool {
-        match self {
-            Self::Idle => false,
-            Self::Wait(waiting) => waiting.has_task(),
-            Self::Assemble(_)
-            | Self::FinishRead(_)
-            | Self::NonRead(..)
-            | Self::FailLinkCheck(_) => true,
         }
     }
 
@@ -1094,8 +1029,7 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
             Self::Idle => return self,
             Self::Wait(waiting) => return Self::Wait(waiting.remove(address, associations)),
             Self::Assemble(ref read) | Self::FinishRead(ref read) => read.read.meta.dest().link,
-            Self::NonRead(ref task, _) => task.meta.dest().link,
-            Self::FailLinkCheck(ref check) => check.dest.link,
+            Self::Request(ref task) => task.meta.dest().link,
         };
         if link != address {
             return self;
@@ -1105,50 +1039,15 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
     }
 
     /// Settle what goes on after a confirm that won't be sent, because the session ended or the
-    /// association was removed, and is dropped: what the master would do once the confirm is written, unless that
-    /// is to wait for more of the task's responses or to send its next request, which fails it with
-    /// `err`. So a task the confirmed response finished, or a read its handler aborted on the
-    /// confirmed fragment, keeps the outcome that response established, and its requester isn't
-    /// led to retry what already ran, such as an OPERATE
+    /// association was removed, and is dropped: a task that would go on fails with `err`, while a
+    /// read the confirmed fragment finished, or its handler aborted on it, keeps its outcome
     fn settle(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
             Self::Wait(waiting) => waiting.fail(associations, err),
             Self::Assemble(read) => read.read.fail(associations, err),
-            Self::NonRead(
-                Started {
-                    task: NonReadStep::Next(task),
-                    meta,
-                },
-                _,
-            ) => Started { task, meta }.fail(associations, err),
-            // what's finished leaves the master idle. The poll of a finished read runs next one
-            // period after the master's last entry
-            finished @ (Self::Idle
-            | Self::FinishRead(_)
-            | Self::NonRead(..)
-            | Self::FailLinkCheck(_)) => {
-                drop(finished.proceed(associations, NextRun::FromEntry));
-            }
-        }
-    }
-}
-
-impl<A: MasterApplication, S: Completions> Started<NonReadStep<A, S>> {
-    /// Send the task's next request, or complete it; its last request had sequence `seq`
-    fn proceed(self, associations: &mut AssociationMap<A, S>, seq: Sequence) -> Next<A, S> {
-        let Started { task, meta } = self;
-        match task {
-            NonReadStep::Next(task) => {
-                let task = Started {
-                    task: SolicitedTask::NonRead(task),
-                    meta,
-                };
-                request(task, associations).map_or(Next::Idle, Next::Staged)
-            }
-            NonReadStep::Done(task) => {
-                Started { task, meta }.complete(associations, seq);
-                Next::Idle
-            }
+            Self::Request(task) => task.fail(associations, err),
+            Self::FinishRead(read) => read.finish(associations),
+            Self::Idle => {}
         }
     }
 }
@@ -1172,6 +1071,11 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
             seq,
             timeout: deadline.timeout,
         }
+    }
+
+    /// End the read with the outcome of the fragments it got
+    fn finish(self, associations: &mut AssociationMap<A, S>) {
+        self.read.complete(associations, &self.outcome, self.seq);
     }
 
     /// The read, unless `response`, a fragment that continues it, has FIR, which fails it
@@ -1279,38 +1183,41 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
             // dispatched here, where the time sync's clock reading isn't held across the callbacks
             // the other tasks await. A response with IIN2 bits that reject the request fails the
             // task
-            use NonReadDone as D;
             use NonReadTask as T;
-            let step = match self.task {
+            let result = match self.task {
                 task if iin.has_bad_request_error() => {
-                    NonReadStep::Done(D::Failed(task, TaskErrorDetail::RejectedByIin2(iin)))
+                    let err = TaskErrorDetail::RejectedByIin2(iin);
+                    association.fail_non_read(task, err);
+                    Err(err)
                 }
                 T::Auto(task) => {
                     // an automatic task takes one request
                     let result = task.check_response(response);
-                    NonReadStep::Done(D::Auto(task, result))
+                    association.complete_auto_task(task, result);
+                    result.map(|()| None)
                 }
                 T::TimeSync(task) => association.respond_time_sync(now, task, response),
-                T::Command(task) => respond(task, response, T::Command, D::Command).await,
-                T::Restart(task) => respond(task, response, T::Restart, D::Restart).await,
-                T::DeadBands(task) => respond(task, response, T::DeadBands, D::DeadBands).await,
-                T::EmptyResponseTask(task) => {
-                    respond(task, response, T::EmptyResponseTask, D::EmptyResponseTask).await
-                }
-                T::FileRead(task) => respond(task, response, T::FileRead, D::FileRead).await,
-                T::GetFileInfo(task) => {
-                    respond(task, response, T::GetFileInfo, D::GetFileInfo).await
-                }
-                T::OpenFile(task) => respond(task, response, T::OpenFile, D::OpenFile).await,
-                T::CloseFile(task) => respond(task, response, T::CloseFile, D::CloseFile).await,
-                T::WriteFileBlock(task) => {
-                    respond(task, response, T::WriteFileBlock, D::WriteFileBlock).await
-                }
-                T::AuthFile(task) => respond(task, response, T::AuthFile, D::AuthFile).await,
+                T::Command(task) => respond(task, response, T::Command).await,
+                T::Restart(task) => respond(task, response, T::Restart).await,
+                T::EmptyResponseTask(task) => respond(task, response, T::EmptyResponseTask).await,
+                T::FileRead(task) => respond(task, response, T::FileRead).await,
+                T::GetFileInfo(task) => respond(task, response, T::GetFileInfo).await,
+                T::OpenFile(task) => respond(task, response, T::OpenFile).await,
+                T::CloseFile(task) => respond(task, response, T::CloseFile).await,
+                T::WriteFileBlock(task) => respond(task, response, T::WriteFileBlock).await,
+                T::AuthFile(task) => respond(task, response, T::AuthFile).await,
             };
 
             let meta = self.meta;
-            let then = Then::NonRead(Started { task: step, meta }, seq);
+            // a task that ends is reported here, not once the response's confirm is written, so
+            // it keeps its outcome if the confirm never is
+            let then = match result {
+                Ok(Some(task)) => Then::Request(Started { task, meta }),
+                ended => {
+                    meta.notify_end(associations, ended.map(|_| seq));
+                    Then::Idle
+                }
+            };
             let confirm = (response.header.control.con && response.objects.is_ok())
                 .then(|| ControlField::request(seq));
             Next::confirm_then(confirm, meta.dest(), then, associations)
@@ -1394,12 +1301,12 @@ fn fails_task(source: FragmentAddr, destination: FragmentAddr) -> bool {
 /// valid response isn't credited
 fn credit_link_activity<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
-    input: &TransportResponse<'_>,
+    input: &Input<'_>,
 ) {
     let source = match input {
-        TransportResponse::Response(source, _) => source.link,
-        TransportResponse::LinkLayerMessage(msg) => msg.source,
-        TransportResponse::Error(..) => return,
+        Input::Response(source, _) => source.link,
+        Input::LinkLayerMessage(msg) => msg.source,
+        Input::Malformed(_) => return,
     };
     let now = associations.now();
     if let Ok(association) = associations.get_mut(source) {
@@ -1407,25 +1314,49 @@ fn credit_link_activity<A: MasterApplication, S: Completions>(
     }
 }
 
-/// What the master's application layer receives for `data`: a link-layer message as it is, or a
-/// fragment parsed with `options` and logged at `level`, which keeps its source even when it isn't
-/// a valid response
-fn to_response(
-    data: TransportData<'_>,
-    options: ParseOptions,
-    level: AppDecodeLevel,
-) -> TransportResponse<'_> {
-    let fragment = match data {
-        TransportData::Fragment(fragment) => fragment,
-        TransportData::LinkLayerMessage(msg) => return TransportResponse::LinkLayerMessage(msg),
-    };
+/// What the master's application layer receives: a response, a link-layer message, or a fragment
+/// that isn't a valid response, which keeps its source so it can fail the task awaiting it
+enum Input<'a> {
+    Response(FragmentAddr, Response<'a>),
+    LinkLayerMessage(LinkLayerMessage),
+    Malformed(FragmentAddr),
+}
 
-    let source = fragment.info.addr;
-    match parse_fragment(options, level, fragment.data) {
-        Ok(parsed) => match parsed.to_response() {
-            Ok(response) => TransportResponse::Response(source, response),
-            Err(err) => TransportResponse::Error(source, err.into()),
-        },
-        Err(err) => TransportResponse::Error(source, err.into()),
+impl<'a> Input<'a> {
+    /// The input `data` is: a link-layer message as it is, or a fragment parsed with `options` and
+    /// logged at `level`
+    fn parse(data: TransportData<'a>, options: ParseOptions, level: AppDecodeLevel) -> Self {
+        let fragment = match data {
+            TransportData::Fragment(fragment) => fragment,
+            TransportData::LinkLayerMessage(msg) => return Self::LinkLayerMessage(msg),
+        };
+
+        let source = fragment.info.addr;
+        let Ok(parsed) = parse_fragment(options, level, fragment.data) else {
+            return Self::Malformed(source);
+        };
+        match parsed.to_response() {
+            Ok(response) => Self::Response(source, response),
+            Err(err) => {
+                warn!("discarding fragment from {}: {err}", source.link);
+                Self::Malformed(source)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod test_access {
+    use super::*;
+
+    impl<A: MasterApplication, S: Completions> Phase<A, S> {
+        /// The length of the fragment the transmission being sent carries, or none for a link
+        /// status request, and how far its frames have got, if one is being sent
+        pub(crate) fn transmission(&self) -> Option<(Option<usize>, Transmission)> {
+            match &self.state {
+                State::Sending(sending, _) => Some((sending.fragment_len, sending.frames)),
+                State::Idle | State::Sent | State::Waiting(..) | State::Staged(..) => None,
+            }
+        }
     }
 }

@@ -14,11 +14,13 @@
 
 pub use master::*;
 pub use outstation::*;
+pub use tcp::*;
 #[cfg(feature = "tls")]
 pub use tls::*;
 
 mod master;
 mod outstation;
 pub mod requests;
+mod tcp;
 #[cfg(feature = "tls")]
 mod tls;

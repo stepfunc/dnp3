@@ -5,9 +5,6 @@ sidebar_label: TLS
 slug: /api/tls
 ---
 
-import Tabs from '@theme/Tabs';
-import TabItem from '@theme/TabItem';
-
 Masters and outstations can use TLS for encryption and authentication. The library uses
 [rustls](https://github.com/rustls/rustls) instead of OpenSSL:
 
@@ -31,59 +28,72 @@ audited, and already used with DNP3 in production.
 
 - TLS v1.2 and v1.3
 - The cipher suites, key exchange groups, and signature schemes are the rustls defaults for its [aws-lc-rs](https://crates.io/crates/aws-lc-rs) cryptography provider.
-- Client and server name validation through the Subject Alternative Name (SAN) extension or the Common Name.
-- Self-signed certificates (with a special configuration).
+- Client and server name validation through the Subject Alternative Name (SAN) extension or, for a DNS name, the Common Name of a certificate without one.
+- Self-signed certificates, by pinning the exact certificate of the peer.
+
+TLS sessions aren't resumed. Every connection makes a full handshake, which checks the peer's certificate, so a peer can't
+reconnect once its certificate has expired.
 
 ## Configuration
 
-Configure TLS with `TlsClientConfig` or `TlsServerConfig`: the trusted peer certificate(s), your certificate and private
-key, the expected peer name, the minimum TLS version, and the certificate mode described below. The API documentation
-describes each field.
+A `TlsClientConfig` or `TlsServerConfig` says which peers to trust. The method that creates it names the choice:
 
-:::warning
-In the bindings, pass an empty string, not `null`, as the password of a private key that isn't encrypted.
-:::
+| Method | Trusts |
+|--------|--------|
+| `trustCa` | An authority, and one name |
+| `trustCaAnyName` | An authority, whatever the peer's name |
+| `pinCertificate` | One exact certificate |
 
-### Name validation
+Each one takes the path of the trusted certificate(s), your own certificate and private key as a `TlsIdentityFiles`, and the
+minimum TLS version. It reads the files at once, and fails if there is a problem with them. The bindings log the cause. One
+configuration can be used for any number of clients or servers.
 
-In `AuthorityBased` mode, the name is matched against the certificate's Subject Alternative Name (SAN) entries, ignoring
-case, and wildcards are allowed. An IP address is matched against the SAN's IP entries. If the certificate has no SAN,
-its Common Name must match exactly.
+### Authority-based
+
+`trustCa` and `trustCaAnyName` use the default `rustls` implementation to check the presented chain of certificates and
+verify that it leads to one of the certificates you trust.
+
+With `trustCa`, the peer's certificate must also be valid for the name you configure: the server's name on a client, and on a
+server the one name that the certificate of every client must have. The name is matched against the certificate's Subject
+Alternative Name (SAN) entries, ignoring case, and wildcards are allowed. An IP address is matched against the SAN's IP entries.
+If the certificate has no SAN, a DNS name must match its Common Name exactly, and an IP address is rejected.
 
 :::tip
 New certificates should always include the SAN extension. Performing name verification using the `Common Name`
 is still secure, but it is deprecated for new use cases.
 :::
 
+With `trustCaAnyName`, the peer is still authenticated, but its name isn't checked.
+
+:::caution
+Without a name, every certificate issued by the CA you trust can connect as any master or outstation. Use `trustCaAnyName`
+only if that CA signs certificates for nothing else.
+:::
+
+### Pinned certificate
+
+`pinCertificate` accepts only one exact certificate, which is common with self-signed ones. Your certificate file and the
+peer's must each hold a single certificate. It validates that:
+
+* Only a single certificate is presented
+* It is a byte-for-byte match of the one you configured
+* `NotBefore` and `NotAfter` time fields are valid for the current time
+
+On a server, every client must present that same certificate.
+
 ### Private key encryption
 
 Private keys are PEM files in PKCS#1 or PKCS#8 format. An encrypted key must be PKCS#8
 (`BEGIN ENCRYPTED PRIVATE KEY`) using scrypt or PBKDF2 with AES-CBC. Legacy SHA-1 and DES/3DES encryption isn't
-supported. The OpenSSL [pkcs8 command](https://www.openssl.org/docs/man1.1.1/man1/openssl-pkcs8.html) can convert a key.
+supported. The OpenSSL [pkcs8 command](https://docs.openssl.org/3.5/man1/openssl-pkcs8/) can convert a key.
+
+Give the password to the `TlsIdentityFiles`. In the bindings, an empty password means that the key isn't encrypted, and a null
+one is an error.
 
 :::tip
 Encrypting private keys for use with TLS rarely addresses a meaningful threat model. Encrypting a private key and storing the password in a configuration file
 is equivalent to locking your doors and leaving the key under the doormat.
 :::
-
-### Certificate mode
-
-The certificate mode determines how the presented peer certificate is validated. The bindings take it as the
-`certificate_mode` parameter; in Rust, `full_pki` builds an authority-based configuration and `self_signed` a self-signed
-one.
-
-### Authority-based
-
-The default `AuthorityBased` mode uses the default `rustls` implementation to check the presented chain of certificates
-and verify that the root certificate of the chain is one of those provided in the `peer_cert_path` file.
-
-### Self-signed
-
-The `SelfSigned` mode validates that:
-
-* Only a single certificate is presented
-* It is a byte-for-byte match of the one specified in `peer_cert_path`
-* `NotBefore` and `NotAfter` time fields are valid for the current time
 
 ### Generating certificates
 

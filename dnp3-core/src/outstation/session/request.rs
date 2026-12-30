@@ -8,22 +8,23 @@ use core::future::Future;
 
 use xxhash_rust::xxh64::xxh64;
 
-use super::admission::{Admitted, Priced};
+use super::admission::Admitted;
 use super::context::SessionContext;
 use super::phase::{Answer, SolTx};
 use super::response::ResponseSlot;
 use super::state::{FragmentType, Intake, KeepAlive, LastValidRequest, Received, SessionState};
-use crate::app::parse::parser::{parse_fragment, Request};
+use crate::app::parse::parser::{HeaderCollection, Request, parse_fragment};
 use crate::app::{
     ControlField, FunctionCode, HeaderParseError, Iin, Iin2, ObjectParseError, RequestHeader,
     ResponseFunction, ResponseHeader, Sequence,
 };
 use crate::decode::AppDecodeLevel;
+use crate::link::header::Destination;
 use crate::outstation::control::select::Selection;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::read_log::Tracing;
 use crate::outstation::traits::OutstationApplication;
-use crate::transport::{Fragment, FragmentAddr, FragmentInfo};
+use crate::transport::{Fragment, FragmentAddr};
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// Filter and classify one incoming fragment. Every fragment from an accepted master counts
@@ -39,15 +40,15 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         keep_alive: &mut KeepAlive,
         app_decode_level: AppDecodeLevel,
     ) -> Option<Intake<'a>> {
-        if let Some(required_master_addr) = self.required_master_address() {
-            if fragment.info.addr.link != required_master_addr {
-                warn!(
-                    "Discarding ASDU from master address: {} (configured address == {})",
-                    fragment.info.addr.link.raw_value(),
-                    required_master_addr.raw_value()
-                );
-                return None;
-            }
+        if let Some(required_master_addr) = self.required_master_address()
+            && fragment.info.addr.link != required_master_addr
+        {
+            warn!(
+                "Discarding ASDU from master address: {} (configured address == {})",
+                fragment.info.addr.link.raw_value(),
+                required_master_addr.raw_value()
+            );
+            return None;
         }
 
         keep_alive.on_activity(self.now);
@@ -94,32 +95,41 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             return Some(Intake::Confirm(fragment.info.addr, request.header));
         }
 
-        let classified = self.state.classify(fragment.info, request)?;
+        let classified = self.state.classify(fragment.info.destination, request)?;
         Some(Intake::Request(Received {
-            info: fragment.info,
+            from: fragment.info.addr,
             header: request.header,
             fragment: classified,
         }))
     }
 
-    /// Defer an admitted READ received during `UnsolConfirmWait` so it runs once the wait ends.
-    pub(super) fn defer_read(
+    /// Hold a READ received during `UnsolConfirmWait` so it's answered once the wait ends: with
+    /// what it selects then, or with its error alone if its `objects` didn't parse or it isn't
+    /// admitted (TB2015-002a rule 16 holds a READ of any kind). It replaces any READ held before
+    /// it, and becomes the last request only when it's answered.
+    pub(super) fn hold_read(
         &mut self,
         hash: u64,
         seq: Sequence,
-        info: FragmentInfo,
-        objects: Admitted<'_>,
+        from: FragmentAddr,
+        objects: Result<HeaderCollection<'_>, Iin2>,
     ) {
+        let admitted = objects.and_then(|objects| {
+            self.admit(objects)
+                .map(Admitted::headers)
+                .map_err(|_| Iin2::PARAMETER_ERROR)
+        });
         self.state
-            .deferred_read
-            .set::<Tracing>(hash, seq, info, objects.headers());
+            .queued_read
+            .hold::<Tracing>(hash, seq, from, admitted);
     }
 
     /// Execute an accepted request and publish any solicited response into `sol`. A request is
     /// admitted before anything in it runs, or rejected whole.
     ///
-    /// Always discards any deferred READ (IEEE 1815-2012 Table 6-1 rows 4-9 and 24-29); READs
-    /// during `UnsolConfirmWait` are deferred by `Phase` before calling this method.
+    /// Always discards any held READ (IEEE 1815-2012 Table 6-1 rows 4-9 and 24-29), including
+    /// for a request it rejects; READs during `UnsolConfirmWait` are held by `Phase` before
+    /// calling this method.
     // an `async fn` would add 152 bytes to the future of the outstation's `Input::handle`
     pub(super) fn accept_request<'a>(
         &'a mut self,
@@ -130,7 +140,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             let header = received.header;
             let seq = header.control.seq;
 
-            self.state.deferred_read.clear();
+            self.state.queued_read.clear();
 
             let (hash, objects, selection) = match received.fragment {
                 FragmentType::NewRead(hash, objects) | FragmentType::RepeatRead(hash, objects) => {
@@ -138,13 +148,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                     // to a repeated READ. We deliberately answer it as a new READ instead: the
                     // fresh response carries current values, and events that were never confirmed
                     // are still buffered, so they are reported again.
-                    return self.accept_read(sol, received.info.addr, header, hash, objects);
+                    return self.accept_read(sol, received.from, header, hash, objects);
                 }
                 FragmentType::MalformedRequest(hash, err) => {
                     // IEEE 1815-2012 clause 6.1: a request whose objects don't parse is still the
                     // last request, answered with IIN2, except that a no-response function is never
                     // answered (TB2016-001 4.5.10 and 4.5.11 notes)
-                    let to = received.info.addr;
+                    let to = received.from;
                     return Answer::Rejected(self.reject(sol, to, header, hash, err.into()));
                 }
                 FragmentType::NewNonRead {
@@ -152,7 +162,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                     objects,
                     selection,
                 } => (hash, objects, selection),
-                FragmentType::Resend => return resend(sol, received.info.addr),
+                FragmentType::Resend => return resend(sol, received.from),
                 FragmentType::Broadcast(objects) => {
                     return Answer::Broadcast(self.process_broadcast(header, objects).await);
                 }
@@ -160,17 +170,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
             let Ok(objects) = self.admit(objects) else {
                 let iin2 = Iin2::PARAMETER_ERROR;
-                return Answer::Rejected(self.reject(sol, received.info.addr, header, hash, iin2));
+                return Answer::Rejected(self.reject(sol, received.from, header, hash, iin2));
             };
             let last = LastValidRequest::new(seq, hash);
-            let result = self
-                .handle_non_read(sol, header.function, last, selection, objects.headers())
-                .await;
+            let result = self.handle_non_read(sol, last, selection, objects).await;
             self.state.last_valid_request = Some(last);
             match result {
-                Some(response) => {
-                    Answer::Respond(self.publish_solicited(received.info.addr, response))
-                }
+                Some(response) => Answer::Respond(self.publish_solicited(received.from, response)),
                 None => {
                     sol.clear();
                     Answer::Silent
@@ -179,27 +185,30 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }
     }
 
-    /// Answer a READ with the first fragment of its response, or reject it over budget
+    /// Answer a READ with the first fragment of its response, or reject it over budget. It's
+    /// answered from the headers it would be held with in `UnsolConfirmWait`, so it answers the
+    /// same at once as after that wait.
     fn accept_read(
         &mut self,
         sol: &mut ResponseSlot,
         to: FragmentAddr,
         header: RequestHeader,
         hash: u64,
-        objects: Priced<'_>,
+        objects: HeaderCollection<'_>,
     ) -> Answer {
-        let Ok(iin2) = self.select_read(objects) else {
+        let Ok(objects) = self.admit(objects) else {
             return Answer::Rejected(self.reject(sol, to, header, hash, Iin2::PARAMETER_ERROR));
         };
-        Answer::Respond(self.respond_to_read(sol, to, header.control.seq, hash, iin2))
+        let iin2 = self.state.queued_read.load::<Tracing>(objects.headers());
+        Answer::Respond(self.answer_read(sol, to, header.control.seq, hash, iin2))
     }
 
     /// Reject a request with nothing in it run (over budget, or objects that don't parse), and
     /// answer it by its function's normal response rule: a null response with `iin2`, or silence
     /// from a no-response function, which is never answered. Like any request answered now, it
-    /// discards a deferred READ and becomes the last request, so a repeat of a request other than
-    /// a READ is answered the same way.
-    pub(super) fn reject(
+    /// becomes the last request, so a repeat of a request other than a READ is answered the same
+    /// way.
+    fn reject(
         &mut self,
         sol: &mut ResponseSlot,
         to: FragmentAddr,
@@ -208,7 +217,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         iin2: Iin2,
     ) -> Option<SolTx> {
         let seq = header.control.seq;
-        self.state.deferred_read.clear();
         self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
         if header.function.is_no_response() {
             sol.clear();
@@ -219,14 +227,14 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     }
 
     /// Build an IIN2.0 answer to a request with an unknown function code in `transient`.
-    /// Selection was already cleared by [`Self::receive`]; this also discards any deferred READ,
+    /// Selection was already cleared by [`Self::receive`]; this also discards any held READ,
     /// while leaving the last valid request and its response intact (TB2016-001).
     pub(super) fn stage_unknown_function(
         &mut self,
         transient: &mut [u8; ResponseHeader::LENGTH],
         seq: Sequence,
     ) {
-        self.state.deferred_read.clear();
+        self.state.queued_read.clear();
         let iin = Iin::default() | Iin2::NO_FUNC_CODE_SUPPORT;
         self.build_transient_solicited(transient, ResponseHeader::solicited(seq, iin));
     }
@@ -241,27 +249,18 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         self.publish_read_response(sol, to, false, seq, Iin2::default())
     }
 
-    /// If a deferred READ is pending, select it and publish its first response fragment into `sol`.
-    pub(super) fn stage_deferred_read(&mut self, sol: &mut ResponseSlot) -> Option<SolTx> {
-        let deferred_read = &mut self.state.deferred_read;
-        // checked before locking: an idle poll with nothing deferred must not take the lock
-        if !deferred_read.is_set() {
-            return None;
-        }
-        let deferred = self.db.with_database(|db| deferred_read.select(db))?;
-        info!("handling deferred READ request");
-        Some(self.respond_to_read(
-            sol,
-            deferred.info.addr,
-            deferred.seq,
-            deferred.hash,
-            deferred.iin2,
-        ))
+    /// If a READ is held, select it and publish its first response fragment into `sol`.
+    pub(super) fn stage_held_read(&mut self, sol: &mut ResponseSlot) -> Option<SolTx> {
+        // checked before locking: an idle poll with no READ held must not take the lock
+        let held = self.state.queued_read.held()?;
+        info!("handling held READ request");
+        Some(self.answer_read(sol, held.from, held.seq, held.hash, held.iin2))
     }
 
-    /// Publish the first fragment of the response to the selected READ `seq`, which becomes the
-    /// last valid request
-    fn respond_to_read(
+    /// Select the queued READ `seq` and publish the first fragment of its response, with `iin2` and
+    /// the IIN2 bits its selection finds, into `sol`. It becomes the last valid request. The values
+    /// it reports from the application are read only now.
+    fn answer_read(
         &mut self,
         sol: &mut ResponseSlot,
         to: FragmentAddr,
@@ -269,7 +268,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         hash: u64,
         iin2: Iin2,
     ) -> SolTx {
-        let tx = self.publish_read_response(sol, to, true, seq, iin2);
+        let device = self.device_values(self.state.queued_read.headers());
+        let queued = &mut self.state.queued_read;
+        let selected = self.db.with_database(|db| queued.select(db, device));
+        let tx = self.publish_read_response(sol, to, true, seq, iin2 | selected);
         self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
         tx
     }
@@ -322,19 +324,35 @@ impl SessionState {
     /// and Table 4-9).
     fn classify<'a>(
         &mut self,
-        info: FragmentInfo,
+        destination: Destination,
         request: Request<'a>,
     ) -> Option<FragmentType<'a>> {
-        if let Some(mode) = info.destination.broadcast() {
+        if let Some(mode) = destination.broadcast() {
             self.selection = Selection::None;
             self.broadcast.received(mode);
-            return Some(FragmentType::Broadcast(request.objects.map(Priced::new)));
+            return Some(FragmentType::Broadcast(request.objects));
         }
 
         let this_hash = xxh64(request.raw_fragment, 0);
 
+        let is_repeat = self.last_valid_request.is_some_and(|last| {
+            last.seq == request.header.control.seq && last.request_hash == this_hash
+        });
+
+        // A request whose objects don't parse is the last request too, so its repeat gets the
+        // stored response before the parse error is handled (IEEE 1815-2012 6.1, Table 6-1). A
+        // repeated READ is handled below.
+        if is_repeat && request.header.function != FunctionCode::Read {
+            // Keep the selection only when this repeat is a retry of the SELECT itself.
+            if !matches!(self.selection, Selection::Active(select) if select.request_hash() == this_hash)
+            {
+                self.selection = Selection::None;
+            }
+            return Some(FragmentType::Resend);
+        }
+
         let object_headers = match request.objects {
-            Ok(x) => Priced::new(x),
+            Ok(x) => x,
             Err(err) => {
                 warn!(
                     "{:?} rejected: its objects don't parse: {err}",
@@ -345,10 +363,6 @@ impl SessionState {
             }
         };
 
-        let is_repeat = self.last_valid_request.is_some_and(|last| {
-            last.seq == request.header.control.seq && last.request_hash == this_hash
-        });
-
         if request.header.function == FunctionCode::Read {
             self.selection = Selection::None;
             return Some(if is_repeat {
@@ -358,19 +372,12 @@ impl SessionState {
             });
         }
 
-        if is_repeat {
-            // Keep the selection only when this repeat is a retry of the SELECT itself.
-            if !matches!(self.selection, Selection::Active(select) if select.request_hash() == this_hash)
-            {
-                self.selection = Selection::None;
-            }
-            return Some(FragmentType::Resend);
-        }
-
         if request.header.function == FunctionCode::Select
             && matches!(self.selection, Selection::Active(select) if select.seq() == request.header.control.seq)
         {
-            warn!("discarding SELECT that repeats the selection's sequence number with different contents");
+            warn!(
+                "discarding SELECT that repeats the selection's sequence number with different contents"
+            );
             return None;
         }
 
@@ -390,7 +397,8 @@ impl From<ObjectParseError> for Iin2 {
             ObjectParseError::InvalidQualifierForVariation(_, _) => Iin2::PARAMETER_ERROR,
             ObjectParseError::InvalidRange(_, _) => Iin2::PARAMETER_ERROR,
             ObjectParseError::UnknownGroupVariation(_, _) => Iin2::OBJECT_UNKNOWN,
-            ObjectParseError::UnknownQualifier(_) => Iin2::PARAMETER_ERROR,
+            ObjectParseError::UnsupportedQualifier(_) => Iin2::PARAMETER_ERROR,
+            ObjectParseError::InvalidQualifier(_) => Iin2::PARAMETER_ERROR,
             ObjectParseError::ZeroLengthOctetData => Iin2::PARAMETER_ERROR,
             ObjectParseError::BadAttribute(_) => Iin2::PARAMETER_ERROR,
             ObjectParseError::BadEncoding => Iin2::PARAMETER_ERROR,

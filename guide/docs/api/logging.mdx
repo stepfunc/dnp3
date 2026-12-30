@@ -20,13 +20,12 @@ In comparison, the bindings use a rigid logging interface with a single callback
 :::note
 The LogLevel is set to Info by default. This will record Info, Warn, and Error messages. The Debug and Trace levels are generally only useful if debugging an issue with the underlying runtime.
 
-Protocol decoding is always logged at the Info level and is configured separately on a per session basis.
+Protocol decoding is always logged at the Info level and is configured separately for each channel, as [Protocol decoding](#protocol-decoding) describes.
 :::
 
 :::warning
-The logging callback can run inside a call to the library, for example while an `OutstationServer` adds a channel
-or binds. It must not call the library's channels, outstations or servers, and your code must not hold a lock that the
-logging callback needs while it calls `add_channel`, `bind` or `shutdown` on an `OutstationServer`.
+The logging callback runs on the thread that logs the message. That can be your own, inside a call to the library such as
+creating a TLS configuration, or a channel's, while it holds the mutex of an outstation's database.
 :::
 
 ## Configuration
@@ -107,9 +106,24 @@ INFO dnp3-master-tcp-client{endpoint="127.0.0.1:20000"}:task{type=Function(Disab
 INFO dnp3-master-tcp-client{endpoint="127.0.0.1:20000"}:task{type=Function(DisableUnsolicited) dest=1024}: APP RX - ctrl: [fir: true fin: true con: false uns: false seq: 0] func: Response iin1: [DEVICE_RESTART] iin2: [] ... (len = 0)
 ```
 
+## Failed connections
+
+By default, a TCP or TLS client logs each failed attempt to connect at the *Warn* level, with its cause. If a device is
+expected to be offline for a long time, set the client's `channel_logging` to `StateChanges` (`set_channel_logging` in the
+bindings) to log them at the *Debug* level instead. The reason that the device can't be reached, such as a wrong host name or
+a bad certificate, is then logged only at that level. New and lost connections are always logged.
+
+:::note
+With TLS 1.3, a server that refuses the client's certificate shows as a connection that is made and then lost, again and
+again, whatever the setting.
+:::
+
 ## Protocol decoding
 
-Configure protocol decoding per communication channel (TCP socket, serial port, etc.) by setting `DecodeLevel` when creating a master or outstation, or adjust it at runtime. This controls decoding for each layer of the protocol stack:
+Configure protocol decoding per channel (TCP connection, serial port, etc.): set the initial `DecodeLevel` in a master
+channel's configuration or an outstation channel's configuration (the `OutstationChannelBuilder` in the bindings), and change
+it at any time with the channel's `set_decode_level`. An outstation channel's decode level applies to every outstation
+on it. It controls decoding for each layer of the protocol stack:
 
 * Application-layer headers, object headers, and object values
 * Transport-layer header and payload

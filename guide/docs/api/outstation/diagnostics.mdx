@@ -1,0 +1,31 @@
+---
+id: diagnostics
+title: Diagnostics
+sidebar_label: Diagnostics
+slug: /api/outstation/diagnostics
+---
+
+The diagnostic callbacks of `OutstationApplication` tell your application what the outstation's session with the
+master is doing. The outstation doesn't need anything back from them, and each does nothing by default, so implement
+only the ones you want. In Rust, they're the `on_` methods, such as `on_request_from_idle` and
+`on_unsolicited_confirmed`.
+
+It's how a device can see its own communications: whether a master is talking to it, and whether that master confirms
+what it's sent. That's useful for a "master active" indicator on a front panel or HMI, for communication statistics, and
+for diagnosing a master that reads events but never confirms them.
+
+| What happens | Callbacks | Use it to |
+|--------------|-----------|-----------|
+| The master sends a request | `processRequestFromIdle`<br/>`broadcastReceived` | Know when the master last talked to the outstation, and see broadcast requests |
+| The outstation waits for the master to confirm a response | `enterSolicitedConfirmWait`<br/>`solicitedConfirmReceived`<br/>`solicitedConfirmTimeout`<br/>`solicitedConfirmWaitNewRequest`<br/>`wrongSolicitedConfirmSeq` | Check that the master confirms the events it reads |
+| The outstation sends an unsolicited response | `enterUnsolicitedConfirmWait`<br/>`unsolicitedConfirmed`<br/>`unsolicitedConfirmTimeout` | Spot a master that doesn't confirm unsolicited responses, which keeps events in the buffer and the outstation retrying |
+| Something else happens | `unexpectedConfirm`<br/>`clearRestartIin` | Count confirms the outstation wasn't waiting for, and know when the master has seen that the outstation restarted |
+
+:::tip
+For a "master active" indicator, record the time in `processRequestFromIdle`, and show the link as down when no
+request arrives within a few of the master's poll periods. Requests that arrive while the outstation waits for the
+master to confirm an unsolicited response aren't reported there, so a master that polls but never confirms can look
+inactive. Repeated calls to `unsolicitedConfirmTimeout` tell you that its confirms aren't arriving.
+:::
+
+The callbacks run on the outstation's session, so keep them quick: record what you need and return.

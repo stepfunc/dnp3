@@ -4,11 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::FunctionCode;
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::parser::Response;
-use crate::app::FunctionCode;
 use crate::master::completion::{Complete, Completions};
-use crate::master::error::{CommandError, CommandErrorDetail, TaskErrorDetail};
+use crate::master::error::{
+    CommandError, CommandErrorDetail, CommandResponseError, TaskErrorDetail,
+};
 use crate::master::request::*;
 use crate::master::tasks::{NonReadTask, ResponseTask, SolicitedTask, Step, Task};
 use crate::master::{MasterApplication, TaskType};
@@ -43,7 +45,7 @@ impl CommandMode {
     }
 }
 
-impl<D: Complete<Result<(), CommandError>>> CommandTask<D> {
+impl<D> CommandTask<D> {
     pub(crate) fn from_mode(mode: CommandMode, headers: CommandHeaders, done: D) -> Self {
         Self {
             state: mode.to_state(),
@@ -81,7 +83,11 @@ impl<D: Complete<Result<(), CommandError>>> ResponseTask for CommandTask<D> {
             .objects
             .map_err(TaskErrorDetail::MalformedResponse)?;
 
-        self.headers.compare(headers)?;
+        self.headers.compare(headers).inspect_err(|err| {
+            if let CommandResponseError::BadStatus(_) = err {
+                warn!("{err}");
+            }
+        })?;
 
         match self.state {
             State::Select => {

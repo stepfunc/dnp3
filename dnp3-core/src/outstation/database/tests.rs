@@ -10,9 +10,9 @@ use super::*;
 use crate::app::attr::AttrSet;
 use crate::app::measurement::*;
 use crate::app::{EventClasses, Timestamp};
+use crate::outstation::ClassCount;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::read_log::Tracing;
-use crate::outstation::ClassCount;
 
 // catches an attribute definition error classified as the wrong kind, which the FFI reports
 #[test]
@@ -177,7 +177,7 @@ fn an_unsolicited_selection_of_classes_without_events_unselects_the_leftovers() 
         (1, WriteProgress::Partial)
     );
     let mut cleared = Vec::new();
-    db.inner.clear_written_events(|id| cleared.push(id));
+    db.clear_written_events(|id| cleared.push(id));
     assert_eq!(cleared, [0]);
 
     let mut fragment = [0u8; 8];

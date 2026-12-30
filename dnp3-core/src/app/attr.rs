@@ -5,14 +5,13 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::alloc::string::ToString;
+use crate::app::parse::parser::Width;
 use crate::app::parse::range::Range;
 use crate::app::parse::traits::Index;
-use crate::app::{ObjectParseError, Timestamp};
-#[cfg(test)]
-use crate::master::error::BadEncoding;
+use crate::app::{ObjectParseError, Timestamp, Variation};
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::fmt::{Display, Formatter};
+use core::fmt::Formatter;
 use core::num::NonZeroU8;
 use core::str::Utf8Error;
 use scursor::{ReadCursor, ReadError, WriteCursor, WriteError};
@@ -115,7 +114,7 @@ pub mod var {
     pub const DEVICE_MANUFACTURER_SOFTWARE_VERSION: u8 = 242;
     /// Variation 243
     pub const DEVICE_MANUFACTURER_HARDWARE_VERSION: u8 = 243;
-    /// Variation 243
+    /// Variation 244
     pub const USER_ASSIGNED_OWNER_NAME: u8 = 244;
     /// Variation 245
     pub const USER_ASSIGNED_LOCATION: u8 = 245;
@@ -143,7 +142,7 @@ pub enum AttrSet {
     /// The default attribute set defined by DNP3.org
     #[default]
     Default,
-    /// A privately defined attribute set, whose number isn't 0, the number of the default set
+    /// A privately defined attribute set, numbered 1 to 255
     Private(NonZeroU8),
 }
 
@@ -180,7 +179,29 @@ impl AttrSet {
     }
 }
 
-/// Enum that represent default or private set attributes
+/// The attribute sets a range names: a parsed range whose stop is a set number, 0 to 255
+#[derive(Copy, Clone)]
+pub(crate) struct SetRange {
+    first: u8,
+    last: u8,
+}
+
+impl SetRange {
+    /// The sets `range` names, if its stop is a set number
+    pub(crate) fn new(range: Range) -> Option<Self> {
+        Some(Self {
+            first: range.get_start().try_into().ok()?,
+            last: range.get_stop().try_into().ok()?,
+        })
+    }
+
+    /// The sets it names, in order
+    pub(crate) fn sets(self) -> impl Iterator<Item = AttrSet> {
+        (self.first..=self.last).map(AttrSet::new)
+    }
+}
+
+/// An attribute the default set defines, or any other attribute
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum AnyAttribute<'a> {
     /// Either an attribute from a private set or an unknown attribute in the default set
@@ -204,7 +225,7 @@ impl VariationListAttr {
         ))
     }
 
-    /// The variation associated with this string attribute
+    /// The variation of this attribute
     pub fn variation(self) -> u8 {
         match self {
             VariationListAttr::ListOfVariations => 255,
@@ -264,7 +285,7 @@ impl StringAttr {
         Ok(KnownAttribute::String(self, value.expect_vstr()?))
     }
 
-    /// The variation associated with this string attribute
+    /// The variation of this attribute
     pub fn variation(self) -> u8 {
         match self {
             StringAttr::ConfigId => var::CONFIG_ID,
@@ -294,7 +315,7 @@ impl StringAttr {
         }
     }
 
-    /// Construct an ['OwnedAttribute'] given a value
+    /// Construct an [`OwnedAttribute`] given a value
     pub fn with_value<S: Into<String>>(self, value: S) -> OwnedAttribute {
         OwnedAttribute::new(
             AttrSet::Default,
@@ -366,7 +387,7 @@ impl UIntAttr {
         Ok(KnownAttribute::UInt(self, value.expect_uint()?))
     }
 
-    /// The variation associated with this string attribute
+    /// The variation of this attribute
     pub fn variation(self) -> u8 {
         match self {
             UIntAttr::SecureAuthVersion => var::SECURE_AUTH_VERSION,
@@ -397,7 +418,7 @@ impl UIntAttr {
         }
     }
 
-    /// Construct an ['OwnedAttribute'] given a value
+    /// Construct an [`OwnedAttribute`] given a value
     pub fn with_value(self, value: u32) -> OwnedAttribute {
         OwnedAttribute::new(
             AttrSet::Default,
@@ -443,7 +464,7 @@ impl BoolAttr {
         Ok(KnownAttribute::Bool(self, value.expect_bool()?))
     }
 
-    /// The variation associated with this string attribute
+    /// The variation of this attribute
     pub fn variation(self) -> u8 {
         match self {
             BoolAttr::SupportsAnalogOutputEvents => var::SUPPORTS_ANALOG_OUTPUT_EVENTS,
@@ -460,7 +481,7 @@ impl BoolAttr {
         }
     }
 
-    /// Construct an ['OwnedAttribute'] given a value
+    /// Construct an [`OwnedAttribute`] given a value
     pub fn with_value(self, value: bool) -> OwnedAttribute {
         OwnedAttribute::new(
             AttrSet::Default,
@@ -479,7 +500,7 @@ impl From<BoolAttr> for u8 {
 /// Enumeration of all the known DNP3 Time attributes
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TimeAttr {
-    /// Variation 198 - Time and date that the outstation's current configuration was built defined
+    /// Variation 198 - Time and date that the outstation's current configuration was built
     ConfigBuildDate,
     /// Variation 199 - Time and date that the outstation's configuration was last modified
     ConfigLastChangeDate,
@@ -490,7 +511,7 @@ impl TimeAttr {
         Ok(KnownAttribute::DNP3Time(self, value.expect_time()?))
     }
 
-    /// The variation associated with this string attribute
+    /// The variation of this attribute
     pub fn variation(self) -> u8 {
         match self {
             TimeAttr::ConfigBuildDate => var::CONFIG_BUILD_DATE,
@@ -498,7 +519,7 @@ impl TimeAttr {
         }
     }
 
-    /// Construct an ['OwnedAttribute'] given a value
+    /// Construct an [`OwnedAttribute`] given a value
     pub fn with_value(self, value: Timestamp) -> OwnedAttribute {
         OwnedAttribute::new(
             AttrSet::Default,
@@ -517,7 +538,7 @@ impl From<TimeAttr> for u8 {
 /// Enumeration of all known octet-string attributes
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OctetStringAttr {
-    /// Variation 201 - Digest (aka fingerprint) of the configuration using a CRC, HASH, MAC, or public key signature
+    /// Variation 200 - Digest (aka fingerprint) of the configuration using a CRC, HASH, MAC, or public key signature
     ConfigDigest,
 }
 
@@ -529,14 +550,14 @@ impl OctetStringAttr {
         ))
     }
 
-    /// The variation associated with this string attribute
+    /// The variation of this attribute
     pub fn variation(self) -> u8 {
         match self {
             OctetStringAttr::ConfigDigest => var::CONFIG_DIGEST,
         }
     }
 
-    /// Construct an ['OwnedAttribute'] given a value
+    /// Construct an [`OwnedAttribute`] given a value
     pub fn with_value(self, value: Vec<u8>) -> OwnedAttribute {
         OwnedAttribute::new(
             AttrSet::Default,
@@ -568,7 +589,7 @@ impl FloatAttr {
         Ok(KnownAttribute::Float(self, value.expect_float()?))
     }
 
-    /// The variation associated with this string attribute
+    /// The variation of this attribute
     pub fn variation(self) -> u8 {
         match self {
             FloatAttr::DeviceLocationAltitude => var::DEVICE_LOCATION_ALTITUDE,
@@ -577,7 +598,7 @@ impl FloatAttr {
         }
     }
 
-    /// Construct an ['OwnedAttribute'] given a value
+    /// Construct an [`OwnedAttribute`] given a value
     pub fn with_value(self, value: FloatType) -> OwnedAttribute {
         OwnedAttribute::new(
             AttrSet::Default,
@@ -776,7 +797,7 @@ pub(crate) enum AttrDataType {
     UnsignedInt,
     /// Int - Signed integer
     SignedInt,
-    /// FLT - Floating-point
+    /// FLT - Floating point
     FloatingPoint,
     /// OSTR - Octet string
     OctetString,
@@ -926,9 +947,9 @@ pub enum AttrValue<'a> {
     VisibleString(&'a str),
     /// UINT - Unsigned integer
     UnsignedInt(u32),
-    /// Signed integer
-    SignedInt(i32),
     /// Int - Signed integer
+    SignedInt(i32),
+    /// FLT - Floating point
     FloatingPoint(FloatType),
     /// OSTR - Octet string
     OctetString(&'a [u8]),
@@ -979,9 +1000,9 @@ pub enum OwnedAttrValue {
     VisibleString(String),
     /// UINT - Unsigned integer
     UnsignedInt(u32),
-    /// Signed integer
-    SignedInt(i32),
     /// Int - Signed integer
+    SignedInt(i32),
+    /// FLT - Floating point
     FloatingPoint(FloatType),
     /// OSTR - Octet string
     OctetString(Vec<u8>),
@@ -1009,29 +1030,18 @@ impl OwnedAttrValue {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 /// Ways in which attribute encoding can fail
 pub(crate) enum BadAttribute {
     /// length of the string attribute exceeds what's encodable (max 255)
+    #[error("Data length {0} can not be encoded in a device attribute (max = 255)")]
     BadLength(usize),
     /// variation can't be written as an attribute value: 0 doesn't exist, 254 is the request for
     /// all attributes and 255 is the list of attribute variations, which only an outstation sends
+    #[error(
+        "Variation {0} can not be written as a device attribute value (0, 254 and 255 are reserved)"
+    )]
     BadVariation(u8),
-}
-
-impl Display for BadAttribute {
-    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        match self {
-            BadAttribute::BadLength(x) => write!(
-                f,
-                "Data length {x} can not be encoded in a device attribute (max = 255)"
-            ),
-            BadAttribute::BadVariation(x) => write!(
-                f,
-                "Variation {x} can not be written as a device attribute value (0, 254 and 255 are reserved)"
-            ),
-        }
-    }
 }
 
 pub(crate) enum AttrWriteError {
@@ -1307,9 +1317,7 @@ impl<'a> AttrValue<'a> {
     }
 }
 
-/// Attribute value and the set to which it belongs parsed the underlying buffer.
-///
-/// This type is zero-allocation and variable sized content is borrowed from the underlying buffer.
+/// Attribute value and the set to which it belongs, borrowed from the buffer it was parsed from
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Attribute<'a> {
     /// Set to which the attribute belongs
@@ -1462,44 +1470,136 @@ impl<'a> Attribute<'a> {
         }
         self.value.format(f)
     }
+}
 
-    pub(crate) fn parse_prefixed<I>(
-        variation: u8,
-        count: u16,
-        cursor: &mut ReadCursor<'a>,
-    ) -> Result<Self, ObjectParseError>
-    where
-        I: Index,
-    {
-        if count != 1 {
-            return Err(ObjectParseError::BadAttribute(AttrParseError::CountNotOne(
-                count.into(),
-            )));
-        }
-        let index = I::read(cursor)?.widen_to_u16();
-        let set: u8 = index
-            .try_into()
-            .map_err(|_| AttrParseError::SetIdNotU8(index))?;
-        let value = AttrValue::parse(cursor)?;
-        Ok(Self {
-            set: AttrSet::new(set),
-            variation,
-            value,
-        })
+/// The attributes of one header, all of one variation: one for each set of the header's range, or
+/// each after the index of its set
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct AttrSequence<'a> {
+    variation: u8,
+    sets: Sets,
+    count: usize,
+    bytes: &'a [u8],
+}
+
+/// How a header names the set of each attribute
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Sets {
+    /// by a range, of which this is the next set
+    Range(u16),
+    /// by an index of this width before each attribute
+    Prefix(Width),
+}
+
+/// The attributes of a sequence, which ends with its bytes
+pub(crate) struct AttrIterator<'a> {
+    variation: u8,
+    sets: Sets,
+    cursor: ReadCursor<'a>,
+}
+
+impl<'a> AttrSequence<'a> {
+    /// The variation of the header's attributes
+    pub(crate) fn variation(&self) -> Variation {
+        Variation::Group0(self.variation)
     }
 
     pub(crate) fn parse_from_range(
         variation: u8,
         range: Range,
         cursor: &mut ReadCursor<'a>,
-    ) -> Result<Self, AttrParseError> {
-        let set = AttrSet::from_range(range)?;
-        let value = AttrValue::parse(cursor)?;
-        Ok(Self {
-            set,
+    ) -> Result<Self, ObjectParseError> {
+        let sets = Sets::Range(range.get_start());
+        Self::parse(variation, sets, range.get_count(), cursor)
+    }
+
+    pub(crate) fn parse_prefixed<I: Index>(
+        variation: u8,
+        count: u16,
+        cursor: &mut ReadCursor<'a>,
+    ) -> Result<Self, ObjectParseError> {
+        Self::parse(variation, Sets::Prefix(I::WIDTH), count.into(), cursor)
+    }
+
+    /// Parse every attribute, so that a malformed one fails the header and iterating the
+    /// sequence, which parses the same bytes again, can't fail
+    fn parse(
+        variation: u8,
+        sets: Sets,
+        count: usize,
+        cursor: &mut ReadCursor<'a>,
+    ) -> Result<Self, ObjectParseError> {
+        let mut attrs = AttrIterator {
             variation,
+            sets,
+            cursor: *cursor,
+        };
+        for _ in 0..count {
+            attrs.parse_one()?;
+        }
+        let len = cursor
+            .remaining()
+            .checked_sub(attrs.cursor.remaining())
+            .ok_or(ObjectParseError::InsufficientBytes)?;
+        Ok(Self {
+            variation,
+            sets,
+            count,
+            bytes: cursor.read_bytes(len)?,
+        })
+    }
+
+    pub(crate) fn iter(&self) -> AttrIterator<'a> {
+        AttrIterator {
+            variation: self.variation,
+            sets: self.sets,
+            cursor: ReadCursor::new(self.bytes),
+        }
+    }
+
+    /// The attribute of a header that holds exactly one
+    pub(crate) fn single(&self) -> Option<Attribute<'a>> {
+        if self.count != 1 {
+            return None;
+        }
+        self.iter().next()
+    }
+
+    pub(crate) fn format(&self, f: &mut Formatter) -> core::fmt::Result {
+        self.iter().try_for_each(|attr| attr.format(f))
+    }
+}
+
+impl<'a> AttrIterator<'a> {
+    fn parse_one(&mut self) -> Result<Attribute<'a>, ObjectParseError> {
+        let set = match &mut self.sets {
+            Sets::Range(next) => {
+                let set = *next;
+                *next = next.saturating_add(1);
+                set
+            }
+            Sets::Prefix(width) => width.read(&mut self.cursor)?,
+        };
+        let set = u8::try_from(set).map_err(|_| AttrParseError::SetIdNotU8(set))?;
+        let value = AttrValue::parse(&mut self.cursor)?;
+        Ok(Attribute {
+            set: AttrSet::new(set),
+            variation: self.variation,
             value,
         })
+    }
+}
+
+impl<'a> Iterator for AttrIterator<'a> {
+    type Item = Attribute<'a>;
+
+    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
+    fn next(&mut self) -> Option<Self::Item> {
+        // validation left the bytes of exactly the sequence's attributes
+        if self.cursor.is_empty() {
+            return None;
+        }
+        self.parse_one().ok()
     }
 }
 
@@ -1645,6 +1745,7 @@ impl<'a> AttrValue<'a> {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::master::error::BadEncoding;
 
     #[test]
     fn each_value_reports_its_data_type() {
@@ -2116,13 +2217,13 @@ mod test {
         //! private 0 sets and the reserved variations deterministically.
 
         use super::*;
+        use crate::app::FunctionCode;
         use crate::app::format::write::HeaderWriter;
-        use crate::app::gen::ranged::RangedVariation;
+        use crate::app::generated::ranged::RangedVariation;
         use crate::app::parse::options::ParseOptions;
         use crate::app::parse::parser::{HeaderCollection, ObjectHeader, Width};
-        use crate::app::FunctionCode;
-        use crate::master::error::TaskErrorDetail;
         use crate::master::Request;
+        use crate::master::error::TaskErrorDetail;
         use proptest::prelude::*;
 
         /// group, variation, qualifier, start and stop
@@ -2357,10 +2458,9 @@ mod test {
         fn parse_one(function: FunctionCode, bytes: &[u8]) -> Option<OwnedAttribute> {
             let headers = HeaderCollection::parse(ParseOptions::default(), function, bytes).ok()?;
             match headers.get_only_header().ok()? {
-                ObjectHeader::Range(Width::One, range, RangedVariation::Group0(attr))
-                    if range.get_start() == u16::from(attr.set.value())
-                        && range.get_count() == 1 =>
-                {
+                ObjectHeader::Range(Width::One, range, RangedVariation::Group0(attrs)) => {
+                    let attr = attrs.single()?;
+                    (range.get_start() == u16::from(attr.set.value())).then_some(())?;
                     attr.to_owned()
                 }
                 _ => None,

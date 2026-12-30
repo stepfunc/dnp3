@@ -51,34 +51,32 @@ use crate::app::control::{
     CommandStatus, ControlCode, Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4,
     OpType, TripCloseCode,
 };
-use crate::app::format::write::{start_request, HeaderWriter};
+use crate::app::format::write::{HeaderWriter, start_request};
 use crate::app::variations::{Group50Var1, Group50Var3};
 use crate::app::{
     ControlField as AppControlField, FunctionCode, PermissionSet, Permissions, Timestamp, Variation,
 };
 use crate::app::{EventClasses, FreezeInterval};
-use crate::link::format::{format_data_frame, format_header_only, Payload};
+use crate::link::format::{Payload, format_data_frame, format_header_only};
 use crate::link::header::{AnyAddress, ControlField, Header as LinkHeader};
 use crate::link::{EndpointAddress, LinkRole};
+use crate::master::tasks::OneShotRequest;
 use crate::master::tasks::auto::AutoTask;
-use crate::master::tasks::deadbands::DeadBandsRequest;
 use crate::master::tasks::empty_response::EmptyResponseRequest;
 use crate::master::tasks::file::authenticate::AuthFileRequest;
 use crate::master::tasks::file::close::CloseFileRequest;
 use crate::master::tasks::file::get_info::GetFileInfoRequest;
 use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::tasks::file::write_block::WriteBlockRequest;
-use crate::master::tasks::file::{write_auth, write_close, write_open, write_read};
+use crate::master::tasks::file::{write_auth, write_close, write_open_read, write_read};
 use crate::master::tasks::restart::RestartType;
-use crate::master::tasks::OneShotRequest;
 use crate::master::{
     AuthKey, BlockNumber, Classes, CommandBuilder, CommandHeaders, CommandSupport, DeadBandHeader,
-    EmptyResponseFunction, FileCredentials, FileHandle, FileMode, OpenMode, ReadRequest, Request,
+    EmptyResponseFunction, FileCredentials, FileHandle, OpenMode, ReadRequest, Request,
 };
 use crate::transport::writer::{Formatted, FrameFormatter, Transmission};
 use crate::transport::{FragmentAddr, Outbound};
 
-use super::parsers::phys_addr;
 use super::Source;
 
 /// hand `value`, and anything it refers to, to the optimizer as used
@@ -235,15 +233,7 @@ fn file_read(state: &FileReadState, buffer: &mut [u8]) {
             name,
             auth_key,
             max_block_size,
-        } => write_open(
-            name,
-            *auth_key,
-            Permissions::default(),
-            0,
-            FileMode::Read,
-            *max_block_size,
-            writer,
-        ),
+        } => write_open_read(name, *auth_key, *max_block_size, writer),
         FileReadState::Read(handle, block) => write_read(*handle, *block, writer),
         FileReadState::Close(handle) => write_close(*handle, writer),
     });
@@ -463,9 +453,8 @@ fn permissions(source: &mut Source) -> Permissions {
 }
 
 fn open_mode(source: &mut Source) -> OpenMode {
-    match source.u8() % 3 {
-        0 => OpenMode::Read,
-        1 => OpenMode::Write,
+    match source.u8() % 2 {
+        0 => OpenMode::Write,
         _ => OpenMode::Append,
     }
 }
@@ -514,7 +503,7 @@ fn encoders(source: &mut Source) {
         let local = EndpointAddress::raw(source.u16());
         let destination = FragmentAddr {
             link: EndpointAddress::raw(source.u16()),
-            phys: phys_addr(source.u8()),
+            phys: source.phys_addr(),
         };
         let fragment = source.bytes();
         let steps = source.bytes();
@@ -535,12 +524,12 @@ fn encoders(source: &mut Source) {
     );
     file_read(&file_read_state(source), &mut source.buffer());
 
-    let dead_bands = DeadBandsRequest::new(source.many(dead_band_header));
+    let dead_bands = EmptyResponseRequest::DeadBands(source.many(dead_band_header));
     one_shot(&dead_bands, &mut source.buffer());
     let function = FunctionCode::try_from(source.u8()).unwrap_or(FunctionCode::Write);
     let function =
         EmptyResponseFunction::try_from(function).unwrap_or(EmptyResponseFunction::Write);
-    let generic = EmptyResponseRequest::new(function, request(source));
+    let generic = EmptyResponseRequest::Generic(function, request(source));
     one_shot(&generic, &mut source.buffer());
     let restart = if source.bool() {
         RestartType::ColdRestart
@@ -558,10 +547,10 @@ fn encoders(source: &mut Source) {
     let file_size = source.u32();
     let mode = open_mode(source);
     let permissions = permissions(source);
-    let open = OpenFileRequest::new(file_name, mode)
+    let open = OpenFileRequest::new(file_name, mode, permissions)
         .auth_key(auth_key)
         .file_size(file_size)
-        .permissions(permissions)
+        .time_created(Timestamp::new(source.u64()))
         .max_block_size(source.u16());
     one_shot(&open, &mut source.buffer());
     let close = CloseFileRequest {

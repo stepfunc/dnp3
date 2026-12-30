@@ -1,0 +1,369 @@
+---
+id: migration
+title: Migrating from 1.x
+sidebar_label: Migrating from 1.x
+slug: /migration
+---
+
+Version 2.0 reorganizes how you set up and run the library. Most of what a 1.x program must change shows up as build
+errors. Start with [what the build won't tell you](#what-the-build-wont-tell-you), then read
+[what changed in every language](#every-language) and the section for yours. The
+[example programs](../examples/summary.mdx) show complete 2.0 code in each language, and the
+[changelog](versioning.mdx#changelog) lists every change.
+
+## What the build won't tell you
+
+Check these first. Your program can build without them and behave differently. Your language's section below lists a few more.
+
+**Every channel**
+
+* **Channels start disabled.** Call `enable` on every master and outstation channel once it's set up, on every transport.
+  In 1.x, an outstation on a serial port, UDP or a TCP server started enabled. A channel that's never enabled never
+  communicates.
+* **A stalled connection is closed.** If the peer stops reading and bytes can't be sent within the channel's write timeout,
+  30 seconds by default, the session ends as with any I/O error. Raise it if your links need longer.
+* **A failed TCP, TLS or serial connection closes at once**, before `disconnected` and the state listener are called. It used to stay open
+  until the retry delay ended.
+* **TLS sessions aren't resumed.** Every connection makes a full handshake, which checks the peer's certificate, so a peer whose
+  certificate has expired can no longer reconnect.
+* **The `hostname` that a `ClientConnectionHandler` gets no longer has the port.** It used to be the whole endpoint, such as
+  `dnp3.example.com:20000`. Change code that compares it or takes the port from it.
+* **Creating a channel on a serial port doesn't fail if the port can't be opened.** The channel retries. Watch the port's
+  state listener to see it.
+* **Serial and UDP channels retry after 1 second, backing off to 10**, unless you set a retry strategy. Set equal minimum
+  and maximum delays for a fixed one.
+
+**Outstations**
+
+* **Unsolicited responses and broadcasts are off by default.** Turn them on with `support_unsolicited` and
+  `process_broadcast`. Both were on. If a master server identifies your outstation by the first frame it sends, that frame
+  was often an unsolicited response.
+* **ASSIGN_CLASS is refused by default.** Return `true` from `support_assign_class` to accept it.
+* **Some controls are refused before your application sees them:** one whose status isn't 0, and a CROB with the obsolete
+  queue bit or an undefined operation type (`nul` in the bindings). The other controls of the request are still processed.
+* **`max_read_selection` counts every header of a READ** that the outstation supports, not only those that select static
+  points. Requests other than READs may have 128 headers, a limit you can also set.
+* **`unexpected_confirm` reports more.** It used to report only an unsolicited confirm that arrived while a solicited one was
+  awaited. Now it reports every confirm the outstation wasn't waiting for, and they no longer reach
+  `process_request_from_idle`. While it waits for a solicited one, a wrong sequence number keeps its own callback.
+
+**Masters**
+
+* **On TCP or TLS, a request can fail at once with `NoConnection` while the client is still connecting.** After `enable`, wait
+  until the state listener reports `Connected` before you count on a request.
+* **In the bindings, a request whose connection is lost no longer reports `no_connection`.** It reports `io_error`, or
+  `bad_framing` if a malformed frame closed the connection. A response with a malformed header, which was also `no_connection`,
+  is now `bad_response`. Code that checks for `no_connection` has to check these too. In Rust, `TaskError::Link` is now the kind
+  `Io`, `BadFrame` or `Internal`, and `TaskError::Disabled` is `NoConnection`. When the connection is lost, the
+  outstation may have executed the request.
+* **The outcome of a command or file operation is reported before its response is confirmed.** If you shut the channel down
+  at once, the confirm may not be sent.
+* **The task callbacks report `OperationFailed`** when the outstation refuses a control or a file request with an error
+  status. They used to report `UnexpectedResponseHeaders` in Rust, and `BadResponse` in the bindings.
+* **A link status check no longer fails** when an application message from the outstation arrives before the reply.
+* **A master server identifies up to 128 connections at once.** The limit was 16. Set `max_tasks` to change it.
+
+## Every language
+
+### Channels
+
+You set up a channel's transport separately from its configuration. Each transport has a type of its own with its options:
+`TcpClient`, `TcpServer` and `SerialPort` in Rust, and `TcpClientConfig`, `TcpServerConfig` and `SerialPortConfig` in the
+bindings. A TCP client's retry delays, connection timeout and local endpoint are set on its `EndpointList`. `no_delay` is an
+option of each client and server, in place of the global functions that turned it off.
+
+An outstation is added to a channel, even if it's the only one, because several outstations can now share one
+([multi-drop](../api/outstation/configuration.mdx#multi-drop)). Use the outstation for database transactions, and its channel
+to enable, disable or shut it down. The decode level, receive buffer size, keep-alive and write timeout belong to the
+channel. A master's keep-alive still belongs to each association.
+
+`enable`, `disable`, `shutdown` and the decode level calls return at once, so a callback can make them.
+
+### Endpoints
+
+The endpoint that a client connects to is a host and a port, given separately: `Endpoint::new` takes both in Rust, and the
+bindings have an argument for each. Write an IPv6 address without brackets. A host that is empty, or contains a `:` and isn't an
+IPv6 address, is refused. A client with such a host used to be created, and never connected.
+
+Four numbers that aren't an IPv4 address, as in `192.168.001.010`, are refused too. Write that one as `192.168.1.10`: some
+systems read a number with leading zeros as octal, so the client could connect to `192.168.1.8`.
+
+### TLS
+
+A TLS configuration is created by a method that says which peers it trusts. The certificate and private key of your own
+side go in a `TlsIdentityFiles`, with the key's password if it has one.
+
+| 1.x | 2.0 |
+|-----|-----|
+| `full_pki`, or the certificate mode `AuthorityBased` (`authority_based`) | `trust_ca` |
+| `full_pki` with `None` as the name, or the name `*` with `allow_server_name_wildcard` or `allow_client_name_wildcard` | `trust_ca_any_name` |
+| `self_signed`, or the certificate mode `SelfSigned` (`self_signed`) | `pin_certificate` |
+| `peer_cert_path` | The path that these methods take |
+| `local_cert_path`, `private_key_path`, `password` | `TlsIdentityFiles` |
+
+See [Configuration](../api/tls.mdx#configuration) for what each method checks.
+
+### Configuration
+
+The configurations of channels, associations, outstations and databases are built with setters instead of filled in as
+structs. You set only what you change, and the rest keeps its
+default, so 2.x releases can add options without breaking your code. A buffer size below the minimum is raised to it.
+
+These settings changed their name or moved:
+
+| 1.x | 2.0 |
+|-----|-----|
+| `self_address` | `respond_to_self_address` |
+| `broadcast` | `process_broadcast` |
+| `unsolicited` | `support_unsolicited` |
+| `keep_alive_timeout` | `keep_alive` |
+| `max_read_request_headers` | `max_read_selection`, in `DatabaseConfig` |
+| `class_zero` | `class_zero`, in `DatabaseConfig` |
+| `EventBufferConfig`, a maximum per type | `EventBufferConfig`, a maximum per class, in `DatabaseConfig` |
+
+**The event buffer has a maximum for each of classes 1, 2 and 3**, shared by events of every type. To keep your capacity,
+add up, for each class, the old maximums of the types that have points in it. A class holds at most 65,535 events.
+
+### Callbacks
+
+The callback interfaces are merged. Moving to the new ones is mostly moving methods:
+
+| 1.x | 2.0 |
+|-----|-----|
+| `OutstationApplication`, `OutstationInformation`, `ControlHandler` | `OutstationApplication` |
+| `AssociationHandler`, `AssociationInformation` | `MasterApplication` |
+
+The bindings keep the `ReadHandler` separate.
+
+`begin_fragment` and `end_fragment` of controls are now `begin_controls` and `end_controls`. `end_fragment` of a read returns a
+`ReadAction`: return the one that continues to keep the old behavior.
+
+### Requests, files and updates
+
+* You build a `ReadRequest` by adding what to read: classes, ranges, counts or device attributes.
+* `open_file` takes an `OpenFileRequest`, made from the file's name, mode and permissions. The size is unknown unless you
+  set it. It no longer opens a file to read: use `read_file`. See
+  [Write a file](../api/master/file_transfer.mdx#write-a-file).
+* Updating a point returns an `UpdateInfo` instead of a boolean, and the second forms (`update_binary_input_2`, Rust
+  `update2`) are gone.
+
+## Rust
+
+The minimum version is Rust 1.100.
+
+### Not a build error
+
+* A master's association sends a link status request after 60 seconds without traffic, as the bindings already did. Set its
+  `keep_alive` to `None` to turn this off.
+* `AssociationConfig::default` runs an integrity scan when the outstation's event buffer overflows. `new` and `quiet`, which
+  are gone, didn't. For what `quiet` did, also set the classes of the startup requests to none, and `keep_alive` to `None`.
+* An outstation's master address is optional and defaults to 1. Set `master_address` if yours differs.
+* `write_device_attr` refuses the write by default, as the bindings already did.
+* Parsing an `EndpointAddress` from a string fails for the special addresses, as `try_new` does.
+* A UDP outstation's socket mode is optional and defaults to one-to-one. Set `OneToMany` if it answers more than one master.
+
+### Setup
+
+* **Builders replace the `spawn_*` functions:** `MasterBuilder`, `UdpMasterBuilder` and `OutstationBuilder`. Each gives you a
+  channel, to control it, and a task, whose `run` future you spawn. A server's `bind` returns its handle and its task the
+  same way.
+* **TLS is an option** of a `TcpClient` or an outstation's `Server`, set with `tls`, not a separate function.
+* **A UDP master has its own channel type**, `UdpMasterChannel`, whose `add_association` takes the outstation's socket
+  address too.
+* **A master's address and buffer sizes** go in a `MasterConfig`, which you give to the `MasterChannelConfig`.
+* **A master server's `ConnectionHandler` spawns its sessions.** `start` and `start_with_link_id` receive an
+  `AcceptedSession`. If you don't spawn its `run` future, the connection closes.
+* **To check a serial port before you start**, open it with `SerialPort::open` and pass it to `open_serial`.
+
+### Callbacks
+
+* **Callbacks that can wait return a future.** Write them as `async fn`. `MaybeAsync` is gone.
+* **You pass applications, readers and listeners by value**, not in a `Box`. All associations of a channel have the same
+  application type, and so do all outstations of a channel: use an enum if they differ.
+* **A `MasterApplication` is also the association's `ReadHandler`.** It names the `RequestReader` and `FileReader` your
+  requests use, or `NoReader`. `read_with` replaces `read_with_handler`, and returns the reader when the read succeeds.
+* **An `OutstationApplication` has a method for each control type**, such as `select_crob` and `operate_analog_output_f32`,
+  in place of the `ControlSupport` implementations. Those you don't write return `NotSupported`.
+* **Freeze and control callbacks take a `&mut impl DatabaseAccess`** instead of a `DatabaseHandle`.
+* **`dyn Listener` no longer compiles.** To choose a listener at run time, call `listener` in each branch, or implement
+  `Listener` for an enum of them. For none, leave it out, or pass `NullListener` to `Server::add_channel`.
+
+Many callbacks have new names:
+
+| 1.x | 2.0 |
+|-----|-----|
+| `get_current_time` | `current_time`, given the system's time |
+| `get_processing_delay_ms` | `processing_delay_ms` |
+| `get_application_iin` | `application_iin` |
+| `task_start`, `task_success`, `task_fail` | `on_task_start`, `on_task_success`, `on_task_fail` |
+| `unsolicited_response` | `on_unsolicited_response` |
+| `process_request_from_idle` | `on_request_from_idle` |
+| `broadcast_received` | `on_broadcast` |
+| `enter_solicited_confirm_wait` | `on_solicited_confirm_wait` |
+| `solicited_confirm_received` | `on_solicited_confirmed` |
+| `enter_unsolicited_confirm_wait` | `on_unsolicited_confirm_wait` |
+| `clear_restart_iin` | `on_restart_iin_cleared` |
+
+The outstation's other diagnostic callbacks keep their name, after `on_`.
+
+### Types
+
+* **Errors:** most are opaque types now. Match on `kind()`, where there is one, instead of the variants.
+* **Calls on a channel** no longer need `&mut`. `enable`, `disable` and the decode level calls are no longer `async`, and
+  neither is the new `shutdown`.
+* **A server handle's `local_addr`** returns the address, not an `Option`. `bind` fails if it can't be read.
+
+These were renamed or replaced:
+
+| 1.x | 2.0 |
+|-----|-----|
+| `Timeout` | `Period`, at least 1 ms and with no maximum |
+| `BufferSize::new` | `BufferSize::saturating` |
+| `ReadRequest::class_scan` and the other constructors | `ReadRequest::new`, then `add_classes` and so on |
+| `Headers`, for requests other than reads | `Request` |
+| `add_range_8`, `add_range_16` | `add_one_byte_range`, `add_two_byte_range` |
+| `FileMode` | `OpenMode` |
+| `DirReadConfig` | `FileReadConfig` |
+| `FreezeIndices` | `PointIndices` |
+| `EventClass::Class1 \| EventClass::Class2` | `EventClasses::new` |
+| `Endpoint::hostname`, `Endpoint::address`, or an endpoint as a `String` | `Endpoint::new`, or a `SocketAddr` |
+| `EndpointList::single`, and `EndpointList::new` with a list | `EndpointList::new`, then `add_endpoint` for each of the others |
+| `EndpointList::into_connect_handler` | `EndpointList::into_handler` |
+| `MinTlsVersion::V12`, `MinTlsVersion::V13` | `MinTlsVersion::V1_2`, `MinTlsVersion::V1_3` |
+| `ConnectionInfo::set_timeout` and the other setters | `timeout` and so on, returning the updated value |
+| A deadband as an `f64` | `AnalogDeadband::new` |
+| `Timestamp::to_datetime_utc` | `raw_value`, in milliseconds since 1970: chrono is gone |
+
+### Features
+
+`tls` uses aws-lc-rs in place of ring, and `tls-aws-lc` is gone. So are `serialization` and `unstable`.
+
+## Every binding
+
+This section is for C, C++, Java and C#. The section for your language follows.
+
+### Not a build error {#bindings-not-a-build-error}
+
+* **The channel's request queue is bounded**, separately from each association's: 16 requests by default. When it's full, a
+  request fails at once with the parameter error `TooManyRequests`, and its callback isn't called. `demand_poll`, which a
+  callback can now call, fails the same way.
+* **A control handler's `unknown` status is sent as undefined.** It was sent as success.
+
+### Setup
+
+Each way to connect has a method of its own, which takes the settings first and the callbacks last:
+
+| 1.x | 2.0 |
+|-----|-----|
+| `MasterChannel.create_tcp_channel`, `create_tcp_channel_2` | `MasterChannel.create_tcp_client` with a `TcpClientConfig` |
+| `MasterChannel.create_tls_channel`, `create_tls_channel_2` | `MasterChannel.create_tls_client` with a `TcpClientConfig` and a `TlsClientConfig` |
+| `MasterChannel.create_serial_channel` | `MasterChannel.create_serial` with a `SerialPortConfig` |
+| `MasterChannel.create_udp_channel` | `MasterChannel.create_udp` with a `MasterUdpConfig` |
+| `Outstation.create_tcp_client`, and the other `create_...` methods | `OutstationChannel.create_tcp_client`, and so on, with an `OutstationChannelBuilder` |
+| `Outstation.create_serial_session`, `create_serial_session_2`, `create_serial_session_fault_tolerant` | `OutstationChannel.create_serial` |
+| `OutstationServer.create_tcp_server` | `OutstationServerBuilder`, with a `TcpServerConfig` |
+| `OutstationServer.add_outstation` | `OutstationChannelBuilder.add_outstation`, then `OutstationServerBuilder.add_channel` |
+| `OutstationServer.bind` | `OutstationServer.start_tcp` |
+| `OutstationServer.create_tls_server` | The same as for TCP, with `start_tls` and a `TlsServerConfig` |
+| `MasterServer.create_tcp_server` (in C, `dnp3_create_master_tcp_server`) | `MasterServer.start_tcp` with a `TcpServerConfig` |
+
+* **A configuration is copied, and a builder is used up** by the call you pass it to, also when the call fails. Build a new one to
+  try again.
+* **Every address has a separate port**, such as a local endpoint, the address of a server, and both addresses of a UDP
+  outstation.
+* **`TlsClientConfig` and `TlsServerConfig` are classes.** Creating one reads the files at once, and fails if there is a problem
+  with them. The minimum TLS version is a required argument: it was 1.2 by default.
+* `ConnectOptions` is gone. Its options are the `EndpointList`'s. In C, its timeout was in seconds, and
+  `dnp3_endpoint_list_set_connect_timeout` takes milliseconds.
+* A `ConnectionInfo` is created with its endpoint. `set_endpoint` and `clear_local_endpoint` are gone: create a new one instead.
+  `set_timeout` with zero replaces `clear_timeout`.
+* `MasterChannel.get_decode_level` is gone.
+* Creating an `EndpointList`, or adding to one, can fail, because an invalid host is refused. So is an invalid string, in C, C++
+  and Java: see [Strings](../languages/bindings.mdx#strings).
+* `shutdown` stops a master, an outstation channel or a server without freeing it.
+
+### Requests
+
+Reads use a `ReadRequest`, which you create empty and add to. `Request` remains for requests that expect an empty response,
+and has the new names too, except for device attributes:
+
+| 1.x `Request` | 2.0 `ReadRequest` |
+|-----|-----|
+| `class_request` | `add_classes` |
+| `all_objects`, `add_all_objects_header` | `add_all_objects` |
+| `one_byte_range`, `add_one_byte_range_header` | `add_one_byte_range` |
+| `two_byte_range`, `add_two_byte_range_header` | `add_two_byte_range` |
+| `one_byte_limited_count`, `add_one_byte_limited_count_header` | `add_one_byte_limited_count` |
+| `two_byte_limited_count`, `add_two_byte_limited_count_header` | `add_two_byte_limited_count` |
+| `add_specific_attribute` | `add_device_attribute` |
+
+### Results
+
+* An update failed if the result of its `UpdateInfo` is `no_point` or `bad_value`. For more than 255 bytes,
+  `update_octet_string` returns `bad_value`, where `update_octet_string_2` returned `no_point`.
+* `link_status_error` no longer has `unexpected_response`.
+
+### Error codes
+
+These values of `ParamError` changed:
+
+| 1.x | 2.0 |
+|-----|-----|
+| `string_not_utf8` | `invalid_utf8` |
+| `master_already_shutdown` | `shutdown` |
+| `invalid_socket_address` | `invalid_ip_address`, or `invalid_host` for the host that a client connects to |
+| `invalid_dns_name` | `invalid_server_name` |
+| `invalid_peer_certificate`, `invalid_local_certificate`, `invalid_private_key`, `other_tls_error` | `bad_tls_config`. The log has the cause |
+| `server_already_started`, `invalid_timeout`, `invalid_buffer_size` | Gone |
+
+### Platforms
+
+Prebuilt bindings are no longer shipped for Linux x86, Linux ARMv7hf, Linux ARMv6 soft float or macOS x64. On ARMv7, use the
+ARMv6hf library.
+
+## C and C++
+
+* **A request's completion callback runs on the channel's task.** One that blocks stalls the channel, and one that waits for
+  another request on the same channel can wait forever. Hand long work to a thread of your own.
+
+In C:
+
+* **The callback structs changed.** An outstation has one, `dnp3_outstation_application_t`. A master's association has
+  `dnp3_master_application_t` and its read handler. Each has one `ctx` and one `on_destroy`. Set the fields by name, so a changed
+  order can't mix them up.
+* **Some functions now return an error.** `dnp3_endpoint_list_create` and `dnp3_connection_info_create` return their result
+  through an output parameter. `dnp3_endpoint_list_add` and `dnp3_request_add_string_attribute` return the error.
+* **The old request constructors** in the table above are named `dnp3_request_new_*`.
+* **Destroy an object after its `shutdown`**, and a configuration or builder after the call you passed it to,
+  whether it succeeded or not.
+
+In C++:
+
+* **An exception in a callback no longer ends the process**, and some calls throw instead of returning a `ParamError`. Both
+  are described in the next section.
+
+## Java and C\#
+
+* **Platforms:** Java 17, and .NET 8. Earlier runtimes can't load the bindings.
+* **An exception in a callback no longer ends the process.** It's printed, and the library uses the callback's fallback
+  value, such as refusing a control. Catch it yourself if you need another outcome.
+* **These throw a `ParamException` instead of returning a `ParamError`:** `setLocalEndpoint` and `setMasterAddress` of a
+  `ConnectionInfo`, `connectTo` and `sleepFor` of a `NextEndpointAction`, `accept` of an `AcceptHandler` or
+  `IdentifiedLinkHandler`, and `getLinkIdentity`. If the exception escapes the callback, the client waits 5 seconds, or the
+  server rejects the connection, unless the callback already chose otherwise.
+* **A `MasterServer` is no longer closed or disposed.** Call `shutdown`.
+
+In Java:
+
+* **`Boolean.TRUE.equals(..)` of an update's result still compiles**, but is always false. Check the `UpdateInfo` instead.
+* **A request returns a `CompletableFuture`** instead of a `CompletionStage`, so you can call `get()` or `join()` on it. It
+  completes on the common pool by default, not on the library's own thread, so a continuation no longer holds up the library.
+  Code that relied on that thread to run continuations in order needs its own executor.
+
+In C#:
+
+* **An old callback method can still build and never be called.** Callbacks with a documented default now have a default
+  implementation, so a method whose name or signature changed, such as a read handler's `EndFragment`, no longer implements
+  anything. Check each callback you implement against its 2.0 interface.
+* **The `Task` of a request completes on the thread pool**, so awaiting it doesn't hold up the channel.
+* **A null argument throws an `ArgumentNullException`**, and an undefined enum value an `ArgumentOutOfRangeException`.

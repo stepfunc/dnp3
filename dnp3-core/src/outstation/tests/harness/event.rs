@@ -47,13 +47,13 @@ pub(crate) fn selected() -> [Event; 3] {
 }
 
 /// the information callback for a request with one fragment, from idle
-pub(crate) fn from_idle(function: FunctionCode, uns: bool, seq: u8) -> Event {
+pub(crate) fn from_idle(function: FunctionCode, seq: u8) -> Event {
     Event::RequestFromIdle(RequestHeader {
         control: ControlField {
             fir: true,
             fin: true,
             con: false,
-            uns,
+            uns: false,
             seq: Sequence::new(seq),
         },
         function,
@@ -128,6 +128,8 @@ pub(crate) enum Event {
     WarmRestart(Option<RestartDelay>),
     ClearRestartIIN,
     WriteAbsoluteTime(Timestamp),
+    /// the application was asked for its time
+    CurrentTime,
     BeginWriteDeadBands,
     WriteDeadBand(u16, f64),
     EndWriteDeadBands,

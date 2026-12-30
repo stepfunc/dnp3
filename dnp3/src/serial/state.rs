@@ -9,7 +9,7 @@
 pub enum PortState {
     /// Disabled and idle until enabled
     Disabled,
-    /// waiting to perform an open retry
+    /// Waiting to retry opening the port
     Wait(std::time::Duration),
     /// Port is open
     Open,

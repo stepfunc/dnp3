@@ -6,10 +6,10 @@
 
 use super::permissions::*;
 use super::*;
-use crate::app::format::free_format::FreeFormat;
-use crate::app::format::WriteError;
 use crate::app::Timestamp;
 use crate::app::Variation;
+use crate::app::format::WriteError;
+use crate::app::format::free_format::FreeFormat;
 use crate::master::FileMode;
 use scursor::{ReadCursor, WriteCursor};
 

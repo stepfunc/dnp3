@@ -4,13 +4,17 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+pub(crate) mod open_file_request;
 pub(crate) mod read_handler;
 pub(crate) mod request;
 pub(crate) mod server;
 pub(crate) mod write_dead_band_request;
 
-use crate::shared::{SharedDefinitions, TIMEOUT_VALUE};
-use crate::transport::TransportDefinitions;
+use crate::shared::{INVALID_IP_ADDRESS, KEEP_ALIVE_VALUE, SharedDefinitions, TIMEOUT_VALUE};
+use crate::transport::{
+    CLIENT_LISTENER, COPIED_SETTINGS, PORT_LISTENER, TLS_CONFIG, TransportDefinitions,
+    define_create_channel,
+};
 use oo_bindgen::model::*;
 
 pub(crate) fn define(
@@ -24,82 +28,17 @@ pub(crate) fn define(
 
     let master_channel_class = lib.declare_class("master_channel")?;
 
+    let open_file_request = crate::master::open_file_request::define(lib, shared)?;
     let write_dead_band_request = crate::master::write_dead_band_request::define(lib)?;
     let empty_response_callback = define_empty_response_callback(lib, shared.nothing.clone())?;
 
-    let start_doc = |transport: &str| {
-        doc(format!("Start a master that communicates over {transport}"))
-            .details("The master starts disabled: add its associations, then call {class:master_channel.enable()}.")
-            .details("The config is copied, so it may be destroyed afterwards. The connection is consumed.")
-    };
-
-    let start_tcp_client_fn = lib
-        .define_function("master_channel_start_tcp_client")?
-        .param(
-            "runtime",
-            shared.runtime_class.clone(),
-            "Runtime on which to run the master",
-        )?
-        .param(
-            "config",
-            master_channel_config.declaration(),
-            "Configuration of the master",
-        )?
-        .param(
-            "client",
-            transport.tcp_client.declaration(),
-            "TCP or TLS client to connect with",
-        )?
-        .returns(master_channel_class.clone(), "The master's channel")?
-        .fails_with(shared.error_type.clone())?
-        .doc(start_doc("TCP, or TLS if the client is configured for it"))?
-        .build_static("start_tcp_client")?;
-
-    let start_serial_fn = lib
-        .define_function("master_channel_start_serial")?
-        .param(
-            "runtime",
-            shared.runtime_class.clone(),
-            "Runtime on which to run the master",
-        )?
-        .param(
-            "config",
-            master_channel_config.declaration(),
-            "Configuration of the master",
-        )?
-        .param(
-            "port",
-            transport.serial_port.declaration(),
-            "Serial port to open",
-        )?
-        .returns(master_channel_class.clone(), "The master's channel")?
-        .fails_with(shared.error_type.clone())?
-        .doc(start_doc("a serial port"))?
-        .build_static("start_serial")?;
-
-    let start_udp_fn =
-        lib.define_function("master_channel_start_udp")?
-            .param(
-                "runtime",
-                shared.runtime_class.clone(),
-                "Runtime on which to run the master",
-            )?
-            .param(
-                "config",
-                master_channel_config.declaration(),
-                "Configuration of the master",
-            )?
-            .param(
-                "endpoint",
-                transport.udp_endpoint.declaration(),
-                "UDP socket to bind",
-            )?
-            .returns(master_channel_class.clone(), "The master's channel")?
-            .fails_with(shared.error_type.clone())?
-            .doc(start_doc("UDP").details(
-                "Add its associations with {class:master_channel.add_udp_association()}.",
-            ))?
-            .build_static("start_udp")?;
+    let create_methods = define_create_methods(
+        lib,
+        shared,
+        transport,
+        &master_channel_config,
+        &master_channel_class,
+    )?;
 
     let channel_destructor = lib.define_destructor(
         master_channel_class.clone(),
@@ -110,7 +49,7 @@ pub(crate) fn define(
         .define_method("shutdown", master_channel_class.clone())?
         .doc(
             doc("Shut down the channel")
-                .details("Requests still queued or waiting fail with a shutdown error, and later calls fail with {enum:param_error.already_shutdown}, except {class:master_channel.enable()} and {class:master_channel.disable()}, which do nothing. Calling it again does nothing.")
+                .details("Requests still queued or waiting fail with a shutdown error, and later calls fail with {enum:param_error.shutdown}, except {class:master_channel.enable()}, {class:master_channel.disable()} and {class:master_channel.set_decode_level()}, which have no effect on it. Calling it again does nothing.")
                 .details("Shutting down doesn't free the object."),
         )?
         .build()?;
@@ -130,7 +69,7 @@ pub(crate) fn define(
             doc("Disable communications")
                 .details("Ends whatever the master is doing: a session, a connection attempt, or the wait before the next one. A callback that is running completes first, and requests in progress fail, except one whose final response, or the fragment its read handler aborted a read on, arrived and only awaits its confirm, which keeps that response's outcome. The call never waits, and does nothing if the master is disabled already or was shut down.")
                 .details("Disabling and then enabling always reconnects. Enabling and then disabling before the master has started anything starts nothing.")
-                .details("A channel that a {class:master_server} started is the exception: it has one connection, so a disable that stops its session ends it for good, and its later calls fail with {enum:param_error.already_shutdown}."),
+                .details("A channel that a {class:master_server} started is the exception: it has one connection, so a disable that stops its session ends it for good, as {class:master_channel.shutdown()} does."),
         )?
         .build()?;
 
@@ -178,9 +117,14 @@ pub(crate) fn define(
             "DNP3 data-link address of the remote outstation",
         )?
         .param(
-            "destination",
+            "destination_address",
             StringType,
-            "IP address and port of the outstation",
+            "IP address (v4/v6) of the outstation, without the port",
+        )?
+        .param(
+            "destination_port",
+            Primitive::U16,
+            "Port of the outstation",
         )?
         .param(
             "config",
@@ -199,7 +143,7 @@ pub(crate) fn define(
         )?
         .returns(association_id.clone(), "Id of the association")?
         .fails_with(shared.error_type.clone())?
-        .doc("Add a UDP association to the channel")?
+        .doc(doc("Add a UDP association to the channel").details(INVALID_IP_ADDRESS))?
         .build()?;
 
     let remove_association_method = lib
@@ -218,6 +162,7 @@ pub(crate) fn define(
         .doc(
             doc("Add a periodic poll to an association")
                 .details("Each result of the poll will be sent to the {interface:read_handler} of the association.")
+                .details("A poll whose request can't be encoded, or doesn't fit in the transmit buffer, fails the first time it runs and is never run again.")
         )?
         .build()?;
 
@@ -234,9 +179,9 @@ pub(crate) fn define(
         .fails_with(shared.error_type.clone())?
         .doc(
             doc("Demand the immediate execution of a poll previously created with {class:master_channel.add_poll()}.")
-                .details("This method returns immediately. The result will be sent to the registered {interface:read_handler}.")
+                .details("The call never waits, so a callback can make it. While the channel's queue is full it fails with {enum:param_error.too_many_requests}, and the poll isn't demanded. The result will be sent to the registered {interface:read_handler}.")
                 .details("This method resets the internal timer of the poll.")
-                .details("If the poll is running, it runs again as soon as that run completes.")
+                .details("If the poll is running, it runs again as soon as that run completes. This has no effect, and doesn't fail, if the poll was removed or can never run because of its request.")
         )?
         .build()?;
 
@@ -247,15 +192,7 @@ pub(crate) fn define(
             shared.decode_level.clone(),
             "Decoding level",
         )?
-        .fails_with(shared.error_type.clone())?
-        .doc("Set the decoding level for the channel")?
-        .build()?;
-
-    let get_decode_level_method = lib
-        .define_method("get_decode_level", master_channel_class.clone())?
-        .returns(shared.decode_level.clone(), "Decode level")?
-        .fails_with(shared.error_type.clone())?
-        .doc("Get the decoding level for the channel")?
+        .doc(doc("Set the decoding level for the channel").details("It takes effect once the channel finishes what it's doing. The call never waits, and has no effect if the channel was shut down."))?
         .build()?;
 
     let read_callback = define_read_callback(lib, shared.nothing.clone())?;
@@ -477,18 +414,13 @@ pub(crate) fn define(
             association_id.clone(),
             "Id of the association",
         )?
-        .param("file_name", StringType, "Complete path to the remote file")?
-        .param("auth_key", Primitive::U32, "Optional authentication key (0 == None)")?
-        .param("permissions", shared.file.permissions.clone(), "Permissions sent in the file open request")?
-        .param(
-            "file_size",
-            Primitive::U32,
-            "File size sent in the request (zero when reading). When writing use the actual file size or 0xFFFFFFFF to indicate the size is unknown"
-        )?
-        .param("file_mode", shared.file.file_mode.clone(), "Mode used to open the file")?
-        .param("max_block_size", Primitive::U16, "Requested maximum block size")?
+        .param("request", open_file_request.declaration(), "How to open the file")?
         .fails_with(shared.error_type.clone())?
-        .doc("Asynchronously open a file")?
+        .doc(
+            doc("Open a file to write blocks to it with {class:master_channel.write_file_block()}")
+                .details("The request is copied, so it may be changed or destroyed afterwards.")
+                .details("To read a file, use {class:master_channel.read_file()}, which opens and closes it."),
+        )?
         .build()?;
 
     let write_file_block_async = lib
@@ -621,14 +553,19 @@ pub(crate) fn define(
         )?
         .param("association", association_id, "Id of the association")?
         .fails_with(shared.error_type.clone())?
-        .doc("Asynchronously perform a link status check")?
+        .doc(
+            doc("Asynchronously perform a link status check")
+                .details("It succeeds when the outstation's link layer answers, and fails with {enum:link_status_error.response_timeout} if no answer arrives in time. Application-layer messages that arrive in the meantime are handled as usual and don't end it."),
+        )?
         .build()?;
 
-    let master_channel_class = lib.define_class(&master_channel_class)?
-        .destructor(channel_destructor)?
-        .static_method(start_tcp_client_fn)?
-        .static_method(start_serial_fn)?
-        .static_method(start_udp_fn)?
+    let mut master_channel_class = lib
+        .define_class(&master_channel_class)?
+        .destructor(channel_destructor)?;
+    for method in create_methods {
+        master_channel_class = master_channel_class.static_method(method)?;
+    }
+    let master_channel_class = master_channel_class
         .method(shutdown_method)?
         .method(enable_method)?
         .method(disable_method)?
@@ -636,7 +573,6 @@ pub(crate) fn define(
         .method(add_udp_association_method)?
         .method(remove_association_method)?
         .method(set_decode_level_method)?
-        .method(get_decode_level_method)?
         .method(add_poll_method)?
         .method(remove_poll_method)?
         .method(demand_poll_method)?
@@ -662,7 +598,8 @@ pub(crate) fn define(
         .doc(
             doc("Represents a communication channel for a master station")
                 .details("To communicate with a particular outstation, you need to add an association with {class:master_channel.add_association()}.")
-                .warning("Methods that wait for the master, such as {class:master_channel.add_association()} or {class:master_channel.get_decode_level()}, cannot be called from a callback running on the runtime's threads.")
+                .details("Safe to use from any thread.")
+                .warning("The methods that add or remove an association or a poll wait for the channel, so they cannot be called from a callback running on the runtime's threads."),
         )?
         .build()?;
 
@@ -786,7 +723,6 @@ fn define_association_config(
                   docs: Doc<Unvalidated>| {
         lib.define_method(name, association_config.clone())?
             .param("value", ty, desc)?
-            .fails_with(shared.error_type.clone())?
             .doc(docs)?
             .build()
     };
@@ -838,7 +774,7 @@ fn define_association_config(
         "Delays",
         doc("Set the delays between retries of failed automatic tasks"),
     )?;
-    let set_keep_alive = setter(lib, "set_keep_alive", DurationType::Milliseconds.into(), "Period, zero turns keep-alives off", doc("Set the period of inactivity before a REQUEST_LINK_STATUS is sent to the outstation (default: 60 seconds)").details("There is no maximum."))?;
+    let set_keep_alive = setter(lib, "set_keep_alive", DurationType::Milliseconds.into(), KEEP_ALIVE_VALUE, doc("Set the period of inactivity before a REQUEST_LINK_STATUS is sent to the outstation (default: 60 seconds)").details("There is no maximum."))?;
     let set_auto_integrity_scan_on_buffer_overflow = setter(
         lib,
         "set_auto_integrity_scan_on_buffer_overflow",
@@ -853,7 +789,15 @@ fn define_association_config(
         "Classes",
         doc("Set the classes read automatically when the outstation reports events in them"),
     )?;
-    let set_max_queued_user_requests = setter(lib, "set_max_queued_user_requests", Primitive::U16.into(), "Number of requests (0 is treated as 1)", doc("Set how many user requests, such as commands and reads, are queued before more are refused (default: 16)"))?;
+    let set_max_queued_user_requests = setter(
+        lib,
+        "set_max_queued_user_requests",
+        Primitive::U16.into(),
+        "Number of requests (0 is treated as 1)",
+        doc(
+            "Set how many user requests, such as commands and reads, are queued before more are refused (default: 16)",
+        ),
+    )?;
 
     let association_config = lib
         .define_class(&association_config)?
@@ -875,6 +819,110 @@ fn define_association_config(
     Ok(association_config)
 }
 
+/// The static methods that create a master's channel, one for each way it connects
+fn define_create_methods(
+    lib: &mut LibraryBuilder,
+    shared: &SharedDefinitions,
+    transport: &TransportDefinitions,
+    config: &ClassHandle,
+    channel: &ClassDeclarationHandle,
+) -> BackTraced<Vec<StaticMethod<Unvalidated>>> {
+    let config = || {
+        (
+            "config",
+            FunctionArgument::from(config.declaration()),
+            "Configuration of the master, which is copied",
+        )
+    };
+    let client = || {
+        (
+            "client",
+            transport.tcp_client_config.declaration().into(),
+            COPIED_SETTINGS,
+        )
+    };
+    let listener = || {
+        (
+            "listener",
+            shared.client_state_listener.clone().into(),
+            CLIENT_LISTENER,
+        )
+    };
+    let docs = |summary: &str, add: &str| {
+        doc(summary).details(format!("The master is disabled: add its associations with {{class:master_channel.{add}()}}, then call {{class:master_channel.enable()}}.").as_str())
+    };
+    let mut create = |method: &str, params, docs: Doc<Unvalidated>| {
+        define_create_channel(
+            lib,
+            shared,
+            ("master_channel", channel),
+            method,
+            params,
+            docs,
+        )
+    };
+
+    Ok(vec![
+        create(
+            "create_tcp_client",
+            vec![client(), config(), listener()],
+            docs(
+                "Create a master that connects to its outstations over TCP",
+                "add_association",
+            ),
+        )?,
+        create(
+            "create_tls_client",
+            vec![
+                client(),
+                (
+                    "tls",
+                    transport.tls_client_config.declaration().into(),
+                    TLS_CONFIG,
+                ),
+                config(),
+                listener(),
+            ],
+            docs(
+                "Create a master that connects to its outstations over TLS",
+                "add_association",
+            ),
+        )?,
+        create(
+            "create_serial",
+            vec![
+                (
+                    "port",
+                    transport.serial_port_config.declaration().into(),
+                    COPIED_SETTINGS,
+                ),
+                config(),
+                (
+                    "listener",
+                    shared.port_state_listener.clone().into(),
+                    PORT_LISTENER,
+                ),
+            ],
+            docs("Create a master on a serial port", "add_association"),
+        )?,
+        create(
+            "create_udp",
+            vec![
+                (
+                    "udp",
+                    transport.master_udp_config.declaration().into(),
+                    COPIED_SETTINGS,
+                ),
+                config(),
+            ],
+            docs(
+                "Create a master that communicates over UDP",
+                "add_udp_association",
+            ),
+        )?,
+    ])
+}
+
 fn define_master_channel_config(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
@@ -893,7 +941,6 @@ fn define_master_channel_config(
     let set_decode_level = lib
         .define_method("set_decode_level", config.clone())?
         .param("value", shared.decode_level.clone(), "Decode level")?
-        .fails_with(shared.error_type.clone())?
         .doc("Set the initial decode level, which {class:master_channel.set_decode_level()} changes later (default: nothing)")?
         .build()?;
 
@@ -904,7 +951,6 @@ fn define_master_channel_config(
             Primitive::U16,
             "Size in bytes (a size below 249 is raised to 249)",
         )?
-        .fails_with(shared.error_type.clone())?
         .doc("Set the size of the buffer of transmitted requests (default: 2048)")?
         .build()?;
 
@@ -915,15 +961,13 @@ fn define_master_channel_config(
             Primitive::U16,
             "Size in bytes (a size below 2048 is raised to 2048)",
         )?
-        .fails_with(shared.error_type.clone())?
         .doc("Set the size of the buffer of received responses (default: 2048)")?
         .build()?;
 
-    let set_request_queue_size = lib
-        .define_method("set_request_queue_size", config.clone())?
+    let set_max_queued_requests = lib
+        .define_method("set_max_queued_requests", config.clone())?
         .param("value", Primitive::U16, "Number of requests (0 is treated as 1)")?
-        .fails_with(shared.error_type.clone())?
-        .doc(doc("Set how many requests the channel's queue holds (default: 16)").details("While the queue is full, a request that completes through a callback or a future, {class:master_channel.set_decode_level()} and {class:master_channel.read_file()} fail with {enum:param_error.too_many_requests} without being made. Methods that wait for the master's answer wait for space instead."))?
+        .doc(doc("Set how many requests the channel's queue holds (default: 16)").details("While the queue is full, a request that completes through a callback or a future, {class:master_channel.read_file()} and {class:master_channel.demand_poll()} fail with {enum:param_error.too_many_requests} without being made. Methods that add or remove an association or a poll wait for space instead."))?
         .build()?;
 
     let set_write_timeout = lib
@@ -933,14 +977,12 @@ fn define_master_channel_config(
             DurationType::Milliseconds,
             TIMEOUT_VALUE,
         )?
-        .fails_with(shared.error_type.clone())?
         .doc(doc("Set how long the master waits for one write to its channel to complete (default: 30 seconds)").details("A write takes this long only when the peer has stopped reading, or a serial line has stalled. It then fails, which ends the session as any I/O failure does: a channel that reconnects retries as it does after one, and a channel that a {class:master_server} started ends for good."))?
         .build()?;
 
     let set_parse_zero_length_strings = lib
         .define_method("set_parse_zero_length_strings", config.clone())?
         .param("value", Primitive::Bool, "Whether zero-length strings are parsed")?
-        .fails_with(shared.error_type.clone())?
         .doc(doc("Parse empty octet strings encoded as g110v0 or g111v0 (default: false)").details("The specification doesn't permit this encoding for values, but some legacy devices report or write empty strings with it. Leave this off unless a device needs it: a g110v0 range carries no value bytes, so a header of a few bytes names up to 65,536 empty values."))?
         .build()?;
 
@@ -951,7 +993,7 @@ fn define_master_channel_config(
         .method(set_decode_level)?
         .method(set_tx_buffer_size)?
         .method(set_rx_buffer_size)?
-        .method(set_request_queue_size)?
+        .method(set_max_queued_requests)?
         .method(set_write_timeout)?
         .method(set_parse_zero_length_strings)?
         .doc(doc("Configuration of a master, independent of its connection").details("Starting a master copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
@@ -960,33 +1002,11 @@ fn define_master_channel_config(
     Ok(config)
 }
 
-fn define_utc_timestamp(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructHandle> {
-    let value = Name::create("value")?;
-    let is_valid = Name::create("is_valid")?;
-
-    let timestamp_utc = lib.declare_universal_struct("utc_timestamp")?;
-    let timestamp_utc = lib.define_universal_struct(timestamp_utc)?
-        .add(&value, Primitive::U64, doc("Count of milliseconds since UNIX epoch").warning("Only the lower 48-bits are used in DNP3 timestamps and time synchronization"))?
-        .add(&is_valid, Primitive::Bool, "True if the timestamp is valid, false otherwise.")?
-        .doc(doc("Timestamp value returned by {interface:master_application.get_current_time()}.").details("{struct:utc_timestamp.value} is only valid if {struct:utc_timestamp.is_valid} is true."))?
-        .end_fields()?
-        .begin_initializer("valid", InitializerType::Static, "Construct a valid {struct:utc_timestamp}")?
-        .default(&is_valid, true)?
-        .end_initializer()?
-        .begin_initializer("invalid", InitializerType::Static, "Construct an invalid {struct:utc_timestamp}")?
-        .default(&is_valid, false)?
-        .default(&value, NumberValue::U64(0))?
-        .end_initializer()?
-        .build()?;
-
-    Ok(timestamp_utc)
-}
-
 fn define_master_application(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
 ) -> BackTraced<AsynchronousInterface> {
-    let timestamp_utc = define_utc_timestamp(lib)?;
+    let timestamp_utc = shared.utc_timestamp.clone();
     let invalid_timestamp = timestamp_utc.zero_parameter_initializer("invalid")?;
 
     let task_type = lib
@@ -1012,7 +1032,7 @@ fn define_master_application(
         .push(
             "file_read",
             doc("Read a file or directory from the outstation")
-                .details("The task fails with {enum:task_error.bad_response} when a response from the outstation ends the transfer: an unsuccessful OPEN or READ status, an authentication key of 0, an unexpected object variation, or an unexpected block number. When the master ends the transfer itself, because the {interface:file_reader} aborted it or the file exceeded the configured maximum size, that doesn't by itself fail the task.")
+                .details("The task fails when a response from the outstation ends the transfer: with {enum:task_error.operation_failed} for an unsuccessful OPEN or READ status or an authentication key of 0, and with {enum:task_error.bad_response} for an unexpected object variation or an unexpected block number. When the master ends the transfer itself, because the {interface:file_reader} aborted it or the file exceeded the configured maximum size, that doesn't by itself fail the task.")
                 .details("Success therefore doesn't mean that the transfer succeeded. The {interface:file_reader} is the source of truth for the transfer."),
         )?
         .push("get_file_info", "Get information about a file")?
@@ -1036,6 +1056,10 @@ fn define_master_application(
         .push(
             "system_time_not_available",
             "the master had no system time to synchronize the outstation with, because {interface:master_application.get_current_time()} returned an invalid timestamp",
+        )?
+        .push(
+            "operation_failed",
+            "the outstation answered, but the operation didn't succeed, such as a command or file request it refused with a status, or a time synchronization that couldn't be completed",
         )?
         .add_task_errors()?
         .doc("Task error used in {interface:master_application}")?
@@ -1177,7 +1201,7 @@ const TASK_ERRORS: &[(&str, &str)] = &[
     ("iin_error", "outstation returned an IIN.2 error bit"),
     (
         "bad_response",
-        "response was malformed or contained unexpected object headers",
+        "response was malformed or did not match the request",
     ),
     (
         "response_timeout",
@@ -1187,19 +1211,37 @@ const TASK_ERRORS: &[(&str, &str)] = &[
         "write_error",
         "insufficient buffer space to serialize the request",
     ),
-    ("no_connection", "no connection"),
+    (
+        "no_connection",
+        "the channel had no connection (or open serial port) for the request: it was disabled, connecting, or waiting to retry",
+    ),
     ("shutdown", "master was shutdown"),
-    ("association_removed", "association was removed mid-task"),
+    (
+        "association_removed",
+        "association was removed, or doesn't exist",
+    ),
     ("bad_encoding", "request data could not be encoded"),
     // appended rather than placed next to bad_response so that the values before them keep their
     // numbers in the enums these errors start
     (
         "unsupported_response",
-        "response contained objects that the library doesn't support, which may be valid DNP3 (e.g. an unknown group and variation)",
+        "response contained objects that the library doesn't support, which may be valid DNP3 (e.g. an unknown group and variation, or a valid qualifier code it doesn't handle)",
     ),
     (
         "unsupported_or_bad_response",
         "response contained objects that are either malformed or valid but not supported by the library (e.g. a qualifier code that can't be used with a variation)",
+    ),
+    (
+        "io_error",
+        "the connection (or serial port) failed or was lost before the request completed. The outstation may have executed the request",
+    ),
+    (
+        "bad_framing",
+        "the bytes received weren't a valid link-layer frame, which closed the connection before the request completed. The outstation may have executed the request",
+    ),
+    (
+        "internal_error",
+        "an internal error occurred in the library itself, which should never happen",
     ),
 ];
 
@@ -1608,7 +1650,7 @@ fn define_dir_read_config(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStr
 
     let config = lib
         .define_function_argument_struct(config)?
-        .doc("Configuration related to reading a file")?
+        .doc("Configuration related to reading a directory")?
         .add(
             max_block_size.clone(),
             Primitive::U16,
@@ -1641,10 +1683,6 @@ fn define_link_status_callback(
 ) -> BackTraced<FutureInterface<Unvalidated>> {
     let link_status_error = lib
         .define_error_type("link_status_error", "link_status_exception", ExceptionType::CheckedException)?
-        .add_error(
-            "unexpected_response",
-            "There was activity on the link, but it wasn't a LINK_STATUS",
-        )?
         .add_task_errors()?
         .doc("Errors that can occur during a manually initiated link status check. See {class:master_channel.check_link_status()}")?
         .build()?;

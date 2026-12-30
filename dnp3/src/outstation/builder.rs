@@ -9,22 +9,63 @@ use std::future::Future;
 use dnp3_core::outstation::OutstationTransport;
 use tracing::Instrument;
 
-use crate::outstation::database::{Database, DatabaseHandle};
+use crate::outstation::database::{Database, SharedDatabase};
 use crate::outstation::session::task::ChannelSetup;
 use crate::outstation::{
     OutstationApplication, OutstationChannel, OutstationChannelConfig, OutstationConfig,
     OutstationError, OutstationHandle,
 };
+use crate::tcp::TcpClient;
 use crate::tcp::client::ClientTask;
 use crate::tcp::server_task::ServerRoute;
-use crate::tcp::TcpClient;
-use crate::udp::task::UdpTask;
 use crate::udp::OutstationUdpConfig;
+use crate::udp::task::UdpTask;
 
 /// Builds an outstation channel: one or more outstations, each with its own link address,
 /// database and application, sharing one connection to their master
 ///
 /// Every outstation of the channel has an application of type `A`.
+///
+/// ```no_run
+/// use std::time::SystemTime;
+///
+/// use dnp3::app::measurement::{BinaryInput, Flags, Time};
+/// use dnp3::app::{NullListener, Timestamp};
+/// use dnp3::link::{EndpointAddress, LinkErrorMode};
+/// use dnp3::outstation::database::*;
+/// use dnp3::outstation::*;
+/// use dnp3::tcp::{AddressFilter, Server, TcpServer};
+///
+/// /// Handles the master's requests: by default, controls are refused
+/// struct App;
+///
+/// impl OutstationApplication for App {}
+///
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(100)));
+/// database.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+///
+/// let (mut builder, channel) = OutstationBuilder::new(OutstationChannelConfig::default());
+/// let config = OutstationConfig::new(EndpointAddress::try_new(1024)?);
+/// let outstation = builder.add_outstation(config, database, App)?;
+///
+/// // listen for a master, which may have any address
+/// let mut server = Server::new(TcpServer::new("0.0.0.0:20000".parse()?), LinkErrorMode::Close);
+/// let channel_task = server.add_channel(builder, AddressFilter::Any, NullListener)?;
+/// let (server_handle, server_task) = server.bind().await?;
+/// tokio::spawn(channel_task.run());
+/// tokio::spawn(server_task.run());
+/// channel.enable();
+///
+/// // later, when the point changes: this also records an event
+/// let now = Timestamp::try_from_system_time(SystemTime::now()).ok_or("clock before 1970")?;
+/// outstation.transaction(|db| {
+///     let value = BinaryInput::new(true, Flags::ONLINE, Time::Synchronized(now));
+///     db.update(0, &value, UpdateOptions::detect_event())
+/// });
+/// # Ok(())
+/// # }
+/// ```
 pub struct OutstationBuilder<A: OutstationApplication> {
     setup: ChannelSetup<A>,
     /// the channel each outstation's handle keeps running
@@ -39,7 +80,9 @@ impl<A: OutstationApplication> std::fmt::Debug for OutstationBuilder<A> {
     }
 }
 
-/// The task that runs an outstation channel, until [`OutstationTask::run`] is called and awaited
+/// An outstation channel bound to its transport, not yet running
+///
+/// It does nothing until [`OutstationTask::run`] is called and awaited.
 #[must_use = "an OutstationTask does nothing unless you call .run()"]
 pub struct OutstationTask<A: OutstationApplication> {
     setup: ChannelSetup<A>,
@@ -80,31 +123,29 @@ impl<A: OutstationApplication> OutstationBuilder<A> {
         (builder, channel)
     }
 
-    /// Add the outstation `config` describes, over `database`, whose application `application`
-    /// handles its requests, and return the handle to its database
+    /// Add an outstation, whose `application` handles its requests, and return the handle to its
+    /// database
     ///
     /// Fails if the channel already has an outstation with the same link address. The outstations
-    /// are fixed once the channel's task is built: to change them, build a new channel. The first
-    /// outstation added sends the channel's keep-alive, the first that enables the self address
-    /// answers it, and broadcasts and timers go to the outstations in the order added.
+    /// are fixed once the channel's task is built: to change them, build a new channel.
     pub fn add_outstation(
         &mut self,
         config: OutstationConfig,
         database: Database,
         application: A,
     ) -> Result<OutstationHandle, OutstationError> {
-        self.add_outstation_with(config, database, |_| application)
+        self.add_shared(config, SharedDatabase::new(database), application)
     }
 
-    /// [`Self::add_outstation`], with the application that `application` builds from the handle to
-    /// the outstation's database
-    pub(crate) fn add_outstation_with<F: FnOnce(&DatabaseHandle) -> A>(
+    /// [`Self::add_outstation`], over a database that `application` may share
+    pub(crate) fn add_shared(
         &mut self,
         config: OutstationConfig,
-        database: Database,
-        application: F,
+        database: SharedDatabase,
+        application: A,
     ) -> Result<OutstationHandle, OutstationError> {
-        let database = self.setup.add_outstation(config, database, application)?;
+        self.setup
+            .add_outstation(config, database.clone(), application)?;
         Ok(OutstationHandle::new(database, self.channel.clone()))
     }
 
@@ -113,14 +154,16 @@ impl<A: OutstationApplication> OutstationBuilder<A> {
         self.into_task(PhysLayerKind::TcpClient(client))
     }
 
-    /// A channel on a serial port, opened when the task runs and reopened after it fails
+    /// A channel on a serial port, opened when the channel is enabled and reopened after it fails
     #[cfg(feature = "serial")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "serial")))]
     pub fn serial(self, port: crate::serial::SerialPort) -> OutstationTask<A> {
         self.into_task(PhysLayerKind::Serial(port, None))
     }
 
     /// A channel on a serial port that is already open, reopened by path after it fails
     #[cfg(feature = "serial")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "serial")))]
     pub fn open_serial(self, port: crate::serial::OpenSerialPort) -> OutstationTask<A> {
         self.into_task(PhysLayerKind::Serial(port.port, Some(port.stream)))
     }
@@ -160,8 +203,9 @@ impl<A: OutstationApplication> OutstationTask<A> {
     ///
     /// It completes when the channel is shut down with [`OutstationChannel::shutdown`], or when
     /// the channel and every handle of its outstations have been dropped. A channel added to a
-    /// [`Server`](crate::tcp::Server) also completes when the server stops or is dropped, and the
-    /// server holds a clone of its channel until then.
+    /// [`Server`](crate::tcp::Server) also completes when the server stops or is dropped, and
+    /// dropping its
+    /// handles doesn't end it before then.
     ///
     /// The applications' callbacks run one at a time, on this task: while one runs, the channel
     /// sends and reads nothing for any of its outstations.
@@ -204,7 +248,9 @@ impl PhysLayerKind {
                         .await
                 }
                 Self::Server(route) => {
-                    let span = route.span();
+                    // it names no link address: a connection can carry several, as on a multi-drop
+                    // line, so each session's span names its peer instead
+                    let span = tracing::info_span!("dnp3-outstation-tcp");
                     route.into_adapter(session).run().instrument(span).await
                 }
             }
@@ -237,19 +283,18 @@ fn client_span(client: &TcpClient) -> tracing::Span {
 mod tests {
     use std::time::Duration;
 
-    use dnp3_core::driver::IoFault;
-
     use super::*;
-    use crate::app::measurement::{BinaryInput, Flags, Time};
     use crate::app::Period;
+    use crate::app::measurement::{BinaryInput, Flags, Time};
     use crate::link::LinkErrorMode;
     use crate::outstation::database::{
         Add, BinaryInputConfig, DatabaseConfig, EventBufferConfig, Update, UpdateInfo,
         UpdateOptions,
     };
     use crate::phys::PhysLayer;
+    use crate::session::RoleSession;
     use crate::util::lifecycle::{RunError, StopReason};
-    use crate::util::test_support::{outstation_config, watchdog, NullApplication};
+    use crate::util::test_support::{NullApplication, outstation_config, watchdog};
 
     fn udp() -> OutstationUdpConfig {
         OutstationUdpConfig::new(
@@ -298,8 +343,8 @@ mod tests {
             let mut session = task.setup.into_runner(transport);
             let (stream, _peer) = tokio::io::duplex(1024);
             let driver = tokio::spawn(async move {
-                let mut phys = PhysLayer::duplex(stream);
-                session.run(&mut phys, None).await
+                let phys = PhysLayer::duplex(stream);
+                session.run(phys).await
             });
 
             drop(channel);
@@ -333,11 +378,11 @@ mod tests {
             let transport = OutstationTransport::stream(LinkErrorMode::Close);
             let mut session = task.setup.into_runner(transport);
             let (stream, _peer) = tokio::io::duplex(4);
-            let mut phys = PhysLayer::duplex(stream);
+            let phys = PhysLayer::duplex(stream);
 
             let started = tokio::time::Instant::now();
-            let err = session.run(&mut phys, None).await;
-            let timed_out = IoFault::from(std::io::ErrorKind::TimedOut);
+            let err = session.run(phys).await;
+            let timed_out = std::io::ErrorKind::TimedOut.into();
             assert_eq!(err, RunError::Io(timed_out));
             assert_eq!(started.elapsed(), limit);
         })

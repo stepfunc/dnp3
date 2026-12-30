@@ -5,20 +5,20 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::attr::{AttrSet, Attribute};
-use crate::app::gen::count::CountVariation;
-use crate::app::gen::prefixed::PrefixedVariation;
-use crate::app::gen::ranged::RangedVariation;
+use crate::app::generated::count::CountVariation;
+use crate::app::generated::prefixed::PrefixedVariation;
+use crate::app::generated::ranged::RangedVariation;
 use crate::app::parse::bit::BitSequence;
 use crate::app::parse::count::CountSequence;
 use crate::app::parse::index_list::IndexList;
-use crate::app::parse::parser::{ObjectHeader, ReadQualifier};
+use crate::app::parse::parser::{HeaderOnlyQualifier, ObjectHeader};
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::range::RangedSequence;
 use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::{Group34Var1, Group34Var2, Group34Var3, Group50Var1, Group50Var3};
 use crate::app::{FunctionCode, Iin2, QualifierCode, Variation};
-use crate::outstation::database::details::attrs::map::AttrError;
 use crate::outstation::database::EventClass;
+use crate::outstation::database::details::attrs::map::AttrError;
 use crate::outstation::{PointIndices, PointType};
 use crate::util::skipped::{Count, Skipped};
 
@@ -63,7 +63,7 @@ impl Selector {
         &mut self,
         header: ObjectHeader<'a>,
     ) -> Result<T::Header<'a>, Iin2> {
-        let unsupported = Unsupported::of(&header);
+        let unsupported = Unsupported(header.variation(), header.qualifier());
         let target = T::get(header.variation());
         target.and_then(|x| x.with(header)).ok_or_else(|| {
             self.unsupported.add(unsupported);
@@ -98,52 +98,14 @@ impl Selector {
     }
 }
 
-/// A header that a function doesn't support, as the log describes it
+/// A header that a function doesn't support, as the log describes it: its variation and
+/// qualifier
 #[derive(Copy, Clone)]
-pub(crate) enum Unsupported {
-    /// a variation with a qualifier
-    Header(Variation, QualifierCode),
-    /// an attribute variation with a range that isn't one attribute set, the most an attribute
-    /// header can name with a range
-    AttrRange {
-        variation: Variation,
-        start: u16,
-        stop: u16,
-    },
-}
-
-impl Unsupported {
-    /// How the log describes `header`, if the function doesn't support it
-    fn of(header: &ObjectHeader<'_>) -> Self {
-        match header {
-            ObjectHeader::HeaderOnly(
-                variation @ Variation::Group0(_),
-                ReadQualifier::Range(_, range),
-            ) if AttrSet::from_range(*range).is_err() => Self::AttrRange {
-                variation: *variation,
-                start: range.get_start(),
-                stop: range.get_stop(),
-            },
-            _ => Self::Header(header.variation(), header.qualifier()),
-        }
-    }
-}
+pub(crate) struct Unsupported(Variation, QualifierCode);
 
 impl core::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Header(variation, qualifier) => {
-                write!(f, "{variation} with qualifier {qualifier}")
-            }
-            Self::AttrRange {
-                variation,
-                start,
-                stop,
-            } => write!(
-                f,
-                "{variation} with the range {start} to {stop}, which isn't one attribute set"
-            ),
-        }
+        write!(f, "{} with qualifier {}", self.0, self.1)
     }
 }
 
@@ -258,7 +220,9 @@ impl Target for WriteTarget {
     fn with(self, header: ObjectHeader<'_>) -> Option<WriteHeader<'_>> {
         let header = match self {
             Self::Attr => match header {
-                ObjectHeader::Range(_, _, RangedVariation::Group0(attr)) => WriteHeader::Attr(attr),
+                ObjectHeader::Range(_, _, RangedVariation::Group0(attrs)) => {
+                    WriteHeader::Attr(attrs.single()?)
+                }
                 _ => return None,
             },
             Self::Iin => match header {
@@ -336,8 +300,8 @@ impl Target for FreezeTarget {
 
     fn with(self, header: ObjectHeader<'_>) -> Option<PointIndices> {
         match header {
-            ObjectHeader::AllObjects(_) => Some(PointIndices::All),
-            ObjectHeader::Range(_, range, RangedVariation::Group20Var0) => {
+            ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::AllObjects) => Some(PointIndices::All),
+            ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::Range(_, range)) => {
                 Some(PointIndices::Range(range.get_start(), range.get_stop()))
             }
             _ => None,
@@ -346,11 +310,13 @@ impl Target for FreezeTarget {
 }
 
 /// What an ASSIGN_CLASS header of a variation names: the class of the assignment set it starts
-/// (`None` for no events, g60v1), or a type of point (IEEE 1815-2012 Table 4-12)
+/// (`None` for no events, g60v1), a type of point (IEEE 1815-2012 Table 4-12), or output
+/// commands (g12v0, g41v0)
 #[derive(Copy, Clone)]
 pub(crate) enum AssignClassTarget {
     Class(Option<EventClass>),
     Points(PointType),
+    Commands,
 }
 
 /// A header of an ASSIGN_CLASS request
@@ -361,6 +327,9 @@ pub(crate) enum AssignClassHeader<'a> {
     Points(PointType, PointIndices),
     /// the points of a type that the assignment set applies to, by an index list
     List(PointType, IndexList<'a>),
+    /// output commands, which assign nothing: the outstation reports no output command events
+    /// and keeps no list of command points, so their indices aren't checked
+    Commands,
 }
 
 impl Target for AssignClassTarget {
@@ -380,6 +349,7 @@ impl Target for AssignClassTarget {
             Variation::Group30Var0 => Self::Points(PointType::AnalogInput),
             Variation::Group40Var0 => Self::Points(PointType::AnalogOutputStatus),
             Variation::Group110(0) => Self::Points(PointType::OctetString),
+            Variation::Group12Var0 | Variation::Group41Var0 => Self::Commands,
             _ => return None,
         };
         Some(target)
@@ -387,17 +357,16 @@ impl Target for AssignClassTarget {
 
     fn with(self, header: ObjectHeader<'_>) -> Option<AssignClassHeader<'_>> {
         match (self, header) {
-            (Self::Class(class), ObjectHeader::AllObjects(_)) => {
+            (Self::Class(class), ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::AllObjects)) => {
                 Some(AssignClassHeader::Class(class))
             }
-            (Self::Points(point_type), ObjectHeader::AllObjects(_)) => {
-                Some(AssignClassHeader::Points(point_type, PointIndices::All))
-            }
-            // octet strings are named by a g110v0 range, which carries no values
             (
                 Self::Points(point_type),
-                ObjectHeader::Range(_, range, _)
-                | ObjectHeader::HeaderOnly(_, ReadQualifier::Range(_, range)),
+                ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::AllObjects),
+            ) => Some(AssignClassHeader::Points(point_type, PointIndices::All)),
+            (
+                Self::Points(point_type),
+                ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::Range(_, range)),
             ) => {
                 let indices = PointIndices::Range(range.get_start(), range.get_stop());
                 Some(AssignClassHeader::Points(point_type, indices))
@@ -405,6 +374,13 @@ impl Target for AssignClassTarget {
             (Self::Points(point_type), ObjectHeader::IndexList(_, list)) => {
                 Some(AssignClassHeader::List(point_type, list))
             }
+            (
+                Self::Commands,
+                ObjectHeader::HeaderOnly(
+                    _,
+                    HeaderOnlyQualifier::AllObjects | HeaderOnlyQualifier::Range(..),
+                ),
+            ) => Some(AssignClassHeader::Commands),
             _ => None,
         }
     }
@@ -425,7 +401,7 @@ impl Target for EventClass {
 
     fn with(self, header: ObjectHeader<'_>) -> Option<Self> {
         match header {
-            ObjectHeader::AllObjects(_) => Some(self),
+            ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::AllObjects) => Some(self),
             _ => None,
         }
     }

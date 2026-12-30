@@ -5,12 +5,11 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use super::*;
-use crate::app::attr::{var, AttrProp, AttrValue, StringAttr};
-use crate::app::attr::{AttrItem, AttrSet};
 use crate::app::Iin2;
+use crate::app::attr::{AttrItem, AttrSet};
+use crate::app::attr::{AttrProp, AttrValue, StringAttr, var};
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::read::{AttrHeader, InEverySet};
-use crate::outstation::read_log::Tracing;
 use scursor::ReadCursor;
 use scursor::WriteCursor;
 
@@ -36,7 +35,7 @@ fn written_attribute_lists_parse_back() {
         let mut buffer = [0; 520];
         let mut cursor = WriteCursor::new(&mut buffer);
         assert_eq!(
-            write_attr_list(AttrSet::new(3), &mut cursor, items.clone()),
+            write_attr_list(AttrSet::new(3), &mut cursor, count.into(), items.clone()),
             WriteProgress::Complete
         );
 
@@ -82,10 +81,7 @@ fn attribute_that_cannot_be_encoded_is_skipped_without_a_partial_header() {
 
     let mut buffer = [0; 64];
     let mut cursor = WriteCursor::new(&mut buffer);
-    assert_eq!(
-        handler.write::<Tracing>(&mut cursor),
-        WriteProgress::Complete
-    );
+    assert_eq!(handler.write(&mut cursor), WriteProgress::Complete);
 
     let mut expected = encode_string(var::DEVICE_SERIAL_NUMBER, "serial");
     expected.extend(encode_string(var::PRODUCT_NAME_AND_MODEL, "product"));

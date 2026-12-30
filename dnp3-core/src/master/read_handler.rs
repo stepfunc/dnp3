@@ -4,37 +4,31 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::future::{ready, Future};
+use core::future::{Future, ready};
 
-use crate::app::attr::{AnyAttribute, Attribute};
+use crate::app::attr::{AnyAttribute, AttrSequence};
 use crate::app::measurement::*;
 use crate::app::{QualifierCode, ResponseHeader, Timestamp, Variation};
 use crate::master::{FileAction, FileError, FileReader};
 
-/// Trait used to process measurement data received from an outstation
+/// Callbacks that receive the measurements an outstation sends
 ///
-/// The master passes each response fragment as one [`Self::begin_fragment`], a `handle_` call for
-/// each object header it extracts, and one [`Self::end_fragment`]. The two fragment methods return
-/// `impl Future` and can be written as `async fn`: the master awaits each one before it goes on,
-/// and waits for nothing else meanwhile, so it doesn't read from the link or check its timers
-/// until the callback completes. The `handle_` methods run synchronously and must return
-/// promptly: the master's fair turns between associations, and the times it sends to
-/// outstations, assume they don't block.
+/// For each response fragment, the master calls [`Self::begin_fragment`], a `handle_` method for
+/// each object header it extracts, then [`Self::end_fragment`]. The fragment methods can be written as
+/// `async fn`. The master does nothing else until they complete, so keep them short. The
+/// `handle_` methods must return promptly.
 ///
-/// The fragment methods are `where Self: Sized` (an implementation doesn't repeat the clause), which
-/// keeps the trait dyn-compatible.
+/// Don't await a request on the same master from a callback: the master reads its request queue
+/// only after the callback completes, so such a request never completes.
 #[expect(
     unused_variables,
     reason = "the default implementations ignore their arguments"
 )]
 pub trait ReadHandler {
-    /// Called as the first action before any of the type-specific handle methods are invoked
+    /// Called before the object headers of a fragment are handled
     ///
-    /// `read_type` provides information about what triggered the call, e.g. response vs unsolicited
-    /// `header` provides the full response header
-    ///
-    /// Don't await a request on the same master from it: the master awaits the callback before it
-    /// reads its request queue again, so such a request never completes.
+    /// `read_type` says what the fragment is: the response to a poll or a read, or an unsolicited
+    /// response.
     fn begin_fragment(
         &mut self,
         read_type: ReadType,
@@ -46,21 +40,12 @@ pub trait ReadHandler {
         ready(())
     }
 
-    /// Called as the last action after all the type-specific handle methods have been invoked
+    /// Called after the object headers of a fragment are handled
     ///
-    /// `read_type` provides information about what triggered the call, e.g. response vs unsolicited
-    /// `header` provides the full response header
-    ///
-    /// A typical use of an `async fn` here is to publish the fragment's values to an async
-    /// channel. Don't await a request on the same master from it: the master awaits the callback
-    /// before it reads its request queue again, so such a request never completes.
-    ///
-    /// The returned [`ReadAction`] decides whether the master goes on with the read.
-    /// [`ReadAction::Abort`] ends it after this fragment: the master still confirms the fragment
-    /// if the outstation asked for a confirmation, then fails the read with
-    /// [`TaskErrorKind::ReadAborted`](crate::master::TaskErrorKind::ReadAborted). The values
-    /// already passed to the handler stay delivered. The action is ignored for an unsolicited
-    /// response.
+    /// Return [`ReadAction::Abort`] to end the read after this fragment, failing it with
+    /// [`TaskErrorKind::ReadAborted`](crate::master::TaskErrorKind::ReadAborted). The master still
+    /// confirms the fragment if asked, so the outstation may clear its events. The action is
+    /// ignored for an unsolicited response.
     fn end_fragment(
         &mut self,
         read_type: ReadType,
@@ -173,28 +158,22 @@ pub trait ReadHandler {
     }
 
     /// Process a device attribute
+    ///
+    /// A header may carry several attributes: this is called once for each one whose type matches
+    /// its definition, and a mismatched one is skipped.
     fn handle_device_attribute(&mut self, info: HeaderInfo, attr: AnyAttribute) {}
 
-    /// Process an absolute time value (g50v1)
+    /// Process the outstation's current time (g50v1)
     ///
-    /// This method is called when the master receives a response containing
-    /// Group 50 Variation 1 (absolute time). The DNP3 specification defines
-    /// g50v1 as representing the current time of the outstation.
-    ///
-    /// Note: While the protocol structure allows for multiple time values,
-    /// semantically only a single absolute time value makes sense. If the
-    /// response contains a count != 1, a warning will be logged and this
-    /// callback will not be invoked.
+    /// A header that doesn't hold exactly one time value is logged and not passed on.
     fn handle_abs_time(&mut self, info: HeaderInfo, time: Timestamp) {}
 }
 
-/// The reader of an application that has none
+/// The reader type of an application that doesn't use one
 ///
 /// Name it as [`MasterApplication::RequestReader`](crate::master::MasterApplication::RequestReader)
-/// or [`MasterApplication::FileReader`](crate::master::MasterApplication::FileReader) when the
-/// application doesn't read with a reader of its own. It has no values, so no request can take
-/// one: neither a read with a reader of its own nor a file read can be made. A directory read
-/// still works, since it needs no reader.
+/// or [`MasterApplication::FileReader`](crate::master::MasterApplication::FileReader). It has no
+/// values, so the reads that need such a reader can't be made. A directory read needs none.
 #[derive(Copy, Clone, Debug)]
 pub enum NoReader {}
 
@@ -223,20 +202,21 @@ impl FileReader for NoReader {
     }
 }
 
-/// Returns false for an attribute whose type doesn't match the one its variation defines
-pub(crate) fn handle_attribute<H: ReadHandler + ?Sized>(
-    var: Variation,
-    qualifier: QualifierCode,
-    attr: &Attribute,
+/// Pass each attribute of a header to the handler, except one whose type doesn't match the one
+/// its variation defines. Returns true if any was passed
+pub(crate) fn handle_attributes<H: ReadHandler + ?Sized>(
+    info: HeaderInfo,
+    attrs: &AttrSequence,
     handler: &mut H,
 ) -> bool {
-    match AnyAttribute::try_from(attr) {
-        Ok(attr) => {
-            handler.handle_device_attribute(HeaderInfo::new(var, qualifier, false, false), attr);
-            true
+    let mut handled = false;
+    for attr in attrs.iter() {
+        if let Ok(attr) = AnyAttribute::try_from(&attr) {
+            handler.handle_device_attribute(info, attr);
+            handled = true;
         }
-        Err(_) => false,
     }
+    handled
 }
 
 /// Information about the object header and specific variation
@@ -289,6 +269,6 @@ pub enum ReadType {
     Unsolicited,
     /// Single poll requested by the user
     SinglePoll,
-    /// Periodic poll configured by the user
+    /// Periodic poll configured by the user, or an automatic event scan
     PeriodicPoll,
 }

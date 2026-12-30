@@ -7,7 +7,8 @@
 use dnp3_core::decode::DecodeLevel as CoreDecodeLevel;
 use dnp3_core::decode::{AppDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 
-/// Controls the decoding of transmitted and received data at the application, transport, and link layer
+/// Controls the decoding of transmitted and received data at the application, transport, link,
+/// and physical layers
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct DecodeLevel {
     /// Controls application layer decoding
@@ -59,18 +60,6 @@ impl DecodeLevel {
             application: self.application,
             transport: self.transport,
             link: self.link,
-        }
-    }
-}
-
-impl DecodeLevel {
-    /// The level whose physical layer is `physical`, and whose other layers are those of `core`
-    pub(crate) fn from_parts(core: CoreDecodeLevel, physical: PhysDecodeLevel) -> Self {
-        Self {
-            application: core.application,
-            transport: core.transport,
-            link: core.link,
-            physical,
         }
     }
 }

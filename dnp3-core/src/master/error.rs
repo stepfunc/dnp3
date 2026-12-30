@@ -6,14 +6,14 @@
 
 use crate::app::attr::{AttrWriteError, BadAttribute};
 use crate::app::control::{CommandStatus, ControlCode};
+use crate::app::format;
 use crate::app::parse::parser::SingleHeaderError;
-use crate::app::FunctionCode;
+use crate::app::{FreezeInterval, FunctionCode};
 use crate::app::{Iin, ObjectParseError, ParseErrorCause, Shutdown, Variation};
-use crate::link::error::LinkFault;
 use crate::link::EndpointAddress;
+use crate::link::error::{LinkFault, ParseError};
 use crate::master::association::NoAssociation;
 use crate::master::poll::PollId;
-use crate::transport::TransportResponseError;
 use crate::util::end::{EndReason, IoFault};
 
 /// Errors that can occur when adding an association
@@ -60,12 +60,24 @@ pub(crate) enum BadEncoding {
     /// Control code whose fields encode to a byte that parses back to a different control code
     #[error("Control code does not encode to the same value: {0}")]
     ControlCode(ControlCode),
+    /// Command status that encodes to a byte that parses back to a different status
+    #[error("Command status does not encode to the same value: {0:?}")]
+    CommandStatus(CommandStatus),
     /// Variation that names no object, such as group 0 variation 0, which a READ can't request
     #[error("{0} is not a defined object variation")]
     UndefinedVariation(Variation),
     /// Function code whose response isn't empty, sent by a request that expects an empty one
     #[error("the response to {0:?} isn't empty")]
     EmptyResponseFunction(FunctionCode),
+    /// Freeze interval whose time and interval decode as another one, as a zero time or interval
+    /// selects another variant: `PeriodicallyFreezeRelative(0)` would be sent as a freeze once
+    /// immediately
+    #[error("{0:?} encodes as another freeze interval")]
+    AliasedFreezeInterval(FreezeInterval),
+    /// Count, length or offset too large for its field, such as a dead-band count past an 8-bit
+    /// index
+    #[error("a count, length or offset is too large for its field")]
+    FieldOverflow,
 }
 
 /// Errors that can occur while executing a master task
@@ -79,14 +91,27 @@ pub struct TaskError(pub(crate) TaskErrorDetail);
 pub enum TaskErrorKind {
     /// Too many user requests are queued
     TooManyRequests,
-    /// There is no connection, or it failed at the link or transport layer
+    /// The channel had no connection (or open serial port) for the request: it was disabled,
+    /// connecting, or waiting to retry
+    ///
+    /// A request that a disable interrupts also fails with this. The outstation may have executed
+    /// that request.
     NoConnection,
+    /// The connection (or serial port) failed or was lost before the request completed
+    ///
+    /// The outstation may have executed the request.
+    Io,
+    /// The bytes received weren't a valid link-layer frame, which closed the connection before the
+    /// request completed
+    ///
+    /// The outstation may have executed the request.
+    BadFrame,
     /// The objects of the response use an encoding the master doesn't support
     UnsupportedResponse,
     /// The response is malformed or doesn't match the request
     BadResponse,
-    /// The objects of the response use a qualifier the master doesn't support, or one that is
-    /// invalid
+    /// The objects of the response use a qualifier that isn't valid for their type, or that the
+    /// master doesn't support for it
     UnsupportedOrBadResponse,
     /// No response was received within the timeout
     ResponseTimeout,
@@ -94,8 +119,7 @@ pub enum TaskErrorKind {
     WriteError,
     /// The association was removed, or doesn't exist
     AssociationRemoved,
-    /// The master has shut down, or its session was dropped, as when the I/O loop running it was
-    /// cancelled, after which the master can begin another session
+    /// The master has shut down, or its session was dropped
     Shutdown,
     /// The request's data can't be encoded
     BadEncoding,
@@ -106,6 +130,13 @@ pub enum TaskErrorKind {
     /// The read handler ended the read by returning
     /// [`ReadAction::Abort`](crate::master::ReadAction::Abort)
     ReadAborted,
+    /// The outstation answered, but the operation didn't succeed, such as a command or file request
+    /// it refused with a status, or a time synchronization that couldn't be completed
+    OperationFailed,
+    /// An internal error occurred in the library itself
+    ///
+    /// This should never happen, but is reported in case it ever does.
+    Internal,
 }
 
 impl TaskError {
@@ -120,15 +151,19 @@ impl TaskErrorDetail {
     pub(crate) fn kind(self) -> TaskErrorKind {
         match self {
             Self::TooManyRequests => TaskErrorKind::TooManyRequests,
-            Self::Link(_) | Self::Io(_) | Self::Transport | Self::NoConnection | Self::Disabled => {
-                TaskErrorKind::NoConnection
-            }
+            Self::Link(fault) => match fault.kind {
+                ParseError::BadFrame(_) => TaskErrorKind::BadFrame,
+                ParseError::BadLogic(_) => TaskErrorKind::Internal,
+            },
+            Self::Io(_) | Self::Disconnected => TaskErrorKind::Io,
+            Self::NoConnection | Self::Disabled => TaskErrorKind::NoConnection,
             Self::MalformedResponse(err) => match err.cause() {
                 ParseErrorCause::Unsupported => TaskErrorKind::UnsupportedResponse,
                 ParseErrorCause::Invalid => TaskErrorKind::BadResponse,
                 ParseErrorCause::UnsupportedOrInvalid => TaskErrorKind::UnsupportedOrBadResponse,
             },
-            Self::UnexpectedResponseHeaders
+            Self::MalformedHeader
+            | Self::UnexpectedResponseHeaders
             | Self::NonFinWithoutCon
             | Self::UnexpectedFir
             | Self::MultiFragmentResponse => TaskErrorKind::BadResponse,
@@ -140,6 +175,7 @@ impl TaskErrorDetail {
             Self::RejectedByIin2(_) => TaskErrorKind::IinError,
             Self::SystemTimeNotAvailable => TaskErrorKind::SystemTimeNotAvailable,
             Self::ReadAborted => TaskErrorKind::ReadAborted,
+            Self::OperationFailed => TaskErrorKind::OperationFailed,
         }
     }
 }
@@ -155,9 +191,13 @@ pub(crate) enum TaskErrorDetail {
     /// The underlying channel failed or closed
     #[error("link-layer or I/O error: {0}")]
     Io(IoFault),
-    /// An error occurred at the transport/app level
+    /// The connection was lost, without an I/O error to say why
+    #[error("the connection was lost")]
+    Disconnected,
+    /// A fragment from the outstation had a malformed application header or wasn't a valid
+    /// response
     #[error("malformed response")]
-    Transport,
+    MalformedHeader,
     /// Outstation returned IIN.2 bit(s) indicating failure
     #[error("Rejected by IIN2: {}", .0.iin2)]
     RejectedByIin2(Iin),
@@ -168,6 +208,9 @@ pub(crate) enum TaskErrorDetail {
     /// The response contains unexpected or invalid headers or data that don't match the request
     #[error("response contains headers that don't match the request")]
     UnexpectedResponseHeaders,
+    /// The outstation answered, but the operation didn't succeed
+    #[error("the operation failed")]
+    OperationFailed,
     /// Non-final response not requesting confirmation
     #[error("outstation responses with FIN == 0 must request confirmation")]
     NonFinWithoutCon,
@@ -180,7 +223,7 @@ pub(crate) enum TaskErrorDetail {
     /// The response timed-out
     #[error("no response received within timeout")]
     ResponseTimeout,
-    /// Insufficient buffer space to serialize the request or data can't be encoded
+    /// Insufficient buffer space to serialize the request
     #[error("unable to serialize the task's request (insufficient buffer space)")]
     WriteError,
     /// Request data could not be encoded
@@ -390,18 +433,6 @@ impl From<TaskErrorDetail> for TaskError {
     }
 }
 
-impl From<ObjectParseError> for TaskError {
-    fn from(err: ObjectParseError) -> Self {
-        Self(err.into())
-    }
-}
-
-impl From<BadEncoding> for TaskError {
-    fn from(err: BadEncoding) -> Self {
-        Self(err.into())
-    }
-}
-
 impl From<PollErrorDetail> for PollError {
     fn from(kind: PollErrorDetail) -> Self {
         Self(kind)
@@ -411,12 +442,6 @@ impl From<PollErrorDetail> for PollError {
 impl From<CommandErrorDetail> for CommandError {
     fn from(kind: CommandErrorDetail) -> Self {
         Self(kind)
-    }
-}
-
-impl From<CommandResponseError> for CommandError {
-    fn from(err: CommandResponseError) -> Self {
-        Self(err.into())
     }
 }
 
@@ -454,26 +479,35 @@ impl From<AttrWriteError> for TaskErrorDetail {
 }
 
 impl From<scursor::WriteError> for TaskErrorDetail {
-    fn from(_: scursor::WriteError) -> Self {
-        TaskErrorDetail::WriteError
+    fn from(err: scursor::WriteError) -> Self {
+        match err {
+            // no buffer size can hold a value its field can't
+            scursor::WriteError::NumericOverflow => BadEncoding::FieldOverflow.into(),
+            scursor::WriteError::WriteOverflow { .. } | scursor::WriteError::BadSeek { .. } => {
+                TaskErrorDetail::WriteError
+            }
+        }
+    }
+}
+
+impl From<format::WriteError> for TaskErrorDetail {
+    fn from(err: format::WriteError) -> Self {
+        match err {
+            format::WriteError::WriteError(err) => err.into(),
+            format::WriteError::Overflow => BadEncoding::FieldOverflow.into(),
+        }
     }
 }
 
 impl From<EndReason> for TaskErrorDetail {
     fn from(reason: EndReason) -> Self {
         match reason {
-            EndReason::Disconnected => TaskErrorDetail::NoConnection,
+            EndReason::Disconnected => TaskErrorDetail::Disconnected,
             EndReason::Disabled => TaskErrorDetail::Disabled,
             EndReason::Shutdown => TaskErrorDetail::Shutdown,
             EndReason::Link(fault) => TaskErrorDetail::Link(fault),
             EndReason::Io(fault) => TaskErrorDetail::Io(fault),
         }
-    }
-}
-
-impl From<TransportResponseError> for TaskErrorDetail {
-    fn from(_: TransportResponseError) -> Self {
-        TaskErrorDetail::Transport
     }
 }
 
@@ -569,51 +603,30 @@ impl From<Shutdown> for PollError {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::app::variations::Variation;
     use crate::app::FileStatus;
     use crate::app::QualifierCode;
-    use crate::link::error::FrameError;
-    use crate::link::error::ParseError;
+    use crate::app::variations::Variation;
+    use crate::link::error::{FrameError, LogicError};
     use crate::master::file::FileErrorDetail;
     use crate::master::{FileError, FileErrorKind};
 
-    #[test]
-    fn task_error_words_parse_failures_by_cause() {
-        let unsupported = TaskError::from(ObjectParseError::UnknownGroupVariation(1, 9));
-        assert_eq!(
-            unsupported.to_string(),
-            "unsupported response content: unknown group/variation: g1v9"
-        );
-
-        let either = TaskError::from(ObjectParseError::InvalidQualifierForVariation(
-            Variation::Group111(5),
-            QualifierCode::Range8,
-        ));
-        assert_eq!(
-            either.to_string(),
-            "unsupported or invalid response content: Group111(5) may not be used with the qualifier: 1-byte start/stop (0x00)"
-        );
-
-        let malformed = TaskError::from(ObjectParseError::InsufficientBytes);
-        assert_eq!(
-            malformed.to_string(),
-            "malformed response: insufficient bytes for object header"
-        );
+    // what tests write as `.into()`; production code goes through the detail types
+    impl From<ObjectParseError> for TaskError {
+        fn from(err: ObjectParseError) -> Self {
+            Self(err.into())
+        }
     }
 
-    #[test]
-    fn a_task_failed_by_a_lost_connection_is_no_connection() {
-        let err = TaskError(TaskErrorDetail::from(EndReason::Disconnected));
-        assert_eq!(err.kind(), TaskErrorKind::NoConnection);
+    impl From<BadEncoding> for TaskError {
+        fn from(err: BadEncoding) -> Self {
+            Self(err.into())
+        }
     }
 
-    #[cfg(feature = "std")]
-    #[test]
-    fn a_task_failed_by_an_io_error_is_no_connection() {
-        let err = TaskError(TaskErrorDetail::Io(IoFault::from(
-            std::io::ErrorKind::ConnectionReset,
-        )));
-        assert_eq!(err.kind(), TaskErrorKind::NoConnection);
+    impl From<CommandResponseError> for CommandError {
+        fn from(err: CommandResponseError) -> Self {
+            Self(err.into())
+        }
     }
 
     // catches a session end that fails its tasks with another cause than its own, such as a link
@@ -622,7 +635,7 @@ mod test {
     fn a_session_end_fails_tasks_with_its_own_cause() {
         let fault = LinkFault::from(ParseError::BadFrame(FrameError::BadHeaderCrc));
         let rows = [
-            (EndReason::Disconnected, TaskErrorDetail::NoConnection),
+            (EndReason::Disconnected, TaskErrorDetail::Disconnected),
             (EndReason::Disabled, TaskErrorDetail::Disabled),
             (EndReason::Shutdown, TaskErrorDetail::Shutdown),
             (EndReason::Link(fault), TaskErrorDetail::Link(fault)),
@@ -705,14 +718,22 @@ mod test {
     // catches a task error detail classified as the wrong kind, which the FFI reports to users
     #[test]
     fn every_task_error_detail_has_its_kind() {
-        let link = LinkFault::from(ParseError::BadFrame(FrameError::BadHeaderCrc));
+        let bad_frame = LinkFault::from(FrameError::BadHeaderCrc);
+        let bug = LinkFault::from(LogicError::Read);
         let rows = [
             (
                 TaskErrorDetail::TooManyRequests,
                 TaskErrorKind::TooManyRequests,
             ),
-            (TaskErrorDetail::Link(link), TaskErrorKind::NoConnection),
-            (TaskErrorDetail::Transport, TaskErrorKind::NoConnection),
+            (TaskErrorDetail::Link(bad_frame), TaskErrorKind::BadFrame),
+            (TaskErrorDetail::Link(bug), TaskErrorKind::Internal),
+            #[cfg(feature = "std")]
+            (
+                TaskErrorDetail::Io(std::io::ErrorKind::ConnectionReset.into()),
+                TaskErrorKind::Io,
+            ),
+            (TaskErrorDetail::Disconnected, TaskErrorKind::Io),
+            (TaskErrorDetail::MalformedHeader, TaskErrorKind::BadResponse),
             (TaskErrorDetail::NoConnection, TaskErrorKind::NoConnection),
             (TaskErrorDetail::Disabled, TaskErrorKind::NoConnection),
             (
@@ -753,6 +774,10 @@ mod test {
                 TaskErrorKind::SystemTimeNotAvailable,
             ),
             (TaskErrorDetail::ReadAborted, TaskErrorKind::ReadAborted),
+            (
+                TaskErrorDetail::OperationFailed,
+                TaskErrorKind::OperationFailed,
+            ),
         ];
         for (detail, kind) in rows {
             assert_eq!(TaskError(detail).kind(), kind, "{detail:?}");

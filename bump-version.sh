@@ -35,7 +35,7 @@ FILES=(
   ffi/dnp3-ffi-java/Cargo.toml
   ffi/dnp3-schema/Cargo.toml
   ffi/dnp3-bindings/Cargo.toml
-  dnp3/codegen/pom.xml
+  dnp3-core/codegen/pom.xml
   conformance/pom.xml
   ffi/bindings/java/pom.xml
   ffi/bindings/java/examples/pom.xml
@@ -44,7 +44,9 @@ FILES=(
   ffi/bindings/dotnet/examples/outstation/Outstation.csproj
   ffi/bindings/c/CMakeLists.txt
   guide/sitedata.json
+  README.md
   dnp3/README.md
+  dnp3-core/README.md
   SECURITY.md
 )
 

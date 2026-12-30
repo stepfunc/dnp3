@@ -10,18 +10,18 @@ use scursor::WriteCursor;
 
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
-use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel};
+use crate::decode::{AppDecodeLevel, DecodeLevel};
 use crate::driver::PhysAddr;
-use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
+use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
 use crate::link::display::LinkDisplay;
 use crate::link::error::{LinkFault, LogicError};
-use crate::link::format::{format_data_frame, format_header_only, FrameData, Payload};
+use crate::link::format::{FrameData, Payload, format_data_frame, format_header_only};
 use crate::link::header::Header as LinkHeader;
 use crate::link::{EndpointAddress, LinkRole};
-use crate::transport::display::SegmentDisplay;
+use crate::transport::Outbound;
+use crate::transport::display::display_segment;
 use crate::transport::header::Header;
 use crate::transport::sequence::Sequence;
-use crate::transport::Outbound;
 
 /// where a segment falls in its fragment
 #[derive(Copy, Clone)]
@@ -48,38 +48,6 @@ pub(crate) fn format_segment<'a>(
     Ok((header, data))
 }
 
-/// The link frames that carry `fragment` from `source` in `role` to `destination`, as unconfirmed
-/// user data numbered from `seq`, as a peer sends them
-#[cfg(test)]
-pub(crate) fn fragment_frames(
-    role: LinkRole,
-    source: EndpointAddress,
-    destination: EndpointAddress,
-    seq: &mut Sequence,
-    fragment: &[u8],
-) -> Vec<u8> {
-    let mut segments: Vec<&[u8]> =
-        crate::util::chunks::<_, MAX_APP_BYTES_PER_FRAME>(fragment).collect();
-    // an empty fragment still takes a segment
-    if segments.is_empty() {
-        segments.push(&[]);
-    }
-    let last = segments.len().saturating_sub(1);
-    let mut frames = Vec::new();
-    for (index, chunk) in segments.into_iter().enumerate() {
-        let mut buffer = [0; MAX_LINK_FRAME_LENGTH];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        let position = Position {
-            first: index == 0,
-            last: index == last,
-        };
-        let (_, data) =
-            format_segment(role, source, destination, seq, position, chunk, &mut cursor).unwrap();
-        frames.extend_from_slice(data.frame);
-    }
-    frames
-}
-
 /// Bytes to write and where they go
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Chunk<'a> {
@@ -102,13 +70,13 @@ impl<'a> Chunk<'a> {
 /// Where the transmission of one staged fragment, or of a link status request, has got
 ///
 /// The owner of the transmission keeps this beside it and passes both to [`FrameFormatter`] for
-/// every span, until the last span is written or the transmission is dropped.
+/// every frame, until the last frame is written or the transmission is dropped.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Transmission {
     /// the next byte of the fragment to format; 0 is the start
     Next(usize),
     /// `len` bytes are formatted in the formatter's buffer and not yet written; the fragment
-    /// continues at `next`, or this span ends it
+    /// continues at `next`, or this frame ends it
     Ready {
         len: NonZeroU16,
         next: Option<NonZeroUsize>,
@@ -119,8 +87,8 @@ impl Transmission {
     /// a transmission that hasn't formatted anything yet
     pub(crate) const START: Self = Self::Next(0);
 
-    /// The transmission once the span that is ready is written: where it continues, or `None`
-    /// once that span ended it
+    /// The transmission once the frame that is ready is written: where it continues, or `None`
+    /// once that frame ended it
     pub(crate) fn written(self) -> Option<Self> {
         match self {
             Self::Ready { next, .. } => next.map(|next| Self::Next(next.get())),
@@ -143,14 +111,14 @@ pub(crate) enum Formatted<'a> {
     HeaderOnly(LinkHeader),
 }
 
-/// Formats the spans of link frames that carry a fragment, or a link status request, from the
-/// source each is given, into its buffer, one span at a time
+/// Formats the link frames that carry a fragment, or a link status request, from the source each
+/// is given, into its buffer, one frame at a time
 ///
-/// A span is formatted once, taking the next transport sequence number for each data frame it
-/// holds, and offered unchanged until it's written. So a write that is interrupted and repeated
-/// sends the same bytes, and no sequence number is used twice. One is skipped only when a span
-/// formatted but not written is dropped with its transmission, as when the master removes the
-/// association it's for. Today a span is one frame.
+/// A frame is formatted once, taking the next transport sequence number if it carries data, and
+/// offered unchanged until it's written. So a write that is interrupted and repeated sends the
+/// same bytes, and no sequence number is used twice. One is skipped only when a frame formatted
+/// but not written is dropped with its transmission, as when the master removes the association
+/// it's for.
 ///
 /// It keeps nothing about a transmission: [`Transmission`] says where one has got.
 pub(crate) struct FrameFormatter {
@@ -168,11 +136,11 @@ impl FrameFormatter {
         }
     }
 
-    /// Have the next span of `outbound` from `source` ready to write, logging at `level` what
+    /// Have the next frame of `outbound` from `source` ready to write, logging at `level` what
     /// that formats, and return its length
     ///
-    /// The fragment is logged when its first span is formatted. A span offered again isn't logged
-    /// again.
+    /// The fragment is logged when its first frame is formatted. A frame offered again isn't
+    /// logged again.
     pub(crate) fn prepare(
         &mut self,
         tx: &mut Transmission,
@@ -194,17 +162,24 @@ impl FrameFormatter {
                 if level.transport.enabled() {
                     info!(
                         "TRANSPORT TX - {}",
-                        SegmentDisplay::new(header, chunk, level.transport)
+                        display_segment(header, chunk, level.transport)
                     );
                 }
-                self.log_frame(link, len, level.link);
+                log_frame(LinkDisplay::segment(
+                    link,
+                    header.to_u8(),
+                    chunk,
+                    level.link,
+                ));
             }
-            Some(Formatted::HeaderOnly(link)) => self.log_frame(link, len, level.link),
+            Some(Formatted::HeaderOnly(link)) => {
+                log_frame(LinkDisplay::new(link, &[], level.link));
+            }
         }
         Ok(len)
     }
 
-    /// Have the next span of `outbound` from `source` ready to write unless `tx` says one is,
+    /// Have the next frame of `outbound` from `source` ready to write unless `tx` says one is,
     /// returning its length and what was formatted, if anything
     pub(crate) fn format<'a>(
         &mut self,
@@ -281,25 +256,9 @@ impl FrameFormatter {
             .unwrap_or_default()
     }
 
-    /// The transport sequence number the next data frame takes
-    #[cfg(test)]
-    pub(crate) fn next_seq(&self) -> u8 {
-        self.seq.value()
-    }
-
     /// Start the sequence over, between communication sessions
     pub(crate) fn reset(&mut self) {
         self.seq.reset();
-    }
-
-    fn log_frame(&self, header: LinkHeader, len: NonZeroU16, level: LinkDecodeLevel) {
-        if level.enabled() {
-            let payload = self
-                .bytes(len)
-                .get(LINK_HEADER_LENGTH..)
-                .unwrap_or_default();
-            info!("LINK TX - {}", LinkDisplay::new(header, payload, level));
-        }
     }
 }
 
@@ -317,6 +276,24 @@ fn log_fragment(level: AppDecodeLevel, fragment: &[u8]) {
         match ParsedFragment::parse(ParseOptions::parse_everything(), fragment) {
             Ok(parsed) => info!("APP TX - {}", parsed.display(level)),
             Err(err) => error!("error decoding transmitted fragment: {err}"),
+        }
+    }
+}
+
+fn log_frame(frame: LinkDisplay) {
+    if frame.enabled() {
+        info!("LINK TX - {frame}");
+    }
+}
+
+#[cfg(test)]
+mod test_access {
+    use super::*;
+
+    impl FrameFormatter {
+        /// The transport sequence number the next data frame takes
+        pub(crate) fn next_seq(&self) -> u8 {
+            self.seq.value()
         }
     }
 }

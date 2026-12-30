@@ -22,13 +22,13 @@ use crate::link::layer::{Layer, Local};
 use crate::link::parser::{FramePayload, LinkIdentity, Parser};
 use crate::link::reader::{Reader, Step};
 use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode, LinkReadMode, LinkRole};
-use crate::master::extract::{extract_header, Extracted, ProcessableResponse};
+use crate::master::extract::{Extracted, ProcessableResponse, extract_header};
 use crate::master::{HeaderInfo, ReadHandler};
 use crate::transport::assembler::Assembler;
 use crate::transport::header::Header;
-use crate::transport::reader::{ReceiveConfig, ReceiveStep, Receiver};
+use crate::transport::reader::{ReceiveStep, Receiver};
 
-use super::{input, Source};
+use super::{Source, input};
 
 /// a handler that reads every value it's given
 struct Drain;
@@ -164,7 +164,7 @@ fn extract(objects: HeaderCollection) {
     let mut cto = None;
     for header in objects.iter() {
         if let Extracted::Cto(x) = extract_header(&header, cto, &mut Drain) {
-            cto = x;
+            cto = Some(x);
         }
     }
 }
@@ -187,18 +187,6 @@ fn assemble(assembler: &mut Assembler, info: FrameInfo, segment: &[u8]) -> usize
             .map_or(peeked, |fragment| fragment.data.len());
     }
     0
-}
-
-/// no physical address, or a UDP address, chosen by bits 2 to 7
-pub(super) fn phys_addr(flags: u8) -> PhysAddr {
-    if flags & 0x04 == 0 {
-        PhysAddr::NONE
-    } else {
-        PhysAddr::from(core::net::SocketAddr::from((
-            [127, 0, 0, 1],
-            u16::from(flags >> 3),
-        )))
-    }
 }
 
 /// the link layer's processing of one frame header, and the reply it formats
@@ -238,26 +226,26 @@ fn link_headers(data: &[u8]) {
     let [config, rest @ ..] = data else {
         return;
     };
-    let (locals, mut data) = locals(config >> 2, rest);
+    let (locals, data) = locals(config >> 2, rest);
     let role = if config & 0x01 == 0 {
         LinkRole::Master
     } else {
         LinkRole::Outstation
     };
     let mut layer = Layer::new(
-        LinkConfig::stream(LinkErrorMode::Discard),
+        LinkConfig::Stream(LinkErrorMode::Discard),
         2048,
         role,
         &locals,
     );
-    while let [control, dest_0, dest_1, source_0, source_1, flags, rest @ ..] = data {
+    let mut source = Source(data);
+    while !source.0.is_empty() {
         let header = LinkHeader::new(
-            ControlField::from(*control),
-            AnyAddress::from(u16::from_le_bytes([*dest_0, *dest_1])),
-            AnyAddress::from(u16::from_le_bytes([*source_0, *source_1])),
+            ControlField::from(source.u8()),
+            AnyAddress::from(source.u16()),
+            AnyAddress::from(source.u16()),
         );
-        black_box(process_link_header(&mut layer, header, phys_addr(*flags)));
-        data = rest;
+        black_box(process_link_header(&mut layer, header, source.phys_addr()));
     }
 }
 
@@ -265,7 +253,7 @@ fn link_headers(data: &[u8]) {
 /// with a count and source from the input, returning whether the count was accepted
 #[no_panic::no_panic]
 fn link_receive(reader: &mut Reader, read: &Read) -> bool {
-    let Ok(space) = reader.read_space(read.datagram_socket) else {
+    let Ok(space) = reader.read_space() else {
         return false;
     };
     for (dest, src) in space.iter_mut().zip(read.chunk) {
@@ -288,7 +276,6 @@ fn link_frames(reader: &mut Reader, payload: &mut FramePayload) -> usize {
 /// A simulated read: the bytes copied into the space, and the count and source reported for
 /// them, which may not match
 struct Read<'a> {
-    datagram_socket: bool,
     chunk: &'a [u8],
     count: usize,
     source: PhysAddr,
@@ -296,7 +283,7 @@ struct Read<'a> {
 
 /// Reads drawn from the input: each a flags byte, a length and that many bytes, and with bit 0
 /// of the flags an independent count of eight bytes, including any `usize`
-fn reads(data: &[u8], datagram_socket: bool) -> impl Iterator<Item = Read<'_>> {
+fn reads(data: &[u8]) -> impl Iterator<Item = Read<'_>> {
     let mut source = Source(data);
     core::iter::from_fn(move || {
         if source.0.is_empty() {
@@ -311,36 +298,42 @@ fn reads(data: &[u8], datagram_socket: bool) -> impl Iterator<Item = Read<'_>> {
             usize::try_from(source.u64()).unwrap_or(usize::MAX)
         };
         Some(Read {
-            datagram_socket,
             chunk,
             count,
-            source: phys_addr(flags),
+            source: source.phys_addr(),
         })
     })
 }
 
-/// the link read mode and error mode chosen by bits 0 and 1 of `config`
+/// a stream with the error mode chosen by bit 0 of `config`, or with bit 2 a UDP socket with
+/// the read mode chosen by bit 1
 fn link_config(config: u8) -> LinkConfig {
-    let error_mode = if config & 0x01 == 0 {
-        LinkErrorMode::Discard
+    if config & 0x04 == 0 {
+        LinkConfig::Stream(if config & 0x01 == 0 {
+            LinkErrorMode::Discard
+        } else {
+            LinkErrorMode::Close
+        })
     } else {
-        LinkErrorMode::Close
-    };
-    if config & 0x02 == 0 {
-        LinkConfig::stream(error_mode)
-    } else {
-        LinkConfig::datagram(error_mode)
+        LinkConfig::Udp(if config & 0x02 == 0 {
+            LinkReadMode::Stream
+        } else {
+            LinkReadMode::Datagram
+        })
     }
 }
 
 /// a frame reader configured from the input, given reads from the input
 fn link_reader(data: &[u8]) {
-    let [config, size, rest @ ..] = data else {
+    let [config, size_0, size_1, rest @ ..] = data else {
         return;
     };
-    let mut reader = Reader::new(link_config(*config), usize::from(*size).saturating_mul(16));
+    let mut reader = Reader::new(
+        link_config(*config),
+        usize::from(u16::from_le_bytes([*size_0, *size_1])),
+    );
     let mut payload = FramePayload::new();
-    for read in reads(rest, config & 0x04 != 0) {
+    for read in reads(rest) {
         black_box(link_receive(&mut reader, &read));
         black_box(link_frames(&mut reader, &mut payload));
     }
@@ -378,33 +371,22 @@ fn receive_side(receiver: &mut Receiver, read: &Read) -> bool {
 /// a master's or outstation's receive side configured from the input, with zero to three local
 /// addresses, given reads from the input, each with an independent count
 fn receive_side_steps(data: &[u8]) {
-    let [config, size, count, rest @ ..] = data else {
+    let [config, size_0, size_1, count, rest @ ..] = data else {
         return;
     };
     let (locals, rest) = locals(*count, rest);
-    let datagram_socket = config & 0x04 != 0;
-    let receive = if datagram_socket {
-        let read_mode = if config & 0x02 == 0 {
-            LinkReadMode::Stream
-        } else {
-            LinkReadMode::Datagram
-        };
-        ReceiveConfig::udp(read_mode)
-    } else {
-        ReceiveConfig::stream(link_config(*config).error_mode)
-    };
     let role = if config & 0x08 == 0 {
         LinkRole::Master
     } else {
         LinkRole::Outstation
     };
     let mut receiver = Receiver::new(
-        receive,
+        link_config(*config),
         role,
         &locals,
-        usize::from(*size).saturating_mul(16),
+        usize::from(u16::from_le_bytes([*size_0, *size_1])),
     );
-    for read in reads(rest, datagram_socket) {
+    for read in reads(rest) {
         black_box(receive_side(&mut receiver, &read));
     }
 }
@@ -423,26 +405,20 @@ fn link_identity(data: &[u8]) {
 
 /// segments cut from the input, each with a source, destination and physical address from the
 /// input
-fn segments(mut data: &[u8]) {
+fn segments(data: &[u8]) {
     let mut assembler = Assembler::new(black_box(2048));
-    while let [length, source, flags, rest @ ..] = data {
-        let (segment, next) = rest
-            .split_at_checked(usize::from(*length).min(rest.len()))
-            .unwrap_or((rest, &[]));
-        let destination = match flags % 4 {
+    let mut source = Source(data);
+    while !source.0.is_empty() {
+        let from = EndpointAddress::raw(source.u16());
+        let destination = match source.u8() % 4 {
             0 => Destination::Broadcast(BroadcastConfirmMode::Optional),
             1 => Destination::Broadcast(BroadcastConfirmMode::Mandatory),
             2 => Destination::Broadcast(BroadcastConfirmMode::NotRequired),
-            _ => Destination::Station(EndpointAddress::raw(u16::from(flags >> 4))),
+            _ => Destination::Station(EndpointAddress::raw(source.u16())),
         };
-        let info = FrameInfo::new(
-            EndpointAddress::raw(u16::from(*source)),
-            destination,
-            FrameType::Data,
-            phys_addr(*flags),
-        );
-        black_box(assemble(&mut assembler, info, segment));
-        data = next;
+        let info = FrameInfo::new(from, destination, FrameType::Data, source.phys_addr());
+        let length = usize::from(source.u8());
+        black_box(assemble(&mut assembler, info, source.take(length)));
     }
 }
 
@@ -466,13 +442,7 @@ fn parsers_with_unknown_input() {
         parse_zero_length_strings: data.first().is_some_and(|x| x & 0x01 != 0),
     };
     if let Ok(fragment) = ParsedFragment::parse(options, &data) {
-        // the cost too, which the outstation's request parse computes
-        black_box(
-            fragment
-                .to_request()
-                .ok()
-                .map(|request| request.objects.ok().map(|(_, cost)| cost)),
-        );
+        black_box(fragment.to_request().is_ok());
         black_box(fragment.to_response().is_ok());
         if let Ok(objects) = fragment.objects {
             black_box(validate(objects));

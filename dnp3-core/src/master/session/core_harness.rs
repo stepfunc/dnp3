@@ -32,7 +32,7 @@
 //! first of a transmission, which are bounded by the frames its formatted fragment occupies. A
 //! deadline already due when the core returns it is polled at once, as an I/O loop would, so a core
 //! that keeps returning one uses up that budget too. A step also fails when the core stops offering
-//! frames with a transmission partly written, or when the end of a transmission that `written`
+//! frames with a transmission partly written, or when the end of a transmission that `commit`
 //! reports disagrees with the frame's FIN. The harness also bounds the test's wall-clock time, for
 //! a call that never returns.
 //!
@@ -42,21 +42,21 @@ use crate::link::LinkErrorMode;
 use crate::master::AssociationError;
 use crate::master::EmptyResponseFunction;
 use crate::master::MasterSetup;
-use crate::master::OpenMode;
 use crate::master::PollError;
+use crate::master::UserRequest;
 use alloc::collections::VecDeque;
 use core::pin::pin;
 use core::time::Duration;
 
 use super::core::{Master, Session};
-use crate::app::{BufferSize, Period, Permissions, Sequence, Timestamp};
+use crate::app::{BufferSize, Period, Sequence, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
-use crate::driver::token::{Action, Input, Transmit};
 use crate::driver::PhysAddr;
+use crate::driver::token::{Action, Input, commit};
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::error::{FrameError, LinkFault, ParseError};
 use crate::link::header::{ControlField, Header};
-use crate::link::{test_data, EndpointAddress, LinkRole};
+use crate::link::{EndpointAddress, LinkRole, test_data};
 use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
@@ -67,8 +67,8 @@ use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
 };
 use crate::master::tests::harness::{
-    startup_events, AssocInfoEventQueue, ReadEvent, ReadEventHandler, ReadEventQueue, TestApp,
-    TestFileReader, TestTime,
+    AssocInfoEventQueue, ReadEvent, ReadEventHandler, ReadEventQueue, TestApp, TestFileReader,
+    TestTime, startup_events,
 };
 use crate::master::{
     AuthKey, BlockNumber, CommandError, CommandHeaders, CommandMode, DeadBandHeader,
@@ -77,14 +77,14 @@ use crate::master::{
     TimeSyncProcedure,
 };
 use crate::transport::sequence::Sequence as TransportSequence;
-use crate::transport::writer::fragment_frames;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
 use crate::util::end::EndReason;
 #[cfg(feature = "std")]
 use crate::util::end::IoFault;
+use crate::util::test_support::fragment_frames;
 use crate::util::test_support::{
-    feed, fill, is_reply, poll_once, FrameCollector, Progress, Sent, WallClockBound,
+    FrameCollector, Progress, Sent, WallClockBound, feed, fill, is_reply, poll_once,
 };
 
 /// The address of the association's outstation
@@ -108,6 +108,8 @@ type TestCore = Master<TestApp, TestCompletions>;
 
 /// A session of [`TestCore`]
 type TestSession<'a> = Session<'a, TestApp, TestCompletions>;
+
+type TestRequest = UserRequest<TestApp, TestCompletions>;
 
 /// A master with one association, whose application has the clock's system time, waiting a second
 /// for each response whatever `config` says
@@ -163,7 +165,7 @@ pub(crate) fn session_ends() -> Vec<(Option<EndReason>, TaskErrorDetail)> {
     let io = IoFault::from(std::io::ErrorKind::ConnectionReset);
     vec![
         (None, TaskErrorDetail::Shutdown),
-        (Some(EndReason::Disconnected), TaskErrorDetail::NoConnection),
+        (Some(EndReason::Disconnected), TaskErrorDetail::Disconnected),
         (Some(EndReason::Disabled), TaskErrorDetail::Disabled),
         (Some(EndReason::Shutdown), TaskErrorDetail::Shutdown),
         (Some(EndReason::Link(link)), TaskErrorDetail::Link(link)),
@@ -286,7 +288,7 @@ impl<'a> MasterHarness<'a> {
     // ---------- requests of the association ----------
 
     pub(crate) fn read(&mut self, request: ReadRequest) -> Slot<Result<(), TaskError>> {
-        self.request(|core, address, done| core.read(address, request, done))
+        self.request(|done| UserRequest::read(request, done))
     }
 
     /// Read with `reader`, which receives the response instead of the association's handler
@@ -295,7 +297,7 @@ impl<'a> MasterHarness<'a> {
         request: ReadRequest,
         reader: ReadEventHandler,
     ) -> Slot<Result<Box<ReadEventHandler>, TaskError>> {
-        self.request(|core, address, done| core.read_with(address, request, reader, done))
+        self.request(|done| UserRequest::read_with(request, reader, done))
     }
 
     pub(crate) fn operate(
@@ -303,14 +305,14 @@ impl<'a> MasterHarness<'a> {
         mode: CommandMode,
         headers: CommandHeaders,
     ) -> Slot<Result<(), CommandError>> {
-        self.request(|core, address, done| core.operate(address, mode, headers, done))
+        self.request(|done| UserRequest::operate(mode, headers, done))
     }
 
     pub(crate) fn operate_no_ack(
         &mut self,
         headers: CommandHeaders,
     ) -> Slot<Result<(), TaskError>> {
-        self.request(|core, address, done| core.operate_no_ack(address, headers, done))
+        self.request(|done| UserRequest::operate_no_ack(headers, done))
     }
 
     /// Make a command that completes once it's written, then poll the core once and drop the
@@ -323,7 +325,7 @@ impl<'a> MasterHarness<'a> {
         let (done, slot) = TestSink::kept();
         let (address, now) = (self.address, self.now());
         let session = self.session();
-        let _admission = session.operate_no_ack(address, headers, done);
+        let _admission = session.request(address, UserRequest::operate_no_ack(headers, done));
         let Action::Transmit { .. } = session.poll(now) else {
             panic!("expected the command");
         };
@@ -335,11 +337,12 @@ impl<'a> MasterHarness<'a> {
     /// core until it waits
     pub(crate) fn write_offered_after<F: FnOnce()>(&mut self, offered: F) {
         let now = self.now();
-        let Action::Transmit { tx, .. } = self.session().poll(now) else {
+        let Action::Transmit { .. } = self.session().poll(now) else {
             panic!("expected a transmission");
         };
         offered();
-        let (to, sent) = write_transmission(tx, now);
+        // the next poll offers the same frame again
+        let (to, sent) = write_transmission(self.session(), now);
         self.sent.push_back(Transmission {
             to,
             at: self.elapsed(),
@@ -382,7 +385,7 @@ impl<'a> MasterHarness<'a> {
         &mut self,
         procedure: TimeSyncProcedure,
     ) -> Slot<Result<(), TimeSyncError>> {
-        self.request(|core, address, done| core.synchronize_time(address, procedure, done))
+        self.request(|done| UserRequest::synchronize_time(procedure, done))
     }
 
     pub(crate) fn send_and_expect_empty_response(
@@ -390,52 +393,40 @@ impl<'a> MasterHarness<'a> {
         function: EmptyResponseFunction,
         request: Request,
     ) -> Slot<Result<(), TaskError>> {
-        self.request(|core, address, done| {
-            core.expect_empty_response(address, function, request, done)
-        })
+        self.request(|done| UserRequest::expect_empty_response(function, request, done))
     }
 
     pub(crate) fn cold_restart(&mut self) -> Slot<Result<Duration, TaskError>> {
-        self.request(|core, address, done| core.cold_restart(address, done))
+        self.request(UserRequest::cold_restart)
     }
 
     pub(crate) fn warm_restart(&mut self) -> Slot<Result<Duration, TaskError>> {
-        self.request(|core, address, done| core.warm_restart(address, done))
+        self.request(UserRequest::warm_restart)
     }
 
     pub(crate) fn write_dead_bands(
         &mut self,
         headers: Vec<DeadBandHeader>,
     ) -> Slot<Result<(), TaskError>> {
-        self.request(|core, address, done| core.write_dead_bands(address, headers, done))
+        self.request(|done| UserRequest::write_dead_bands(headers, done))
     }
 
     pub(crate) fn check_link_status(&mut self) -> Slot<Result<(), TaskError>> {
-        self.request(|core, address, done| core.check_link_status(address, done))
+        self.request(UserRequest::check_link_status)
     }
 
     pub(crate) fn get_file_auth_key(
         &mut self,
         credentials: FileCredentials,
     ) -> Slot<Result<AuthKey, FileError>> {
-        self.request(|core, address, done| core.get_file_auth_key(address, credentials, done))
+        self.request(|done| UserRequest::get_file_auth_key(credentials, done))
     }
 
     pub(crate) fn open_file(
         &mut self,
-        file_name: &str,
-        auth_key: AuthKey,
-        permissions: Permissions,
-        file_size: u32,
-        file_mode: OpenMode,
-        max_block_size: u16,
+        request: OpenFileRequest,
     ) -> Slot<Result<OpenFile, FileError>> {
-        let request = OpenFileRequest::new(file_name.to_string(), file_mode)
-            .auth_key(auth_key)
-            .file_size(file_size)
-            .permissions(permissions)
-            .max_block_size(max_block_size);
-        self.request(|core, address, done| core.open_file(address, request, done))
+        self.request(|done| UserRequest::open_file(request, done))
     }
 
     pub(crate) fn write_file_block(
@@ -444,18 +435,16 @@ impl<'a> MasterHarness<'a> {
         block_number: BlockNumber,
         block_data: Vec<u8>,
     ) -> Slot<Result<(), FileError>> {
-        self.request(|core, address, done| {
-            core.write_file_block(address, handle, block_number, block_data, done)
-        })
+        self.request(|done| UserRequest::write_file_block(handle, block_number, block_data, done))
     }
 
     pub(crate) fn close_file(&mut self, handle: FileHandle) -> Slot<Result<(), FileError>> {
-        self.request(|core, address, done| core.close_file(address, handle, done))
+        self.request(|done| UserRequest::close_file(handle, done))
     }
 
     pub(crate) fn get_file_info(&mut self, file_path: &str) -> Slot<Result<FileInfo, FileError>> {
         let path = file_path.to_string();
-        self.request(|core, address, done| core.get_file_info(address, path, done))
+        self.request(|done| UserRequest::get_file_info(path, done))
     }
 
     pub(crate) fn read_directory(
@@ -465,9 +454,7 @@ impl<'a> MasterHarness<'a> {
         credentials: Option<FileCredentials>,
     ) -> Slot<Result<Vec<FileInfo>, FileError>> {
         let path = dir_path.to_string();
-        self.request(|core, address, done| {
-            core.read_directory(address, path, config, credentials, done)
-        })
+        self.request(|done| UserRequest::read_directory(path, config, credentials, done))
     }
 
     /// Read the file at `path` into `reader`, which is told how the read ends, then run the core
@@ -480,36 +467,33 @@ impl<'a> MasterHarness<'a> {
         credentials: Option<FileCredentials>,
     ) -> Result<(), TaskError> {
         let address = self.address;
-        let admission = self.session().read_file(
+        let admission = self.session().request(
             address,
-            path.to_string(),
-            config,
-            credentials,
-            Box::new(reader),
+            UserRequest::read_file(path.to_string(), config, credentials, Box::new(reader)),
         );
         self.run_until_idle(&mut Progress::new("read_file"));
         admission
     }
 
-    /// Make a request of the association with `submit`, then run the core until it waits
-    fn request<T, F>(&mut self, submit: F) -> Slot<T>
+    /// Make a request of the association that `build` makes, then run the core until it waits
+    fn request<T, F>(&mut self, build: F) -> Slot<T>
     where
         T: 'static,
-        F: FnOnce(&mut TestSession<'a>, EndpointAddress, TestSink<T>) -> Result<(), TaskError>,
+        F: FnOnce(TestSink<T>) -> TestRequest,
     {
-        self.request_to(self.address, submit)
+        self.request_to(self.address, build)
     }
 
-    /// Make a request of the association with the outstation at `address` with `submit`, then run
+    /// Make a request of the association with the outstation at `address` that `build` makes, then run
     /// the core until it waits
-    fn request_to<T, F>(&mut self, address: EndpointAddress, submit: F) -> Slot<T>
+    fn request_to<T, F>(&mut self, address: EndpointAddress, build: F) -> Slot<T>
     where
         T: 'static,
-        F: FnOnce(&mut TestSession<'a>, EndpointAddress, TestSink<T>) -> Result<(), TaskError>,
+        F: FnOnce(TestSink<T>) -> TestRequest,
     {
         let (done, slot) = TestSink::kept();
         // a refused request is completed at once, which its slot shows
-        let _admission = submit(self.session(), address, done);
+        let _admission = self.session().request(address, build(done));
         self.run_until_idle(&mut Progress::new("request"));
         slot
     }
@@ -810,14 +794,15 @@ impl<'a> MasterHarness<'a> {
                     let chunk = tx.chunk();
                     if is_reply(chunk.bytes()) {
                         replies.push((chunk.bytes().to_vec(), chunk.destination()));
-                        assert!(tx.written(now).is_none(), "a reply ends its write");
+                        assert!(!commit(tx, now), "a reply ends its write");
                     } else {
                         assert!(
                             free,
                             "the master had something to send before the bytes arrived"
                         );
                         progress.poll_at(now.monotonic);
-                        let (to, sent) = write_transmission(tx, now);
+                        // the next poll offers the same frame again
+                        let (to, sent) = write_transmission(self.session(), now);
                         self.sent.push_back(Transmission {
                             to,
                             at: *self.elapsed,
@@ -972,32 +957,33 @@ pub(super) fn read_input<'a, A: MasterApplication, S: Completions>(
     feed(session, now, bytes, PhysAddr::NONE)
 }
 
-/// Write each frame of the transmission whose first frame `tx` offers at `now`, polling the core
-/// at `now` for the frames after the first, as an I/O loop writing them would, and return the
-/// outstation the transmission went to and what its frames carry: a fragment collected from its
-/// segments, or a link status request. Fails once there are more frames than the fragment the core
-/// formatted can occupy
+/// Write each frame of the transmission `session` offers at `now`, polling it at `now` for each
+/// as an I/O loop writing them would, and return the outstation the transmission went to and what
+/// its frames carry: a fragment collected from its segments, or a link status request. Fails once
+/// there are more frames than the fragment the core formatted can occupy
 pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
-    mut tx: Transmit<'_, Master<A, S>>,
+    session: &mut Session<'_, A, S>,
     now: Now,
 ) -> (EndpointAddress, Sent) {
-    let most = match tx.core().formatting().0 {
-        Some((Some(len), _)) => div_ceil::<MAX_APP_BYTES_PER_FRAME>(len),
-        // a link status request
-        Some((None, _)) => 1,
-        None => panic!("the master offered a frame of nothing it's sending"),
-    };
-    let mut frames = FrameCollector::new(LinkRole::Master, most);
+    let mut collector = None;
     loop {
-        let frame = tx.chunk().bytes.to_vec();
-        let next = tx.written(now);
-        if let Some(transmission) = frames.collect(&frame, next.is_none()) {
-            return transmission;
-        }
-        let Some(next) = next else {
+        let Action::Transmit { tx, .. } = session.poll(now) else {
             panic!("the master stopped offering frames with a transmission partly written");
         };
-        tx = next;
+        let frames = collector.get_or_insert_with(|| {
+            let most = match tx.core().formatting().0 {
+                Some((Some(len), _)) => div_ceil::<MAX_APP_BYTES_PER_FRAME>(len),
+                // a link status request
+                Some((None, _)) => 1,
+                None => panic!("the master offered a frame of nothing it's sending"),
+            };
+            FrameCollector::new(LinkRole::Master, most)
+        });
+        let frame = tx.chunk().bytes.to_vec();
+        let ended = !commit(tx, now);
+        if let Some(transmission) = frames.collect(&frame, ended) {
+            return transmission;
+        }
     }
 }
 
@@ -1024,23 +1010,17 @@ pub(crate) struct OtherAssociation<'h, 'a> {
 impl OtherAssociation<'_, '_> {
     pub(crate) fn read(self, request: ReadRequest) -> Slot<Result<(), TaskError>> {
         self.harness
-            .request_to(self.address, |core, address, done| {
-                core.read(address, request, done)
-            })
+            .request_to(self.address, |done| UserRequest::read(request, done))
     }
 
     pub(crate) fn cold_restart(self) -> Slot<Result<Duration, TaskError>> {
         self.harness
-            .request_to(self.address, |core, address, done| {
-                core.cold_restart(address, done)
-            })
+            .request_to(self.address, UserRequest::cold_restart)
     }
 
     pub(crate) fn check_link_status(self) -> Slot<Result<(), TaskError>> {
         self.harness
-            .request_to(self.address, |core, address, done| {
-                core.check_link_status(address, done)
-            })
+            .request_to(self.address, UserRequest::check_link_status)
     }
 
     /// Add a poll of `request`, then run the core until it waits

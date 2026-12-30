@@ -13,14 +13,14 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::app::{FunctionCode, Period};
+use crate::master::tests::harness::TestApp;
 use crate::master::tests::harness::link::{
-    association_config, endpoint, fragment, header_only, segment, LinkHarness, LINK_STATUS, OTHER,
-    OUTSTATION, REQUEST_LINK_STATUS,
+    LINK_STATUS, LinkHarness, OTHER, OUTSTATION, REQUEST_LINK_STATUS, association_config, endpoint,
+    fragment, header_only, segment,
 };
 use crate::master::tests::harness::requests::{empty_response, unsol_null};
-use crate::master::tests::harness::TestApp;
 use crate::master::{AssociationConfig, Classes, EventClasses, ReadRequest};
-use crate::util::test_support::{user_data, watchdog, MASTER_USER_DATA};
+use crate::util::test_support::{MASTER_USER_DATA, user_data, watchdog};
 
 /// Two outstations on one link
 const A: u16 = OUTSTATION;

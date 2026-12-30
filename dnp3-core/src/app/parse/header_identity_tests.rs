@@ -190,6 +190,7 @@ const ALL_OBJECTS: &[(u8, &[u8])] = &[
     (4, &[0, 1, 2, 3]),
     (10, &[0, 1, 2]),
     (11, &[0, 1, 2]),
+    (12, &[0]),
     (13, &[0, 1, 2]),
     (20, &[0, 1, 2, 5, 6]),
     (21, &[0, 1, 2, 5, 6, 9, 10]),
@@ -201,6 +202,7 @@ const ALL_OBJECTS: &[(u8, &[u8])] = &[
     (33, &[0, 1, 2, 3, 4, 5, 6, 7, 8]),
     (34, &[0, 1, 2, 3]),
     (40, &[0, 1, 2, 3, 4]),
+    (41, &[0]),
     (42, &[0, 1, 2, 3, 4, 5, 6, 7, 8]),
     (43, &[0, 1, 2, 3, 4, 5, 6, 7, 8]),
     (60, &[1, 2, 3, 4]),
@@ -213,12 +215,14 @@ const RANGE: &[(u8, &[u8])] = &[
     (1, &[0, 1, 2]),
     (3, &[0, 1, 2]),
     (10, &[0, 1, 2]),
+    (12, &[0]),
     (20, &[0, 1, 2, 5, 6]),
     (21, &[0, 1, 2, 5, 6, 9, 10]),
     (30, &[0, 1, 2, 3, 4, 5, 6]),
     (31, &[0, 1, 2, 3, 4, 5, 6, 7, 8]),
     (34, &[0, 1, 2, 3]),
     (40, &[0, 1, 2, 3, 4]),
+    (41, &[0]),
     (80, &[1]),
     (102, &[0, 1]),
 ];
@@ -288,12 +292,12 @@ fn expected(
         (Q::AllObjects, 110 | 111) => var == 0,
         (Q::Range8 | Q::Range16, 0) => true,
         (Q::Range8 | Q::Range16, 110) if var == 0 && !zero_length => {
-            return Err(E::ZeroLengthOctetData)
+            return Err(E::ZeroLengthOctetData);
         }
         (Q::Range8 | Q::Range16, 110) => true,
         (Q::CountAndPrefix8 | Q::CountAndPrefix16, 0) => var != 254,
         (Q::CountAndPrefix8 | Q::CountAndPrefix16, 111) if var == 0 && !zero_length => {
-            return Err(E::ZeroLengthOctetData)
+            return Err(E::ZeroLengthOctetData);
         }
         (Q::CountAndPrefix8 | Q::CountAndPrefix16, 111) => true,
         (_, 0 | 110 | 111) => false,
@@ -382,7 +386,22 @@ fn each_qualifier_accepts_these_variations_outside_read() {
                     let header = headers.get_only_header().unwrap();
                     assert_eq!(header.variation(), *variation);
                     assert_eq!(header.qualifier(), *qualifier);
-                    assert!(!matches!(header, ObjectHeader::HeaderOnly(..)));
+                    // a header carries no objects if it names all objects, or a range of a type
+                    // of point or of every attribute
+                    let (group, var) = variation.to_group_and_var();
+                    let names_no_objects = match qualifier {
+                        Q::AllObjects => true,
+                        Q::Range8 | Q::Range16 => match group {
+                            0 => var == 254,
+                            110 => false,
+                            _ => var == 0,
+                        },
+                        _ => false,
+                    };
+                    assert_eq!(
+                        matches!(header, ObjectHeader::HeaderOnly(..)),
+                        names_no_objects
+                    );
                     assert_eq!(
                         header.count().is_some(),
                         matches!(qualifier, Q::Count8 | Q::Count16)
@@ -523,6 +542,17 @@ fn truncated_headers_are_rejected() {
     }
 }
 
+/// Whether IEEE 1815-2012 Table 4-6 defines the qualifier: any range specifier through 9 without
+/// a prefix, counts with an index prefix, and the free format with a size prefix
+fn is_valid_qualifier(qualifier: u8) -> bool {
+    match (qualifier >> 4, qualifier & 0x0F) {
+        (0, range) => range <= 9,
+        (1..=3, range) => (7..=9).contains(&range),
+        (4..=6, range) => range == 0xB,
+        _ => false,
+    }
+}
+
 #[test]
 fn unknown_variations_and_qualifiers_are_rejected() {
     for function in FUNCTIONS {
@@ -542,7 +572,11 @@ fn unknown_variations_and_qualifiers_are_rejected() {
                 let input = [1, 2, qualifier, 0, 0, 0];
                 assert_eq!(
                     HeaderCollection::parse(ParseOptions::default(), function, &input).err(),
-                    Some(E::UnknownQualifier(qualifier))
+                    Some(if is_valid_qualifier(qualifier) {
+                        E::UnsupportedQualifier(qualifier)
+                    } else {
+                        E::InvalidQualifier(qualifier)
+                    })
                 );
             }
         }

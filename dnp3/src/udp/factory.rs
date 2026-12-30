@@ -8,41 +8,25 @@
 
 use std::net::SocketAddr;
 
-use crate::phys::{udp::UdpLayer, PhysLayer};
+use crate::phys::{PhysLayer, udp::UdpLayer};
 
-enum UdpFactoryType {
-    Bound {
-        local: SocketAddr,
-    },
+/// Opens the socket of a UDP channel
+pub(crate) enum UdpFactory {
+    /// A socket that exchanges datagrams with any remote address
+    Bound(SocketAddr),
+    /// A socket that exchanges datagrams only with `remote`
     Connected {
         local: SocketAddr,
         remote: SocketAddr,
     },
 }
 
-pub(crate) struct UdpFactory(UdpFactoryType);
-
-impl UdpFactory {
-    pub(crate) fn bound(local: SocketAddr) -> Self {
-        Self(UdpFactoryType::Bound { local })
-    }
-
-    pub(crate) fn connected(local: SocketAddr, remote: SocketAddr) -> Self {
-        Self(UdpFactoryType::Connected { local, remote })
-    }
-}
-
 impl UdpFactory {
     pub(crate) async fn open(&self) -> std::io::Result<PhysLayer> {
-        match self.0 {
-            UdpFactoryType::Bound { local } => {
-                let layer = UdpLayer::bind(local).await?;
-                Ok(PhysLayer::udp(layer))
-            }
-            UdpFactoryType::Connected { local, remote } => {
-                let layer = UdpLayer::connect(local, remote).await?;
-                Ok(PhysLayer::udp(layer))
-            }
-        }
+        let layer = match *self {
+            Self::Bound(local) => UdpLayer::bind(local).await?,
+            Self::Connected { local, remote } => UdpLayer::connect(local, remote).await?,
+        };
+        Ok(PhysLayer::udp(layer))
     }
 }

@@ -13,6 +13,7 @@ import io.stepfunc.dnp3.Runtime;
 import org.joou.UByte;
 import org.joou.UInteger;
 import org.joou.ULong;
+import org.joou.UShort;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -36,7 +37,8 @@ public class MasterExample {
   private static final int OUTSTATION_ADDRESS = 1024;
   private static final String TCP_ENDPOINT = "127.0.0.1:20000";
   private static final String TLS_ENDPOINT = "127.0.0.1:20001";
-  private static final String UDP_LOCAL_ENDPOINT = "127.0.0.1:20001";
+  private static final String UDP_LOCAL_ADDRESS = "127.0.0.1";
+  private static final int UDP_LOCAL_PORT = 20001;
   private static final String UDP_REMOTE_ENDPOINT = "127.0.0.1:20000";
   private static final String SERIAL_PORT = "/dev/ttyS0";
   private static final String CA_CERT = "./certs/ca_chain/ca_cert.pem";
@@ -118,18 +120,20 @@ public class MasterExample {
   }
 
   private static MasterChannel createTcpChannel(Runtime runtime, String endpoint) {
+    final String host = getHost(endpoint);
+    final UShort port = getPort(endpoint);
     // ANCHOR: create_tcp_channel
-    TcpClient client = new TcpClient(new EndpointList(endpoint));
-    client.setListener(state -> System.out.println("client state: " + state));
-    MasterChannel channel = MasterChannel.startTcpClient(runtime, getMasterChannelConfig(), client);
+    TcpClientConfig client = new TcpClientConfig(new EndpointList(host, port));
+    MasterChannel channel = MasterChannel.createTcpClient(
+            runtime, client, getMasterChannelConfig(), state -> System.out.println("client state: " + state));
     // ANCHOR_END: create_tcp_channel
     return channel;
   }
 
   private static MasterChannel createUdpChannel(Runtime runtime) {
     // ANCHOR: create_udp_channel
-    UdpEndpoint endpoint = new UdpEndpoint(UDP_LOCAL_ENDPOINT);
-    MasterChannel channel = MasterChannel.startUdp(runtime, getMasterChannelConfig(), endpoint);
+    MasterUdpConfig udp = new MasterUdpConfig(UDP_LOCAL_ADDRESS, ushort(UDP_LOCAL_PORT));
+    MasterChannel channel = MasterChannel.createUdp(runtime, udp, getMasterChannelConfig());
     // ANCHOR_END: create_udp_channel
     return channel;
   }
@@ -137,19 +141,20 @@ public class MasterExample {
   private static MasterChannel createSerialChannel(Runtime runtime, String path) {
     // ANCHOR: create_serial_channel
     // 9600 baud, 8 data bits, 1 stop bit, no parity, no flow control
-    SerialPort port = new SerialPort(path, new SerialSettings());
-    port.setListener(state -> System.out.println("port state: " + state));
-    MasterChannel channel = MasterChannel.startSerial(runtime, getMasterChannelConfig(), port);
+    SerialPortConfig port = new SerialPortConfig(path, new SerialSettings());
+    MasterChannel channel = MasterChannel.createSerial(
+            runtime, port, getMasterChannelConfig(), state -> System.out.println("port state: " + state));
     // ANCHOR_END: create_serial_channel
     return channel;
   }
 
   private static MasterChannel createTlsChannel(Runtime runtime, String endpoint, TlsClientConfig config) {
+    final String host = getHost(endpoint);
+    final UShort port = getPort(endpoint);
     // ANCHOR: create_tls_channel
-    TcpClient client = new TcpClient(new EndpointList(endpoint));
-    client.setListener(state -> System.out.println("client state: " + state));
-    client.setTls(config);
-    MasterChannel channel = MasterChannel.startTcpClient(runtime, getMasterChannelConfig(), client);
+    TcpClientConfig client = new TcpClientConfig(new EndpointList(host, port));
+    MasterChannel channel = MasterChannel.createTlsClient(
+            runtime, client, config, getMasterChannelConfig(), state -> System.out.println("client state: " + state));
     // ANCHOR_END: create_tls_channel
     return channel;
   }
@@ -165,12 +170,11 @@ public class MasterExample {
   private static TlsClientConfig getTlsCaConfig() {
     // ANCHOR: tls_ca_chain_config
     TlsClientConfig config =
-            new TlsClientConfig(
+            TlsClientConfig.trustCa(
                     "test.com",
                     CA_CERT,
-                    CA_ENTITY_CERT,
-                    CA_ENTITY_KEY,
-                    "" // no password
+                    new TlsIdentityFiles(CA_ENTITY_CERT, CA_ENTITY_KEY),
+                    MinTlsVersion.V12
             );
     // ANCHOR_END: tls_ca_chain_config
     return config;
@@ -179,13 +183,11 @@ public class MasterExample {
   private static TlsClientConfig getTlsSelfSignedConfig() {
     // ANCHOR: tls_self_signed_config
     TlsClientConfig config =
-            new TlsClientConfig(
-                    "test.com",
+            TlsClientConfig.pinCertificate(
                     SELF_SIGNED_PEER_CERT,
-                    SELF_SIGNED_ENTITY_CERT,
-                    SELF_SIGNED_ENTITY_KEY,
-                    "" // no password
-            ).withCertificateMode(CertificateMode.SELF_SIGNED);
+                    new TlsIdentityFiles(SELF_SIGNED_ENTITY_CERT, SELF_SIGNED_ENTITY_KEY),
+                    MinTlsVersion.V12
+            );
     // ANCHOR_END: tls_self_signed_config
     return config;
   }
@@ -203,11 +205,14 @@ public class MasterExample {
   }
 
   private static AssociationId addUdpAssociation(MasterChannel channel, String remoteEndpoint) {
+    final String host = getHost(remoteEndpoint);
+    final UShort port = getPort(remoteEndpoint);
     // ANCHOR: association_create_udp
     AssociationId association =
         channel.addUdpAssociation(
             ushort(OUTSTATION_ADDRESS),
-            remoteEndpoint,
+            host,
+            port,
             getAssociationConfig(),
             new ExampleReadHandler(),
             new ExampleMasterApplication());
@@ -244,7 +249,7 @@ public class MasterExample {
         try {
           System.out.println(line + ": " + runOneCommand(channel, association, poll, line));
         } catch (ExecutionException ex) {
-          // the command's CompletionStage failed
+          // the command's future failed
           System.out.println(line + ": " + ex.getCause().getMessage());
         } catch (Exception ex) {
           System.out.println(line + ": " + ex.getMessage());
@@ -273,7 +278,7 @@ public class MasterExample {
       {
         ReadRequest request = new ReadRequest();
         request.addAllObjects(Variation.GROUP40_VAR0);
-        channel.read(association, request).toCompletableFuture().get();
+        channel.read(association, request).get();
         return success;
       }
       case "rmo":
@@ -281,7 +286,7 @@ public class MasterExample {
         ReadRequest request = new ReadRequest();
         request.addAllObjects(Variation.GROUP10_VAR0);
         request.addAllObjects(Variation.GROUP40_VAR0);
-        channel.read(association, request).toCompletableFuture().get();
+        channel.read(association, request).get();
         return success;
       }
       case "rco":
@@ -289,7 +294,7 @@ public class MasterExample {
         ReadRequest request = new ReadRequest();
         request.addAllObjects(Variation.GROUP20_VAR0);
         request.addAllObjects(Variation.GROUP21_VAR0);
-        channel.read(association, request).toCompletableFuture().get();
+        channel.read(association, request).get();
         return success;
       }
       case "cmd":
@@ -300,7 +305,6 @@ public class MasterExample {
         commands.addG12V1U16(ushort(3), control);
         channel
                 .operate(association, CommandMode.SELECT_BEFORE_OPERATE, commands)
-                .toCompletableFuture()
                 .get();
         // ANCHOR_END: assoc_control
         return success;
@@ -311,7 +315,7 @@ public class MasterExample {
         CommandSet commands = new CommandSet();
         Group12Var1 control = Group12Var1.fromCode(ControlCode.fromOpType(OpType.LATCH_ON));
         commands.addG12V1U16(ushort(3), control);
-        channel.operateNoAck(association, commands).toCompletableFuture().get();
+        channel.operateNoAck(association, commands).get();
         // ANCHOR_END: assoc_control_no_ack
         // the request was sent: the outstation doesn't answer
         return "sent";
@@ -321,10 +325,10 @@ public class MasterExample {
         channel.demandPoll(poll);
         return "poll demanded";
       case "lts":
-        channel.synchronizeTime(association, TimeSyncMode.LAN).toCompletableFuture().get();
+        channel.synchronizeTime(association, TimeSyncMode.LAN).get();
         return success;
       case "nts":
-        channel.synchronizeTime(association, TimeSyncMode.NON_LAN).toCompletableFuture().get();
+        channel.synchronizeTime(association, TimeSyncMode.NON_LAN).get();
         return success;
       case "wad":
       {
@@ -332,7 +336,7 @@ public class MasterExample {
         WriteDeadBandRequest request = new WriteDeadBandRequest();
         request.addG34v1U8(ubyte(3), ushort(5));
         request.addG34v3U16(ushort(4), 2.5f);
-        channel.writeDeadBands(association, request).toCompletableFuture().get();
+        channel.writeDeadBands(association, request).get();
         // ANCHOR_END: write_dead_bands
         return success;
       }
@@ -344,7 +348,7 @@ public class MasterExample {
         request.addTimeAndInterval(ulong(0), uint(86400000));
         // apply this schedule to all counters
         request.addAllObjects(Variation.GROUP20_VAR0);
-        channel.sendAndExpectEmptyResponse(association, FunctionCode.FREEZE_AT_TIME, request).toCompletableFuture().get();
+        channel.sendAndExpectEmptyResponse(association, FunctionCode.FREEZE_AT_TIME, request).get();
         // ANCHOR_END: freeze_at_time
         return success;
       }
@@ -353,7 +357,7 @@ public class MasterExample {
         // copy every counter to its frozen counter
         Request request = new Request();
         request.addAllObjects(Variation.GROUP20_VAR0);
-        channel.sendAndExpectEmptyResponse(association, FunctionCode.IMMEDIATE_FREEZE, request).toCompletableFuture().get();
+        channel.sendAndExpectEmptyResponse(association, FunctionCode.IMMEDIATE_FREEZE, request).get();
         return success;
       }
       case "fcl":
@@ -361,7 +365,7 @@ public class MasterExample {
         // copy every counter to its frozen counter, then clear the counter
         Request request = new Request();
         request.addAllObjects(Variation.GROUP20_VAR0);
-        channel.sendAndExpectEmptyResponse(association, FunctionCode.FREEZE_CLEAR, request).toCompletableFuture().get();
+        channel.sendAndExpectEmptyResponse(association, FunctionCode.FREEZE_CLEAR, request).get();
         return success;
       }
       case "rda":
@@ -369,7 +373,7 @@ public class MasterExample {
         // ANCHOR: read_attributes
         ReadRequest request = new ReadRequest();
         request.addDeviceAttribute(AttributeVariations.ALL_ATTRIBUTES_REQUEST, ubyte(0));
-        channel.read(association, request).toCompletableFuture().get();
+        channel.read(association, request).get();
         // ANCHOR_END: read_attributes
         return success;
       }
@@ -378,7 +382,7 @@ public class MasterExample {
         // ANCHOR: write_attribute
         Request request = new Request();
         request.addStringAttribute(AttributeVariations.USER_ASSIGNED_LOCATION, ubyte(0), "Mt. Olympus");
-        channel.sendAndExpectEmptyResponse(association, FunctionCode.WRITE, request).toCompletableFuture().get();
+        channel.sendAndExpectEmptyResponse(association, FunctionCode.WRITE, request).get();
         // ANCHOR_END: write_attribute
         return success;
       }
@@ -386,18 +390,18 @@ public class MasterExample {
       {
         ReadRequest request = new ReadRequest();
         request.addDeviceAttribute(AttributeVariations.LIST_OF_VARIATIONS, ubyte(0));
-        channel.read(association, request).toCompletableFuture().get();
+        channel.read(association, request).get();
         return success;
       }
       case "crt":
       {
-        Duration delay = channel.coldRestart(association).toCompletableFuture().get();
+        Duration delay = channel.coldRestart(association).get();
         System.out.println("restart delay: " + delay);
         return success;
       }
       case "wrt":
       {
-        Duration delay = channel.warmRestart(association).toCompletableFuture().get();
+        Duration delay = channel.warmRestart(association).get();
         System.out.println("restart delay: " + delay);
         return success;
       }
@@ -406,7 +410,7 @@ public class MasterExample {
         // ANCHOR: read_directory
         List<FileInfo> items = channel
                 .readDirectory(association, ".", DirReadConfig.defaults())
-                .toCompletableFuture().get();
+                .get();
         for (FileInfo info : items) {
           printFileInfo(info);
         }
@@ -416,7 +420,7 @@ public class MasterExample {
       case "gfi":
       {
         // ANCHOR: get_file_info
-        FileInfo info = channel.getFileInfo(association, ".").toCompletableFuture().get();
+        FileInfo info = channel.getFileInfo(association, ".").get();
         printFileInfo(info);
         // ANCHOR_END: get_file_info
         return success;
@@ -432,15 +436,14 @@ public class MasterExample {
       case "wf":
       {
         // ANCHOR: write_file
-        OpenFile file = channel.openFile(
-                association,
-                "hello_world.txt",
-                uint(0), // no authentication key
-                Permissions.none(),
-                uint(0xFFFFFFFFL), // indicate that we don't know the size
-                FileMode.WRITE,
-                ushort(512)
-        ).toCompletableFuture().get();
+        // everyone may read and write the file
+        PermissionSet readWrite = new PermissionSet().withRead(true).withWrite(true);
+        Permissions permissions = new Permissions(readWrite, readWrite, readWrite);
+
+        OpenFileRequest request = new OpenFileRequest("hello_world.txt", FileMode.WRITE, permissions);
+        request.setTimeCreated(ulong(System.currentTimeMillis()));
+        request.setMaxBlockSize(ushort(512));
+        OpenFile file = channel.openFile(association, request).get();
 
         List<UByte> line = new ArrayList<>();
         for (byte b : "hello world\n".getBytes(StandardCharsets.UTF_8)) {
@@ -448,14 +451,14 @@ public class MasterExample {
         }
 
         // write the 'hello world' line to the file twice
-        channel.writeFileBlock(association, file.fileHandle, uint(0), false, line).toCompletableFuture().get();
-        channel.writeFileBlock(association, file.fileHandle, uint(1), true, line).toCompletableFuture().get();
-        channel.closeFile(association, file.fileHandle).toCompletableFuture().get();
+        channel.writeFileBlock(association, file.fileHandle, uint(0), false, line).get();
+        channel.writeFileBlock(association, file.fileHandle, uint(1), true, line).get();
+        channel.closeFile(association, file.fileHandle).get();
         // ANCHOR_END: write_file
         return success;
       }
       case "lsr":
-        channel.checkLinkStatus(association).toCompletableFuture().get();
+        channel.checkLinkStatus(association).get();
         return success;
       default:
         return "unknown command, type help for a list";
@@ -508,6 +511,28 @@ public class MasterExample {
   // the optional argument after the connection type, or the default
   private static String argumentOr(String[] args, String defaultValue) {
     return args.length > 1 ? args[1] : defaultValue;
+  }
+
+  // the bindings take an IPv6 address without its brackets
+  private static String getHost(String endpoint) {
+    final String host = endpoint.substring(0, getPortSeparator(endpoint));
+    if (host.startsWith("[") && host.endsWith("]")) {
+      return host.substring(1, host.length() - 1);
+    }
+    return host;
+  }
+
+  private static UShort getPort(String endpoint) {
+    return ushort(Integer.parseInt(endpoint.substring(getPortSeparator(endpoint) + 1)));
+  }
+
+  // the bindings take the host and the port separately: split "host:port" at the last ':'
+  private static int getPortSeparator(String endpoint) {
+    final int separator = endpoint.lastIndexOf(':');
+    if (separator < 0) {
+      throw new IllegalArgumentException("endpoint is not host:port: " + endpoint);
+    }
+    return separator;
   }
 }
 
@@ -710,11 +735,16 @@ class ExampleReadHandler implements ReadHandler {
 // ANCHOR_END: read_handler
 
 // ANCHOR: master_application
-// the task callbacks keep their default: do nothing
+// the other task callbacks keep their default: do nothing
 class ExampleMasterApplication implements MasterApplication {
   @Override
   public UtcTimestamp getCurrentTime() {
     return UtcTimestamp.valid(ulong(System.currentTimeMillis()));
+  }
+
+  @Override
+  public void taskFail(TaskType taskType, TaskError error) {
+    System.out.println("task " + taskType + " failed: " + error);
   }
 }
 // ANCHOR_END: master_application

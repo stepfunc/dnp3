@@ -15,20 +15,20 @@ use tokio::time::Instant;
 
 use crate::app::{BufferSize, FunctionCode};
 use crate::link::LinkErrorMode;
-use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
 use crate::master::tests::harness::link::{
-    fragment, master_config, request_segment, segment, LinkHarness, OUTSTATION,
+    LinkHarness, OUTSTATION, fragment, master_config, request_segment, segment,
 };
 use crate::master::tests::harness::requests::{
     command_response, crob, forty_crobs, forty_crobs_request, latch_on_3_request, response,
     unsol_confirm, unsol_with_data,
 };
-use crate::master::tests::harness::{ended_by, AssocInfoEvent, ReadEvent, TestApp};
-use crate::master::{CommandMode, TaskType};
+use crate::master::tests::harness::{AssocInfoEvent, ReadEvent, TestApp, ended_by};
+use crate::master::{CommandMode, TaskErrorKind, TaskType};
 use crate::util::lifecycle::{RunError, StopReason};
-use crate::util::test_support::{user_data, watchdog, MAX_APP_BYTES_PER_FRAME};
+use crate::util::test_support::{MAX_APP_BYTES_PER_FRAME, user_data, watchdog};
 use dnp3_core::driver::{EndReason, IoFault};
+use dnp3_core::master::UserRequest;
 
 const NO_ACK: FunctionCode = FunctionCode::DirectOperateNoResponse;
 
@@ -58,7 +58,7 @@ async fn an_unsolicited_response_readable_as_a_queued_batch_starts_is_confirmed_
             let (promise, rx) = Promise::one_shot();
             harness
                 .association
-                .send_request(RequestMsg::OperateNoAck(crob(), promise))
+                .send_request(UserRequest::operate_no_ack(crob(), promise))
                 .await
                 .unwrap();
             batch.push(rx);
@@ -104,7 +104,10 @@ async fn operate_no_ack_fails_if_the_write_fails() {
         let err = IoFault::from(ErrorKind::BrokenPipe);
         assert_eq!(result, Err(ended_by(EndReason::Io(err))));
 
-        assert_eq!(harness.session.await.unwrap().0, RunError::Io(err));
+        assert_eq!(
+            harness.session.await.unwrap().0,
+            RunError::Io(ErrorKind::BrokenPipe.into())
+        );
         assert_eq!(
             info.pop(),
             [
@@ -136,7 +139,7 @@ async fn disabling_fails_the_queued_operate_no_ack_and_one_made_while_disabled_i
         let (promise, mut no_ack) = Promise::one_shot();
         harness
             .association
-            .send_request(RequestMsg::OperateNoAck(crob(), promise))
+            .send_request(UserRequest::operate_no_ack(crob(), promise))
             .await
             .unwrap();
         // the master takes the request before the disable stops it: a request still in the
@@ -149,8 +152,11 @@ async fn disabling_fails_the_queued_operate_no_ack_and_one_made_while_disabled_i
         assert_eq!(no_ack.try_recv(), Ok(Err(disabled)));
         assert_eq!(blocker.await.unwrap(), Err(disabled.into()));
 
-        let refused = harness.association.operate_no_ack(crob()).await;
-        assert_eq!(refused, Err(ended_by(EndReason::Disconnected)));
+        let result = harness.association.operate_no_ack(crob()).await;
+        assert_eq!(
+            result.map_err(|err| err.kind()),
+            Err(TaskErrorKind::NoConnection)
+        );
     })
     .await;
 }

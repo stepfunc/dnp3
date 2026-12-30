@@ -16,8 +16,6 @@ pub use variations::*;
 /// the assignments of an ASSIGN_CLASS request
 pub(crate) mod assign;
 mod attr_error;
-#[cfg(test)]
-mod budget_tests;
 mod class;
 mod config;
 mod database_config;
@@ -38,5 +36,8 @@ mod response_info;
 #[cfg(test)]
 mod tests;
 mod update;
+/// the variation lists tests use as inputs, generated from the codegen model
+#[cfg(test)]
+pub(crate) mod variation_lists;
 /// the static and event variation enums, generated from the codegen model
 mod variations;

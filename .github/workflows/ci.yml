@@ -1,7 +1,6 @@
 # While 2.0 is in development, pull requests skip the feature matrix and the MSRV check, and pull
 # requests into 2.0 skip the no-panic links (run locally instead); manual runs and tags run
-# everything. The full configuration is kept in
-# .github/ci-full/ci.yml.
+# everything. To restore full CI, do what each `TEMPORARY(2.0)` comment says and delete this one.
 name: CI
 on:
   push:
@@ -41,11 +40,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Format
         run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy -- -D warnings
-      # the workspace clippy above and the tests skip bench targets
-      - name: Clippy the benchmarks
-        run: cargo clippy -p dnp3-benches --all-targets -- -D warnings
+      - name: Clippy the workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy the core crate and its tests with all features
         run: cargo clippy -p dnp3 --all-targets --features ffi -- -D warnings
       - name: Clippy the no_std crate and its tests without features
@@ -64,6 +60,7 @@ jobs:
         run: cargo clippy -p dnp3-core --all-targets --features std,log -- -D warnings
   # Build the workspace with the feature permutations not built by default
   features:
+    # TEMPORARY(2.0): remove this condition
     if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
@@ -99,6 +96,7 @@ jobs:
           cargo build --release -p dnp3-core --features log
   # Check the workspace with the minimum supported Rust version declared in Cargo.toml
   msrv:
+    # TEMPORARY(2.0): remove this condition
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
@@ -165,10 +163,14 @@ jobs:
       - name: Run the no_std crate's tests with std
         if: matrix.os == 'ubuntu-latest'
         run: cargo test -p dnp3-core --features std
-      - name: Check that the no_std crate doesn't depend on Tokio, even to test
+      # the fuzz crate is outside the workspace, with a lockfile of its own
+      - name: Test the fuzz targets' models
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test --lib --locked --manifest-path fuzz/Cargo.toml --target-dir target/fuzz
+      - name: Check that the no_std crate doesn't depend on Tokio, even to build or test
         if: matrix.os == 'ubuntu-latest'
         run: |
-          tree=$(cargo tree -p dnp3-core --all-features --target all -e normal,dev --prefix none)
+          tree=$(cargo tree -p dnp3-core --all-features --target all --prefix none)
           if grep -E '^tokio' <<< "$tree"; then
             echo "dnp3-core depends on Tokio" >&2
             exit 1
@@ -182,6 +184,10 @@ jobs:
   # raise them together
   semver:
     runs-on: ubuntu-latest
+    env:
+      # cargo-semver-checks resolves without Cargo.lock, which .cargo/config.toml would refuse while
+      # a manifest requires a version of ours that is less than two weeks old
+      CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE: allow
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -270,10 +276,12 @@ jobs:
         run: rustup toolchain install
       - name: Cache the build
         # only PR runs cache, so tag and merge-queue builds never restore one a PR wrote, and this
-        # job builds nothing that ships; PRs into 2.0 skip the links and run them locally
+        # job builds nothing that ships
+        # TEMPORARY(2.0): keep only the condition on the event
         if: github.event_name == 'pull_request' && github.base_ref != '2.0' # zizmor: ignore[cache-poisoning]
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Link the parsers, encoders and responses with the no-panic check
+        # TEMPORARY(2.0): remove this condition
         if: (github.event_name != 'pull_request' || github.base_ref != '2.0')
         run: .github/scripts/no-panic-check.sh
         env:
@@ -281,6 +289,7 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: fat
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
       - name: Link them again with overflow checks on
+        # TEMPORARY(2.0): remove this condition
         if: (github.event_name != 'pull_request' || github.base_ref != '2.0')
         run: .github/scripts/no-panic-check.sh
         env:
@@ -374,10 +383,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install NASM
-        run: |
-          choco install nasm
-          echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Install Rust from rust-toolchain.toml
         shell: bash
         env:
@@ -418,7 +423,7 @@ jobs:
       - name: Test Java
         if: ${{ matrix.test }}
         run: cargo run --bin dnp3-bindings -- --java -r ${{ matrix.target }} -a ./target/${{ matrix.target }}/release
-  # Build bindings on macOS: x86_64-apple-darwin (macOS 10.12+) and aarch64-apple-darwin (macOS 11.0+)
+  # Build bindings on macOS: aarch64-apple-darwin (macOS 11.0+)
   bindings-macos:
     if: github.event_name != 'pull_request'
     # Symbols are not stripped
@@ -428,8 +433,6 @@ jobs:
         include:
           - runner: macos-15
             target: aarch64-apple-darwin
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
@@ -476,14 +479,11 @@ jobs:
       matrix:
         target:
           - x86_64-unknown-linux-gnu # 64-bit Linux (kernel 3.2+, glibc 2.17+)
-          - i686-unknown-linux-gnu # 32-bit Linux (kernel 3.2+, glibc 2.17+)
           - x86_64-unknown-linux-musl # 64-bit Linux with MUSL
           - arm-unknown-linux-gnueabihf # ARMv6 Linux, hardfloat (kernel 3.2+, glibc 2.17+)
           - arm-unknown-linux-musleabihf # ARMv6 Linux with MUSL, hardfloat
           - aarch64-unknown-linux-gnu # ARM64 Linux (kernel 4.1+, glibc 2.17+)
           - aarch64-unknown-linux-musl # ARM64 Linux with MUSL
-          - armv7-unknown-linux-gnueabihf # ARMv7 Linux, hardfloat (kernel 3.2+, glibc 2.17+)
-          - arm-unknown-linux-gnueabi # ARMv6 Linux (kernel 3.2+, glibc 2.17+)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -617,8 +617,9 @@ jobs:
     uses: $/.github/workflows/conformance.yml
   # The one roll-up check: branch protection and the merge queue require it, and the release jobs
   # wait on it. It passes only if every job the event runs passed. Packaging (with the
-  # documentation and platform builds it needs), the feature matrix and the MSRV check are skipped
-  # on a PR's own pushes, and conformance runs only on tags; those skips are the only ones that pass
+  # documentation and platform builds it needs) is skipped on a PR's own pushes, and conformance
+  # runs only on tags; those skips are the only ones that pass
+  # TEMPORARY(2.0): remove the line for features and msrv, whose skips pass on a PR too
   quality-gate:
     needs: [linting, features, msrv, test, semver, no-panic, no-std, bindings-test, packaging, conformance]
     if: always()
@@ -633,7 +634,8 @@ jobs:
           echo "$NEEDS"
           echo "$NEEDS" | jq -e --arg event "$EVENT" --arg tag "$TAG_PUSH" 'to_entries | all(
             .value.result == "success"
-            or (.value.result == "skipped" and (.key == "packaging" or .key == "features" or .key == "msrv") and $event == "pull_request")
+            or (.value.result == "skipped" and .key == "packaging" and $event == "pull_request")
+            or (.value.result == "skipped" and (.key == "features" or .key == "msrv") and $event == "pull_request")
             or (.value.result == "skipped" and .key == "conformance" and $tag != "true"))'
 
   # Release jobs - each can run independently and is idempotent
@@ -718,6 +720,8 @@ jobs:
         run: cargo publish -p dnp3
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          # the dnp3-core it requires may be minutes old, which .cargo/config.toml would refuse
+          CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE: allow
 
   release-docs:
     needs: [release-check]

@@ -19,18 +19,18 @@ use crate::outstation::session::core_harness::request_frames;
 use crate::outstation::{OutstationSetup, OutstationTransport};
 use crate::transport::header as transport;
 use crate::transport::sequence::Sequence;
-use crate::util::test_support::fill;
-use crate::util::test_support::poll_once;
 use crate::util::test_support::NullApplication;
 use crate::util::test_support::WallClockBound;
+use crate::util::test_support::fill;
+use crate::util::test_support::poll_once;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::time::Duration;
 
 use crate::app::Period;
-use crate::driver::token::Action;
+use crate::driver::token::{Action, commit};
 use crate::link::header::{ControlField, Header};
-use crate::link::{test_data, EndpointAddress, LinkReadMode};
+use crate::link::{EndpointAddress, LinkReadMode, test_data};
 use crate::outstation::config::{ChannelConfig, OutstationConfig};
 use crate::outstation::database::{
     Add, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass,
@@ -106,7 +106,7 @@ type TestSession<'a> = Session<'a, NullApplication, Database>;
 fn base_config() -> OutstationConfig {
     let mut config = OutstationConfig::new(OUTSTATION).master_address(MASTER);
     config.support_unsolicited = false;
-    config.confirm_timeout = Period::from_secs(5);
+    config.session.confirm_timeout = Period::from_secs(5);
     config
 }
 
@@ -131,17 +131,17 @@ fn new_core(
 /// The transport header and data of every frame of the transmission the session offers at `now`,
 /// written at `now`, with the destination of each
 fn transmission(session: &mut TestSession<'_>, now: Now) -> Vec<(Vec<u8>, PhysAddr)> {
-    let Action::Transmit { tx, .. } = session.poll(now) else {
-        panic!("expected a transmission");
-    };
     let mut frames = Vec::new();
-    let mut next = Some(tx);
-    while let Some(tx) = next {
+    loop {
+        let Action::Transmit { tx, .. } = session.poll(now) else {
+            panic!("expected a transmission");
+        };
         let chunk = tx.chunk();
         frames.push((chunk.bytes.to_vec(), chunk.destination));
-        next = tx.written(now);
+        if !commit(tx, now) {
+            return frames;
+        }
     }
-    frames
 }
 
 /// The fragment the session transmits next at `now`, in a single frame
@@ -170,7 +170,7 @@ fn owed_reply(session: &mut TestSession<'_>, now: Now, write: bool) -> (Vec<u8>,
     let chunk = tx.chunk();
     let reply = (chunk.bytes.to_vec(), chunk.destination);
     if write {
-        assert!(tx.written(now).is_none());
+        assert!(!commit(tx, now));
     }
     reply
 }
@@ -575,7 +575,7 @@ fn solicited_confirm_expected_in_the_unsolicited_wait(
 fn broadcast_core() -> Outstation<NullApplication, Database> {
     let mut config = base_config();
     config.support_unsolicited = true;
-    config.process_broadcast = true;
+    config.session.process_broadcast = true;
     new_core(&config, STREAM)
 }
 

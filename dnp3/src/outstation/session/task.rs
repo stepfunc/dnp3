@@ -4,59 +4,58 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::future::Future;
-use std::sync::Arc;
+use std::future::{Future, pending, ready};
 
-use dnp3_core::outstation::database::Database;
 use dnp3_core::outstation::{Outstation, OutstationSetup, OutstationTransport};
-use tokio::sync::Notify;
 
 use super::driver::Driver;
-use crate::decode::DecodeLevel;
+use crate::app::Shutdown;
 use crate::link::EndpointAddress;
-use crate::outstation::database::{DatabaseHandle, SilentDatabase};
+use crate::outstation::database::SharedDatabase;
+use crate::outstation::handle::ChannelObserver;
 use crate::outstation::{
     OutstationApplication, OutstationChannel, OutstationChannelConfig, OutstationConfig,
     OutstationError,
 };
 use crate::phys::{PhysLayer, PhysSettings};
-use crate::util::channel::RequestReceiver;
+use crate::session::RoleSession;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::RunError;
+use crate::util::run_state::RunObserver;
 
 /// The core the driver runs, over the database its handles share
-pub(super) type Core<A> = Outstation<A, SilentDatabase>;
+pub(super) type Core<A> = Outstation<A, SharedDatabase>;
 
 /// A session of the core the driver runs
-pub(super) type Session<'a, A> = dnp3_core::outstation::Session<'a, A, SilentDatabase>;
+pub(super) type Session<'a, A> = dnp3_core::outstation::Session<'a, A, SharedDatabase>;
 
 /// Thin Tokio driver wiring [`Outstation`] to a [`PhysLayer`] and the databases of its outstations
 pub(crate) struct OutstationRunner<A: OutstationApplication> {
     core: Core<A>,
     driver: Driver,
+    /// the master address a connection's handler supplied last, instead of the configured one
+    master: Option<EndpointAddress>,
 }
 
-/// What an outstation channel's task is built from: its settings, its outstations, the
-/// notification that every database of the channel shares, and the queue its handles send to
+/// What an outstation channel's task is built from: its settings, its outstations, and
+/// what it observes of its handles
 pub(crate) struct ChannelSetup<A: OutstationApplication> {
-    /// read only when the task is built, so the builder can change it until then
+    /// read only when the task is built, so the builder can change it until then, except for the
+    /// decode level, which is the channel's once it exists
     pub(in crate::outstation) config: OutstationChannelConfig,
-    outstations: OutstationSetup<A, SilentDatabase>,
-    /// notified of the changes made through the handles of every database of the channel
-    database_changes: Arc<Notify>,
-    messages: RequestReceiver<DecodeLevel>,
+    outstations: OutstationSetup<A, SharedDatabase>,
+    observer: ChannelObserver,
 }
 
 impl<A: OutstationApplication> ChannelSetup<A> {
     /// The setup of a channel with `config`'s settings and no outstations yet, and the handle that
     /// controls it
     pub(crate) fn new(config: OutstationChannelConfig) -> (Self, OutstationChannel) {
-        let (channel, messages) = OutstationChannel::create();
+        let (channel, observer) = OutstationChannel::create(config.decode_level);
         let setup = Self {
             config,
             outstations: OutstationSetup::new(),
-            database_changes: Arc::new(Notify::new()),
-            messages,
+            observer,
         };
         (setup, channel)
     }
@@ -66,91 +65,103 @@ impl<A: OutstationApplication> ChannelSetup<A> {
         &self.config
     }
 
-    /// Add the outstation `config` describes, over `database`, with the application that
-    /// `application` builds from the handle to that database, and return the handle
+    /// Add the outstation `config` describes, over `database`
     ///
     /// Fails if the channel already has an outstation with the same address.
-    pub(crate) fn add_outstation<F: FnOnce(&DatabaseHandle) -> A>(
+    pub(crate) fn add_outstation(
         &mut self,
         config: OutstationConfig,
-        database: Database,
-        application: F,
-    ) -> Result<DatabaseHandle, OutstationError> {
-        let handle = DatabaseHandle::with_notify(database, self.database_changes.clone());
-        let application = application(&handle);
+        database: SharedDatabase,
+        application: A,
+    ) -> Result<(), OutstationError> {
         self.outstations
-            .add_outstation(config, handle.silent(), application)?;
-        Ok(handle)
+            .add_outstation(config, database, application)
     }
 
     /// The task that runs the channel, reaching its master over `transport`
     pub(crate) fn into_runner(self, transport: OutstationTransport) -> OutstationRunner<A> {
         let clock = TokioClock::new();
-        let mut core = Outstation::new(
+        let core = Outstation::new(
             &self.config.channel,
             self.outstations,
             transport,
             clock.now(),
         );
-        core.manage()
-            .set_decode_level(self.config.decode_level.core());
         let phys = PhysSettings {
             level: self.config.decode_level.physical,
             write_timeout: self.config.write_timeout,
         };
-        let driver = Driver::new(clock, self.database_changes, self.messages, phys);
-        OutstationRunner { core, driver }
+        let driver = Driver::new(clock, self.observer, phys);
+        OutstationRunner {
+            core,
+            driver,
+            master: None,
+        }
     }
 }
 
 impl<A: OutstationApplication> OutstationRunner<A> {
-    /// The channel's run state and the decode levels the handles set, for the waits between
-    /// sessions
-    pub(crate) fn messages(&mut self) -> &mut RequestReceiver<DecodeLevel> {
-        self.driver.messages()
-    }
-
-    /// Apply a decode level received while there is no session
-    pub(crate) fn process_offline(&mut self, level: DecodeLevel) {
-        self.driver.set_decode_level(level, self.core.manage());
-    }
-
-    /// Close and drain the request queue once the task has stopped for good
-    pub(crate) async fn finish(self) {
-        self.driver.close_and_drain().await;
-    }
-
-    /// Run the outstation task asynchronously until a `RunError` occurs, with `master` as in
-    /// [`Self::run_until`].
-    ///
-    /// Cancel-safe: dropping this future drops the session, which ends it exactly as returning
-    /// from it does.
-    pub(crate) async fn run(
-        &mut self,
-        io: &mut PhysLayer,
-        master: Option<EndpointAddress>,
-    ) -> RunError {
-        let Err(err) = self.run_until(io, master, std::future::pending::<!>).await;
-        err
-    }
-
-    /// Run a communication session with `master`, or the configured master if `None`, until
-    /// either a `RunError` occurs or the future `cancel` returns resolves while no input is being
-    /// handled.
+    /// Run a communication session until either a `RunError` occurs or the future `cancel` returns
+    /// resolves while no input is being handled.
     ///
     /// Writes and idle waits stay cancellable by `cancel`, a disable and a shutdown, while input
     /// that is being handled always finishes before the session switches connections or stops.
     /// `cancel` is called when the session starts.
+    ///
+    /// Cancel-safe: dropping this future drops the session, which ends it exactly as returning
+    /// from it does.
     pub(crate) async fn run_until<R, C: Future<Output = R>, F: FnOnce() -> C>(
         &mut self,
         io: &mut PhysLayer,
-        master: Option<EndpointAddress>,
         cancel: F,
     ) -> Result<R, RunError> {
-        let OutstationRunner { core, driver } = self;
+        let OutstationRunner {
+            core,
+            driver,
+            master,
+        } = self;
         // the session ends however the run does, when it drops: an error, the cancellation, or the
         // run dropped
-        let session = core.begin_session(master);
+        let session = core.begin_session(*master);
         driver.run(io, session, cancel).await
+    }
+}
+
+impl<A: OutstationApplication> RoleSession for OutstationRunner<A> {
+    fn run_state(&mut self) -> &mut RunObserver {
+        self.driver.run_state()
+    }
+
+    // an outstation's handles send its task nothing
+    fn offline(&mut self) -> (&mut RunObserver, impl Future<Output = Shutdown>) {
+        (self.run_state(), pending())
+    }
+
+    fn set_master_address(&mut self, address: EndpointAddress) {
+        self.master = Some(address);
+    }
+
+    fn run(&mut self, mut io: PhysLayer) -> impl Future<Output = RunError> {
+        async move {
+            let Err(err) = self.run_until(&mut io, pending::<!>).await;
+            err
+        }
+    }
+
+    fn finish(self) -> impl Future<Output = ()> {
+        ready(())
+    }
+}
+
+#[cfg(test)]
+mod test_access {
+    use super::*;
+    use crate::decode::PhysDecodeLevel;
+
+    impl<A: OutstationApplication> OutstationRunner<A> {
+        /// The level physical I/O logs at
+        pub(crate) fn phys_level(&self) -> PhysDecodeLevel {
+            self.driver.phys_level()
+        }
     }
 }

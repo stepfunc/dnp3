@@ -27,17 +27,17 @@ use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::request::CommandSupport;
 use crate::master::session::core_harness::{
-    create_association, link_status_request_from, session_ends, MasterHarness, TestMaster,
-    Transmission,
+    MasterHarness, TestMaster, Transmission, create_association, link_status_request_from,
+    session_ends,
 };
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::*;
-use crate::master::tests::harness::{AssocInfoEventQueue, ReadEventQueue, TestApp, OTHER};
+use crate::master::tests::harness::{AssocInfoEventQueue, OTHER, ReadEventQueue, TestApp};
 use crate::master::tests::outcomes::OUTSTATION;
 use crate::master::{CommandBuilder, CommandHeaders, CommandMode, TaskError};
 use crate::util::clock::MonotonicTime;
 use crate::util::end::EndReason;
-use crate::util::test_support::{named_case, proptest_config, Sent};
+use crate::util::test_support::{Sent, named_case, proptest_config};
 
 // catches a removal that leaves the removed association's read waiting: the response to it would
 // complete it successfully, and reach the application added at that address since, which never
@@ -614,8 +614,8 @@ fn quiet() -> TestMaster {
 // association's next sequence and each link status check as a link status request, one at a time,
 // when nothing else is running. A read completes on the empty response with its sequence from its
 // outstation, a link status check on the link status reply from its outstation, and either fails
-// with `ResponseTimeout` at its deadline; a fragment from the outstation a check waits on fails
-// the check with `UnexpectedResponseHeaders`. A request to an association that is missing, or
+// with `ResponseTimeout` at its deadline; a fragment from the outstation a check waits on leaves
+// it waiting. A request to an association that is missing, or
 // whose queue is full, fails at once with `NoSuchAssociation` or `TooManyRequests`. Removing an
 // association fails its running and queued requests with `NoSuchAssociation` at once, and a
 // request of it that was written keeps the master from starting another until its outstation
@@ -852,15 +852,6 @@ impl LifecycleModel {
                 self.complete(id, Ok(()));
                 Phase::Idle
             }
-            Phase::Running {
-                slot: running,
-                id,
-                seq: None,
-                ..
-            } if running == slot => {
-                self.complete(id, Err(TaskErrorDetail::UnexpectedResponseHeaders));
-                Phase::Idle
-            }
             Phase::Unanswered { slot: removed, .. } if removed == slot => Phase::Idle,
             phase => phase,
         };
@@ -922,11 +913,10 @@ impl LifecycleModel {
             deadline,
             ..
         } = self.phase
+            && running == slot
         {
-            if running == slot {
-                self.complete(id, Err(err));
-                self.phase = Phase::Unanswered { slot, deadline };
-            }
+            self.complete(id, Err(err));
+            self.phase = Phase::Unanswered { slot, deadline };
         }
         for request in assoc.queue {
             self.complete(request.id, Err(err));

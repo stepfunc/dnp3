@@ -31,9 +31,9 @@
 
 use std::time::{Duration, Instant};
 
-use criterion::{criterion_group, criterion_main, Criterion, Throughput};
-use dnp3_core::app::measurement::{AnalogInput, BinaryInput, Counter, Flags, Time};
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use dnp3_core::app::Variation;
+use dnp3_core::app::measurement::{AnalogInput, BinaryInput, Counter, Flags, Time};
 use dnp3_core::master::{Classes, ReadRequest};
 use dnp3_core::outstation::database::{
     Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, Database, DatabaseConfig,

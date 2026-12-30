@@ -15,20 +15,10 @@
       "dotnet": true,
       "java": true
     },
-    "x86_64-apple-darwin": {
-      "cpp": false,
-      "dotnet": true,
-      "java": true
-    },
     "x86_64-unknown-linux-gnu": {
       "cpp": true,
       "dotnet": true,
       "java": true
-    },
-    "i686-unknown-linux-gnu": {
-      "cpp": true,
-      "dotnet": false,
-      "java": false
     },
     "aarch64-unknown-linux-gnu": {
       "cpp": true,
@@ -39,16 +29,6 @@
       "cpp": true,
       "dotnet": true,
       "java": true
-    },
-    "arm-unknown-linux-gnueabi": {
-      "cpp": true,
-      "dotnet": false,
-      "java": false
-    },
-    "armv7-unknown-linux-gnueabihf": {
-      "cpp": true,
-      "dotnet": false,
-      "java": false
     },
     "x86_64-unknown-linux-musl": {
       "cpp": true,

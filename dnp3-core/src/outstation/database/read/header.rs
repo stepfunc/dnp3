@@ -4,12 +4,15 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::{var, AttrSet};
-use crate::app::parse::parser::{HeaderCollection, HeaderIterator, ObjectHeader, ReadQualifier};
-use crate::app::{FunctionCode, Iin2, QualifierCode, Variation};
+use crate::app::attr::{SetRange, var};
+use crate::app::parse::parser::{
+    HeaderCollection, HeaderIterator, HeaderOnlyQualifier, ObjectHeader,
+};
+use crate::app::{FunctionCode, Iin, Iin2, QualifierCode, Timestamp, Variation};
+use crate::outstation::PointType;
+use crate::outstation::database::EventClass;
 use crate::outstation::database::details::range::static_db::IndexRange;
 use crate::outstation::database::variations::*;
-use crate::outstation::database::EventClass;
 use crate::outstation::read_log::ReadLog;
 use crate::outstation::target::{Selector, Target};
 
@@ -25,11 +28,6 @@ pub(crate) enum StaticTarget {
     Counter(Option<StaticCounterVariation>),
     FrozenCounter(Option<StaticFrozenCounterVariation>),
     Analog(Option<StaticAnalogInputVariation>),
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "frozen analog reads are not supported yet")
-    )]
-    FrozenAnalog(Option<StaticFrozenAnalogInputVariation>),
     AnalogOutputStatus(Option<StaticAnalogOutputStatusVariation>),
     OctetString,
     AnalogInputDeadBand(Option<AnalogInputDeadBandVariation>),
@@ -47,13 +45,39 @@ pub(crate) enum EventTarget {
     Counter(Option<EventCounterVariation>),
     FrozenCounter(Option<EventFrozenCounterVariation>),
     Analog(Option<EventAnalogInputVariation>),
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "frozen analog reads are not supported yet")
-    )]
-    FrozenAnalog(Option<EventFrozenAnalogInputVariation>),
     AnalogOutputStatus(Option<EventAnalogOutputStatusVariation>),
     OctetString,
+}
+
+impl EventTarget {
+    /// the type of the events, unless they're those of a class
+    pub(crate) fn point_type(self) -> Option<PointType> {
+        match self {
+            Self::Class(_) => None,
+            Self::Binary(_) => Some(PointType::BinaryInput),
+            Self::DoubleBitBinary(_) => Some(PointType::DoubleBitBinaryInput),
+            Self::BinaryOutputStatus(_) => Some(PointType::BinaryOutputStatus),
+            Self::Counter(_) => Some(PointType::Counter),
+            Self::FrozenCounter(_) => Some(PointType::FrozenCounter),
+            Self::Analog(_) => Some(PointType::AnalogInput),
+            Self::AnalogOutputStatus(_) => Some(PointType::AnalogOutputStatus),
+            Self::OctetString => Some(PointType::OctetString),
+        }
+    }
+
+    /// whether it asks for a variation, rather than for the default one of each event
+    pub(crate) fn has_variation(self) -> bool {
+        matches!(
+            self,
+            Self::Binary(Some(_))
+                | Self::DoubleBitBinary(Some(_))
+                | Self::BinaryOutputStatus(Some(_))
+                | Self::Counter(Some(_))
+                | Self::FrozenCounter(Some(_))
+                | Self::Analog(Some(_))
+                | Self::AnalogOutputStatus(Some(_))
+        )
+    }
 }
 
 /// What an attribute header of a READ selects
@@ -61,8 +85,8 @@ pub(crate) enum EventTarget {
 pub(crate) enum AttrHeader {
     /// what an all-objects header reads in every set
     All(InEverySet),
-    /// a variation of one set, named by a range of that set alone
-    Specific(u8, AttrSet),
+    /// a variation of the sets that a range names
+    Sets { variation: u8, sets: SetRange },
 }
 
 /// What an all-objects attribute header reads in every set: a READ can ask only for these that
@@ -98,6 +122,20 @@ pub(crate) enum ReadHeader {
     /// the events of a class or of one type: all of them, or at most a count
     Event(EventTarget, Option<usize>),
     Attr(AttrHeader),
+    /// the outstation's internal indications in a range of their bits, 0 to 15 (g80v1)
+    Iin(IndexRange),
+    /// the outstation's time (g50v1)
+    Time,
+}
+
+/// What a READ of the outstation's internal indications (g80v1) and time (g50v1) reports, taken
+/// once when the READ is selected
+#[derive(Copy, Clone, Default)]
+pub(crate) struct DeviceValues {
+    /// the session's bits, if the READ names the internal indications
+    pub(crate) iin: Iin,
+    /// `None` without a clock, or when the READ doesn't ask for the time
+    pub(crate) time: Option<Timestamp>,
 }
 
 /// What a READ of a variation selects, whatever its qualifier
@@ -108,6 +146,8 @@ pub(crate) enum ReadTarget {
     Static(StaticTarget),
     Event(EventTarget),
     Attr(u8),
+    Iin,
+    Time,
 }
 
 impl ReadHeader {
@@ -163,14 +203,16 @@ impl Iterator for ReadHeaders<'_> {
     }
 }
 
+/// The index of the last bit of the internal indications, IIN2.7
+const LAST_IIN_BIT: u16 = 15;
+
 impl Target for ReadTarget {
     type Header<'a> = ReadHeader;
 
     fn with(self, header: ObjectHeader<'_>) -> Option<ReadHeader> {
         let qualifier = match header {
             ObjectHeader::HeaderOnly(_, qualifier) => qualifier,
-            ObjectHeader::AllObjects(_)
-            | ObjectHeader::Range(_, _, _)
+            ObjectHeader::Range(_, _, _)
             | ObjectHeader::Count(_, _, _)
             | ObjectHeader::CountAndPrefix8(_, _)
             | ObjectHeader::CountAndPrefix16(_, _)
@@ -178,29 +220,45 @@ impl Target for ReadTarget {
             | ObjectHeader::IndexList(..) => return None,
         };
         match (self, qualifier) {
-            (Self::Class0, ReadQualifier::AllObjects) => Some(ReadHeader::Class0),
-            (Self::Static(target), ReadQualifier::AllObjects) => {
+            (Self::Class0, HeaderOnlyQualifier::AllObjects) => Some(ReadHeader::Class0),
+            (Self::Static(target), HeaderOnlyQualifier::AllObjects) => {
                 Some(ReadHeader::Static(target, None))
             }
-            (Self::Static(target), ReadQualifier::Range(_, range)) => {
+            (Self::Static(target), HeaderOnlyQualifier::Range(_, range)) => {
                 Some(ReadHeader::Static(target, Some(range.into())))
             }
-            (Self::Event(target), ReadQualifier::AllObjects) => {
+            (Self::Event(target), HeaderOnlyQualifier::AllObjects) => {
                 Some(ReadHeader::Event(target, None))
             }
-            (Self::Event(target), ReadQualifier::Count(_, count)) => {
+            (Self::Event(target), HeaderOnlyQualifier::Count(_, count)) => {
                 Some(ReadHeader::Event(target, Some(count.into())))
             }
-            (Self::Attr(var), ReadQualifier::AllObjects) => {
+            (Self::Attr(var), HeaderOnlyQualifier::AllObjects) => {
                 InEverySet::get(var).map(|x| ReadHeader::Attr(AttrHeader::All(x)))
             }
-            (Self::Attr(var), ReadQualifier::Range(_, range)) => AttrSet::from_range(range)
-                .ok()
-                .map(|set| ReadHeader::Attr(AttrHeader::Specific(var, set))),
-            (Self::Class0, ReadQualifier::Range(_, _) | ReadQualifier::Count(_, _))
-            | (Self::Static(_), ReadQualifier::Count(_, _))
-            | (Self::Event(_), ReadQualifier::Range(_, _))
-            | (Self::Attr(_), ReadQualifier::Count(_, _)) => None,
+            // a set is numbered 0 to 255
+            (Self::Attr(variation), HeaderOnlyQualifier::Range(_, range)) => {
+                Some(ReadHeader::Attr(AttrHeader::Sets {
+                    variation,
+                    sets: SetRange::new(range)?,
+                }))
+            }
+            // the internal indications are 16 bits
+            (Self::Iin, HeaderOnlyQualifier::Range(_, range)) => {
+                (range.get_stop() <= LAST_IIN_BIT).then(|| ReadHeader::Iin(range.into()))
+            }
+            // the time is one object
+            (Self::Time, HeaderOnlyQualifier::Count(_, count)) => {
+                (count == 1).then_some(ReadHeader::Time)
+            }
+            (Self::Class0, HeaderOnlyQualifier::Range(_, _) | HeaderOnlyQualifier::Count(_, _))
+            | (Self::Static(_), HeaderOnlyQualifier::Count(_, _))
+            | (Self::Event(_), HeaderOnlyQualifier::Range(_, _))
+            | (Self::Attr(_), HeaderOnlyQualifier::Count(_, _))
+            | (Self::Iin, HeaderOnlyQualifier::AllObjects | HeaderOnlyQualifier::Count(_, _))
+            | (Self::Time, HeaderOnlyQualifier::AllObjects | HeaderOnlyQualifier::Range(_, _)) => {
+                None
+            }
         }
     }
 

@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use dnp3::app::attr::*;
 use dnp3::app::Timestamp;
+use dnp3::app::attr::*;
 use dnp3::master::{Classes, EventClasses};
 use dnp3::outstation::FreezeInterval;
 use std::ffi::CStr;
@@ -42,15 +42,15 @@ impl Request {
     }
 }
 
-pub unsafe fn read_request_create() -> *mut ReadRequest {
+pub(crate) unsafe fn read_request_create() -> *mut ReadRequest {
     Box::into_raw(Box::new(ReadRequest {
         inner: dnp3::master::ReadRequest::new(),
     }))
 }
 
-pub unsafe fn read_request_destroy(request: *mut ReadRequest) {
+pub(crate) unsafe fn read_request_destroy(request: *mut ReadRequest) {
     if !request.is_null() {
-        drop(Box::from_raw(request));
+        drop(unsafe { Box::from_raw(request) });
     }
 }
 
@@ -61,7 +61,7 @@ pub(crate) unsafe fn read_request_add_classes(
     class2: bool,
     class3: bool,
 ) {
-    if let Some(request) = request.as_mut() {
+    if let Some(request) = unsafe { request.as_mut() } {
         let classes = Classes::new(class0, EventClasses::new(class1, class2, class3));
         request.update(|r| r.add_classes(classes));
     }
@@ -72,7 +72,7 @@ pub(crate) unsafe fn read_request_add_device_attribute(
     variation: u8,
     set: u8,
 ) {
-    if let Some(request) = request.as_mut() {
+    if let Some(request) = unsafe { request.as_mut() } {
         request.update(|r| r.add_device_attribute(variation, AttrSet::new(set)));
     }
 }
@@ -83,7 +83,7 @@ pub(crate) unsafe fn read_request_add_one_byte_range(
     start: u8,
     stop: u8,
 ) {
-    if let Some(request) = request.as_mut() {
+    if let Some(request) = unsafe { request.as_mut() } {
         request.update(|r| r.add_one_byte_range(variation.into(), start, stop));
     }
 }
@@ -94,7 +94,7 @@ pub(crate) unsafe fn read_request_add_two_byte_range(
     start: u16,
     stop: u16,
 ) {
-    if let Some(request) = request.as_mut() {
+    if let Some(request) = unsafe { request.as_mut() } {
         request.update(|r| r.add_two_byte_range(variation.into(), start, stop));
     }
 }
@@ -103,7 +103,7 @@ pub(crate) unsafe fn read_request_add_all_objects(
     request: *mut ReadRequest,
     variation: ffi::Variation,
 ) {
-    if let Some(request) = request.as_mut() {
+    if let Some(request) = unsafe { request.as_mut() } {
         request.update(|r| r.add_all_objects(variation.into()));
     }
 }
@@ -113,7 +113,7 @@ pub(crate) unsafe fn read_request_add_one_byte_limited_count(
     variation: ffi::Variation,
     count: u8,
 ) {
-    if let Some(request) = request.as_mut() {
+    if let Some(request) = unsafe { request.as_mut() } {
         request.update(|r| r.add_one_byte_limited_count(variation.into(), count));
     }
 }
@@ -123,20 +123,20 @@ pub(crate) unsafe fn read_request_add_two_byte_limited_count(
     variation: ffi::Variation,
     count: u16,
 ) {
-    if let Some(request) = request.as_mut() {
+    if let Some(request) = unsafe { request.as_mut() } {
         request.update(|r| r.add_two_byte_limited_count(variation.into(), count));
     }
 }
 
-pub unsafe fn request_create() -> *mut Request {
+pub(crate) unsafe fn request_create() -> *mut Request {
     Box::into_raw(Box::new(Request {
         inner: dnp3::master::Request::new(),
     }))
 }
 
-pub unsafe fn request_destroy(request: *mut Request) {
+pub(crate) unsafe fn request_destroy(request: *mut Request) {
     if !request.is_null() {
-        drop(Box::from_raw(request));
+        drop(unsafe { Box::from_raw(request) });
     }
 }
 
@@ -147,7 +147,7 @@ pub(crate) unsafe fn request_add_classes(
     class2: bool,
     class3: bool,
 ) {
-    if let Some(request) = request.as_mut() {
+    if let Some(request) = unsafe { request.as_mut() } {
         let classes = Classes::new(class0, EventClasses::new(class1, class2, class3));
         request.update(|r| r.add_classes(classes));
     }
@@ -158,15 +158,12 @@ pub(crate) unsafe fn request_add_string_attribute(
     variation: u8,
     set: u8,
     value: &CStr,
-) {
-    if let Some(request) = request.as_mut() {
-        let attr = OwnedAttribute::new(
-            AttrSet::new(set),
-            variation,
-            OwnedAttrValue::VisibleString(value.to_string_lossy().to_string()),
-        );
-        request.update(|r| r.add_attribute(attr));
-    }
+) -> Result<(), ffi::ParamError> {
+    let request = unsafe { request.as_mut() }.ok_or(ffi::ParamError::NullParameter)?;
+    let value = OwnedAttrValue::VisibleString(value.to_str()?.to_string());
+    let attr = OwnedAttribute::new(AttrSet::new(set), variation, value);
+    request.update(|r| r.add_attribute(attr));
+    Ok(())
 }
 
 pub(crate) unsafe fn request_add_uint_attribute(
@@ -175,7 +172,7 @@ pub(crate) unsafe fn request_add_uint_attribute(
     set: u8,
     value: u32,
 ) {
-    if let Some(request) = request.as_mut() {
+    if let Some(request) = unsafe { request.as_mut() } {
         let attr = OwnedAttribute::new(
             AttrSet::new(set),
             variation,
@@ -191,7 +188,7 @@ pub(crate) unsafe fn request_add_one_byte_range(
     start: u8,
     stop: u8,
 ) {
-    if let Some(request) = request.as_mut() {
+    if let Some(request) = unsafe { request.as_mut() } {
         request.update(|r| r.add_one_byte_range(variation.into(), start, stop));
     }
 }
@@ -202,13 +199,13 @@ pub(crate) unsafe fn request_add_two_byte_range(
     start: u16,
     stop: u16,
 ) {
-    if let Some(request) = request.as_mut() {
+    if let Some(request) = unsafe { request.as_mut() } {
         request.update(|r| r.add_two_byte_range(variation.into(), start, stop));
     }
 }
 
 pub(crate) unsafe fn request_add_all_objects(request: *mut Request, variation: ffi::Variation) {
-    if let Some(request) = request.as_mut() {
+    if let Some(request) = unsafe { request.as_mut() } {
         request.update(|r| r.add_all_objects(variation.into()));
     }
 }
@@ -218,7 +215,7 @@ pub(crate) unsafe fn request_add_one_byte_limited_count(
     variation: ffi::Variation,
     count: u8,
 ) {
-    if let Some(request) = request.as_mut() {
+    if let Some(request) = unsafe { request.as_mut() } {
         request.update(|r| r.add_one_byte_limited_count(variation.into(), count));
     }
 }
@@ -228,7 +225,7 @@ pub(crate) unsafe fn request_add_two_byte_limited_count(
     variation: ffi::Variation,
     count: u16,
 ) {
-    if let Some(request) = request.as_mut() {
+    if let Some(request) = unsafe { request.as_mut() } {
         request.update(|r| r.add_two_byte_limited_count(variation.into(), count));
     }
 }
@@ -238,7 +235,7 @@ pub(crate) unsafe fn request_add_time_and_interval(
     time: u64,
     interval_ms: u32,
 ) {
-    if let Some(request) = request.as_mut() {
+    if let Some(request) = unsafe { request.as_mut() } {
         let interval = FreezeInterval::new(Timestamp::new(time), interval_ms);
         request.update(|r| r.add_freeze_interval(interval));
     }

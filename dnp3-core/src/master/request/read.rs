@@ -8,22 +8,18 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Deref;
 
+use crate::app::Variation::Group0;
 use crate::app::attr::AttrSet;
 use crate::app::format::write::HeaderWriter;
 use crate::app::variations::*;
-use crate::app::Variation::Group0;
 use crate::master::error::{BadEncoding, TaskErrorDetail};
 
 use super::classes::Classes;
 
 /// The object headers of a READ, for one-time reads and polls
 ///
-/// It holds only headers that name objects without carrying values, as a READ does. A request
-/// that writes or freezes objects is a [`Request`]. The variation and qualifier of each header
-/// aren't checked against what an outstation accepts in a READ, so a master can test how an
-/// outstation answers any read.
-///
-/// Each `add_*` method consumes the request and returns it, so calls chain:
+/// A request that writes or freezes objects is a [`Request`]. The headers aren't checked against
+/// what an outstation accepts in a READ. Calls chain:
 ///
 /// ```
 /// # use dnp3_core::app::Variation;

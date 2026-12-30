@@ -7,6 +7,7 @@
     "anstyle-parse",
     "anstyle-query",
     "anstyle-wincon",
+    "anyhow",
     "autocfg",
     "backtrace",
     "cc",
@@ -19,7 +20,6 @@
     "colorchoice",
     "dunce",
     "find-msvc-tools",
-    "fs_extra",
     "gimli",
     "heck",
     "is_terminal_polyfill",
@@ -42,9 +42,6 @@
     "rustc_version"
   ],
   "vendor": {
-    "sfio-promise": {
-      "url": "https://github.com/stepfunc/promise"
-    },
     "sfio-tokio-ffi": {
       "url": "https://github.com/stepfunc/tokio-ffi",
       "embedded": true
@@ -233,21 +230,6 @@
             "copyright": {
               "Lines": [
                 "Copyright (c) 2014 Alex Crichton"
-              ]
-            }
-          }
-        }
-      ]
-    },
-    "chrono": {
-      "id": "chrono",
-      "source": "crates.io",
-      "licenses": [
-        {
-          "MIT": {
-            "copyright": {
-              "Lines": [
-                "Copyright (c) 2014, Kang Seonghoon"
               ]
             }
           }
@@ -483,38 +465,6 @@
         }
       ]
     },
-    "futures-task": {
-      "id": "futures-task",
-      "source": "crates.io",
-      "licenses": [
-        {
-          "MIT": {
-            "copyright": {
-              "Lines": [
-                "Copyright (c) 2016 Alex Crichton",
-                "Copyright (c) 2017 The Tokio Authors"
-              ]
-            }
-          }
-        }
-      ]
-    },
-    "futures-util": {
-      "id": "futures-util",
-      "source": "crates.io",
-      "licenses": [
-        {
-          "MIT": {
-            "copyright": {
-              "Lines": [
-                "Copyright (c) 2016 Alex Crichton",
-                "Copyright (c) 2017 The Tokio Authors"
-              ]
-            }
-          }
-        }
-      ]
-    },
     "getrandom": {
       "id": "getrandom",
       "source": "crates.io",
@@ -571,21 +521,6 @@
             "copyright": {
               "Lines": [
                 "Copyright (c) 2022-2026 The RustCrypto Project Developers"
-              ]
-            }
-          }
-        }
-      ]
-    },
-    "iana-time-zone": {
-      "id": "iana-time-zone",
-      "source": "crates.io",
-      "licenses": [
-        {
-          "MIT": {
-            "copyright": {
-              "Lines": [
-                "Copyright (c) 2020 Andrew D. Straw"
               ]
             }
           }
@@ -1229,21 +1164,6 @@
         }
       ]
     },
-    "slab": {
-      "id": "slab",
-      "source": "crates.io",
-      "licenses": [
-        {
-          "MIT": {
-            "copyright": {
-              "Lines": [
-                "Copyright (c) 2019 Carl Lerche"
-              ]
-            }
-          }
-        }
-      ]
-    },
     "smallvec": {
       "id": "smallvec",
       "source": "crates.io",
@@ -1678,21 +1598,6 @@
         {
           "MIT": {
             "copyright": "NotPresent"
-          }
-        }
-      ]
-    },
-    "rx509": {
-      "id": "rx509",
-      "source": "crates.io",
-      "licenses": [
-        {
-          "MIT": {
-            "copyright": {
-              "Lines": [
-                "Copyright Step Function I/O LLC"
-              ]
-            }
           }
         }
       ]

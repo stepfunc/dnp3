@@ -10,11 +10,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use dnp3_core::app::Timestamp;
 use dnp3_core::app::attr::Attribute;
 use dnp3_core::app::control::{
     CommandStatus, Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4,
 };
-use dnp3_core::app::Timestamp;
 use dnp3_core::outstation::database::DatabaseAccess;
 use dnp3_core::outstation::{
     ApplicationIin, BufferState, FreezeType, OperateType, OutstationApplication, PointIndices,
@@ -24,7 +24,7 @@ use dnp3_core::outstation::{
 use super::attrs::{self, Attrs};
 use super::case::{Answer, ApplicationCase};
 use super::events::Events;
-use crate::wire::{iin1, iin2, Iin};
+use crate::wire::{Iin, iin1, iin2};
 
 /// What the harness knows of one outstation: what it did to its database, and what the
 /// outstation reported through its callbacks

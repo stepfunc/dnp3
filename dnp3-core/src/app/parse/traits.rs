@@ -6,8 +6,9 @@
 
 use core::fmt::Display;
 
-use crate::app::variations::Variation;
 use crate::app::QualifierCode;
+use crate::app::parse::parser::Width;
+use crate::app::variations::Variation;
 
 use scursor::*;
 
@@ -19,15 +20,13 @@ pub(crate) trait FixedSize: Copy {
 }
 
 pub(crate) trait Index: FixedSize + PartialEq + Display {
-    fn zero() -> Self;
     fn one() -> Self;
     /// the next index, or `None` past the type's maximum
     fn next(self) -> Option<Self>;
     fn widen_to_u16(self) -> u16;
 
+    const WIDTH: Width;
     const COUNT_AND_PREFIX_QUALIFIER: QualifierCode;
-    const RANGE_QUALIFIER: QualifierCode;
-    const LIMITED_COUNT_QUALIFIER: QualifierCode;
 }
 
 pub(crate) trait FixedSizeVariation: FixedSize + PartialEq + Display {
@@ -56,9 +55,6 @@ impl FixedSize for u16 {
 }
 
 impl Index for u8 {
-    fn zero() -> Self {
-        0
-    }
     fn one() -> Self {
         1
     }
@@ -69,15 +65,11 @@ impl Index for u8 {
         self.into()
     }
 
+    const WIDTH: Width = Width::One;
     const COUNT_AND_PREFIX_QUALIFIER: QualifierCode = QualifierCode::CountAndPrefix8;
-    const RANGE_QUALIFIER: QualifierCode = QualifierCode::Range8;
-    const LIMITED_COUNT_QUALIFIER: QualifierCode = QualifierCode::Count8;
 }
 
 impl Index for u16 {
-    fn zero() -> Self {
-        0
-    }
     fn one() -> Self {
         1
     }
@@ -88,7 +80,6 @@ impl Index for u16 {
         self
     }
 
+    const WIDTH: Width = Width::Two;
     const COUNT_AND_PREFIX_QUALIFIER: QualifierCode = QualifierCode::CountAndPrefix16;
-    const RANGE_QUALIFIER: QualifierCode = QualifierCode::Range16;
-    const LIMITED_COUNT_QUALIFIER: QualifierCode = QualifierCode::Count16;
 }

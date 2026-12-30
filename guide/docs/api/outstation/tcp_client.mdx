@@ -1,0 +1,100 @@
+---
+id: tcp_client
+title: TCP and TLS client
+sidebar_label: TCP and TLS client
+slug: /api/outstation/tcp_client
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+An outstation channel can connect to its master instead of waiting for the master to connect, for a master that listens
+for its outstations. In the bindings, create a `TcpClientConfig` from the master's endpoints, and pass it to
+`OutstationChannel.createTcpClient` with the runtime, the channel's builder and a `ClientStateListener`. The channel copies the
+configuration. In Rust, create a `TcpClient` from the endpoints and pass it to `OutstationBuilder::tcp_client`.
+
+<Tabs
+groupId="language"
+defaultValue="Rust"
+values={[
+{label: 'Rust', value: 'Rust'},
+{label: 'C', value: 'C'},
+{label: 'C++', value: 'C++'},
+{label: 'Java', value: 'Java'},
+{label: 'C#', value: 'C#'},
+]}>
+<TabItem value="Rust">
+
+```rust
+{{#include ../examples/outstation/src/main.rs:create_tcp_client}}
+{{#include ../examples/outstation/src/main.rs:run_outstation_task}}
+```
+
+</TabItem>
+<TabItem value="C">
+
+```c
+{{#include ../ffi/bindings/c/outstation_example.c:create_tcp_client}}
+// check error
+```
+
+</TabItem>
+<TabItem value="C++">
+
+```cpp
+{{#include ../ffi/bindings/c/outstation_example.cpp:create_tcp_client}}
+```
+
+</TabItem>
+<TabItem value="Java">
+
+```java
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/OutstationExample.java:create_tcp_client}}
+```
+
+</TabItem>
+<TabItem value="C#">
+
+```csharp
+{{#include ../ffi/bindings/dotnet/examples/outstation/Program.cs:create_tcp_client}}
+```
+
+</TabItem>
+</Tabs>
+
+The channel starts disabled, like any other. Once [enabled](./outstation.mdx), it connects in the background, and
+reconnects after the connection fails.
+
+## The client
+
+An outstation's client is the same as a master's: the master's [TCP client](../master/tcp_client.mdx) page
+describes the `EndpointList` and the `ConnectStrategy` that sets the delays between attempts.
+
+## ClientConnectionHandler
+
+To decide each connection attempt yourself, implement a `ClientConnectionHandler`. In the bindings, pass it to
+`OutstationChannel.createTcpClientWithHandler`, which takes a `TcpHandlerConfig` instead of a `TcpClientConfig`. In Rust, create
+the client with `TcpClient::with_handler`.
+
+Its `next` callback picks the endpoint of the next attempt, with its own timeout and local address, or says how long to
+wait before asking again. `disconnected` returns the delay before reconnecting after a connection fails. The other callbacks
+report each attempt: `connecting`, then `connected` or `connectFailed`, and `resolutionFailed` when a name doesn't resolve.
+The `hostname` they get is the endpoint's DNS name, without the port, or empty (Rust: `None`) for an IP address.
+
+An attempt cut short because the channel was disabled or shut down reports `connecting`, then neither `connected` nor
+`connectFailed`.
+
+The handler can also change the master's address, for every outstation of the channel, when it picks an endpoint:
+`ConnectionInfo.setMasterAddress` (Rust: `ConnectionInfo::master_address`). That suits an outstation that fails over to
+a backup master with an address of its own. The address stays in effect for later connections, so set it for every
+endpoint, the primary's included.
+
+In Rust, `EndpointList::into_handler` returns the handler that a client created from the list uses, so a handler of your
+own can wrap it.
+
+## TLS
+
+To connect with TLS, create a `TlsClientConfig` and pass it to `OutstationChannel.createTlsClient`, or to
+`createTlsClientWithHandler` for a client with a handler (Rust: `TcpClient::tls`). The configuration holds the
+outstation's certificate and key, and what it accepts from the master's certificate. See [TLS](../tls.mdx) for its
+options and for generating certificates.

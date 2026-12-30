@@ -12,11 +12,11 @@
 
 use scursor::WriteCursor;
 
+use crate::app::EventClasses;
 use crate::app::format::free_format::FreeFormat;
 use crate::app::format::write::HeaderWriter;
-use crate::app::EventClasses;
 use crate::app::{ControlField, FunctionCode, Iin, Iin1, Iin2, Sequence};
-use crate::master::test_fixtures::{g50_count_of_one, SYSTEM_TIME};
+use crate::master::test_fixtures::{SYSTEM_TIME, g50_count_of_one};
 use crate::master::{Classes, FileCredentials, ReadRequest};
 
 /// A request from the master with sequence `seq`, in one fragment, with `function` and `objects`
@@ -165,7 +165,7 @@ pub(crate) fn open_file_request(seq: u8, name: &str, open: OpenFields) -> Vec<u8
 pub(crate) struct OpenFields {
     pub(crate) auth_key: u32,
     pub(crate) file_size: u32,
-    /// 1 to read, 2 to write
+    /// 1 to read, 2 to write, 3 to append
     pub(crate) mode: u16,
     pub(crate) max_block_size: u16,
     /// 0x01FF for every permission

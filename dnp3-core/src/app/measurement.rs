@@ -11,14 +11,11 @@ use core::time::Duration;
 
 use crate::app::types::Timestamp;
 use crate::app::variations::{
-    Group102Var1, Group13Var1, Group13Var2, Group34Var1, Group34Var2, Group34Var3, Group43Var1,
-    Group43Var2, Group43Var3, Group43Var4, Group43Var5, Group43Var6, Group43Var7, Group43Var8,
+    Group13Var1, Group13Var2, Group34Var1, Group34Var2, Group34Var3, Group43Var1, Group43Var2,
+    Group43Var3, Group43Var4, Group43Var5, Group43Var6, Group43Var7, Group43Var8, Group102Var1,
 };
-use crate::util::bit::bits;
-use crate::util::bit::BitMask;
-use crate::util::bit::Bitfield;
 
-/// Enumeration modeling two stables states and an in-transit state
+/// Enumeration modeling two stable states and an in-transit state
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DoubleBit {
     /// Transitioning between end conditions
@@ -36,18 +33,13 @@ pub enum DoubleBit {
 pub enum Time {
     /// The timestamp is UTC synchronized at the remote device
     ///
-    /// The master reports times read from variations with absolute time as synchronized,
-    /// because those variations have no way to express time quality. Only binary and
-    /// double-bit input events with absolute time (g2v2 and g4v2) must have been recorded while
-    /// synchronized. For the others (such as g11, g13, g21, g22, g23, g32,
-    /// g33, g42 and g43 with time), the outstation's clock may not have been synchronized.
-    /// Relative times take the quality of their common time of occurrence (g51v1 or g51v2).
-    /// Check [`HeaderInfo::variation`](crate::master::HeaderInfo::variation) to tell these apart.
+    /// A master reports every absolute time as synchronized, since most variations can't say
+    /// otherwise. Only binary and double-bit input events (g2v2 and g4v2) guarantee it: check
+    /// [`HeaderInfo::variation`](crate::master::HeaderInfo::variation) when it matters.
     Synchronized(Timestamp),
-    /// The device indicates the timestamp may be not be synchronized
+    /// The device indicates the timestamp may not be synchronized
     ///
-    /// The master reports this only for relative times measured from an unsynchronized common
-    /// time of occurrence (g51v2).
+    /// A master reports this only for relative times measured from an unsynchronized base (g51v2).
     Unsynchronized(Timestamp),
 }
 
@@ -57,22 +49,21 @@ impl Time {
         core::matches!(self, Self::Synchronized(_))
     }
 
-    /// created a synchronized `Time` from a u64
+    /// create a synchronized `Time` from a u64
     pub fn synchronized(ts: u64) -> Time {
         Self::Synchronized(Timestamp::new(ts))
     }
 
-    /// created an unsynchronized `Time` from a u64
+    /// create an unsynchronized `Time` from a u64
     pub fn unsynchronized(ts: u64) -> Time {
         Self::Unsynchronized(Timestamp::new(ts))
     }
 }
 
-/// Flags as defined in the specification where each bit has a type-specific meaning
+/// The quality flags of a measurement
 ///
-/// Not every bit is used for every type (Binary, Analog, etc). Users
-/// should refer to the standard to determine what flag values
-/// correspond to each type.
+/// Some bits mean different things for different measurement types, so some constants share a
+/// bit.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Flags {
     /// underlying bitmask
@@ -81,25 +72,25 @@ pub struct Flags {
 
 impl Flags {
     /// Object value is 'good' / 'valid' / 'nominal'
-    pub const ONLINE: Flags = Flags::new(bits::BIT_0.value);
+    pub const ONLINE: Flags = Flags::new(0b0000_0001);
     /// Object value has not been updated since device restart
-    pub const RESTART: Flags = Flags::new(bits::BIT_1.value);
+    pub const RESTART: Flags = Flags::new(0b0000_0010);
     /// Object value represents the last value available before a communication failure occurred
-    pub const COMM_LOST: Flags = Flags::new(bits::BIT_2.value);
+    pub const COMM_LOST: Flags = Flags::new(0b0000_0100);
     /// Object value is overridden in a downstream reporting device
-    pub const REMOTE_FORCED: Flags = Flags::new(bits::BIT_3.value);
+    pub const REMOTE_FORCED: Flags = Flags::new(0b0000_1000);
     /// object value is overridden by the device reporting this flag
-    pub const LOCAL_FORCED: Flags = Flags::new(bits::BIT_4.value);
+    pub const LOCAL_FORCED: Flags = Flags::new(0b0001_0000);
     /// Object value is changing state rapidly (device dependent meaning)
-    pub const CHATTER_FILTER: Flags = Flags::new(bits::BIT_5.value);
+    pub const CHATTER_FILTER: Flags = Flags::new(0b0010_0000);
     /// Object value exceeds the measurement range of the reported variation
-    pub const OVER_RANGE: Flags = Flags::new(bits::BIT_5.value);
+    pub const OVER_RANGE: Flags = Flags::new(0b0010_0000);
     /// Obsolete flag applicable only to counter object groups
-    pub const ROLL_OVER: Flags = Flags::new(bits::BIT_5.value);
+    pub const ROLL_OVER: Flags = Flags::new(0b0010_0000);
     /// reported counter value cannot be compared against a prior value to obtain the correct count difference
-    pub const DISCONTINUITY: Flags = Flags::new(bits::BIT_6.value);
+    pub const DISCONTINUITY: Flags = Flags::new(0b0100_0000);
     /// Object value might not have the expected level of accuracy
-    pub const REFERENCE_ERR: Flags = Flags::new(bits::BIT_6.value);
+    pub const REFERENCE_ERR: Flags = Flags::new(0b0100_0000);
 
     /// Create a `Flags` struct from a `u8` bitmask
     pub const fn new(value: u8) -> Self {
@@ -279,7 +270,7 @@ impl AnalogInput {
     }
 }
 
-/// Measurement type corresponding to groups 30 and 32
+/// Measurement type corresponding to groups 31 and 33
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct FrozenAnalogInput {
     /// value of the type
@@ -291,7 +282,7 @@ pub struct FrozenAnalogInput {
 }
 
 impl FrozenAnalogInput {
-    /// construct an `AnalogInput` from its fields
+    /// construct a `FrozenAnalogInput` from its fields
     pub const fn new(value: f64, flags: Flags, time: Time) -> Self {
         Self {
             value,
@@ -301,21 +292,11 @@ impl FrozenAnalogInput {
     }
 }
 
-/// Event transferred from master to outstation when the outstation receives a control.
-/// The primary use case of these objects are that they allow one master see that commands
-/// were issued to an outstation from another master.
-///
-/// Maps to group 13 variations 1 and 2.
-///
-/// These objects are part of subset level 4 and are not commonly used.
+/// Event an outstation reports when it receives a binary output command (group 13)
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct BinaryOutputCommandEvent {
-    /// commanded state of the binary output
-    ///
-    /// From the spec:
-    ///
-    /// 0 = Latch Off / Trip / NULL, 1 = Latch On / Close. Where the
-    /// commanded state is unknown, the commanded state flag shall be 0.
+    /// commanded state of the binary output: true for Latch On / Close, false for Latch Off /
+    /// Trip / NULL or unknown
     pub commanded_state: bool,
     /// status from processing the command that triggered this event
     pub status: CommandStatus,
@@ -331,8 +312,7 @@ impl BinaryOutputCommandEvent {
     }
 }
 
-/// Corresponds to the different ways in which an analog output value
-/// may be encoded.
+/// An analog output value in one of its encodings
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub enum AnalogCommandValue {
     /// 16-bit integer
@@ -345,13 +325,7 @@ pub enum AnalogCommandValue {
     F64(f64),
 }
 
-/// Event transferred from master to outstation when the outstation receives an analog output.
-/// The primary use case of these objects are that they allow one master see that commands
-/// were issued to an outstation from another master.
-///
-/// Maps to group 43 variations 1 to 8
-///
-/// These objects are part of subset level 4 and are not commonly used.
+/// Event an outstation reports when it receives an analog output command (group 43)
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct AnalogOutputCommandEvent {
     /// status from processing the command that triggered this event
@@ -522,33 +496,33 @@ impl core::ops::BitOrAssign<Flags> for Flags {
 
 // some crate only helpers
 impl Flags {
-    /// test a `Flags` struct to see if the `STATE` bit is set
+    /// The state of a binary input or a binary output status, and the high bit of a double-bit
+    /// binary input's state
+    pub(crate) const STATE: Flags = Flags::new(0b1000_0000);
+    /// The low bit of a double-bit binary input's state
+    pub(crate) const DOUBLE_BIT_LOW: Flags = Flags::new(0b0100_0000);
+
+    /// Whether the [`Self::STATE`] bit is set
     pub(crate) fn state(self) -> bool {
-        self.value.bit_7()
+        self.is_set(Self::STATE)
     }
 
-    /// extract the `DoubleBit` value from a flags struct
+    /// The state of a double-bit binary input
     pub(crate) fn double_bit_state(self) -> DoubleBit {
-        DoubleBit::from(self.value.bit_7(), self.value.bit_6())
+        DoubleBit::from(self.is_set(Self::STATE), self.is_set(Self::DOUBLE_BIT_LOW))
     }
 
-    pub(crate) fn with_bits_set_to(&self, mask: BitMask, value: bool) -> Flags {
+    /// These flags with the bits of `mask` set to `value`
+    pub(crate) fn with_bits_set_to(self, mask: Flags, value: bool) -> Flags {
         if value {
-            self.with_bits_set(mask)
+            self | mask
         } else {
-            self.with_bits_cleared(mask)
+            self.without(mask)
         }
     }
 
-    pub(crate) fn with_bits_cleared(&self, mask: BitMask) -> Flags {
-        Flags::new(self.value & !mask.value)
-    }
-
-    pub(crate) fn with_bits_set(&self, mask: BitMask) -> Flags {
-        Flags::new(self.value | mask.value)
-    }
-
-    pub(crate) fn without(&self, mask: BitMask) -> Flags {
+    /// These flags with the bits of `mask` cleared
+    pub(crate) fn without(self, mask: Flags) -> Flags {
         Flags::new(self.value & !mask.value)
     }
 }
@@ -650,10 +624,10 @@ impl core::fmt::Display for FlagFormatter {
         list.push(flags.is_set(Flags::REMOTE_FORCED), "REMOTE_FORCED", f)?;
         list.push(flags.is_set(Flags::LOCAL_FORCED), "LOCAL_FORCED", f)?;
         match self.high {
-            HighFlags::Named([bit_5, bit_6, bit_7]) => {
-                list.push(flags.value.bit_5(), bit_5, f)?;
-                list.push(flags.value.bit_6(), bit_6, f)?;
-                list.push(flags.value.bit_7(), bit_7, f)?;
+            HighFlags::Named(names) => {
+                for (bit, name) in (5..8).zip(names) {
+                    list.push(flags.value & (1 << bit) != 0, name, f)?;
+                }
             }
             HighFlags::ChatterFilterAndState => {
                 list.push(flags.is_set(Flags::CHATTER_FILTER), "CHATTER_FILTER", f)?;
@@ -751,13 +725,11 @@ impl AnalogOutputStatus {
     }
 }
 
-/// Octet string point type corresponding to groups 110 and 111
+/// Octet string point type corresponding to groups 110 and 111: up to 255 bytes
 ///
-/// Octet strings can only hold from 1 to 255 octets. Zero-length
-/// octet strings are prohibited by the standard.
-///
-/// The default value is `[0x00]`, corresponding to an empty
-/// C-style string.
+/// The default value is `[0x00]`. [`OctetString::new`] accepts an empty string, but the standard
+/// prohibits them, and this library rejects a received one unless `parse_zero_length_strings` is
+/// set.
 #[expect(
     missing_copy_implementations,
     reason = "an octet string holds 255 bytes, too many to copy implicitly"
@@ -781,11 +753,7 @@ impl Default for OctetString {
 impl OctetString {
     const MAX_SIZE: usize = 255;
 
-    /// Creates a new octet string.
-    ///
-    /// The `value` parameter must have a length <= 255 bytes. Zero-length (empty)
-    /// octet strings may be constructed and transmitted, although the standard
-    /// explicitly disallows them and they are not parsed by this library by default.
+    /// Creates an octet string from `value`, which can be at most 255 bytes long
     pub fn new(value: &[u8]) -> Result<Self, OctetStringLengthError> {
         let len =
             u8::try_from(value.len()).map_err(|_| OctetStringLengthError { len: value.len() })?;
@@ -810,8 +778,7 @@ impl OctetString {
         self.len
     }
 
-    /// True if the octet string is empty, which the standard prohibits but which may be
-    /// constructed
+    /// True if the octet string is empty
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -1103,7 +1070,6 @@ mod tests {
         fn check_all(value: f64, flags: Flags) {
             let time = Time::unsynchronized(0);
             check(AnalogInput::new(value, flags, time), value, flags);
-            check(FrozenAnalogInput::new(value, flags, time), value, flags);
             check(AnalogOutputStatus::new(value, flags, time), value, flags);
         }
 
@@ -1166,7 +1132,7 @@ mod tests {
     #[test]
     fn each_flag_family_names_its_bits_in_the_decoded_log() {
         use crate::app::variations::{
-            Group10Var2, Group1Var2, Group20Var1, Group30Var1, Group3Var2,
+            Group1Var2, Group3Var2, Group10Var2, Group20Var1, Group30Var1,
         };
 
         let cases = [
@@ -1193,15 +1159,27 @@ mod tests {
                 "flags: 0x00 [] value: 7",
             ),
             (
-                Group20Var1 { flags: 0xFF, value: 7 }.to_string(),
+                Group20Var1 {
+                    flags: 0xFF,
+                    value: 7,
+                }
+                .to_string(),
                 "flags: 0xFF [ONLINE, RESTART, COMM_LOST, REMOTE_FORCED, LOCAL_FORCED, ROLLOVER, DISCONTINUITY, RESERVED(7)] value: 7",
             ),
             (
-                Group30Var1 { flags: 0, value: -3 }.to_string(),
+                Group30Var1 {
+                    flags: 0,
+                    value: -3,
+                }
+                .to_string(),
                 "flags: 0x00 [] value: -3",
             ),
             (
-                Group30Var1 { flags: 0xFF, value: -3 }.to_string(),
+                Group30Var1 {
+                    flags: 0xFF,
+                    value: -3,
+                }
+                .to_string(),
                 "flags: 0xFF [ONLINE, RESTART, COMM_LOST, REMOTE_FORCED, LOCAL_FORCED, OVER_RANGE, REFERENCE_ERR, RESERVED(7)] value: -3",
             ),
         ];

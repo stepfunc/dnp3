@@ -56,23 +56,23 @@
 use alloc::collections::VecDeque;
 
 use proptest::prelude::*;
-use scursor::WriteCursor;
 
 use super::associations::*;
 
 use super::AssociationConfig;
-use crate::app::format::write::start_response;
-use crate::app::parse::options::ParseOptions;
-use crate::app::parse::parser::ParsedFragment;
-use crate::app::parse::parser::Response;
 use crate::app::EventClasses;
 use crate::app::Iin;
+use crate::app::ResponseHeader;
 use crate::app::RetryStrategy;
 use crate::app::Sequence;
 use crate::app::Timestamp;
-use crate::app::{ControlField, Iin1, Iin2, Period, ResponseFunction};
+use crate::app::parse::options::ParseOptions;
+use crate::app::parse::parser::ParsedFragment;
+use crate::app::parse::parser::Response;
+use crate::app::{Iin1, Iin2, Period};
 use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
+use crate::master::MasterApplication;
 use crate::master::completion::Complete;
 use crate::master::error::PollErrorDetail;
 use crate::master::error::{TaskError, TaskErrorDetail, TimeSyncError};
@@ -85,9 +85,8 @@ use crate::master::tasks::auto::AutoTask;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::time::PendingTimeSync;
 use crate::master::tasks::{AssociationTask, ReadTask, Task};
-use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask};
+use crate::master::tasks::{NonReadTask, SolicitedTask};
 use crate::master::test_fixtures::{Slot, TestCompletions, TestSink};
-use crate::master::MasterApplication;
 use crate::master::{NoReader, ReadAction, ReadHandler};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::test_support::WallClockBound;
@@ -462,23 +461,23 @@ impl ModelAssociation {
                 Auto::Retry { at, .. } if work == Work::TimeSync => time_sync_retry = Some(at),
                 // it holds up everything after it
                 Auto::Retry { at, .. } => {
-                    return AssocNext::Sleep(earliest(Some(at), time_sync_retry))
+                    return AssocNext::Sleep(earliest(Some(at), time_sync_retry));
                 }
             }
         }
 
         for (index, poll) in self.polls.iter().enumerate() {
-            if let Some(poll) = poll {
-                if poll.next <= now {
-                    return AssocNext::Run(Work::Poll(index));
-                }
+            if let Some(poll) = poll
+                && poll.next <= now
+            {
+                return AssocNext::Run(Work::Poll(index));
             }
         }
 
-        if let Some(at) = self.keep_alive_at {
-            if at <= now {
-                return AssocNext::Run(Work::KeepAlive);
-            }
+        if let Some(at) = self.keep_alive_at
+            && at <= now
+        {
+            return AssocNext::Run(Work::KeepAlive);
         }
 
         let mut wake = earliest(time_sync_retry, self.keep_alive_at);
@@ -897,9 +896,22 @@ impl System {
         let mut failed_starts = 0;
         loop {
             self.map.enter(self.now());
-            match self.map.next_task() {
-                Ok(next) => return (next, failed_starts),
-                Err(_) => failed_starts += 1,
+            let (dest, pending) = match self.map.next_task() {
+                Next::Now(AssociationTask {
+                    dest,
+                    details: Task::TimeSync(pending),
+                }) => (dest, pending),
+                next => return (next, failed_starts),
+            };
+            let now = self.now();
+            let association = self.map.get_mut(dest.link).ok().unwrap();
+            match association.start_time_sync(now, pending) {
+                Some(task) => {
+                    let task = SolicitedTask::NonRead(NonReadTask::TimeSync(task));
+                    let task = AssociationTask::new(dest, Task::Solicited(task));
+                    return (Next::Now(task), failed_starts);
+                }
+                None => failed_starts += 1,
             }
         }
     }
@@ -913,7 +925,7 @@ impl System {
             UserTask::Read => {
                 let (done, reply) = TestSink::kept();
                 let read = ReadRequest::new().add_classes(Classes::all());
-                let task = Task::from(SingleReadTask::Application(read, done)).into();
+                let task = Task::from(SingleReadTask::Application(read, done));
                 (task, Reply::Read(reply))
             }
             UserTask::TimeSync => {
@@ -961,7 +973,7 @@ impl System {
                     Work::User
                 }
             }
-            Task::Solicited(_) | Task::NoResponse(_) => Work::Unexpected,
+            Task::Solicited(_) | Task::TimeSync(_) | Task::NoResponse(_) => Work::Unexpected,
         };
         Observed::Run { assoc, work }
     }
@@ -980,12 +992,7 @@ impl System {
         };
         let answer = match outcome {
             Outcome::Timeout => {
-                fail_running(
-                    association,
-                    now,
-                    task.details,
-                    TaskErrorDetail::ResponseTimeout,
-                );
+                fail_running(association, task.details, TaskErrorDetail::ResponseTimeout);
                 return Ok(());
             }
             Outcome::Answer(answer) => answer,
@@ -1008,31 +1015,27 @@ impl System {
                     },
                     ReadAction::Continue,
                 );
-                let schedule = match outcome.result(&read) {
+                match outcome.result(&read) {
                     Ok(()) => {
                         let events = outcome.events_without_request_errors();
-                        association
-                            .complete_read(read, events)
-                            .map(ReadSchedule::Poll)
+                        association.complete_read(read, events);
                     }
-                    Err(err) => read.on_task_error(err),
-                };
-                if let Some(schedule) = schedule {
-                    association.schedule_read(now, schedule);
+                    Err(err) => association.fail_read(read, err),
                 }
             }
             Task::Solicited(SolicitedTask::NonRead(task)) => {
                 association.process_iin(iin);
                 if iin.has_bad_request_error() {
-                    association.fail_non_read(now, task, TaskErrorDetail::RejectedByIin2(iin));
+                    association.fail_non_read(task, TaskErrorDetail::RejectedByIin2(iin));
                 } else {
-                    let mut buffer = [0; 4];
-                    let response = empty_response(&mut buffer, iin);
+                    let fragment = ResponseHeader::solicited(Sequence::default(), iin).to_bytes();
+                    let response = parse_response(&fragment);
                     // the session's dispatch for the tasks here, which need no callback
-                    let step = match task {
+                    let responded = match task {
                         NonReadTask::Auto(task) => {
                             let result = task.check_response(response);
-                            NonReadStep::Done(NonReadDone::Auto(task, result))
+                            association.complete_auto_task(task, result);
+                            Ok(None)
                         }
                         NonReadTask::TimeSync(task) => {
                             association.respond_time_sync(now, task, response)
@@ -1040,29 +1043,21 @@ impl System {
                         _ => return Err(TestCaseError::fail("a task needs a callback")),
                     };
                     // every automatic task and the time sync procedure used here take one request
-                    let NonReadStep::Done(done) = step else {
+                    if let Ok(Some(_)) = responded {
                         return Err(TestCaseError::fail("a task took a second request"));
-                    };
-                    let _: Result<(), TaskErrorDetail> = association.complete_non_read(now, done);
+                    }
                 }
             }
+            Task::TimeSync(_) => return Err(TestCaseError::fail("a time sync didn't start")),
             Task::NoResponse(task) => task.on_task_error(TaskErrorDetail::ResponseTimeout),
         }
         Ok(())
     }
 }
 
-/// A response with `iin` and no objects, written into `buffer`
-fn empty_response(buffer: &mut [u8; 4], iin: Iin) -> Response<'_> {
-    let mut cursor = WriteCursor::new(buffer);
-    start_response(
-        ControlField::response(Sequence::default(), true, true, false),
-        ResponseFunction::Response,
-        iin,
-        &mut cursor,
-    )
-    .unwrap();
-    ParsedFragment::parse(ParseOptions::default(), buffer)
+/// The response `fragment` holds
+fn parse_response(fragment: &[u8]) -> Response<'_> {
+    ParsedFragment::parse(ParseOptions::default(), fragment)
         .unwrap()
         .to_response()
         .unwrap()
@@ -1071,17 +1066,12 @@ fn empty_response(buffer: &mut [u8; 4], iin: Iin) -> Response<'_> {
 /// Fail a task that ran, the way the session does for its kind
 fn fail_running(
     association: &mut Association<Clock, TestCompletions>,
-    now: Now,
     task: Task<Clock, TestCompletions>,
     err: TaskErrorDetail,
 ) {
     match task {
-        Task::Solicited(SolicitedTask::Read(task)) => {
-            if let Some(schedule) = task.on_task_error(err) {
-                association.schedule_read(now, schedule);
-            }
-        }
-        Task::Solicited(SolicitedTask::NonRead(task)) => association.fail_non_read(now, task, err),
+        Task::Solicited(SolicitedTask::Read(task)) => association.fail_read(task, err),
+        Task::Solicited(SolicitedTask::NonRead(task)) => association.fail_non_read(task, err),
         task => task.on_task_error(err),
     }
 }
@@ -1103,10 +1093,11 @@ fn apply(model: &mut Model, system: &mut System, mut running: Option<&mut Runnin
                     association.received(now.monotonic);
                     association.observe_iin(iin);
                 }
-                if let Some(running) = running.as_deref_mut() {
-                    if running.assoc == index && iin.restart {
-                        running.restart_seen = true;
-                    }
+                if let Some(running) = running.as_deref_mut()
+                    && running.assoc == index
+                    && iin.restart
+                {
+                    running.restart_seen = true;
                 }
                 let association = system.association(index);
                 association.on_link_activity(now);
@@ -1147,10 +1138,11 @@ fn apply(model: &mut Model, system: &mut System, mut running: Option<&mut Runnin
                 model.association(index).and_then(|x| x.polls.get_mut(poll))
             {
                 model_poll.next = now.monotonic;
-                if let Some(running) = running {
-                    if running.assoc == index && running.work == Work::Poll(poll) {
-                        running.poll_demanded = true;
-                    }
+                if let Some(running) = running
+                    && running.assoc == index
+                    && running.work == Work::Poll(poll)
+                {
+                    running.poll_demanded = true;
                 }
             }
             // a removed poll isn't found
@@ -1233,6 +1225,9 @@ fn run(case: Case) -> Result<(), TestCaseError> {
                             association.complete(&running, outcome, now);
                         }
                         system.complete(task, outcome)?;
+                        // the next task may be looked for later: what this one left counts from now
+                        system.map.enter(system.now());
+                        system.map.schedule_ended();
                         if let Some(id) = running.user {
                             // the request the model expected is the one that ran
                             let reply = system.requests[usize::try_from(id)?].take();
@@ -1251,10 +1246,10 @@ fn run(case: Case) -> Result<(), TestCaseError> {
             }
             Op::Event(event) => apply(&mut model, &mut system, None, *event),
             Op::Sleep => {
-                if let Some(at) = wake.take() {
-                    if at > system.time {
-                        system.time = at;
-                    }
+                if let Some(at) = wake.take()
+                    && at > system.time
+                {
+                    system.time = at;
                 }
             }
             Op::Reconnect => {

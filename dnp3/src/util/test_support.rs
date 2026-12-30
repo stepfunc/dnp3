@@ -15,16 +15,17 @@
 use std::fmt::Debug;
 use std::future::Future;
 use std::io::Write;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+use tokio::io::{AsyncReadExt, DuplexStream};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::app::{Listener, MaybeAsync};
+use crate::app::Listener;
 use crate::link::EndpointAddress;
 use crate::master::{
     AssociationConfig, Classes, EventClasses, MasterApplication, NoReader, ReadHandler,
@@ -224,9 +225,9 @@ pub(crate) mod tls {
     use tokio::io::DuplexStream;
     use tokio_rustls::rustls;
     use tokio_rustls::rustls::pki_types::{IpAddr, ServerName};
-    use tokio_rustls::{client, server, TlsAcceptor, TlsConnector};
+    use tokio_rustls::{TlsAcceptor, TlsConnector, client, server};
 
-    use crate::tcp::tls::{MinTlsVersion, TlsClientConfig, TlsServerConfig};
+    use crate::tcp::tls::{MinTlsVersion, TlsClientConfig, TlsIdentityFiles, TlsServerConfig};
 
     /// The path of a file in the self-signed certificate directory
     pub(crate) fn cert(name: &str) -> PathBuf {
@@ -242,26 +243,22 @@ pub(crate) mod tls {
             .join(name)
     }
 
-    pub(crate) fn client_config(min: MinTlsVersion) -> TlsClientConfig {
-        TlsClientConfig::self_signed(
-            &cert("entity2_cert.pem"),
-            &cert("entity1_cert.pem"),
-            &cert("entity1_key.pem"),
-            None,
-            min,
+    /// The certificate and key of `name` in one of the directories of test certificates
+    pub(crate) fn identity(file: fn(&str) -> PathBuf, name: &str) -> TlsIdentityFiles {
+        TlsIdentityFiles::new(
+            &file(&format!("{name}_cert.pem")),
+            &file(&format!("{name}_key.pem")),
         )
-        .unwrap()
+    }
+
+    pub(crate) fn client_config(min: MinTlsVersion) -> TlsClientConfig {
+        TlsClientConfig::pin_certificate(&cert("entity2_cert.pem"), &identity(cert, "entity1"), min)
+            .unwrap()
     }
 
     pub(crate) fn server_config(min: MinTlsVersion) -> TlsServerConfig {
-        TlsServerConfig::self_signed(
-            &cert("entity1_cert.pem"),
-            &cert("entity2_cert.pem"),
-            &cert("entity2_key.pem"),
-            None,
-            min,
-        )
-        .unwrap()
+        TlsServerConfig::pin_certificate(&cert("entity1_cert.pem"), &identity(cert, "entity2"), min)
+            .unwrap()
     }
 
     /// The client of [`client_config`], built with rustls directly instead of this crate's
@@ -296,8 +293,8 @@ pub(crate) mod tls {
         client::TlsStream<DuplexStream>,
         server::TlsStream<DuplexStream>,
     ) {
-        let client_config = rustls_client(MinTlsVersion::V12.into());
-        let mut server_config = rustls_server(MinTlsVersion::V12.into());
+        let client_config = rustls_client(MinTlsVersion::V1_2.versions());
+        let mut server_config = rustls_server(MinTlsVersion::V1_2.versions());
         // session tickets are written after the client handshake completes and would fill the
         // duplex, stalling the server handshake
         server_config.send_tls13_tickets = 0;
@@ -343,6 +340,12 @@ pub(crate) fn proptest_config(cases: u32) -> proptest::test_runner::Config {
 /// Poll a future once with a waker that does nothing
 pub(crate) fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// Whether the other side has closed the connection of `peer`, after reading what it received. It
+/// doesn't wait, so a callback can look
+pub(crate) fn sees_close(peer: &Mutex<DuplexStream>) -> bool {
+    poll_once(pin!(peer.lock().unwrap().read_to_end(&mut Vec::new()))).is_ready()
 }
 
 /// The longest delay that can be added to `now`, found by binary search since the latest instant
@@ -485,10 +488,9 @@ impl Drop for Finished {
 struct TimedListener<T>(mpsc::UnboundedSender<(Instant, T)>);
 
 impl<T: Send + Sync> Listener<T> for TimedListener<T> {
-    fn update(&mut self, value: T) -> MaybeAsync<()> {
+    async fn update(&mut self, value: T) {
         // the test may have finished and dropped the receiver
         drop(self.0.send((Instant::now(), value)));
-        MaybeAsync::ready(())
     }
 }
 
@@ -502,13 +504,13 @@ pub(crate) struct Timeline<T> {
 }
 
 impl<T: Debug + PartialEq + Send + Sync + 'static> Timeline<T> {
-    pub(crate) fn new() -> (Box<dyn Listener<T>>, Self) {
+    pub(crate) fn new() -> (impl Listener<T>, Self) {
         let (tx, rx) = mpsc::unbounded_channel();
         let timeline = Self {
             start: Instant::now(),
             states: rx,
         };
-        (Box::new(TimedListener(tx)), timeline)
+        (TimedListener(tx), timeline)
     }
 
     /// The next state, and when it was reported

@@ -86,14 +86,12 @@ object GroupType {
   object AnalogOutputEvent extends Event
   object AnalogOutputCommandEvent extends Event
   object OctetStringEvent extends Event
-  object VirtualTerminalEvent extends Event
 
   object Command extends GroupType
   object Time extends GroupType
   object ClassData extends GroupType
   object FileControl extends GroupType
   object InternalIndications extends GroupType
-  object VirtualTerminalOutput extends GroupType
 
   object DeviceAttributes extends GroupType
 }

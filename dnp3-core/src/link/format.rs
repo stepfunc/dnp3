@@ -6,18 +6,11 @@
 
 use crate::link::constant;
 use crate::link::crc::{calc_crc, calc_crc_with_0564};
-use crate::link::error::LogicError;
 use crate::link::header::Header;
 
 use scursor::WriteCursor;
 
 use crate::util::BadWrite;
-
-impl From<BadWrite> for LogicError {
-    fn from(_: BadWrite) -> Self {
-        LogicError::Write
-    }
-}
 
 #[derive(Copy, Clone)]
 pub(crate) struct Payload<'a> {
@@ -142,8 +135,8 @@ fn format_frame<'a>(
 mod test {
     use super::super::test_data::*;
     use super::*;
-    use crate::link::header::AnyAddress;
     use crate::link::EndpointAddress;
+    use crate::link::header::AnyAddress;
 
     #[test]
     fn formats_ack() {
@@ -189,7 +182,9 @@ mod test {
         );
         assert_eq!(
             frame,
-            [0x05, 0x64, 0x06, 0xC4, 0x34, 0x12, 0xCD, 0xAB, 0xEF, 0xD1, 0xC0, 0x1D, 0x0A]
+            [
+                0x05, 0x64, 0x06, 0xC4, 0x34, 0x12, 0xCD, 0xAB, 0xEF, 0xD1, 0xC0, 0x1D, 0x0A
+            ]
         );
     }
 

@@ -10,16 +10,16 @@
 //! state, response buffers, handler callbacks and the access to its database, and the frames they
 //! send and receive; it has no clock, so your I/O code passes the time.
 
-mod admission;
+pub(crate) mod admission;
 mod broadcast;
 mod context;
 mod control;
 mod core;
 #[cfg(test)]
 pub(crate) mod core_harness;
-pub(crate) mod deferred;
 mod non_read;
 mod phase;
+pub(crate) mod queued;
 #[cfg(test)]
 mod receive_tests;
 mod request;

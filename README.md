@@ -1,10 +1,17 @@
 ![Step Function I/O](./sfio_logo.png)
 
-Commercial DNP3 library by [Step Function I/O](https://stepfunc.io/).
+Commercial DNP3 (IEEE 1815) library by [Step Function I/O](https://stepfunc.io/): a Subset Level 4 master
+and outstation in safe Rust, with bindings for C, C++, .NET and Java.
 
-Please see the [README](dnp3/README.md) for the core Rust library.
+- [dnp3](dnp3/README.md): the master and outstation on Tokio, with TCP, TLS, UDP and serial transports.
+  Start here. The bindings are built on it.
+- [dnp3-core](dnp3-core/README.md): the `no_std` sans-I/O protocol stack that dnp3 runs, for embedded
+  targets and for applications with a runtime or an I/O loop of their own.
 
-Refer to the [CHANGELOG](CHANGELOG.md) for a release history.
+The [guide](https://docs.stepfunc.io/dnp3/2.0.0-M1/guide/) explains the library's concepts and configuration
+in Rust and every binding, and the [changelog](CHANGELOG.md) lists what changed in each release. The guide's
+[interoperability page](https://docs.stepfunc.io/dnp3/2.0.0-M1/guide/docs/interop#subset-levels) names the one Level 4 request the outstation
+refuses by design and the features beyond Level 4.
 
 # License
 

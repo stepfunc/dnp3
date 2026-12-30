@@ -6,7 +6,6 @@
 
 pub(crate) mod bit;
 pub(crate) mod bytes;
-pub(crate) mod cost;
 pub(crate) mod count;
 pub(crate) mod free_format;
 #[cfg(test)]
@@ -16,4 +15,6 @@ pub(crate) mod options;
 pub(crate) mod parser;
 pub(crate) mod prefix;
 pub(crate) mod range;
+#[cfg(test)]
+mod test_support;
 pub(crate) mod traits;

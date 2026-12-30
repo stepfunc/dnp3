@@ -7,7 +7,6 @@
 use crate::app::control::*;
 use crate::app::measurement::*;
 use crate::app::{FunctionCode, QualifierCode};
-use crate::util::bit::bits::{BIT_6, BIT_7};
 
 impl Group12Var1 {
     /// construct a `Group12Var1` instance. The status field is automatically set to `CommandStatus::Success`
@@ -94,7 +93,7 @@ impl Group41Var4 {
 
 impl WireFlags for BinaryInput {
     fn get_wire_flags(&self) -> u8 {
-        self.flags.with_bits_set_to(BIT_7, self.value).value
+        self.flags.with_bits_set_to(Flags::STATE, self.value).value
     }
 }
 
@@ -102,15 +101,15 @@ impl WireFlags for DoubleBitBinaryInput {
     fn get_wire_flags(&self) -> u8 {
         let pair = self.value.to_bit_pair();
         self.flags
-            .with_bits_set_to(BIT_7, pair.high)
-            .with_bits_set_to(BIT_6, pair.low)
+            .with_bits_set_to(Flags::STATE, pair.high)
+            .with_bits_set_to(Flags::DOUBLE_BIT_LOW, pair.low)
             .value
     }
 }
 
 impl WireFlags for BinaryOutputStatus {
     fn get_wire_flags(&self) -> u8 {
-        self.flags.with_bits_set_to(BIT_7, self.value).value
+        self.flags.with_bits_set_to(Flags::STATE, self.value).value
     }
 }
 
@@ -148,16 +147,6 @@ impl AnalogConversions for AnalogInput {
     }
 }
 
-impl AnalogConversions for FrozenAnalogInput {
-    fn get_value(&self) -> f64 {
-        self.value
-    }
-
-    fn get_flags(&self) -> Flags {
-        self.flags
-    }
-}
-
 impl AnalogConversions for AnalogOutputStatus {
     fn get_value(&self) -> f64 {
         self.value
@@ -173,12 +162,14 @@ impl CommandStatus {
         self == CommandStatus::Success
     }
 
+    /// true if the status encodes to a byte that parses back to this same status: false for an
+    /// `Unknown` that holds a defined value, such as `Unknown(0)`, which is sent as `Success`
+    pub(crate) fn is_canonical(self) -> bool {
+        Self::from(self.as_u8()) == self
+    }
+
     pub(crate) fn first_error(&self, other: Self) -> Self {
-        if self.is_success() {
-            other
-        } else {
-            *self
-        }
+        if self.is_success() { other } else { *self }
     }
 }
 

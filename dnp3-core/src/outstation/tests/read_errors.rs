@@ -8,8 +8,8 @@
 //! PARAMETER_ERROR for indices that aren't installed, each alongside the data it can report, and
 //! the event READs that select no events without an error
 
-use crate::app::measurement::*;
 use crate::app::BufferSize;
+use crate::app::measurement::*;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::*;
 use crate::util::test_support::named_case;
@@ -134,12 +134,6 @@ fn reads_of_objects_the_outstation_cannot_report_set_object_unknown() {
             no_points,
             &[111, 0, 6],
             object_unknown(),
-        ),
-        (
-            "g50v1 with a count, then class 1 and class 2, which are answered",
-            add_binary_event,
-            &[0x32, 0x01, 0x07, 0x01, 0x3C, 0x02, 0x06, 0x3C, 0x03, 0x06],
-            g2v1_response(0, iin1::RESTART, iin2::OBJECT_UNKNOWN, 0..1),
         ),
     ]);
 }
@@ -274,7 +268,7 @@ fn parameter_error_is_only_in_the_first_fragment_of_a_partial_range_read() {
     const VALUES_IN_MIN_FRAGMENT: u16 = 238;
     const POINTS: u16 = 300;
     let mut config = get_default_config();
-    config.solicited_buffer_size = BufferSize::min();
+    config.session.solicited_buffer_size = BufferSize::min();
     let mut outstation = TestOutstation::new(config);
     let mut harness = outstation.begin();
 

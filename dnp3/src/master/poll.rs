@@ -4,29 +4,12 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::Period;
 use crate::app::Shutdown;
-use crate::link::EndpointAddress;
 use crate::master::MasterApplication;
-use crate::master::PollError;
-use crate::master::ReadRequest;
+use crate::master::messages::Message;
 use dnp3_core::master::PollId;
 
-use crate::master::promise::Promise;
-
-use crate::master::Channel;
-
-pub(crate) enum PollMsg {
-    /// replies with the id of the new poll
-    Add(
-        EndpointAddress,
-        ReadRequest,
-        Period,
-        Promise<Result<PollId, PollError>>,
-    ),
-    Remove(PollId),
-    Demand(PollId),
-}
+use crate::master::MasterChannel;
 
 /// Handle to a poll bound to a master association
 ///
@@ -34,7 +17,7 @@ pub(crate) enum PollMsg {
 /// keeps the master running while it exists.
 #[must_use = "dropping the handle leaves the poll running, but the master shuts down once its channel and every handle to it are dropped"]
 pub struct PollHandle<A: MasterApplication> {
-    channel: Channel<A>,
+    channel: MasterChannel<A>,
     pub(crate) id: PollId,
 }
 
@@ -57,23 +40,20 @@ impl<A: MasterApplication> std::fmt::Debug for PollHandle<A> {
 }
 
 impl<A: MasterApplication> PollHandle<A> {
-    pub(crate) fn new(channel: Channel<A>, id: PollId) -> Self {
+    pub(crate) fn new(channel: MasterChannel<A>, id: PollId) -> Self {
         Self { channel, id }
     }
 
     /// Flag the poll for immediate execution prior to its period elapsing
     ///
-    /// If the poll is running, it runs again as soon as that run completes.
+    /// If the poll is running, it runs again as soon as that run completes. This has no
+    /// effect, and doesn't fail, if the poll was removed or can never run because of its request.
     pub async fn demand(&self) -> Result<(), Shutdown> {
-        self.channel
-            .send_poll_message(PollMsg::Demand(self.id))
-            .await
+        self.channel.sender.send(Message::DemandPoll(self.id)).await
     }
 
     /// Remove the poll from the association
     pub async fn remove(self) -> Result<(), Shutdown> {
-        self.channel
-            .send_poll_message(PollMsg::Remove(self.id))
-            .await
+        self.channel.sender.send(Message::RemovePoll(self.id)).await
     }
 }

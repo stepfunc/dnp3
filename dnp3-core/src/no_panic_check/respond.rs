@@ -19,36 +19,37 @@
 //!
 //! Checked, and what each covers:
 //!
-//! - [`select`]: admission of the event headers of any parsed request, as `Database::admit`
-//!   prices them: the rule mapping each header to the records it names, under the
-//!   request's function, the budget scaled to the database, and each event header charged the
-//!   buffer's capacity. Then, if it's admitted, `ReadHeaders` (the mapping of each header to what
-//!   it selects, and the error and summary for the ones READ doesn't support), the reset, and
-//!   event selection by class and by type with any count, with its IIN2 bits, dispatched as
+//! - [`select`]: admission's `check` of any parsed request against any maximum of headers
+//!   outside a READ: the count of those headers and the work of each header by its shape, with
+//!   saturating sums. Then, whatever the check decided, `ReadHeaders` (the mapping of each header
+//!   to what it selects, and the error and summary for the ones READ doesn't support), the reset,
+//!   and event selection by class and by type with any count, with its IIN2 bits, dispatched as
 //!   `Database::select_read` does
-//! - [`budget`]: `WorkBudget` with any sizes, charged any sequence of counts to either pool, each
-//!   count stopped at the pool's limit as a range's count is
 //! - [`respond`]: the event writers for solicited responses, every variation, with and without
 //!   CTO, the removal of an event that can't fit before any other is written, the progress that
-//!   decides whether a fragment continues, and the overflow the response reports
+//!   decides whether a fragment continues, and the IIN bits the response reports for the overflow
+//!   and the classes with unwritten events
 //! - [`unsolicited`]: `unwritten_events`, which counts the events an unsolicited hold waits for,
 //!   and `write_unsolicited`, which selects from a reset and writes the events with the progress
 //!   that decides whether a hold's batch continues
 //! - [`insert`]: `EventBuffer::insert` for every fixed-size type and `insert_event` for octet
 //!   strings, whose bytes are allocated outside the check: the per-class maximum, eviction of the
-//!   oldest event of a full class, and the event list's slots
+//!   oldest event of a full class, and the event queues' slots
 //! - [`confirm`]: `clear_written`, which removes the written events after a confirm and passes
 //!   each id on, recomputes the overflow and returns the counts that remain
 //! - [`discard`]: `remove_unselected_by_class`
-//! - [`static_points`]: `write_points` for every static type and `write_dead_bands`, with any
+//! - [`static_points`]: `write_points` for every static type and analog input dead-bands, with any
 //!   points, default and requested variations, and range: the choice and promotion of each
 //!   point's variation, every static encoder, packing of bits and double bits, and the range to
 //!   resume at when a point doesn't fit. A continuation is another call with the rest of the
 //!   range, which the input ranges already include
 //! - [`attributes`]: `write_attr_list` (g0v255) for any set and list, and `write_attribute` for
 //!   any attribute, each written whole or rolled back
-//! - [`defer`]: `DeferredRead::set`, which stores what a READ selects while the outstation waits
-//!   for a confirm, and logs the headers that don't fit
+//! - [`device`]: `write_iin` (g80v1) for any range and internal indications, and `write_time`
+//!   (g50v1) for any time or none, each written whole or rolled back
+//! - [`hold`]: `QueuedRead::hold`, which queues the headers a READ selects, through `load` as
+//!   for every READ, or keeps the IIN2 of one rejected whole, and holds it while the outstation
+//!   waits for a confirm, and logs the headers that don't fit
 //!
 //! Not checked: anything that walks or searches a `BTreeMap`, which holds the static points and
 //! the attributes. Its navigation steps through checked unwraps that rely on the tree's
@@ -56,12 +57,11 @@
 //! depending on inlining, so a proof can't rest on it; see #846. That leaves out static
 //! selection (class 0 and static headers, including snapshot copying, class 0 configuration and
 //! the push of each selected range), `StaticDatabase::write`'s walk and its loop over the
-//! selected ranges, attribute selection and the attribute writer's loop over the selection, and
-//! the count of the points installed in a range or named by an index list that admission makes. Also not checked:
-//! `Database::admit`, `select_read`, `write_response_headers` and `DeferredRead::select` as
-//! wholes, since they reach those maps, and `Database::update`, which finds the point in its map
-//! before inserting the event; allocating an octet string event's bytes; the database mutex and
-//! its notification; the session's assembly of READ responses and its logging; clocks; the
+//! selected ranges, and attribute selection and the attribute writer's loop over the selection.
+//! Also not checked: `select_read`, `write_response_headers` and `QueuedRead::select` as wholes,
+//! since they reach those maps, and `Database::update`, which finds the point in its map before
+//! inserting the event; allocating an octet string event's bytes; the database mutex and its
+//! notification; the session's assembly of READ responses and its logging; clocks; the
 //! application, information and control callbacks; the transport and I/O; and the `Tracing`
 //! log.
 
@@ -69,31 +69,28 @@ use core::hint::black_box;
 
 use scursor::WriteCursor;
 
+use crate::app::EventClasses;
 use crate::app::attr::{AttrItem, AttrProp, AttrSet, BadAttribute, OwnedAttribute};
 use crate::app::measurement::*;
-use crate::app::parse::cost::{names, Named};
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
-use crate::app::EventClasses;
-use crate::app::{Iin2, QualifierCode, Sequence, Variation};
-use crate::driver::PhysAddr;
-use crate::link::header::Destination;
+use crate::app::{Iin, Iin1, Iin2, QualifierCode, Sequence, Timestamp, Variation};
 use crate::link::EndpointAddress;
+use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::details::attrs::{write_attr_list, write_attribute};
-use crate::outstation::database::details::budget::{Pool, WorkBudget};
-use crate::outstation::database::details::event::buffer::Event;
 use crate::outstation::database::details::event::log::UnsendableEvent;
+use crate::outstation::database::details::event::record::Event;
 use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::range::static_db::{
-    write_dead_bands, write_points, IndexRange, VariationRange,
+    IndexRange, write_iin, write_points, write_time,
 };
-use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::read::{ReadHeader, ReadHeaders};
 use crate::outstation::database::*;
 use crate::outstation::read_log::ReadLog;
-use crate::outstation::session::deferred::DeferredRead;
+use crate::outstation::session::admission;
+use crate::outstation::session::queued::QueuedRead;
 use crate::outstation::target::Unsupported;
-use crate::transport::{FragmentAddr, FragmentInfo};
+use crate::transport::FragmentAddr;
 use crate::util::skipped::Count;
 
 use super::Source;
@@ -106,15 +103,11 @@ impl ReadLog for Quiet {
         black_box((header, count));
     }
 
-    fn attr_selection_full(max: usize, refused: usize) {
-        black_box((max, refused));
-    }
-
     fn attr_not_encodable(err: BadAttribute) {
         black_box(err);
     }
 
-    fn deferred_capacity(max: usize, header: (Variation, QualifierCode), count: Count) {
+    fn header_capacity(max: usize, header: (Variation, QualifierCode), count: Count) {
         black_box((max, header, count));
     }
 
@@ -124,58 +117,47 @@ impl ReadLog for Quiet {
 }
 
 #[no_panic::no_panic]
-fn select(db: &mut Database, headers: &HeaderCollection) -> Option<Iin2> {
-    let mut budget = db.inner.work_budget();
-    for header in headers.iter() {
-        if let Some(Named::Read(ReadHeader::Event(target, _))) = names(headers.function(), header) {
-            let records = db.inner.event_records(target);
-            budget.charge(Pool::Event, records).ok()?;
-        }
-    }
+fn select(db: &mut Database, headers: &HeaderCollection, max_non_read_headers: u16) -> Iin2 {
+    // selection doesn't depend on the check, so it's covered whatever the check decides
+    black_box(admission::check(headers, max_non_read_headers).err());
 
-    db.inner.reset();
+    db.reset();
     let mut headers = ReadHeaders::new(headers);
     let mut iin2 = Iin2::default();
     for (header, _read_with) in headers.by_ref() {
         if let ReadHeader::Event(target, limit) = header {
-            iin2 |= db.inner.select_events(target, limit);
+            iin2 |= db.select_events(target, limit);
         }
     }
-    Some(iin2 | headers.finish::<Quiet>())
-}
-
-#[no_panic::no_panic]
-fn budget(static_records: usize, event_capacity: usize, charges: &[(bool, usize)]) {
-    let mut budget = WorkBudget::new(static_records, event_capacity);
-    for (is_static, records) in charges {
-        let pool = if *is_static {
-            Pool::Static
-        } else {
-            Pool::Event
-        };
-        let counted = (*records).min(budget.limit(pool));
-        black_box(budget.charge(pool, counted).err());
-    }
+    iin2 | headers.finish::<Quiet>()
 }
 
 #[no_panic::no_panic]
 fn respond(db: &mut Database, buffer: &mut [u8]) {
     let mut cursor = WriteCursor::new(buffer);
-    let (num_events, progress) = db.inner.write_events::<Quiet>(&mut cursor);
+    let (num_events, progress) = db.write_events::<Quiet>(&mut cursor);
     black_box((num_events, progress == WriteProgress::Complete));
     black_box(cursor.written());
-    black_box(db.inner.report_overflow());
+    black_box(db.events_info_for_response().iin());
 }
 
 #[no_panic::no_panic]
 fn attributes(set: AttrSet, items: &[AttrItem], attr: &OwnedAttribute, buffer: &mut [u8]) {
     let mut cursor = WriteCursor::new(buffer);
-    let list = write_attr_list(set, &mut cursor, items.iter().copied());
+    let list = write_attr_list(set, &mut cursor, items.len(), items.iter().copied());
     let attr = write_attribute::<Quiet>(&mut cursor, attr);
     black_box((
         list == WriteProgress::Complete,
         attr == WriteProgress::Complete,
     ));
+    black_box(cursor.written());
+}
+
+#[no_panic::no_panic]
+fn device(range: IndexRange, iin: Iin, time: Option<Timestamp>, buffer: &mut [u8]) {
+    let mut cursor = WriteCursor::new(buffer);
+    black_box(write_iin(&mut cursor, range, iin).is_ok());
+    black_box(write_time(&mut cursor, time).is_ok());
     black_box(cursor.written());
 }
 
@@ -223,7 +205,7 @@ fn write<T: Family>(
     range: IndexRange,
     variation: Option<T::StaticVariation>,
     points: &[(u16, T, T::StaticVariation)],
-) -> Result<(), VariationRange> {
+) -> Result<(), IndexRange> {
     let points = points
         .iter()
         .map(|(index, value, default)| (*index, value, *default));
@@ -244,8 +226,10 @@ fn static_points(points: &Points, range: IndexRange, buffer: &mut [u8]) {
         Points::AnalogOutputStatus(points, variation) => write(cursor, range, *variation, points),
         Points::OctetString(points) => write(cursor, range, None, points),
         Points::DeadBand(dead_bands, variation) => {
-            let dead_bands = dead_bands.iter().map(|(index, value)| (*index, value));
-            write_dead_bands(cursor, range, *variation, dead_bands)
+            let dead_bands = dead_bands
+                .iter()
+                .map(|(index, value)| (*index, value, AnalogInputDeadBandVariation::Group34Var3));
+            write_points(cursor, range, *variation, dead_bands)
         }
     };
     black_box(result.err());
@@ -255,7 +239,7 @@ fn static_points(points: &Points, range: IndexRange, buffer: &mut [u8]) {
 #[no_panic::no_panic]
 fn unsolicited(db: &mut Database, classes: EventClasses, buffer: &mut [u8]) {
     let mut cursor = WriteCursor::new(buffer);
-    black_box(db.inner.unwritten_events(classes));
+    black_box(db.unwritten_events(classes));
     let (num_events, progress) = db.write_unsolicited::<Quiet>(classes, &mut cursor);
     black_box((num_events, progress == WriteProgress::Complete));
     black_box(cursor.written());
@@ -276,7 +260,7 @@ enum NewEvent {
 
 #[no_panic::no_panic]
 fn insert(db: &mut Database, index: u16, class: EventClass, event: NewEvent) {
-    let buffer = db.inner.event_buffer();
+    let buffer = db.event_buffer();
     let result = match event {
         NewEvent::Binary(value, variation) => buffer.insert(index, class, &value, variation),
         NewEvent::DoubleBitBinary(value, variation) => {
@@ -299,7 +283,7 @@ fn insert(db: &mut Database, index: u16, class: EventClass, event: NewEvent) {
 
 #[no_panic::no_panic]
 fn confirm(db: &mut Database) {
-    let remaining = db.inner.event_buffer().clear_written(|id| {
+    let remaining = db.event_buffer().clear_written(|id| {
         black_box(id);
     });
     black_box(remaining);
@@ -307,19 +291,19 @@ fn confirm(db: &mut Database) {
 
 #[no_panic::no_panic]
 fn discard(db: &mut Database, classes: EventClasses) {
-    black_box(db.inner.event_buffer().remove_unselected_by_class(classes));
+    black_box(db.event_buffer().remove_unselected_by_class(classes));
 }
 
 #[no_panic::no_panic]
-fn defer(
-    deferred: &mut DeferredRead,
+fn hold(
+    queued: &mut QueuedRead,
     hash: u64,
     seq: Sequence,
-    info: FragmentInfo,
+    from: FragmentAddr,
     headers: HeaderCollection,
 ) {
-    deferred.set::<Quiet>(hash, seq, info, headers);
-    black_box(deferred.is_set());
+    queued.hold::<Quiet>(hash, seq, from, Ok(headers));
+    black_box(queued.held().is_some());
 }
 
 fn class(source: &mut Source) -> Option<EventClass> {
@@ -645,15 +629,11 @@ fn event_class(source: &mut Source) -> EventClass {
     source.pick(&[EventClass::Class1, EventClass::Class2, EventClass::Class3])
 }
 
-fn fragment_info(source: &mut Source) -> FragmentInfo {
-    let addr = FragmentAddr {
+fn fragment_addr(source: &mut Source) -> FragmentAddr {
+    FragmentAddr {
         link: EndpointAddress::raw(source.u16()),
-        phys: PhysAddr::NONE,
-    };
-    FragmentInfo::new(
-        addr,
-        Destination::Station(EndpointAddress::raw(source.u16())),
-    )
+        phys: source.phys_addr(),
+    }
 }
 
 fn event_buffer_config(source: &mut Source) -> EventBufferConfig {
@@ -689,7 +669,7 @@ fn responses(source: &mut Source) {
         class_zero_config(source),
         event_buffer_config(source),
     );
-    let mut deferred = DeferredRead::new(source.u16());
+    let mut queued = QueuedRead::new(source.u16().into());
     let ops = source.len();
     for _ in 0..ops {
         match source.u8() % 13 {
@@ -712,7 +692,7 @@ fn responses(source: &mut Source) {
                 let request = source.bytes();
                 if let Ok(fragment) = ParsedFragment::parse(parse_options(source), &request) {
                     if let Ok(headers) = fragment.objects {
-                        black_box(select(&mut db, &headers));
+                        black_box(select(&mut db, &headers, source.u16()));
                     }
                 }
             }
@@ -729,11 +709,11 @@ fn responses(source: &mut Source) {
                 if let Ok(fragment) = ParsedFragment::parse(parse_options(source), &request) {
                     if let Ok(headers) = fragment.objects {
                         let (hash, seq) = (source.u64(), Sequence::new(source.u8()));
-                        defer(&mut deferred, hash, seq, fragment_info(source), headers);
+                        hold(&mut queued, hash, seq, fragment_addr(source), headers);
                     }
                 }
             }
-            8 => deferred.clear(),
+            8 => queued.clear(),
             9 => {
                 let (index, class) = (source.u16(), event_class(source));
                 if let Some(event) = new_event(source) {
@@ -744,9 +724,12 @@ fn responses(source: &mut Source) {
             10 => confirm(&mut db),
             11 => discard(&mut db, event_classes(source)),
             _ => {
-                let (static_records, event_capacity) = (source.len(), source.len());
-                let charges = source.many(|source| (source.bool(), source.len()));
-                budget(static_records, event_capacity, &charges);
+                let range = IndexRange::new(source.u16(), source.u16());
+                let iin = Iin::new(Iin1::new(source.u8()), Iin2::new(source.u8()));
+                let time = source.bool().then(|| Timestamp::new(source.u64()));
+                if let Some(range) = range {
+                    device(range, iin, time, &mut source.buffer());
+                }
             }
         }
     }

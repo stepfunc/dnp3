@@ -8,8 +8,9 @@
 //! ([`proptest_config`]), the wall-clock bound of a synchronous test ([`WallClockBound`]), the poll
 //! budget of a synchronous core harness ([`Progress`]), how it gives a core's reads their bytes
 //! ([`feed`]) and collects what the core sends ([`FrameCollector`], [`Sent`]), table rows that name
-//! themselves when they fail ([`named_case`]), polling a future once, link frames and outstation
-//! configurations
+//! themselves when they fail ([`named_case`]), polling a future once, link frames, outstation
+//! configurations, and the selection of a READ's headers without the outstation's header limit
+//! ([`select_read`])
 
 use alloc::sync::Arc;
 use core::fmt::{Debug, Display};
@@ -21,14 +22,22 @@ use std::io::Write;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::driver::token::{Action, Core, Input, Read};
+use scursor::WriteCursor;
+
+use crate::app::Iin2;
+use crate::app::parse::parser::HeaderCollection;
 use crate::driver::PhysAddr;
-use crate::link::constant::LINK_HEADER_LENGTH;
-use crate::link::{test_data, EndpointAddress, LinkRole};
+use crate::driver::token::{Action, Core, Input, Read};
+use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
+use crate::link::{EndpointAddress, LinkRole, test_data};
 use crate::master::completion::Completions;
 use crate::master::{self, Master, MasterApplication};
-use crate::outstation::database::DatabaseAccess;
+use crate::outstation::database::read::{DeviceValues, ReadHeaders};
+use crate::outstation::database::{Database, DatabaseAccess};
+use crate::outstation::read_log::Tracing;
 use crate::outstation::{self, Outstation, OutstationApplication};
+use crate::transport::sequence::Sequence;
+use crate::transport::writer::{Position, format_segment};
 use crate::util::clock::{MonotonicTime, Now};
 
 /// request link status from outstation 1024 to master 1, and the master's reply
@@ -258,7 +267,7 @@ pub(crate) fn feed<'a, C: Core, S: PollSession<C>>(
 ///
 /// Each frame must be the role's unconfirmed user data or its link status request, and go where
 /// the frames before it in the transmission went. Only the first segment of a fragment carries FIR,
-/// and only the last carries FIN, which must agree with whether `written` ended the transmission.
+/// and only the last carries FIN, which must agree with whether `commit` ended the transmission.
 /// A link status request is a transmission of its own, and a transmission takes no more than a
 /// bound of frames.
 pub(crate) struct FrameCollector {
@@ -427,4 +436,47 @@ mod tests {
         assert_eq!(master.kind(&OUTSTATION_REQUEST), None);
         assert_eq!(master.kind(&MASTER_REQUEST), Some(Frame::LinkStatusRequest));
     }
+}
+
+/// Select every header of a READ that READ supports, with no header limit, returning the IIN2
+/// bits of the headers it can't select and of those READ doesn't support
+///
+/// The internal indications and time it selects are the defaults. The outstation selects a READ
+/// from its header queue instead, which has the header limit.
+pub(crate) fn select_read(db: &mut Database, headers: &HeaderCollection) -> Iin2 {
+    let mut read = ReadHeaders::new(headers);
+    let supported = read.by_ref().map(|(header, _read_with)| header);
+    let selected = db.select_read(supported, DeviceValues::default());
+    selected | read.finish::<Tracing>()
+}
+
+/// The link frames that carry `fragment` from `source` in `role` to `destination`, as unconfirmed
+/// user data numbered from `seq`, as a peer sends them
+pub(crate) fn fragment_frames(
+    role: LinkRole,
+    source: EndpointAddress,
+    destination: EndpointAddress,
+    seq: &mut Sequence,
+    fragment: &[u8],
+) -> Vec<u8> {
+    let mut segments: Vec<&[u8]> =
+        crate::util::chunks::<_, MAX_APP_BYTES_PER_FRAME>(fragment).collect();
+    // an empty fragment still takes a segment
+    if segments.is_empty() {
+        segments.push(&[]);
+    }
+    let last = segments.len().saturating_sub(1);
+    let mut frames = Vec::new();
+    for (index, chunk) in segments.into_iter().enumerate() {
+        let mut buffer = [0; MAX_LINK_FRAME_LENGTH];
+        let mut cursor = WriteCursor::new(&mut buffer);
+        let position = Position {
+            first: index == 0,
+            last: index == last,
+        };
+        let (_, data) =
+            format_segment(role, source, destination, seq, position, chunk, &mut cursor).unwrap();
+        frames.extend_from_slice(data.frame);
+    }
+    frames
 }

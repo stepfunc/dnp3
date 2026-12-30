@@ -8,7 +8,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Instant;
 
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 
 use dnp3::app::measurement::*;
 use dnp3::app::*;
@@ -268,7 +268,7 @@ impl Pair {
 
     async fn spawn(config: TestConfig) -> Self {
         let (server, outstation) = Self::spawn_outstation(config).await;
-        let assigned_port = server.local_addr().unwrap().port();
+        let assigned_port = server.local_addr().port();
         let (master, assoc, measurements, rx) = Self::spawn_master(assigned_port, config).await;
 
         Self {
@@ -324,7 +324,7 @@ impl Pair {
             .add_outstation(Self::get_outstation_config(), db, PerfOutstationApplication)
             .unwrap();
         let task = server
-            .add_channel(builder, AddressFilter::Any, NullListener::create())
+            .add_channel(builder, AddressFilter::Any, NullListener)
             .unwrap();
         tokio::spawn(task.run());
         channel.enable();
@@ -364,7 +364,10 @@ impl Pair {
             .unwrap()
             .into_handle();
 
-        let client = TcpClient::new(EndpointList::new(format!("127.0.0.1:{port}")));
+        let client = TcpClient::new(EndpointList::new(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port,
+        )));
         tokio::spawn(builder.tcp_client(client).run());
         master.enable();
 

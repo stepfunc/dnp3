@@ -26,8 +26,9 @@ import org.junit.jupiter.api.Timeout;
 // cross the boundary: a class 0 read returns the outstation's values, and a direct operate
 // reaches the outstation's application, on a channel of one outstation and of two.
 class SmokeTest {
-  static final String ENDPOINT = "127.0.0.1:20104";
-  static final String MULTI_DROP_ENDPOINT = "127.0.0.1:20105";
+  static final String HOST = "127.0.0.1";
+  static final UShort PORT = ushort(20104);
+  static final UShort MULTI_DROP_PORT = ushort(20105);
   static final UShort OUTSTATION_ADDRESS = ushort(1024);
   static final UShort MASTER_ADDRESS = ushort(1);
   static final long WAIT_TIMEOUT_SECONDS = 10;
@@ -102,8 +103,8 @@ class SmokeTest {
   void masterReadsAndOperatesOutstation() throws Exception {
     Runtime runtime = new Runtime(new RuntimeConfig().withNumCoreThreads(ushort(2)));
     try {
-      OutstationServer server =
-          OutstationServer.create(runtime, new TcpServer(ENDPOINT), LinkErrorMode.CLOSE);
+      OutstationServerBuilder serverBuilder =
+          new OutstationServerBuilder(new TcpServerConfig(HOST, PORT), LinkErrorMode.CLOSE);
       // the CROB select throws
       TestOutstationApplication application =
           new TestOutstationApplication() {
@@ -113,34 +114,34 @@ class SmokeTest {
               throw new IllegalStateException("the select fails");
             }
           };
-      OutstationBuilder builder = new OutstationBuilder();
+      OutstationChannelBuilder builder = new OutstationChannelBuilder();
       builder.setWriteTimeout(Duration.ofSeconds(10));
       addOutstation(builder, OUTSTATION_ADDRESS, application, true, 42.0);
       OutstationChannel outstationChannel =
-          server.addChannel(builder, AddressFilter.any(), state -> {});
-      // the started channel took the builder: what's left only reports that it was consumed
+          serverBuilder.addChannel(builder, AddressFilter.any(), state -> {});
+      // adding the channel took the builder: what's left only reports that it was consumed
       ParamException consumed =
-          assertThrows(ParamException.class, () -> builder.setWriteTimeout(Duration.ofSeconds(10)));
+          assertThrows(
+              ParamException.class,
+              () -> addOutstation(builder, ushort(1025), application, true, 42.0));
       assertEquals(ParamError.CONSUMED, consumed.error);
-      server.bind();
+      OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
       // a channel starts disabled
       outstationChannel.enable();
 
       CompletableFuture<Void> connected = new CompletableFuture<>();
-      TcpClient client = new TcpClient(new EndpointList(ENDPOINT));
-      client.setListener(
-          state -> {
-            if (state == ClientState.CONNECTED) {
-              connected.complete(null);
-            }
-          });
       MasterChannelConfig channelConfig = new MasterChannelConfig(MASTER_ADDRESS);
       channelConfig.setWriteTimeout(Duration.ofSeconds(10));
-      MasterChannel channel = MasterChannel.startTcpClient(runtime, channelConfig, client);
-      // the channel took the client: what's left only reports that it was consumed
-      ParamException clientConsumed =
-          assertThrows(ParamException.class, () -> client.setNoDelay(false));
-      assertEquals(ParamError.CONSUMED, clientConsumed.error);
+      MasterChannel channel =
+          MasterChannel.createTcpClient(
+              runtime,
+              new TcpClientConfig(new EndpointList(HOST, PORT)),
+              channelConfig,
+              state -> {
+                if (state == ClientState.CONNECTED) {
+                  connected.complete(null);
+                }
+              });
       // no startup integrity poll or unsolicited setup, so only the test's own requests are made
       TestReadHandler readHandler = new TestReadHandler();
       AssociationId association =
@@ -191,7 +192,6 @@ class SmokeTest {
                   channel
                       .sendAndExpectEmptyResponse(
                           association, FunctionCode.ASSIGN_CLASS, assignClass)
-                      .toCompletableFuture()
                       .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS));
       assertEquals(
           EmptyResponseError.IIN_ERROR, ((EmptyResponseException) refused.getCause()).error);
@@ -213,26 +213,28 @@ class SmokeTest {
       UShort secondAddress = ushort(1025);
       TestOutstationApplication firstControls = new TestOutstationApplication();
       TestOutstationApplication secondControls = new TestOutstationApplication();
-      OutstationBuilder builder = new OutstationBuilder();
+      OutstationChannelBuilder builder = new OutstationChannelBuilder();
       addOutstation(builder, OUTSTATION_ADDRESS, firstControls, true, 42.0);
       addOutstation(builder, secondAddress, secondControls, false, 7.0);
-      OutstationServer server =
-          OutstationServer.create(runtime, new TcpServer(MULTI_DROP_ENDPOINT), LinkErrorMode.CLOSE);
+      OutstationServerBuilder serverBuilder =
+          new OutstationServerBuilder(
+              new TcpServerConfig(HOST, MULTI_DROP_PORT), LinkErrorMode.CLOSE);
       OutstationChannel outstationChannel =
-          server.addChannel(builder, AddressFilter.any(), state -> {});
-      server.bind();
+          serverBuilder.addChannel(builder, AddressFilter.any(), state -> {});
+      OutstationServer server = OutstationServer.startTcp(runtime, serverBuilder);
       outstationChannel.enable();
 
       CompletableFuture<Void> connected = new CompletableFuture<>();
-      TcpClient client = new TcpClient(new EndpointList(MULTI_DROP_ENDPOINT));
-      client.setListener(
-          state -> {
-            if (state == ClientState.CONNECTED) {
-              connected.complete(null);
-            }
-          });
       MasterChannel channel =
-          MasterChannel.startTcpClient(runtime, new MasterChannelConfig(MASTER_ADDRESS), client);
+          MasterChannel.createTcpClient(
+              runtime,
+              new TcpClientConfig(new EndpointList(HOST, MULTI_DROP_PORT)),
+              new MasterChannelConfig(MASTER_ADDRESS),
+              state -> {
+                if (state == ClientState.CONNECTED) {
+                  connected.complete(null);
+                }
+              });
       TestReadHandler firstReads = new TestReadHandler();
       TestReadHandler secondReads = new TestReadHandler();
       AssociationId first =
@@ -265,7 +267,7 @@ class SmokeTest {
 
   // add an outstation at `address` whose binary and analog inputs 0 have the values given
   static Outstation addOutstation(
-      OutstationBuilder builder,
+      OutstationChannelBuilder builder,
       UShort address,
       OutstationApplication application,
       boolean binary,
@@ -293,17 +295,13 @@ class SmokeTest {
   static void readClass0(MasterChannel channel, AssociationId association) throws Exception {
     ReadRequest request = new ReadRequest();
     request.addClasses(true, false, false, false);
-    channel
-        .read(association, request)
-        .toCompletableFuture()
-        .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+    channel.read(association, request).get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
   }
 
   // a direct operate of a latch on at index 0
   static void latchOn(MasterChannel channel, AssociationId association) throws Exception {
     channel
         .operate(association, CommandMode.DIRECT_OPERATE, latchOnCommand())
-        .toCompletableFuture()
         .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
   }
 
@@ -334,7 +332,6 @@ class SmokeTest {
             () ->
                 channel
                     .operate(association, mode, commands)
-                    .toCompletableFuture()
                     .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS));
     assertEquals(expected, ((CommandException) failed.getCause()).error);
   }

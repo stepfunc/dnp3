@@ -11,13 +11,14 @@ use std::collections::VecDeque;
 
 use crate::decode::DecodeLevel;
 use crate::driver::PhysAddr;
+use crate::link::LinkConfig;
+use crate::link::LinkErrorMode;
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{AnyAddress, ControlField, Header};
 use crate::link::layer::Local;
 use crate::link::test_data;
-use crate::link::LinkErrorMode;
 use crate::link::{EndpointAddress, LinkRole};
-use crate::transport::reader::{ReceiveConfig, ReceiveStep, Receiver};
+use crate::transport::reader::{ReceiveStep, Receiver};
 use crate::transport::writer::{FrameFormatter, Transmission};
 use crate::transport::{FragmentAddr, LinkLayerMessageType, Outbound, TransportData};
 use crate::util::div_ceil;
@@ -53,12 +54,7 @@ pub(super) fn receiver(role: LinkRole, local: EndpointAddress) -> Receiver {
 
 /// a receiver of a stream in `role` that answers to `locals`, of fragments of up to 2048 bytes
 pub(super) fn receiver_of(role: LinkRole, locals: &[Local]) -> Receiver {
-    Receiver::new(
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        role,
-        locals,
-        2048,
-    )
+    Receiver::new(LinkConfig::Stream(LinkErrorMode::Close), role, locals, 2048)
 }
 
 pub(super) fn link_header(
@@ -251,18 +247,10 @@ impl Harness {
         self.receiver.pop().map(Item::from)
     }
 
-    pub(super) fn peek(&self) -> Option<Item> {
-        self.receiver.peek().map(Item::from)
-    }
-
     /// queue the frames, then read until something is available
     pub(super) fn deliver(&mut self, frames: &[Vec<u8>]) -> Option<Item> {
         self.queue(frames);
-        if self.read() {
-            self.pop()
-        } else {
-            None
-        }
+        if self.read() { self.pop() } else { None }
     }
 
     /// the replies written since the last call

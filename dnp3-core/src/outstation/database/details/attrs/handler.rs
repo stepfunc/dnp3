@@ -4,16 +4,16 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::AttrSet;
 use crate::app::Iin2;
-use crate::outstation::database::details::attrs::map::SetMap;
+use crate::app::attr::AttrSet;
 use crate::outstation::database::details::WriteProgress;
+use crate::outstation::database::details::attrs::map::SetMap;
 use crate::outstation::database::read::{AttrHeader, InEverySet};
-use crate::outstation::read_log::ReadLog;
+use crate::outstation::read_log::Tracing;
 use crate::util::bounded::{BoundedQueue, Full};
 use scursor::WriteCursor;
 
-use super::{write_attr_list, write_attribute};
+use super::{log_selection_full, write_attr_list, write_attribute};
 
 /// A single selection
 #[derive(Debug)]
@@ -77,10 +77,10 @@ impl Selection {
         }
     }
 
-    fn write_all<L: ReadLog>(&mut self, cursor: &mut WriteCursor, map: &SetMap) -> WriteProgress {
+    fn write_all(&mut self, cursor: &mut WriteCursor, map: &SetMap) -> WriteProgress {
         while let Some(item) = self.selected.front_mut() {
             let (set, var) = item.current();
-            if Self::write_one::<L>(set, var, cursor, map) == WriteProgress::Partial {
+            if Self::write_one(set, var, cursor, map) == WriteProgress::Partial {
                 return WriteProgress::Partial;
             }
             if item.advance() {
@@ -90,23 +90,18 @@ impl Selection {
         WriteProgress::Complete
     }
 
-    fn write_one<L: ReadLog>(
-        set: AttrSet,
-        var: u8,
-        cursor: &mut WriteCursor,
-        map: &SetMap,
-    ) -> WriteProgress {
+    fn write_one(set: AttrSet, var: u8, cursor: &mut WriteCursor, map: &SetMap) -> WriteProgress {
         if var == crate::app::attr::var::LIST_OF_ATTRIBUTE_VARIATIONS {
-            let Some(vars) = map.variations(set) else {
+            let Some((count, vars)) = map.variations(set) else {
                 return WriteProgress::Complete;
             };
-            return write_attr_list(set, cursor, vars);
+            return write_attr_list(set, cursor, count, vars);
         }
 
         let Ok(attr) = map.get(set, var) else {
             return WriteProgress::Complete;
         };
-        write_attribute::<L>(cursor, attr)
+        write_attribute::<Tracing>(cursor, attr)
     }
 
     fn clear(&mut self) {
@@ -121,7 +116,7 @@ pub(crate) struct AttrHandler {
 }
 
 impl AttrHandler {
-    /// Attribute selections per READ, which `max_read_request_headers` doesn't change
+    /// Attribute selections per READ, which `max_read_selection` doesn't change
     pub(crate) const MAX_SELECTED: usize = 32;
 
     pub(crate) fn new(max_selected: usize) -> Self {
@@ -138,26 +133,12 @@ impl AttrHandler {
         &mut self.map
     }
 
-    pub(crate) fn write<L: ReadLog>(&mut self, cursor: &mut WriteCursor) -> WriteProgress {
-        self.selection.write_all::<L>(cursor, &self.map)
+    pub(crate) fn write(&mut self, cursor: &mut WriteCursor) -> WriteProgress {
+        self.selection.write_all(cursor, &self.map)
     }
 
     pub(crate) fn reset(&mut self) {
         self.selection.clear();
-    }
-
-    /// the number of attribute sets defined
-    pub(crate) fn set_count(&self) -> usize {
-        self.map.set_count()
-    }
-
-    /// The attribute sets a header names, which admission counts: every set, or the one set it
-    /// names
-    pub(crate) fn sets_named(&self, header: AttrHeader) -> usize {
-        match header {
-            AttrHeader::All(_) => self.set_count(),
-            AttrHeader::Specific(_, _) => 1,
-        }
     }
 
     /// Select the attributes a header asks for
@@ -168,28 +149,48 @@ impl AttrHandler {
                     InEverySet::AllAttributes => Selected::all,
                     InEverySet::VariationList => |set| Selected::single(set, 255),
                 };
-                let mut iin2 = Iin2::default();
-                for set in self.map.sets() {
-                    iin2 |= self.selection.push(selected(set));
+                // without a set there's nothing of the object to report (TB2016-001)
+                self.map
+                    .sets()
+                    .map(|set| self.selection.push(selected(set)))
+                    .reduce(|a, b| a | b)
+                    .unwrap_or(Iin2::OBJECT_UNKNOWN)
+            }
+            AttrHeader::Sets { variation, sets } => {
+                let (mut iin2, mut selected) = (Iin2::default(), false);
+                for set in sets.sets() {
+                    let result = self.select_in(set, variation);
+                    selected |= result == Iin2::default();
+                    iin2 |= result;
+                }
+                // some sets of the range report it and others can't: a range that's partly
+                // supported (TB2016-001 4.5.11)
+                if selected && iin2.object_unknown() {
+                    iin2 |= Iin2::PARAMETER_ERROR;
                 }
                 iin2
             }
-            AttrHeader::Specific(var, set) => match var {
-                254 => self.selection.push(Selected::all(set)),
-                255 => self.selection.push(Selected::single(set, 255)),
-                _ => match self.map.get(set, var) {
-                    Ok(_) => self.selection.push(Selected::single(set, var)),
-                    Err(err) => err.into(),
-                },
+        }
+    }
+
+    /// Select a variation of one set, which is a parameter error if the set isn't defined
+    fn select_in(&mut self, set: AttrSet, variation: u8) -> Iin2 {
+        match variation {
+            254 | 255 if !self.map.defines(set) => Iin2::PARAMETER_ERROR,
+            254 => self.selection.push(Selected::all(set)),
+            255 => self.selection.push(Selected::single(set, 255)),
+            _ => match self.map.get(set, variation) {
+                Ok(_) => self.selection.push(Selected::single(set, variation)),
+                Err(err) => err.into(),
             },
         }
     }
 
     /// Log the selections refused since the selection was cleared, because it was full
-    pub(crate) fn log_refused<L: ReadLog>(&self) {
+    pub(crate) fn log_refused(&self) {
         let refused = self.selection.refused;
         if refused > 0 {
-            L::attr_selection_full(self.selection.selected.max(), refused);
+            log_selection_full(self.selection.selected.max(), refused);
         }
     }
 }

@@ -16,6 +16,7 @@
 
 use core::time::Duration;
 
+use crate::app::EventClasses;
 use crate::app::measurement::OctetString;
 use crate::app::{BufferSize, FunctionCode};
 use crate::outstation::config::OutstationConfig;
@@ -31,7 +32,7 @@ const LONGEST_IN_MIN: usize = <BufferSize>::MIN - 4 - 7;
 /// `solicited` and `unsolicited` bytes, and room for `class_1` class 1 events
 fn outstation(solicited: usize, unsolicited: usize, class_1: u16) -> TestOutstation {
     let mut config = get_default_unsolicited_config();
-    config.solicited_buffer_size = BufferSize::saturating(solicited);
+    config.session.solicited_buffer_size = BufferSize::saturating(solicited);
     config.unsolicited_buffer_size = BufferSize::saturating(unsolicited);
     held(config, class_1)
 }
@@ -381,4 +382,80 @@ impl CoreHarness<'_> {
             &empty_response(seq, 0),
         );
     }
+}
+
+/// The overflow is in a g80v1 object and still in the response header, which reports it once:
+/// catches the object reporting the overflow, which ends an overflow that no full class sustains
+/// before the header can carry it, and an object without it
+#[test]
+fn an_iin_object_shows_the_overflow_that_the_response_header_reports() {
+    let mut outstation = outstation(<BufferSize>::default().value(), <BufferSize>::MIN, 1);
+    let mut harness = outstation.begin_unsolicited();
+    harness.transaction(|db| {
+        add_binary_event(db);
+        add_octet_event(db, 0, 255)
+    });
+    // the unsolicited build drops the octet string event, which no fragment can carry, and sends
+    // nothing, leaving class 1 with room and the overflow unreported
+    harness.expect_silence_for(Duration::from_secs(10));
+
+    // g80v1, 8 to 15, and its object with a 2-byte start and stop
+    let read_iin2 = |seq| app_request(FunctionCode::Read, seq, &[&[80, 1, 0x00, 8, 15]]);
+    let object = |bits| [80, 1, 0x01, 8, 0, 15, 0, bits];
+    harness.test_request_response(
+        &read_iin2(1),
+        &with_objects(
+            empty_response(1, iin2::EVENT_BUFFER_OVERFLOW),
+            &object(iin2::EVENT_BUFFER_OVERFLOW),
+        ),
+    );
+    harness.test_request_response(
+        &read_iin2(2),
+        &with_objects(empty_response(2, 0), &object(0)),
+    );
+}
+
+// catches an outstation that keeps an event selected after the confirm of the unsolicited response
+// it didn't fit in: no response is in progress, so a discard must find it
+#[test]
+fn an_event_that_did_not_fit_a_confirmed_unsolicited_response_can_be_discarded() {
+    let mut outstation = outstation(<BufferSize>::default().value(), <BufferSize>::MIN, 5);
+    let mut harness = outstation.begin_unsolicited();
+    harness.transaction(|db| {
+        add_octet_event(db, 0, 200);
+        add_octet_event(db, 1, 200);
+    });
+    harness.expect_unsolicited(1, iin1::RESTART | iin1::CLASS_1, &g111_event(0, 200));
+    // otherwise the next unsolicited response selects the event again
+    harness.test_request_response(
+        &disable_unsolicited(1, [true; 3]),
+        &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
+    );
+    harness.confirm_unsolicited(1, 0..1, class_1_left(1, 0));
+
+    let discarded = harness.transaction(|db| db.discard_unselected_events(EventClasses::all()));
+    assert_eq!(discarded.num_class_1, 1);
+}
+
+/// Class 1 is still full when a response reports the overflow, and the next READ drops the event that
+/// fills it, so its response no longer reports one. Catches a drop that leaves a reported overflow
+/// for another response
+#[test]
+fn a_dropped_event_that_leaves_room_ends_a_reported_overflow() {
+    let mut outstation = held(min_fragment_config(), 1);
+    let mut harness = outstation.begin();
+    harness.transaction(|db| {
+        add_binary_event(db);
+        add_octet_event(db, 0, 255)
+    });
+    harness.test_request_response(
+        &read_class_3(1),
+        &solicited(
+            1,
+            false,
+            iin1::RESTART | iin1::CLASS_1,
+            iin2::EVENT_BUFFER_OVERFLOW,
+        ),
+    );
+    harness.test_request_response(&read_class_1(2), &empty_response(2, 0));
 }

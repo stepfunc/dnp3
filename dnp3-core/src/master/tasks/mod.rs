@@ -9,12 +9,10 @@ pub(crate) use task::*;
 pub(crate) mod auto;
 pub(crate) mod command;
 pub(crate) mod command_no_ack;
-pub(crate) mod deadbands;
 pub(crate) mod empty_response;
 pub(crate) mod file;
 pub(crate) mod read;
 pub(crate) mod restart;
 mod task;
-#[cfg(test)]
-mod tests;
 pub(crate) mod time;
+pub(crate) mod user_request;

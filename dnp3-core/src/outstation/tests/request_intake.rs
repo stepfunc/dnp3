@@ -9,15 +9,15 @@
 
 use core::time::Duration;
 
-use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::FunctionCode;
+use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::link::header::BroadcastConfirmMode;
+use crate::outstation::PointType;
 use crate::outstation::database::{
     Add, BinaryInputConfig, Database, EventClass, Update, UpdateOptions,
 };
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};
-use crate::outstation::PointType;
 use crate::util::test_support::named_case;
 
 const fn unknown_function(seq: u8) -> [u8; 2] {
@@ -27,6 +27,11 @@ const fn unknown_function(seq: u8) -> [u8; 2] {
 /// a READ of g60v1 without its qualifier, answered with IIN2.2
 const fn malformed(seq: u8) -> [u8; 3] {
     [0xC0 | seq, 0x01, 60]
+}
+
+/// a WRITE of g80 without its variation and qualifier, answered with IIN2.2
+const fn malformed_write(seq: u8) -> [u8; 3] {
+    [0xC0 | seq, 0x02, 80]
 }
 
 /// a DIRECT_OPERATE_NR of g41 without its variation and qualifier, which gets no response
@@ -87,14 +92,16 @@ fn in_idle_and_the_unsolicited_confirm_wait<F: Fn(&mut CoreHarness)>(test: F) {
 
 /// The malformed request becomes the last request, and its repeat is answered as before (a
 /// no-response one stays silent), so the request before it is new again, each time. Catches a
-/// malformed no-response request dropped before it's recorded as the last request
+/// malformed no-response request dropped before it's recorded as the last request. A malformed
+/// READ in the unsolicited confirm wait is held instead (see
+/// `held_rejected_read_becomes_the_last_request_when_it_is_answered`)
 #[test]
 fn malformed_request_in_idle_or_the_unsolicited_confirm_wait_replaces_the_repeat_history() {
     let malformed_response = empty_response(4, iin2::PARAMETER_ERROR);
     /// (case, the malformed request, its response if it gets one)
     type Row<'a> = (&'a str, &'a [u8], Option<&'a [u8]>);
     let cases: [Row; 2] = [
-        ("READ", &malformed(4), Some(&malformed_response)),
+        ("WRITE", &malformed_write(4), Some(&malformed_response)),
         ("DIRECT_OPERATE_NR", &malformed_no_response(4), None),
     ];
 
@@ -136,6 +143,51 @@ fn unknown_function_in_idle_or_the_unsolicited_confirm_wait_keeps_the_repeat_his
         harness.test_request_response(&direct_operate, &direct_operate_response);
         harness.check_no_events();
     });
+}
+
+/// A malformed READ, or one over budget, in the unsolicited confirm wait is held like any READ
+/// there, and becomes the last request only when it's answered, as a valid READ held there does.
+/// While it's held, the DIRECT_OPERATE before it is still the last request, so the DIRECT_OPERATE
+/// again is a repeat that gets its stored response without operating, and discards the held READ;
+/// once the confirm ends the wait and the READ is answered, the DIRECT_OPERATE is new again and
+/// operates. Catches a held READ of either kind recorded as the last request when it's received,
+/// which operates in the first case, and one answered at once
+#[test]
+fn held_rejected_read_becomes_the_last_request_when_it_is_answered() {
+    // 17 headers of all objects ask for 17,408 units of work
+    let over_budget = app_request(FunctionCode::Read, 4, &vec![header::ALL_BINARY; 17]);
+    let cases: [(&str, &[u8]); 2] = [("malformed", &malformed(4)), ("over budget", &over_budget)];
+    for (case, read) in cases {
+        for answered in [false, true] {
+            named_case(format!("{case}, answered: {answered}"), || {
+                let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+                let mut harness = outstation.begin();
+                enter_unsolicited_confirm_wait(&mut harness);
+                let (direct_operate, direct_operate_response) =
+                    direct_operate(3, false, iin1::RESTART);
+                harness.test_request_response(&direct_operate, &direct_operate_response);
+                harness.check_events(&operated(OperateType::DirectOperate));
+
+                harness.test_request_no_response(read);
+                if answered {
+                    harness.send_and_process(&unsolicited_confirm(0));
+                    harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+                    harness.expect_response(&empty_response(4, iin2::PARAMETER_ERROR));
+
+                    harness.test_request_response(&direct_operate, &direct_operate_response);
+                    harness.check_events(&operated(OperateType::DirectOperate));
+                } else {
+                    harness.test_request_response(&direct_operate, &direct_operate_response);
+                    harness.check_no_events();
+
+                    // the repeat discarded the held READ
+                    harness.send_and_process(&unsolicited_confirm(0));
+                    harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+                    harness.expect_nothing_sent();
+                }
+            });
+        }
+    }
 }
 
 // ---------- malformed no-response requests ----------
@@ -205,7 +257,7 @@ fn malformed_no_response_request_in_the_solicited_confirm_wait_ends_it_silently(
     // idle ignores the confirm
     harness.send_and_process(&confirm(0));
     harness.expect_nothing_sent();
-    harness.check_no_events();
+    harness.check_events(&[Event::UnexpectedConfirm(false, 0)]);
 
     let expected = g2v1_response(2, iin1::RESTART, 0, 0..1);
     harness.test_request_response(&read_class_1(2), &expected);
@@ -232,8 +284,8 @@ fn malformed_no_response_request_between_select_and_operate_ends_the_selection()
 /// and asks for a confirm. Catches a malformed no-response request in the unsolicited confirm
 /// wait that leaves the expected solicited confirm in place
 #[test]
-fn malformed_no_response_request_in_the_unsolicited_confirm_wait_ends_the_wait_for_a_solicited_confirm(
-) {
+fn malformed_no_response_request_in_the_unsolicited_confirm_wait_ends_the_wait_for_a_solicited_confirm()
+ {
     let mut outstation = TestOutstation::new(get_default_unsolicited_config());
     let mut harness = outstation.begin();
     enter_unsolicited_confirm_wait(&mut harness);
@@ -247,7 +299,7 @@ fn malformed_no_response_request_in_the_unsolicited_confirm_wait_ends_the_wait_f
 
     harness.send_and_process(&confirm(1));
     harness.expect_nothing_sent();
-    harness.check_no_events();
+    harness.check_events(&[Event::UnexpectedConfirm(false, 1)]);
 
     harness.test_request_response(&record_current_time(3), &solicited(3, true, iin1, 0));
     harness.send_and_process(&confirm(3));
@@ -294,6 +346,38 @@ fn repeated_non_read_in_idle_or_the_unsolicited_confirm_wait_gets_the_stored_oct
 
         probe(harness, 1, iin1::RESTART | iin1::CLASS_1);
     });
+}
+
+/// The malformed request is the last request, so its repeat gets the stored octets too. Catches a
+/// repeat whose objects don't parse answered anew, with the IIN the outstation has now
+#[test]
+fn repeated_malformed_non_read_in_idle_or_the_unsolicited_confirm_wait_gets_the_stored_octets() {
+    in_idle_and_the_unsolicited_confirm_wait(|harness| {
+        let response = empty_response(4, iin2::PARAMETER_ERROR);
+        harness.test_request_response(&malformed_write(4), &response);
+
+        // a class 1 event sets IIN1.1 in the responses that follow
+        harness.transaction(add_binary_event);
+
+        harness.test_request_response(&malformed_write(4), &response);
+        harness.check_no_events();
+
+        probe(harness, 5, iin1::RESTART | iin1::CLASS_1);
+    });
+}
+
+/// A broadcast with the last request's octets and sequence isn't a repeat of it. Catches the repeat
+/// check made before the broadcast check
+#[test]
+fn broadcast_of_the_last_request_is_processed_as_a_broadcast() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    probe(&mut harness, 0, iin1::RESTART);
+
+    broadcast(&mut harness, BroadcastConfirmMode::NotRequired, 0);
+    harness.check_events(&[BROADCAST_PROCESSED]);
+
+    probe(&mut harness, 1, iin1::RESTART | iin1::BROADCAST);
 }
 
 /// a mandatory broadcast makes every response ask for a confirm, so the solicited confirm wait
@@ -369,7 +453,7 @@ fn unknown_function_in_the_solicited_confirm_wait_ends_it_and_keeps_the_repeat_h
     // idle ignores the confirm of the IIN2.0 reply
     harness.send_and_process(&confirm(1));
     harness.expect_nothing_sent();
-    harness.check_no_events();
+    harness.check_events(&[Event::UnexpectedConfirm(false, 1)]);
 
     harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
@@ -450,7 +534,7 @@ fn unknown_function_reply_in_idle_reports_a_mandatory_broadcast_without_waiting_
     // idle ignores the confirm, so the broadcast is still reported
     harness.send_and_process(&confirm(1));
     harness.expect_nothing_sent();
-    harness.check_no_events();
+    harness.check_events(&[Event::UnexpectedConfirm(false, 1)]);
 
     harness.test_request_response(
         &record_current_time(2),
@@ -482,30 +566,42 @@ fn malformed_request_in_idle_reports_a_mandatory_broadcast_and_waits_for_its_con
     probe(&mut harness, 2, iin1::RESTART);
 }
 
-/// the confirm of the response that reported the broadcast clears it
+/// A malformed WRITE is answered at once, and a malformed READ is held until the confirm ends the
+/// wait; either answer reports the broadcast and asks for a confirm, which clears it. Catches a
+/// held malformed READ answered without the broadcast
 #[test]
 fn malformed_request_in_the_unsolicited_confirm_wait_reports_a_mandatory_broadcast() {
-    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
-    let mut harness = outstation.begin();
-    enter_unsolicited_confirm_wait(&mut harness);
-    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
-    harness.check_events(&[BROADCAST_PROCESSED]);
+    for held in [false, true] {
+        named_case(if held { "READ" } else { "WRITE" }, || {
+            let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+            let mut harness = outstation.begin();
+            enter_unsolicited_confirm_wait(&mut harness);
+            broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
+            harness.check_events(&[BROADCAST_PROCESSED]);
 
-    harness.test_request_response(
-        &malformed(1),
-        &solicited(
-            1,
-            true,
-            iin1::RESTART | iin1::BROADCAST,
-            iin2::PARAMETER_ERROR,
-        ),
-    );
+            let response = solicited(
+                1,
+                true,
+                iin1::RESTART | iin1::BROADCAST,
+                iin2::PARAMETER_ERROR,
+            );
+            if held {
+                harness.test_request_no_response(&malformed(1));
+                harness.send_and_process(&unsolicited_confirm(0));
+                harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+                harness.expect_response(&response);
+                harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
+                harness.confirm_solicited(1, 0..0, empty_buffer_state());
+            } else {
+                harness.test_request_response(&malformed_write(1), &response);
+                harness.send_and_process(&confirm(1));
+                harness.expect_nothing_sent();
+                harness.check_no_events();
+            }
 
-    harness.send_and_process(&confirm(1));
-    harness.expect_nothing_sent();
-    harness.check_no_events();
-
-    probe(&mut harness, 2, iin1::RESTART);
+            probe(&mut harness, 2, iin1::RESTART);
+        });
+    }
 }
 
 /// A broadcast between a request and its repeat doesn't change what the repeat matches, and its
@@ -580,10 +676,15 @@ fn confirms_in_idle_are_ignored_and_keep_the_repeat_history() {
     harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&operated(OperateType::DirectOperate));
 
-    for request in [confirm(0), unsolicited_confirm(0), confirm(1)] {
+    for (uns, seq) in [(false, 0), (true, 0), (false, 1)] {
+        let request = if uns {
+            unsolicited_confirm(seq)
+        } else {
+            confirm(seq)
+        };
         harness.send_and_process(&request);
         harness.expect_nothing_sent();
-        harness.check_no_events();
+        harness.check_events(&[Event::UnexpectedConfirm(uns, seq)]);
     }
 
     // a repeat, so not operated again
@@ -593,8 +694,8 @@ fn confirms_in_idle_are_ignored_and_keep_the_repeat_history() {
 /// The IIN2.0 reply reports a mandatory broadcast during the unsolicited confirm wait, but it
 /// isn't the response to a valid request, so its confirm doesn't clear the broadcast
 #[test]
-fn solicited_confirm_of_an_unknown_function_reply_in_the_unsolicited_confirm_wait_does_not_clear_a_reported_broadcast(
-) {
+fn solicited_confirm_of_an_unknown_function_reply_in_the_unsolicited_confirm_wait_does_not_clear_a_reported_broadcast()
+ {
     let mut outstation = TestOutstation::new(get_default_unsolicited_config());
     let mut harness = outstation.begin();
     enter_unsolicited_confirm_wait(&mut harness);
@@ -613,7 +714,7 @@ fn solicited_confirm_of_an_unknown_function_reply_in_the_unsolicited_confirm_wai
 
     harness.send_and_process(&confirm(1));
     harness.expect_nothing_sent();
-    harness.check_no_events();
+    harness.check_events(&[Event::UnexpectedConfirm(false, 1)]);
 
     // still reported, and the confirm of the response that reports it now clears it
     harness.test_request_response(
@@ -714,13 +815,18 @@ fn discarded_select_and_confirms_in_the_unsolicited_confirm_wait_keep_the_select
     );
     harness.check_events(&selected());
 
-    for request in [
-        g41v2_control(FunctionCode::Select, 0, 8),
-        confirm(0).to_vec(),
-        unsolicited_confirm(5).to_vec(),
-    ] {
+    let discarded: [(Vec<u8>, &[Event]); 3] = [
+        (g41v2_control(FunctionCode::Select, 0, 8), &[]),
+        (confirm(0).to_vec(), &[Event::UnexpectedConfirm(false, 0)]),
+        (
+            unsolicited_confirm(5).to_vec(),
+            &[Event::UnexpectedConfirm(true, 5)],
+        ),
+    ];
+    for (request, events) in discarded {
         harness.send_and_process(&request);
         harness.expect_nothing_sent();
+        harness.check_events(events);
         harness.check_no_events();
     }
 
@@ -786,8 +892,8 @@ fn select_retry_in_the_unsolicited_confirm_wait_keeps_the_selection() {
 /// a deferred READ ends the selection, and a retry of the SELECT after it repeats the SELECT's
 /// response without selecting again
 #[test]
-fn select_retry_after_a_deferred_read_in_the_unsolicited_confirm_wait_does_not_restore_the_selection(
-) {
+fn select_retry_after_a_deferred_read_in_the_unsolicited_confirm_wait_does_not_restore_the_selection()
+ {
     let mut outstation =
         TestOutstation::with_database(get_default_unsolicited_config(), default_database());
     let mut harness = outstation.begin_unsolicited();
@@ -810,22 +916,55 @@ fn select_retry_after_a_deferred_read_in_the_unsolicited_confirm_wait_does_not_r
 
 // ---------- READs during the confirm waits ----------
 
-/// Table 6-1 row 25: only the last READ is answered
+/// Table 6-1 row 25: only the last READ is answered, whatever its objects (TB2015-002a rule 16).
+/// The READ it replaces would report binary input 0, and the last reports nothing. Catches a
+/// malformed READ answered at once, a READ that keeps the headers of the READ held before it, and
+/// a READ after a malformed one that leaves the malformed one's error in its answer
 #[test]
-fn read_in_the_unsolicited_confirm_wait_replaces_the_deferred_read() {
-    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
-    let mut harness = outstation.begin();
-    enter_unsolicited_confirm_wait(&mut harness);
+fn read_in_the_unsolicited_confirm_wait_replaces_the_held_read() {
+    // g1v2 of binary input 0, with a 1-byte start and stop
+    let binary_0 = [0xC1, 0x01, 1, 2, 0x00, 0x00, 0x00];
+    // g1v99, which isn't an object, all objects
+    let unknown_object = [0xC2, 0x01, 1, 99, 0x06];
+    /// (case, the READs, and the IIN2 of the answer to the last one)
+    type Row<'a> = (&'a str, [&'a [u8]; 2], u8);
+    let cases: [Row; 4] = [
+        ("valid, then valid", [&binary_0, &read_class_1(2)], 0),
+        (
+            "valid, then cut short",
+            [&binary_0, &malformed(2)],
+            iin2::PARAMETER_ERROR,
+        ),
+        (
+            "valid, then an unknown object",
+            [&binary_0, &unknown_object],
+            iin2::OBJECT_UNKNOWN,
+        ),
+        (
+            "cut short, then valid",
+            [&malformed(1), &read_class_1(2)],
+            0,
+        ),
+    ];
+    for (case, reads, iin2) in cases {
+        named_case(case, || {
+            let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+            let mut harness = outstation.begin();
+            enter_unsolicited_confirm_wait(&mut harness);
+            harness.transaction(|db| {
+                db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+            });
 
-    for seq in [1, 2] {
-        harness.send_and_process(&read_class_0(seq));
-        harness.expect_nothing_sent();
+            for read in reads {
+                harness.test_request_no_response(read);
+            }
+
+            harness.send_and_process(&unsolicited_confirm(0));
+            harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+            harness.expect_response(&empty_response(2, iin2));
+            probe(&mut harness, 3, iin1::RESTART);
+        });
     }
-
-    harness.send_and_process(&unsolicited_confirm(0));
-    harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
-    harness.expect_response(&empty_response(2, 0));
-    probe(&mut harness, 3, iin1::RESTART);
 }
 
 /// Table 6-1 rows 26-29: a request that isn't a READ discards the deferred READ
@@ -840,8 +979,8 @@ fn requests_in_the_unsolicited_confirm_wait_discard_the_deferred_read() {
             with_objects(empty_response(2, 0), &g52v2(0)),
         ),
         (
-            "malformed",
-            &malformed(2),
+            "malformed WRITE",
+            &malformed_write(2),
             empty_response(2, iin2::PARAMETER_ERROR).to_vec(),
         ),
         (
@@ -941,31 +1080,31 @@ fn requests_and_confirms_in_idle_are_reported_to_the_information_callback() {
             "READ",
             &read_class_0(0),
             &empty_response(0, 0),
-            &[from_idle(FunctionCode::Read, false, 0)],
+            &[from_idle(FunctionCode::Read, 0)],
         ),
         (
             "RECORD_CURRENT_TIME",
             &record_current_time(0),
             &empty_response(0, 0),
-            &[from_idle(FunctionCode::RecordCurrentTime, false, 0)],
+            &[from_idle(FunctionCode::RecordCurrentTime, 0)],
         ),
         (
             "malformed READ",
             &malformed(0),
             &empty_response(0, iin2::PARAMETER_ERROR),
-            &[from_idle(FunctionCode::Read, false, 0)],
+            &[from_idle(FunctionCode::Read, 0)],
         ),
         (
             "solicited confirm",
             &confirm(0),
             &[],
-            &[from_idle(FunctionCode::Confirm, false, 0)],
+            &[Event::UnexpectedConfirm(false, 0)],
         ),
         (
             "unsolicited confirm",
             &unsolicited_confirm(0),
             &[],
-            &[from_idle(FunctionCode::Confirm, true, 0)],
+            &[Event::UnexpectedConfirm(true, 0)],
         ),
         (
             "unknown function",
@@ -999,7 +1138,7 @@ fn discarded_select_in_idle_is_not_reported_to_the_information_callback() {
         &g41v2_control(FunctionCode::Select, 0, 7),
         &control_response(false, 0, iin1::RESTART, 0),
     );
-    harness.check_events(&[from_idle(FunctionCode::Select, false, 0)]);
+    harness.check_events(&[from_idle(FunctionCode::Select, 0)]);
     harness.check_events(&selected());
 
     // discarded: no response and no callback
@@ -1017,7 +1156,7 @@ fn request_retained_from_the_solicited_confirm_wait_is_reported_to_the_informati
     let expected = g2v1_response(0, iin1::RESTART, 0, 0..1);
     harness.test_request_response(&read_class_1(0), &expected);
     harness.check_events(&[
-        from_idle(FunctionCode::Read, false, 0),
+        from_idle(FunctionCode::Read, 0),
         Event::EnterSolicitedConfirmWait(0),
     ]);
 
@@ -1027,7 +1166,7 @@ fn request_retained_from_the_solicited_confirm_wait_is_reported_to_the_informati
     );
     harness.check_events(&[
         Event::SolicitedConfirmWaitNewRequest,
-        from_idle(FunctionCode::RecordCurrentTime, false, 1),
+        from_idle(FunctionCode::RecordCurrentTime, 1),
     ]);
 }
 
@@ -1055,7 +1194,7 @@ fn request_that_ends_the_solicited_confirm_wait_is_handled_in_the_station_span()
                 name: "SolConfirmWait",
                 entered: 1,
             }),
-            from_idle(FunctionCode::RecordCurrentTime, false, 1),
+            from_idle(FunctionCode::RecordCurrentTime, 1),
             Event::InSpan(InSpan {
                 name: "Outstation",
                 entered: 1,
@@ -1075,8 +1214,9 @@ fn requests_in_the_unsolicited_confirm_wait_are_not_reported_to_the_information_
     harness.test_request_response(&record_current_time(1), &empty_response(1, 0));
     harness.send_and_process(&read_class_0(2));
     harness.expect_nothing_sent();
-    harness.send_and_process(&confirm(1));
     harness.check_no_events();
+    harness.send_and_process(&confirm(1));
+    harness.check_events(&[Event::UnexpectedConfirm(false, 1)]);
 
     harness.send_and_process(&unsolicited_confirm(0));
     harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
@@ -1084,7 +1224,7 @@ fn requests_in_the_unsolicited_confirm_wait_are_not_reported_to_the_information_
     harness.check_no_events();
 
     harness.test_request_response(&record_current_time(3), &empty_response(3, 0));
-    harness.check_events(&[from_idle(FunctionCode::RecordCurrentTime, false, 3)]);
+    harness.check_events(&[from_idle(FunctionCode::RecordCurrentTime, 3)]);
 }
 
 // ---------- link activity ----------
@@ -1095,22 +1235,30 @@ const ACTIVITY_AT: Duration = Duration::from_secs(4);
 /// catches a link status request due a keep-alive period after the start, not after the request
 #[test]
 fn requests_in_idle_postpone_the_link_status_request() {
-    // (case, the request, its response or nothing)
-    let cases: [(&str, &[u8], &[u8]); 2] = [
-        ("confirm", &confirm(0), &[]),
+    // (case, the request, its response or nothing, its callbacks)
+    type Row<'a> = (&'a str, &'a [u8], &'a [u8], &'a [Event]);
+    let cases: [Row; 2] = [
+        (
+            "confirm",
+            &confirm(0),
+            &[],
+            &[Event::UnexpectedConfirm(false, 0)],
+        ),
         (
             "RECORD_CURRENT_TIME",
             &record_current_time(0),
             &empty_response(0, 0),
+            &[],
         ),
     ];
-    for (case, request, response) in cases {
+    for (case, request, response, events) in cases {
         named_case(case, || {
             let mut outstation =
                 TestOutstation::new(with_keep_alive(get_default_config(), KEEP_ALIVE_PERIOD));
             let mut harness = outstation.begin();
             harness.advance(ACTIVITY_AT);
             harness.send_and_process(request);
+            harness.check_events(events);
             if !response.is_empty() {
                 harness.expect_response(response);
             }
@@ -1166,16 +1314,21 @@ fn fragments_in_the_solicited_confirm_wait_postpone_the_link_status_request() {
 /// before the link status request
 #[test]
 fn requests_in_the_unsolicited_confirm_wait_postpone_the_link_status_request() {
-    // (case, the fragment, which gets no response and no callback)
-    let cases: [(&str, &[u8]); 3] = [
+    // (case, the fragment, which gets no response, its callbacks)
+    let cases: [(&str, &[u8], &[Event]); 3] = [
         (
             "unsolicited confirm of another sequence number",
             &unsolicited_confirm(1),
+            &[Event::UnexpectedConfirm(true, 1)],
         ),
-        ("solicited confirm", &confirm(0)),
-        ("too short for a request header", &[0xC0]),
+        (
+            "solicited confirm",
+            &confirm(0),
+            &[Event::UnexpectedConfirm(false, 0)],
+        ),
+        ("too short for a request header", &[0xC0], &[]),
     ];
-    for (case, fragment) in cases {
+    for (case, fragment, events) in cases {
         named_case(case, || {
             let mut outstation = TestOutstation::new(with_keep_alive(
                 get_default_unsolicited_config(),
@@ -1186,6 +1339,7 @@ fn requests_in_the_unsolicited_confirm_wait_postpone_the_link_status_request() {
 
             harness.advance(ACTIVITY_AT);
             harness.send_and_process(fragment);
+            harness.check_events(events);
             harness.advance(Duration::from_secs(11));
 
             harness.expect_response(&null_unsolicited(1));
@@ -1329,7 +1483,7 @@ fn new_request_in_the_solicited_confirm_wait_is_answered_before_a_due_unsolicite
             harness.expect_response(&class_2_unsolicited(iin1::RESTART | iin1::CLASS_1));
             harness.check_events(&[Event::SolicitedConfirmWaitNewRequest]);
             if let Some(function) = reported {
-                harness.check_events(&[from_idle(function, false, seq)]);
+                harness.check_events(&[from_idle(function, seq)]);
             }
             harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
 
@@ -1341,8 +1495,8 @@ fn new_request_in_the_solicited_confirm_wait_is_answered_before_a_due_unsolicite
 }
 
 #[test]
-fn disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_unsolicited_response(
-) {
+fn disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_unsolicited_response()
+ {
     let mut outstation = TestOutstation::new(without_keep_alive(get_default_unsolicited_config()));
     let mut harness = solicited_confirm_wait_with_unsolicited_due(&mut outstation);
 
@@ -1352,7 +1506,7 @@ fn disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_u
     );
     harness.check_events(&[
         Event::SolicitedConfirmWaitNewRequest,
-        from_idle(FunctionCode::DisableUnsolicited, false, 2),
+        from_idle(FunctionCode::DisableUnsolicited, 2),
     ]);
 
     // the class 2 event is never reported unsolicited
@@ -1361,7 +1515,7 @@ fn disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_u
         &record_current_time(3),
         &solicited(3, false, iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2, 0),
     );
-    harness.check_events(&[from_idle(FunctionCode::RecordCurrentTime, false, 3)]);
+    harness.check_events(&[from_idle(FunctionCode::RecordCurrentTime, 3)]);
 }
 
 /// Two READs in a row, each answered with the class 1 event and waiting for its confirm. The
@@ -1378,7 +1532,7 @@ fn reads_in_the_solicited_confirm_wait_are_answered_before_a_due_unsolicited_res
         );
         harness.check_events(&[
             Event::SolicitedConfirmWaitNewRequest,
-            from_idle(FunctionCode::Read, false, seq),
+            from_idle(FunctionCode::Read, seq),
             Event::EnterSolicitedConfirmWait(seq),
         ]);
     }
@@ -1396,8 +1550,8 @@ fn reads_in_the_solicited_confirm_wait_are_answered_before_a_due_unsolicited_res
 }
 
 #[test]
-fn broadcast_disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_unsolicited_response(
-) {
+fn broadcast_disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_unsolicited_response()
+ {
     let mut outstation = TestOutstation::new(without_keep_alive(get_default_unsolicited_config()));
     let mut harness = solicited_confirm_wait_with_unsolicited_due(&mut outstation);
 
@@ -1407,7 +1561,7 @@ fn broadcast_disable_unsolicited_in_the_solicited_confirm_wait_is_processed_befo
     );
     harness.check_events(&[
         Event::SolicitedConfirmWaitNewRequest,
-        from_idle(FunctionCode::DisableUnsolicited, false, 2),
+        from_idle(FunctionCode::DisableUnsolicited, 2),
         Event::BroadcastReceived(FunctionCode::DisableUnsolicited, BroadcastAction::Processed),
     ]);
 
@@ -1422,14 +1576,14 @@ fn broadcast_disable_unsolicited_in_the_solicited_confirm_wait_is_processed_befo
             0,
         ),
     );
-    harness.check_events(&[from_idle(FunctionCode::RecordCurrentTime, false, 3)]);
+    harness.check_events(&[from_idle(FunctionCode::RecordCurrentTime, 3)]);
 }
 
 /// The solicited confirm wait of a deferred READ ends, and the session returns to idle, where it
 /// answers the new request before the due unsolicited response
 #[test]
-fn request_in_the_solicited_confirm_wait_of_a_deferred_read_is_answered_before_a_due_unsolicited_response(
-) {
+fn request_in_the_solicited_confirm_wait_of_a_deferred_read_is_answered_before_a_due_unsolicited_response()
+ {
     let mut outstation = TestOutstation::new(without_keep_alive(get_default_unsolicited_config()));
     let mut harness = outstation.begin();
     harness.confirm_null_unsolicited();
@@ -1461,7 +1615,7 @@ fn request_in_the_solicited_confirm_wait_of_a_deferred_read_is_answered_before_a
     ));
     harness.check_events(&[
         Event::SolicitedConfirmWaitNewRequest,
-        from_idle(FunctionCode::RecordCurrentTime, false, 2),
+        from_idle(FunctionCode::RecordCurrentTime, 2),
         Event::EnterUnsolicitedConfirmWait(2),
     ]);
 }

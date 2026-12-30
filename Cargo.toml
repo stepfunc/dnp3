@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 
 members = [
     "dnp3",
@@ -18,13 +18,13 @@ members = [
 ]
 
 [workspace.dependencies]
-sfio-tokio-ffi = { git = "https://github.com/stepfunc/tokio-ffi", rev = "82be8939ad501e9ce8eb10518d8557b75831d92b" }
-sfio-tracing-ffi = { git = "https://github.com/stepfunc/tracing-ffi", rev = "e40480110ea6dbdab3ba96568e1a532a18b47536" }
-oo-bindgen = { git = "https://github.com/stepfunc/oo_bindgen", branch = "0.9" }
+sfio-tokio-ffi = "0.10"
+sfio-tracing-ffi = "0.10"
+oo-bindgen = "0.9.1"
 log = { version = "0.4", default-features = false }
 tracing = { version = "0.1", default-features = false }
 tracing-subscriber = "0.3"
-tokio = "1"
+tokio = "1.44"
 
 # The shipped FFI and JNI libraries are release builds: one codegen unit and fat LTO make them
 # about 28% smaller and a poll exchange about a third faster than cargo's defaults, at the cost of
@@ -35,7 +35,7 @@ codegen-units = 1
 
 [workspace.package]
 rust-version = "1.100"
-edition = "2021"
+edition = "2024"
 license-file = "LICENSE.txt"
 homepage = "https://stepfunc.io/products/libraries/dnp3/"
 repository = "https://github.com/stepfunc/dnp3"
@@ -52,6 +52,10 @@ trivial_casts = "deny"
 missing_docs = "deny"
 unused = { level = "deny", priority = -1 }
 missing_copy_implementations = "deny"
+
+# `-D warnings` doesn't reach Cargo's own lints
+[workspace.lints.cargo]
+unused_dependencies = "deny"
 
 [workspace.lints.clippy]
 # a future written as `fn .. -> impl Future` with an `async move` block can be smaller than the

@@ -6,26 +6,25 @@
 
 //! Time syncs through the handle, and automatic ones that keep failing while handles make requests
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use sfio_tokio_mock_io::Event;
 
 use crate::app::{Period, RetryStrategy, Timestamp};
-use crate::decode::DecodeLevel;
 use crate::link::LinkErrorMode;
 use crate::master::session::task::MasterRunner;
+use crate::master::tests::harness::call_task;
 use crate::master::tests::harness::link::{
-    endpoint, fragment, LinkHarness, MASTER, OTHER, OUTSTATION,
+    LinkHarness, MASTER, OTHER, OUTSTATION, endpoint, fragment,
 };
 use crate::master::tests::harness::requests::{delay_measure, response};
 use crate::master::{
-    MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig, NoReader, ReadHandler,
-    TaskError, TaskType, TimeSyncProcedure,
+    MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig, NoReader, PollErrorKind,
+    ReadHandler, TaskError, TaskType, TimeSyncProcedure,
 };
 use crate::phys::PhysLayer;
-use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{quiet, watchdog};
 
@@ -59,15 +58,14 @@ async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() 
         let config = quiet()
             .auto_time_sync(Some(TimeSyncProcedure::Lan))
             .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-        let channel_config = MasterChannelConfig::new(MasterConfig::new(endpoint(MASTER)))
-            .decode_level(DecodeLevel::nothing());
+        let channel_config = MasterChannelConfig::new(MasterConfig::new(endpoint(MASTER)));
         let receive = LinkErrorMode::Discard;
-        let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
+        let (master, rx) = MasterChannel::create(&channel_config);
         master.enable();
         let mut task = MasterRunner::new(receive, channel_config, rx);
         let (io, mut io_handle) = sfio_tokio_mock_io::mock();
-        let mut io = PhysLayer::mock(io);
-        let run = tokio::spawn(async move { task.run(&mut io, None).await });
+        let io = PhysLayer::mock(io);
+        let run = tokio::spawn(async move { task.run(io, None).await });
 
         // the failures are handled at once until both associations' time syncs fail
         let slow = Arc::new(AtomicBool::new(false));
@@ -97,11 +95,11 @@ async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() 
             wait_for_failures(&failures, true);
         });
 
-        let reply = tokio::time::timeout(Duration::from_secs(5), master.get_decode_level()).await;
+        let reply = tokio::time::timeout(Duration::from_secs(5), call_task(&master)).await;
         // a session that never took the request can wait again, and see the shutdown
         slow.store(false, Ordering::SeqCst);
         master.shutdown();
-        assert_eq!(reply.ok(), Some(Ok(DecodeLevel::nothing())));
+        assert_eq!(reply.ok(), Some(PollErrorKind::NoSuchAssociation));
         assert_eq!(run.await.unwrap(), RunError::Stop(StopReason::Shutdown));
     })
     .await;

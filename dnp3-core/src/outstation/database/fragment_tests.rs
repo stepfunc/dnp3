@@ -43,9 +43,11 @@ use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, QualifierCode, ResponseHeader, Timestamp, Variation as V};
-use crate::master::extract_recorder::{extract, Value};
 use crate::master::HeaderInfo;
+use crate::master::extract_recorder::{Value, extract};
+use crate::outstation::database::variation_lists::*;
 use crate::outstation::database::*;
+use crate::util::test_support::select_read;
 
 /// The largest solicited fragment
 const LARGEST: usize = 65535;
@@ -448,7 +450,7 @@ fn write_fragments(spec: &Spec, size: usize, max_fragments: usize) -> Vec<(Heade
     let request = spec.request();
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request).unwrap();
-    select_read(&mut handle, &headers, true).unwrap();
+    select_read(&mut handle, &headers);
 
     let mut buffer = vec![0; size.checked_sub(ResponseHeader::LENGTH).unwrap()];
     let mut values = Vec::new();
@@ -465,7 +467,7 @@ fn write_fragments(spec: &Spec, size: usize, max_fragments: usize) -> Vec<(Heade
             return values;
         }
         // the master confirms the fragment
-        handle.with_database(|db| db.inner.clear_written_events(|_| {}));
+        handle.with_database(|db| db.clear_written_events(|_| {}));
     }
     panic!("the response is not complete after {max_fragments} fragments");
 }

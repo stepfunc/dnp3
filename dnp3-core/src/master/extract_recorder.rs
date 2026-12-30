@@ -15,8 +15,8 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Timestamp};
 use crate::master::extract::{
-    extract_header, extract_measurements_inner, Delivered, Extracted, InvalidResponse,
-    ProcessableResponse,
+    Delivered, Extracted, InvalidResponse, ProcessableResponse, extract_header,
+    extract_measurements_inner,
 };
 use crate::master::{HeaderInfo, ReadHandler};
 
@@ -357,8 +357,8 @@ pub(crate) fn extract_each_header(objects: &[u8]) -> (Delivered, Recorder) {
     let mut cto = None;
     for header in headers.iter() {
         match extract_header(&header, cto, &mut recorder) {
-            Extracted::Handled => delivered.add(&header),
-            Extracted::Cto(x) => cto = x,
+            Extracted::Handled { events } => delivered.add(&header, events),
+            Extracted::Cto(x) => cto = Some(x),
             Extracted::Ignored => {}
         }
     }

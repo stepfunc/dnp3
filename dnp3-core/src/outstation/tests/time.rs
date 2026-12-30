@@ -10,8 +10,8 @@
 use core::time::Duration;
 
 use crate::app::Timestamp;
-use crate::outstation::tests::harness::*;
 use crate::outstation::RequestError;
+use crate::outstation::tests::harness::*;
 use crate::util::test_support::named_case;
 
 /// a WRITE of g50 with `variation`, the qualifier and count `count`, and `objects` objects of
@@ -113,6 +113,18 @@ fn last_recorded_time_is_used_once() {
     harness.test_request_response(
         &write_last_recorded_time(2, 1, 2 * RECORDED_TIME),
         &empty_response(2, iin2::PARAMETER_ERROR),
+    );
+}
+
+// catches a recorded time that outlives its session, or that only another master's address clears
+#[test]
+fn last_recorded_time_ends_with_its_session() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    record_and_wait(&mut outstation.begin(), 0, Duration::ZERO);
+
+    outstation.begin().test_request_response(
+        &write_last_recorded_time(1, 1, RECORDED_TIME),
+        &empty_response(1, iin2::PARAMETER_ERROR),
     );
 }
 

@@ -24,9 +24,9 @@ object CommandStatus extends EnumModel {
     EnumValue("Success", 0, "command was accepted, initiated, or queued"),
     EnumValue("Timeout", 1, "command timed out before completing"),
     EnumValue("NoSelect", 2, "command requires being selected before operate, configuration issue"),
-    EnumValue("FormatError", 3, "bad control code or timing values"),
+    EnumValue("FormatError", 3, "a formatting error in the control request, such as a bad control code, timing value or status"),
     EnumValue("NotSupported", 4, "command is not implemented"),
-    EnumValue("AlreadyActive", 5, "command is all ready in progress or its all ready in that mode"),
+    EnumValue("AlreadyActive", 5, "command is already in progress or the point is already in that mode"),
     EnumValue("HardwareError", 6, "something is stopping the command, often a local/remote interlock"),
     EnumValue("Local", 7, "the function governed by the control is in local only control"),
     EnumValue("TooManyOps", 8, "the command has been done too often and has been throttled"),
@@ -40,7 +40,8 @@ object CommandStatus extends EnumModel {
     EnumValue("Canceled", 16, "command not accepted because the operation was cancelled"),
     EnumValue("BlockedOtherMaster", 17, "command not accepted because another master is communicating with the outstation and has exclusive rights to operate this control point"),
     EnumValue("DownstreamFail", 18, "command not accepted because the outstation is forwarding the request to another downstream device which cannot be reached or is otherwise incapable of performing the request"),
-    EnumValue("NonParticipating", 126, "(deprecated) indicates the outstation shall not issue or perform the control operation")
+    EnumValue("NonParticipating", 126, "(deprecated) indicates the outstation shall not issue or perform the control operation"),
+    EnumValue("Undefined", 127, "command not accepted for a reason that no other status describes")
   )
 
 

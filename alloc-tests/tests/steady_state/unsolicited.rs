@@ -7,7 +7,7 @@
 use dnp3_alloc_tests::Counts;
 use dnp3_core::app::EventClasses;
 
-use crate::fixture::{Cores, Frames, Pair, Setup, Tally, CHANGED_PER_CYCLE, CYCLES};
+use crate::fixture::{CHANGED_PER_CYCLE, CYCLES, Cores, Frames, Pair, Setup, Tally};
 
 /// An unsolicited response of the events that database updates made during the cycle, and its
 /// confirm.

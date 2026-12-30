@@ -21,9 +21,13 @@
 // default endpoints and serial port, the optional command line argument replaces them
 #define TCP_ENDPOINT "127.0.0.1:20000"
 #define TLS_ENDPOINT "127.0.0.1:20001"
-#define UDP_LOCAL_ENDPOINT "127.0.0.1:20001"
+#define UDP_LOCAL_ADDRESS "127.0.0.1"
+#define UDP_LOCAL_PORT 20001
 #define UDP_REMOTE_ENDPOINT "127.0.0.1:20000"
 #define SERIAL_PORT "/dev/ttyS0"
+
+// size of a buffer for the host of an endpoint
+#define HOST_SIZE 256
 
 // TLS files, relative to the repository root
 #define TLS_DOMAIN "test.com"
@@ -36,9 +40,9 @@
 
 int run_transport(dnp3_runtime_t *runtime, const char *transport, const char *argument, dnp3_master_channel_t **channel);
 dnp3_master_channel_t *create_tcp_channel(dnp3_runtime_t *runtime, const char *endpoint);
-dnp3_master_channel_t *create_udp_channel(dnp3_runtime_t *runtime, const char *local_endpoint);
+dnp3_master_channel_t *create_udp_channel(dnp3_runtime_t *runtime);
 dnp3_master_channel_t *create_serial_channel(dnp3_runtime_t *runtime, const char *port_path);
-dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_client_config_t config);
+dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_client_config_t *tls_config);
 dnp3_param_error_t add_association(dnp3_master_channel_t *channel, dnp3_association_id_t *association_id);
 dnp3_param_error_t add_udp_association(dnp3_master_channel_t *channel, const char *remote_endpoint, dnp3_association_id_t *association_id);
 int run_channel(dnp3_master_channel_t *channel, dnp3_association_id_t association_id);
@@ -46,8 +50,8 @@ void run_command(dnp3_master_channel_t *channel, dnp3_association_id_t associati
 void print_help(void);
 dnp3_master_channel_config_t *get_master_channel_config(void);
 dnp3_association_config_t *get_association_config(void);
-dnp3_tls_client_config_t get_tls_ca_config(void);
-dnp3_tls_client_config_t get_tls_self_signed_config(void);
+dnp3_tls_client_config_t *get_tls_ca_config(void);
+dnp3_tls_client_config_t *get_tls_self_signed_config(void);
 dnp3_logger_t get_logger(void);
 dnp3_read_handler_t get_read_handler(void);
 dnp3_master_application_t get_master_application(void);
@@ -76,6 +80,7 @@ void print_outcome(const char *cmd, dnp3_param_error_t err, const char *outcome)
 void print_file_info(dnp3_file_info_t info);
 uint64_t now_ms(void);
 bool read_line(char *line, size_t size);
+bool split_endpoint(const char *endpoint, char *host, size_t host_size, uint16_t *port);
 void print_usage(void);
 
 /*
@@ -135,7 +140,7 @@ int run_transport(dnp3_runtime_t *runtime, const char *transport, const char *ar
         err = add_association(*channel, &association_id);
     }
     else if (strcmp(transport, "udp") == 0) {
-        *channel = create_udp_channel(runtime, UDP_LOCAL_ENDPOINT);
+        *channel = create_udp_channel(runtime);
         err = add_udp_association(*channel, argument ? argument : UDP_REMOTE_ENDPOINT, &association_id);
     }
     else if (strcmp(transport, "serial") == 0) {
@@ -170,18 +175,26 @@ int run_transport(dnp3_runtime_t *runtime, const char *transport, const char *ar
 
 dnp3_master_channel_t *create_tcp_channel(dnp3_runtime_t *runtime, const char *endpoint)
 {
+    char host[HOST_SIZE];
+    uint16_t port = 0;
+    if (!split_endpoint(endpoint, host, sizeof(host), &port)) {
+        return NULL;
+    }
+
     // ANCHOR: create_tcp_channel
     dnp3_master_channel_t *channel = NULL;
     dnp3_master_channel_config_t *config = get_master_channel_config();
-    dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
-    dnp3_tcp_client_t *client = NULL;
-    dnp3_param_error_t err = dnp3_tcp_client_create(endpoints, &client);
+    dnp3_endpoint_list_t *endpoints = NULL;
+    dnp3_tcp_client_config_t *client = NULL;
+    dnp3_param_error_t err = dnp3_endpoint_list_create(host, port, &endpoints);
     if (!err) {
-        dnp3_tcp_client_set_listener(client, get_client_state_listener());
-        err = dnp3_master_channel_start_tcp_client(runtime, config, client, &channel);
+        err = dnp3_tcp_client_config_create(endpoints, &client);
     }
-    // the channel copied the config and took the client, so all three can be freed
-    dnp3_tcp_client_destroy(client);
+    if (!err) {
+        err = dnp3_master_channel_create_tcp_client(runtime, client, config, get_client_state_listener(), &channel);
+    }
+    // the channel copied its settings, so all three can be freed
+    dnp3_tcp_client_config_destroy(client);
     dnp3_endpoint_list_destroy(endpoints);
     dnp3_master_channel_config_destroy(config);
     // ANCHOR_END: create_tcp_channel
@@ -192,17 +205,17 @@ dnp3_master_channel_t *create_tcp_channel(dnp3_runtime_t *runtime, const char *e
     return channel;
 }
 
-dnp3_master_channel_t *create_udp_channel(dnp3_runtime_t *runtime, const char *local_endpoint)
+dnp3_master_channel_t *create_udp_channel(dnp3_runtime_t *runtime)
 {
     // ANCHOR: create_udp_channel
     dnp3_master_channel_t *channel = NULL;
     dnp3_master_channel_config_t *config = get_master_channel_config();
-    dnp3_udp_endpoint_t *endpoint = NULL;
-    dnp3_param_error_t err = dnp3_udp_endpoint_create(local_endpoint, &endpoint);
+    dnp3_master_udp_config_t *udp = NULL;
+    dnp3_param_error_t err = dnp3_master_udp_config_create(UDP_LOCAL_ADDRESS, UDP_LOCAL_PORT, &udp);
     if (!err) {
-        err = dnp3_master_channel_start_udp(runtime, config, endpoint, &channel);
+        err = dnp3_master_channel_create_udp(runtime, udp, config, &channel);
     }
-    dnp3_udp_endpoint_destroy(endpoint);
+    dnp3_master_udp_config_destroy(udp);
     dnp3_master_channel_config_destroy(config);
     // ANCHOR_END: create_udp_channel
 
@@ -217,14 +230,13 @@ dnp3_master_channel_t *create_serial_channel(dnp3_runtime_t *runtime, const char
     // ANCHOR: create_serial_channel
     dnp3_master_channel_t *channel = NULL;
     dnp3_master_channel_config_t *config = get_master_channel_config();
-    dnp3_serial_port_t *port = NULL;
+    dnp3_serial_port_config_t *port = NULL;
     // 9600 8N1, no flow control
-    dnp3_param_error_t err = dnp3_serial_port_create(port_path, dnp3_serial_settings_init(), &port);
+    dnp3_param_error_t err = dnp3_serial_port_config_create(port_path, dnp3_serial_settings_init(), &port);
     if (!err) {
-        dnp3_serial_port_set_listener(port, get_port_state_listener());
-        err = dnp3_master_channel_start_serial(runtime, config, port, &channel);
+        err = dnp3_master_channel_create_serial(runtime, port, config, get_port_state_listener(), &channel);
     }
-    dnp3_serial_port_destroy(port);
+    dnp3_serial_port_config_destroy(port);
     dnp3_master_channel_config_destroy(config);
     // ANCHOR_END: create_serial_channel
 
@@ -234,22 +246,35 @@ dnp3_master_channel_t *create_serial_channel(dnp3_runtime_t *runtime, const char
     return channel;
 }
 
-dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_client_config_t tls_config)
+// create a TLS channel, then destroy its configuration
+dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_client_config_t *tls_config)
 {
+    if (!tls_config) {
+        // the function that creates it printed the error
+        return NULL;
+    }
+    char host[HOST_SIZE];
+    uint16_t port = 0;
+    if (!split_endpoint(endpoint, host, sizeof(host), &port)) {
+        dnp3_tls_client_config_destroy(tls_config);
+        return NULL;
+    }
+
     // ANCHOR: create_tls_channel
     dnp3_master_channel_t *channel = NULL;
     dnp3_master_channel_config_t *config = get_master_channel_config();
-    dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
-    dnp3_tcp_client_t *client = NULL;
-    dnp3_param_error_t err = dnp3_tcp_client_create(endpoints, &client);
+    dnp3_endpoint_list_t *endpoints = NULL;
+    dnp3_tcp_client_config_t *client = NULL;
+    dnp3_param_error_t err = dnp3_endpoint_list_create(host, port, &endpoints);
     if (!err) {
-        dnp3_tcp_client_set_listener(client, get_client_state_listener());
-        err = dnp3_tcp_client_set_tls(client, tls_config);
+        err = dnp3_tcp_client_config_create(endpoints, &client);
     }
     if (!err) {
-        err = dnp3_master_channel_start_tcp_client(runtime, config, client, &channel);
+        err = dnp3_master_channel_create_tls_client(runtime, client, tls_config, config, get_client_state_listener(), &channel);
     }
-    dnp3_tcp_client_destroy(client);
+    // the channel has its own copy of each configuration
+    dnp3_tls_client_config_destroy(tls_config);
+    dnp3_tcp_client_config_destroy(client);
     dnp3_endpoint_list_destroy(endpoints);
     dnp3_master_channel_config_destroy(config);
     // ANCHOR_END: create_tls_channel
@@ -279,12 +304,19 @@ dnp3_param_error_t add_association(dnp3_master_channel_t *channel, dnp3_associat
 
 dnp3_param_error_t add_udp_association(dnp3_master_channel_t *channel, const char *remote_endpoint, dnp3_association_id_t *association_id)
 {
+    char host[HOST_SIZE];
+    uint16_t port = 0;
+    if (!split_endpoint(remote_endpoint, host, sizeof(host), &port)) {
+        return DNP3_PARAM_ERROR_INVALID_IP_ADDRESS;
+    }
+
     // ANCHOR: association_create_udp
     dnp3_association_config_t *config = get_association_config();
     dnp3_param_error_t err = dnp3_master_channel_add_udp_association(
         channel,
         OUTSTATION_ADDRESS,
-        remote_endpoint,
+        host,
+        port,
         config,
         get_read_handler(),
         get_master_application(),
@@ -343,12 +375,14 @@ void run_command(dnp3_master_channel_t *channel, dnp3_association_id_t associati
         printf("disable: success\n");
     }
     else if (strcmp(cmd, "dln") == 0) {
-        print_outcome("dln", dnp3_master_channel_set_decode_level(channel, dnp3_decode_level_nothing()), "success");
+        dnp3_master_channel_set_decode_level(channel, dnp3_decode_level_nothing());
+        printf("dln: success\n");
     }
     else if (strcmp(cmd, "dlv") == 0) {
         dnp3_decode_level_t level = dnp3_decode_level_nothing();
         level.application = DNP3_APP_DECODE_LEVEL_OBJECT_VALUES;
-        print_outcome("dlv", dnp3_master_channel_set_decode_level(channel, level), "success");
+        dnp3_master_channel_set_decode_level(channel, level);
+        printf("dlv: success\n");
     }
     else if (strcmp(cmd, "rao") == 0) {
         dnp3_read_request_t *request = dnp3_read_request_create();
@@ -538,7 +572,8 @@ void run_command(dnp3_master_channel_t *channel, dnp3_association_id_t associati
     else if (strcmp(cmd, "wda") == 0) {
         // ANCHOR: write_attribute
         dnp3_request_t *request = dnp3_request_create();
-        dnp3_request_add_string_attribute(request, DNP3_ATTRIBUTE_VARIATIONS_USER_ASSIGNED_LOCATION, 0, "Mt. Olympus");
+        dnp3_param_error_t err =
+            dnp3_request_add_string_attribute(request, DNP3_ATTRIBUTE_VARIATIONS_USER_ASSIGNED_LOCATION, 0, "Mt. Olympus");
 
         dnp3_empty_response_callback_t cb = {
             .on_complete = &on_empty_response_complete,
@@ -547,7 +582,9 @@ void run_command(dnp3_master_channel_t *channel, dnp3_association_id_t associati
             .ctx = "wda",
         };
 
-        dnp3_param_error_t err = dnp3_master_channel_send_and_expect_empty_response(channel, association_id, DNP3_FUNCTION_CODE_WRITE, request, cb);
+        if (!err) {
+            err = dnp3_master_channel_send_and_expect_empty_response(channel, association_id, DNP3_FUNCTION_CODE_WRITE, request, cb);
+        }
         dnp3_request_destroy(request);
         // ANCHOR_END: write_attribute
         print_outcome("wda", err, NULL);
@@ -694,33 +731,43 @@ dnp3_association_config_t *get_association_config(void)
 }
 // ANCHOR_END: association_config
 
-dnp3_tls_client_config_t get_tls_ca_config(void)
+dnp3_tls_client_config_t *get_tls_ca_config(void)
 {
     // ANCHOR: tls_ca_chain_config
-    dnp3_tls_client_config_t config = dnp3_tls_client_config_init(
+    dnp3_tls_identity_files_t identity = dnp3_tls_identity_files_init(CA_CHAIN_ENTITY_CERT, CA_CHAIN_ENTITY_KEY);
+    dnp3_tls_client_config_t *tls_config = NULL;
+    dnp3_param_error_t err = dnp3_tls_client_config_trust_ca(
         TLS_DOMAIN,
         CA_CHAIN_CA_CERT,
-        CA_CHAIN_ENTITY_CERT,
-        CA_CHAIN_ENTITY_KEY,
-        "" // no password
+        identity,
+        DNP3_MIN_TLS_VERSION_V12,
+        &tls_config
     );
     // ANCHOR_END: tls_ca_chain_config
-    return config;
+
+    if (err) {
+        printf("unable to create TLS configuration: %s\n", dnp3_param_error_to_string(err));
+    }
+    return tls_config;
 }
 
-dnp3_tls_client_config_t get_tls_self_signed_config(void)
+dnp3_tls_client_config_t *get_tls_self_signed_config(void)
 {
     // ANCHOR: tls_self_signed_config
-    dnp3_tls_client_config_t config = dnp3_tls_client_config_init(
-        TLS_DOMAIN,
+    dnp3_tls_identity_files_t identity = dnp3_tls_identity_files_init(SELF_SIGNED_ENTITY_CERT, SELF_SIGNED_ENTITY_KEY);
+    dnp3_tls_client_config_t *tls_config = NULL;
+    dnp3_param_error_t err = dnp3_tls_client_config_pin_certificate(
         SELF_SIGNED_PEER_CERT,
-        SELF_SIGNED_ENTITY_CERT,
-        SELF_SIGNED_ENTITY_KEY,
-        "" // no password
+        identity,
+        DNP3_MIN_TLS_VERSION_V12,
+        &tls_config
     );
-    config.certificate_mode = DNP3_CERTIFICATE_MODE_SELF_SIGNED;
     // ANCHOR_END: tls_self_signed_config
-    return config;
+
+    if (err) {
+        printf("unable to create TLS configuration: %s\n", dnp3_param_error_to_string(err));
+    }
+    return tls_config;
 }
 
 // ANCHOR: logging_interface
@@ -1040,11 +1087,17 @@ void print_bytes(dnp3_byte_iterator_t *bytes)
 // ANCHOR: master_application
 dnp3_utc_timestamp_t get_system_time(void *context) { return dnp3_utc_timestamp_valid(now_ms()); }
 
+void on_task_fail(dnp3_task_type_t task_type, dnp3_task_error_t error, void *context)
+{
+    printf("task %s failed: %s\n", dnp3_task_type_to_string(task_type), dnp3_task_error_to_string(error));
+}
+
 dnp3_master_application_t get_master_application(void)
 {
-    // the task callbacks are NULL, so they keep their default: do nothing
+    // the other task callbacks are NULL, so they keep their default: do nothing
     return (dnp3_master_application_t){
         .get_current_time = &get_system_time,
+        .task_fail = &on_task_fail,
         .on_destroy = NULL,
         .ctx = NULL,
     };
@@ -1261,8 +1314,21 @@ void on_write_file_opened(dnp3_open_file_t file, void *context)
 // open hello_world.txt for writing: the callbacks above write it and close it
 void start_write_file(dnp3_master_channel_t *channel, dnp3_association_id_t association_id)
 {
+    // everyone may read and write the file
+    dnp3_permission_set_t read_write = {.read = true, .write = true};
+    dnp3_permissions_t permissions = {.world = read_write, .group = read_write, .owner = read_write};
+    dnp3_open_file_request_t *request = NULL;
+    dnp3_param_error_t err = dnp3_open_file_request_create("hello_world.txt", DNP3_FILE_MODE_WRITE, permissions, &request);
+    if (err) {
+        print_write_file_error(err);
+        return;
+    }
+    dnp3_open_file_request_set_time_created(request, now_ms());
+    dnp3_open_file_request_set_max_block_size(request, 512);
+
     write_file_t *state = new_write_file(channel, association_id, 0);
     if (state == NULL) {
+        dnp3_open_file_request_destroy(request);
         return;
     }
     dnp3_file_open_callback_t cb = {
@@ -1271,18 +1337,8 @@ void start_write_file(dnp3_master_channel_t *channel, dnp3_association_id_t asso
         .on_destroy = &free,
         .ctx = state,
     };
-    dnp3_param_error_t err = dnp3_master_channel_open_file(
-        channel,
-        association_id,
-        "hello_world.txt",
-        0, // no authentication key
-        dnp3_permissions_none(),
-        0xFFFFFFFF, // indicate that we don't know the size
-        DNP3_FILE_MODE_WRITE,
-        512, // maximum block size
-        cb
-    );
-    print_write_file_error(err);
+    print_write_file_error(dnp3_master_channel_open_file(channel, association_id, request, cb));
+    dnp3_open_file_request_destroy(request);
 }
 // ANCHOR_END: write_file
 
@@ -1319,6 +1375,7 @@ void print_file_info(dnp3_file_info_t info)
            info.permissions.owner.execute ? 'x' : '-');
 }
 
+// ANCHOR: now_ms
 // current time in milliseconds since the UNIX epoch
 uint64_t now_ms(void)
 {
@@ -1326,6 +1383,7 @@ uint64_t now_ms(void)
     timespec_get(&ts, TIME_UTC);
     return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 }
+// ANCHOR_END: now_ms
 
 // read one line without its line ending, returns false at the end of input
 bool read_line(char *line, size_t size)
@@ -1342,6 +1400,40 @@ bool read_line(char *line, size_t size)
         }
     }
     line[length] = '\0';
+    return true;
+}
+
+// split "host:port" at the last ':', since the bindings take the host and port separately, and an IPv6
+// address without its brackets; a failure is printed
+bool split_endpoint(const char *endpoint, char *host, size_t host_size, uint16_t *port)
+{
+    const char *colon = strrchr(endpoint, ':');
+    if (!colon) {
+        printf("invalid endpoint '%s', expected host:port\n", endpoint);
+        return false;
+    }
+
+    char *end = NULL;
+    unsigned long value = strtoul(colon + 1, &end, 10);
+    if (end == colon + 1 || *end != '\0' || value > UINT16_MAX) {
+        printf("invalid port in endpoint '%s'\n", endpoint);
+        return false;
+    }
+
+    const char *start = endpoint;
+    size_t length = (size_t)(colon - endpoint);
+    if (length >= 2 && start[0] == '[' && start[length - 1] == ']') {
+        start += 1;
+        length -= 2;
+    }
+    if (length >= host_size) {
+        printf("the host of endpoint '%s' is too long\n", endpoint);
+        return false;
+    }
+
+    memcpy(host, start, length);
+    host[length] = '\0';
+    *port = (uint16_t)value;
     return true;
 }
 

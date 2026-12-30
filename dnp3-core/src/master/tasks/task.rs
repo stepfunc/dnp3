@@ -6,30 +6,29 @@
 
 use core::future::Future;
 
-use crate::app::format::write::HeaderWriter;
-use crate::app::parse::parser::Response;
 use crate::app::EventClasses;
 use crate::app::FunctionCode;
 use crate::app::ResponseHeader;
-use crate::master::association::{Association, ReadSchedule};
+use crate::app::format::write::HeaderWriter;
+use crate::app::parse::parser::Response;
+use crate::master::association::{Association, Reschedule};
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{
-    CommandError, CommandErrorDetail, TaskError, TaskErrorDetail, TimeSyncError,
-    TimeSyncErrorDetail,
+    CommandError, CommandErrorDetail, CommandResponseError, TaskError, TaskErrorDetail,
+    TimeSyncError, TimeSyncErrorDetail,
 };
-use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
+use crate::master::extract::{Delivered, ProcessableResponse, extract_measurements};
 use crate::master::file::{FileError, FileErrorDetail};
-use crate::master::poll::{ActivePoll, PollRun};
+use crate::master::poll::ActivePoll;
 use crate::master::request::Classes;
 use crate::master::tasks::auto::AutoTask;
 use crate::master::tasks::command::CommandTask;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::restart::RestartType;
-use crate::master::tasks::time::{FailedStart, PendingTimeSync, TimeSyncSink, TimeSyncTask};
+use crate::master::tasks::time::{PendingTimeSync, TimeSyncSink, TimeSyncTask};
 use crate::master::{MasterApplication, ReadAction, ReadType, TaskType};
 
-use crate::master::tasks::deadbands::DeadBandsRequest;
 use crate::master::tasks::empty_response::EmptyResponseRequest;
 use crate::master::tasks::file::authenticate::AuthFileRequest;
 use crate::master::tasks::file::close::CloseFileRequest;
@@ -39,7 +38,6 @@ use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::tasks::file::read::FileReadTask;
 use crate::master::tasks::file::write_block::WriteBlockRequest;
 use crate::transport::FragmentAddr;
-use crate::util::clock::Now;
 
 /// The sink of the family `S` for the result of a task that reports only how it ended
 pub(crate) type TaskSink<S> = <S as Completions>::Sink<Result<(), TaskError>>;
@@ -69,42 +67,12 @@ pub(crate) enum SolicitedTask<A: MasterApplication, S: Completions> {
 pub(crate) enum Task<A: MasterApplication, S: Completions> {
     /// An application layer task the outstation answers
     Solicited(SolicitedTask<A, S>),
+    /// A time synchronization, which takes the time its first request is based on when it starts
+    TimeSync(PendingTimeSync<TimeSyncSink<S>>),
     /// A command the outstation never responds to, complete once it is sent
     NoResponse(CommandNoAckTask<TaskSink<S>>),
     /// Send link status request, for a user waiting for its answer, or as a keep-alive
     LinkStatus(Option<TaskSink<S>>),
-}
-
-/// A task waiting for the scheduler to start it
-pub(crate) enum QueuedTask<A: MasterApplication, S: Completions> {
-    /// Ready to send as is
-    Ready(Task<A, S>),
-    /// Captures the time its first request is based on when it starts
-    TimeSync(PendingTimeSync<TimeSyncSink<S>>),
-}
-
-impl<A: MasterApplication, S: Completions> From<Task<A, S>> for QueuedTask<A, S> {
-    fn from(task: Task<A, S>) -> Self {
-        Self::Ready(task)
-    }
-}
-
-impl<A: MasterApplication, S: Completions> From<PendingTimeSync<TimeSyncSink<S>>>
-    for QueuedTask<A, S>
-{
-    fn from(task: PendingTimeSync<TimeSyncSink<S>>) -> Self {
-        Self::TimeSync(task)
-    }
-}
-
-impl<A: MasterApplication, S: Completions> QueuedTask<A, S> {
-    /// Fail a task that never ran, reporting to its requester
-    pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
-        match self {
-            Self::Ready(task) => task.on_task_error(err),
-            Self::TimeSync(task) => task.on_task_error(err),
-        }
-    }
 }
 
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -138,6 +106,7 @@ impl<A: MasterApplication, S: Completions> Task<A, S> {
     pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
         match self {
             Self::Solicited(task) => task.on_task_error(err),
+            Self::TimeSync(task) => task.on_task_error(err),
             Self::NoResponse(task) => task.on_task_error(err),
             Self::LinkStatus(Some(done)) => done.complete(Err(err.into())),
             Self::LinkStatus(None) => {}
@@ -148,6 +117,7 @@ impl<A: MasterApplication, S: Completions> Task<A, S> {
         match self {
             Task::LinkStatus(_) => TaskId::LinkStatus,
             Task::Solicited(task) => TaskId::Function(task.identity().1),
+            Task::TimeSync(task) => TaskId::Function(task.function()),
             Task::NoResponse(task) => TaskId::Function(task.function()),
         }
     }
@@ -169,15 +139,6 @@ pub(crate) enum ReadTask<A: MasterApplication, S: Completions> {
     SingleRead(SingleReadTask<A::RequestReader, S>),
 }
 
-/// How a failed read task is logged
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ReadFailureLog {
-    /// Log a warning that names the cause
-    Warn(TaskErrorDetail),
-    /// Log nothing
-    Nothing,
-}
-
 /// What a task does after it handles a response
 pub(crate) enum Step<T> {
     /// send the next request
@@ -188,11 +149,11 @@ pub(crate) enum Step<T> {
 
 /// A task for a requester that sends requests and handles their responses until it's done
 ///
-/// The task never reports its own outcome: the session passes it to [`ResponseTask::complete`]
-/// exactly once, whether the task succeeds, its response is bad, or it fails some other way.
+/// The task never reports its own outcome: it's passed to [`ResponseTask::complete`] exactly once,
+/// whether the task succeeds, its response is bad, or it fails some other way.
 /// The automatic tasks and time synchronization aren't response tasks: the association runs them,
 /// since their outcome updates its schedule.
-pub(crate) trait ResponseTask: Sized {
+pub(crate) trait ResponseTask {
     /// What the task produces when it succeeds
     type Output;
     /// Why the task failed, as its requester sees it
@@ -217,7 +178,7 @@ pub(crate) trait ResponseTask: Sized {
 /// Why a task failed, as its requester sees it
 pub(crate) trait RequestError: Copy + From<TaskErrorDetail> {
     /// Public opaque error returned to the caller
-    type Public: From<Self> + 'static;
+    type Public: From<Self>;
 
     /// The error the session and the association see when the task fails
     fn task_error(self) -> TaskErrorDetail;
@@ -237,7 +198,15 @@ impl RequestError for CommandErrorDetail {
     fn task_error(self) -> TaskErrorDetail {
         match self {
             CommandErrorDetail::Task(err) => err,
-            CommandErrorDetail::Response(_) => TaskErrorDetail::UnexpectedResponseHeaders,
+            CommandErrorDetail::Response(CommandResponseError::BadStatus(_)) => {
+                TaskErrorDetail::OperationFailed
+            }
+            CommandErrorDetail::Response(
+                CommandResponseError::HeaderCountMismatch
+                | CommandResponseError::HeaderTypeMismatch
+                | CommandResponseError::ObjectCountMismatch
+                | CommandResponseError::ObjectValueMismatch,
+            ) => TaskErrorDetail::UnexpectedResponseHeaders,
         }
     }
 }
@@ -248,10 +217,12 @@ impl RequestError for TimeSyncErrorDetail {
     fn task_error(self) -> TaskErrorDetail {
         match self {
             TimeSyncErrorDetail::Task(err) => err,
+            TimeSyncErrorDetail::BadOutstationTimeDelay(_) => {
+                TaskErrorDetail::UnexpectedResponseHeaders
+            }
             TimeSyncErrorDetail::ClockRollback
-            | TimeSyncErrorDetail::BadOutstationTimeDelay(_)
             | TimeSyncErrorDetail::Overflow
-            | TimeSyncErrorDetail::StillNeedsTime => TaskErrorDetail::UnexpectedResponseHeaders,
+            | TimeSyncErrorDetail::StillNeedsTime => TaskErrorDetail::OperationFailed,
         }
     }
 }
@@ -262,39 +233,46 @@ impl RequestError for FileErrorDetail {
     fn task_error(self) -> TaskErrorDetail {
         match self {
             FileErrorDetail::Task(err) => err,
-            FileErrorDetail::BadStatus(_)
-            | FileErrorDetail::WrongHandle
-            | FileErrorDetail::NoPermission
+            FileErrorDetail::WrongHandle
             | FileErrorDetail::BadBlockNum
-            | FileErrorDetail::BadBlockSize
+            | FileErrorDetail::BadBlockSize => TaskErrorDetail::UnexpectedResponseHeaders,
+            FileErrorDetail::BadStatus(_)
+            | FileErrorDetail::NoPermission
             | FileErrorDetail::AbortByUser
-            | FileErrorDetail::MaxLengthExceeded => TaskErrorDetail::UnexpectedResponseHeaders,
+            | FileErrorDetail::MaxLengthExceeded => TaskErrorDetail::OperationFailed,
         }
     }
 }
 
-/// Handle a response, returning the task if it has another request to send, or its outcome
+/// What a response leaves of a non-read task: the task, if it has another request to send, or
+/// nothing once it's done, or the error it failed with. Its requester was told of either end
+pub(crate) type Responded<A, S> = Result<Option<NonReadTask<A, S>>, TaskErrorDetail>;
+
+/// Handle a response, completing the task unless it has another request to send, which `next` wraps
 // an `async fn` would add 104 bytes to the future of the master's `Input::handle`
-pub(crate) fn respond<'a, A, S, T, N, D>(
+pub(crate) fn respond<'a, A, S, T, N>(
     mut task: T,
     response: Response<'a>,
     next: N,
-    done: D,
-) -> impl Future<Output = NonReadStep<A, S>> + 'a
+) -> impl Future<Output = Responded<A, S>> + 'a
 where
     A: MasterApplication,
     S: Completions,
     T: ResponseTask + 'a,
     N: FnOnce(T) -> NonReadTask<A, S> + 'a,
-    D: FnOnce(Done<T>) -> NonReadDone<A, S> + 'a,
 {
     async move {
-        let result = match task.on_response(response).await {
-            Ok(Step::Next) => return NonReadStep::Next(next(task)),
-            Ok(Step::Done(output)) => Ok(output),
-            Err(err) => Err(err),
-        };
-        NonReadStep::Done(done(Done { task, result }))
+        match task.on_response(response).await {
+            Ok(Step::Next) => Ok(Some(next(task))),
+            Ok(Step::Done(output)) => {
+                task.complete(Ok(output));
+                Ok(None)
+            }
+            Err(err) => {
+                task.complete(Err(err));
+                Err(err.task_error())
+            }
+        }
     }
 }
 
@@ -302,85 +280,9 @@ fn fail<T: ResponseTask>(task: T, err: TaskErrorDetail) {
     task.complete(Err(err.into()))
 }
 
-/// A response task and its outcome, reported to its requester when it completes, after the
-/// response's confirm if it needs one
-pub(crate) struct Done<T: ResponseTask> {
-    task: T,
-    result: Result<T::Output, T::Error>,
-}
-
-impl<T: ResponseTask> Done<T> {
-    /// Report the outcome to the requester, returning it as the session sees it
-    fn complete(self) -> Result<(), TaskErrorDetail> {
-        let result = match &self.result {
-            Ok(_) => Ok(()),
-            Err(err) => Err(err.task_error()),
-        };
-        self.task.complete(self.result);
-        result
-    }
-}
-
-/// What a non-read task does after it handles a response
-pub(crate) enum NonReadStep<A: MasterApplication, S: Completions> {
-    /// send the task's next request
-    Next(NonReadTask<A, S>),
-    /// the task is done, and completes with this outcome
-    Done(NonReadDone<A, S>),
-}
-
-/// A non-read task that is done, holding its outcome until it completes
-pub(crate) enum NonReadDone<A: MasterApplication, S: Completions> {
-    Auto(AutoTask, Result<(), TaskErrorDetail>),
-    Command(Done<CommandTask<S::Sink<Result<(), CommandError>>>>),
-    TimeSync(
-        TimeSyncTask<TimeSyncSink<S>>,
-        Result<(), TimeSyncErrorDetail>,
-    ),
-    Restart(Done<OneShotTask<RestartType, S>>),
-    DeadBands(Done<OneShotTask<DeadBandsRequest, S>>),
-    EmptyResponseTask(Done<OneShotTask<EmptyResponseRequest, S>>),
-    FileRead(Done<FileReadTask<A::FileReader, S::Sink<DirectoryResult>>>),
-    AuthFile(Done<OneShotTask<AuthFileRequest, S>>),
-    OpenFile(Done<OneShotTask<OpenFileRequest, S>>),
-    CloseFile(Done<OneShotTask<CloseFileRequest, S>>),
-    WriteFileBlock(Done<OneShotTask<WriteBlockRequest, S>>),
-    GetFileInfo(Done<OneShotTask<GetFileInfoRequest, S>>),
-    /// failed before or instead of handling a response, such as a rejection by IIN2
-    Failed(NonReadTask<A, S>, TaskErrorDetail),
-}
-
-impl<A: MasterApplication, S: Completions> NonReadDone<A, S> {
-    /// Report the outcome to the requester, without the association, which was removed, returning
-    /// it as the session sees it. An automatic task has no requester
-    pub(crate) fn report(self) -> Result<(), TaskErrorDetail> {
-        match self {
-            Self::Auto(_, result) => result,
-            Self::TimeSync(task, result) => {
-                task.report(result);
-                result.map_err(RequestError::task_error)
-            }
-            Self::Command(done) => done.complete(),
-            Self::Restart(done) => done.complete(),
-            Self::DeadBands(done) => done.complete(),
-            Self::EmptyResponseTask(done) => done.complete(),
-            Self::FileRead(done) => done.complete(),
-            Self::AuthFile(done) => done.complete(),
-            Self::OpenFile(done) => done.complete(),
-            Self::CloseFile(done) => done.complete(),
-            Self::WriteFileBlock(done) => done.complete(),
-            Self::GetFileInfo(done) => done.complete(),
-            Self::Failed(task, err) => {
-                task.on_task_error(err);
-                Err(err)
-            }
-        }
-    }
-}
-
 /// A request that one response answers
 pub(crate) trait OneShotRequest: Sized {
-    type Output: 'static;
+    type Output;
     type Error: RequestError;
 
     fn function(&self) -> FunctionCode;
@@ -402,12 +304,12 @@ pub(crate) type OneShotResult<R> =
 pub(crate) type OneShotTask<R, S> = OneShot<R, <S as Completions>::Sink<OneShotResult<R>>>;
 
 /// A task that sends one request and passes the parsed response to its requester's `done`
-pub(crate) struct OneShot<R: OneShotRequest, D> {
+pub(crate) struct OneShot<R, D> {
     request: R,
     done: D,
 }
 
-impl<R: OneShotRequest, D: Complete<OneShotResult<R>>> OneShot<R, D> {
+impl<R: OneShotRequest, D> OneShot<R, D> {
     pub(crate) fn new(request: R, done: D) -> Self {
         Self { request, done }
     }
@@ -455,8 +357,6 @@ pub(crate) enum NonReadTask<A: MasterApplication, S: Completions> {
     TimeSync(TimeSyncTask<TimeSyncSink<S>>),
     /// restart operation
     Restart(OneShotTask<RestartType, S>),
-    /// write dead-bands
-    DeadBands(OneShotTask<DeadBandsRequest, S>),
     /// Generic task for anything that doesn't have response object headers
     EmptyResponseTask(OneShotTask<EmptyResponseRequest, S>),
     /// Read file from the outstation, or a directory's listing
@@ -516,7 +416,6 @@ impl<A: MasterApplication, S: Completions> RequestWriter for NonReadTask<A, S> {
             NonReadTask::Command(t) => t.write(writer),
             NonReadTask::TimeSync(t) => t.write(writer),
             NonReadTask::Restart(t) => t.write(writer),
-            NonReadTask::DeadBands(t) => t.write(writer),
             NonReadTask::EmptyResponseTask(t) => t.write(writer),
             NonReadTask::FileRead(t) => t.write(writer),
             NonReadTask::GetFileInfo(t) => t.write(writer),
@@ -525,12 +424,6 @@ impl<A: MasterApplication, S: Completions> RequestWriter for NonReadTask<A, S> {
             NonReadTask::WriteFileBlock(t) => t.write(writer),
             NonReadTask::AuthFile(t) => t.write(writer),
         }
-    }
-}
-
-impl From<crate::app::format::WriteError> for TaskErrorDetail {
-    fn from(_: crate::app::format::WriteError) -> Self {
-        TaskErrorDetail::WriteError
     }
 }
 
@@ -558,78 +451,40 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
         }
     }
 
-    /// How a failure of this task is logged. User reads don't log a shutdown or disable, which
-    /// fails every queued read, or an abort, which their own handler chose
-    pub(super) fn failure_log(&self, err: TaskErrorDetail) -> ReadFailureLog {
+    /// Log a failure of this task with its cause. User reads don't log a shutdown or disable,
+    /// which fails every queued read, or an abort, which their own handler chose
+    fn log_failure(&self, err: TaskErrorDetail) {
         match self {
-            ReadTask::StartupIntegrity(_) | ReadTask::PeriodicPoll(_) | ReadTask::EventScan(_) => {
-                ReadFailureLog::Warn(err)
-            }
+            ReadTask::StartupIntegrity(_) => warn!("startup integrity scan failed: {err}"),
+            ReadTask::PeriodicPoll(poll) => warn!("poll {} failed: {err}", poll.run().serial),
+            ReadTask::EventScan(_) => warn!("automatic event scan failed: {err}"),
             ReadTask::SingleRead(_) => match err {
                 TaskErrorDetail::Shutdown
                 | TaskErrorDetail::Disabled
-                | TaskErrorDetail::ReadAborted => ReadFailureLog::Nothing,
-                TaskErrorDetail::TooManyRequests
-                | TaskErrorDetail::Link(_)
-                | TaskErrorDetail::Io(_)
-                | TaskErrorDetail::Transport
-                | TaskErrorDetail::RejectedByIin2(_)
-                | TaskErrorDetail::MalformedResponse(_)
-                | TaskErrorDetail::UnexpectedResponseHeaders
-                | TaskErrorDetail::NonFinWithoutCon
-                | TaskErrorDetail::UnexpectedFir
-                | TaskErrorDetail::MultiFragmentResponse
-                | TaskErrorDetail::ResponseTimeout
-                | TaskErrorDetail::WriteError
-                | TaskErrorDetail::BadEncoding(_)
-                | TaskErrorDetail::NoSuchAssociation(_)
-                | TaskErrorDetail::NoConnection
-                | TaskErrorDetail::SystemTimeNotAvailable => ReadFailureLog::Warn(err),
+                | TaskErrorDetail::ReadAborted => {}
+                _ => warn!("read failed: {err}"),
             },
         }
     }
 
-    fn log_failure(&self, err: TaskErrorDetail) {
-        let ReadFailureLog::Warn(cause) = self.failure_log(err) else {
-            return;
-        };
+    /// Report to the read's requester that it succeeded, without its association, which was
+    /// removed. An automatic read has none
+    pub(crate) fn succeed(self) {
         match self {
-            ReadTask::StartupIntegrity(_) => {
-                warn!("startup integrity scan failed: {cause}")
-            }
-            ReadTask::PeriodicPoll(poll) => {
-                warn!("poll {} failed: {cause}", poll.run().serial)
-            }
-            ReadTask::EventScan(_) => warn!("automatic event scan failed: {cause}"),
-            ReadTask::SingleRead(_) => warn!("read failed: {cause}"),
-        }
-    }
-
-    /// Report how the read ended to its requester, without its association, which was removed. An
-    /// automatic read has none, so a failure is only logged
-    pub(crate) fn report(self, result: Result<(), TaskErrorDetail>) {
-        match (self, result) {
-            (ReadTask::SingleRead(task), Ok(())) => task.end(Ok(())),
-            (task, Err(err)) => {
-                task.on_task_error(err);
-            }
-            (
-                ReadTask::StartupIntegrity(_) | ReadTask::PeriodicPoll(_) | ReadTask::EventScan(_),
-                Ok(()),
-            ) => {}
+            ReadTask::SingleRead(task) => task.end(Ok(())),
+            ReadTask::StartupIntegrity(_) | ReadTask::PeriodicPoll(_) | ReadTask::EventScan(_) => {}
         }
     }
 
     /// Fail the read, reporting to its requester. An automatic read has none, so it's only logged.
     /// Returns what the read leaves to schedule, the retry of an automatic scan or a periodic
-    /// poll's next run, for a caller with its association to apply with
-    /// [`Association::schedule_read`], or to disable the poll
-    pub(crate) fn on_task_error(self, err: TaskErrorDetail) -> Option<ReadSchedule> {
+    /// poll's next run, for a caller with its association
+    pub(crate) fn on_task_error(self, err: TaskErrorDetail) -> Option<Reschedule> {
         self.log_failure(err);
         match self {
-            ReadTask::StartupIntegrity(_) => Some(ReadSchedule::RetryIntegrity),
-            ReadTask::PeriodicPoll(poll) => Some(ReadSchedule::Poll(poll.run())),
-            ReadTask::EventScan(_) => Some(ReadSchedule::RetryEvents),
+            ReadTask::StartupIntegrity(_) => Some(Reschedule::Integrity),
+            ReadTask::PeriodicPoll(poll) => Some(Reschedule::Poll(poll.run())),
+            ReadTask::EventScan(_) => Some(Reschedule::Events),
             ReadTask::SingleRead(task) => {
                 task.end(Err(err));
                 None
@@ -648,18 +503,6 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
 }
 
 impl<A: MasterApplication, S: Completions> Association<A, S> {
-    /// Perform any operation needed before sending and check that the task should still be sent
-    pub(crate) fn start_task(
-        &mut self,
-        now: Now,
-        task: QueuedTask<A, S>,
-    ) -> Result<Task<A, S>, FailedStart<TimeSyncSink<S>>> {
-        match task {
-            QueuedTask::Ready(task) => Ok(task),
-            QueuedTask::TimeSync(task) => self.start_time_sync(now, task).map(Task::from),
-        }
-    }
-
     /// Pass a read response's measurements to the read's own handler, if it has one, or to the
     /// association's, returning what was delivered and what that handler does with the read next
     pub(crate) async fn deliver_read_response(
@@ -677,69 +520,34 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         }
     }
 
-    /// Complete a read, given whether it returned events without an IIN2 request error. Returns
-    /// the run of a periodic poll, for the caller to schedule its next run with
-    /// [`Self::schedule_read`]
+    /// Complete a read, given whether it returned events without an IIN2 request error
     pub(crate) fn complete_read(
         &mut self,
         task: ReadTask<A, S>,
         events_without_request_errors: bool,
-    ) -> Option<PollRun> {
+    ) {
         match task {
             ReadTask::StartupIntegrity(_) => self.on_integrity_scan_complete(),
-            ReadTask::PeriodicPoll(poll) => return Some(poll.run()),
+            ReadTask::PeriodicPoll(poll) => self.reschedule(Reschedule::Poll(poll.run())),
             ReadTask::EventScan(_) => self.on_event_scan_complete(events_without_request_errors),
             ReadTask::SingleRead(task) => task.end(Ok(())),
         }
-        None
+    }
+
+    /// Fail a read
+    pub(crate) fn fail_read(&mut self, task: ReadTask<A, S>, err: TaskErrorDetail) {
+        if let Some(what) = task.on_task_error(err) {
+            self.reschedule(what);
+        }
     }
 
     /// Fail a non-read task that ran: an automatic task or time synchronization updates the
     /// schedule, any other task reports to its requester
-    pub(crate) fn fail_non_read(
-        &mut self,
-        now: Now,
-        task: NonReadTask<A, S>,
-        err: TaskErrorDetail,
-    ) {
+    pub(crate) fn fail_non_read(&mut self, task: NonReadTask<A, S>, err: TaskErrorDetail) {
         match task {
-            NonReadTask::Auto(task) => self.complete_auto_task(now, &task, Err(err)),
-            NonReadTask::TimeSync(task) => self.complete_time_sync(now, task, Err(err.into())),
+            NonReadTask::Auto(task) => self.complete_auto_task(task, Err(err)),
+            NonReadTask::TimeSync(task) => self.complete_time_sync(task, Err(err.into())),
             task => task.on_task_error(err),
-        }
-    }
-
-    /// Complete a non-read task that is done: an automatic task or time synchronization updates the
-    /// schedule, any other task reports to its requester. Returns the outcome as the session sees it
-    pub(crate) fn complete_non_read(
-        &mut self,
-        now: Now,
-        done: NonReadDone<A, S>,
-    ) -> Result<(), TaskErrorDetail> {
-        match done {
-            NonReadDone::Auto(task, result) => {
-                self.complete_auto_task(now, &task, result);
-                result
-            }
-            NonReadDone::TimeSync(task, result) => {
-                self.complete_time_sync(now, task, result);
-                result.map_err(RequestError::task_error)
-            }
-            NonReadDone::Failed(task, err) => {
-                self.fail_non_read(now, task, err);
-                Err(err)
-            }
-            // only the requester is told
-            done @ (NonReadDone::Command(_)
-            | NonReadDone::Restart(_)
-            | NonReadDone::DeadBands(_)
-            | NonReadDone::EmptyResponseTask(_)
-            | NonReadDone::FileRead(_)
-            | NonReadDone::AuthFile(_)
-            | NonReadDone::OpenFile(_)
-            | NonReadDone::CloseFile(_)
-            | NonReadDone::WriteFileBlock(_)
-            | NonReadDone::GetFileInfo(_)) => done.report(),
         }
     }
 }
@@ -753,7 +561,6 @@ impl<A: MasterApplication, S: Completions> NonReadTask<A, S> {
             Self::Auto(task) => (task.task_type(), task.function()),
             Self::TimeSync(task) => (task.task_type(), task.function()),
             Self::Restart(task) => (task.task_type(), task.function()),
-            Self::DeadBands(task) => (task.task_type(), task.function()),
             Self::EmptyResponseTask(task) => (task.task_type(), task.function()),
             Self::FileRead(task) => (task.task_type(), task.function()),
             Self::GetFileInfo(task) => (task.task_type(), task.function()),
@@ -771,7 +578,6 @@ impl<A: MasterApplication, S: Completions> NonReadTask<A, S> {
             Self::TimeSync(task) => task.on_task_error(err),
             Self::Auto(_) => {}
             Self::Restart(task) => fail(task, err),
-            Self::DeadBands(task) => fail(task, err),
             Self::EmptyResponseTask(task) => fail(task, err),
             Self::FileRead(task) => fail(task, err),
             Self::GetFileInfo(task) => fail(task, err),

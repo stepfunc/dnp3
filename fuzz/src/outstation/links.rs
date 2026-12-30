@@ -8,12 +8,9 @@
 //! the secondary link state of its address, which a frame from a master to it, or to the self
 //! address it answers, reaches
 
-use crate::wire::{OutFrame, Secondary, DIR, PRM};
+use crate::wire::{DIR, OutFrame, PRM, Secondary};
 
-use super::case::STATIONS;
-
-/// The self address
-const SELF_ADDRESS: u16 = 0xFFFC;
+use super::case::{SELF_ADDRESS, STATIONS};
 
 /// Who last reset each outstation's link
 pub(crate) struct Links {

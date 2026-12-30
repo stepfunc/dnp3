@@ -11,22 +11,20 @@ use super::phase::Phase;
 use super::response::Slots;
 use super::state::{ConfirmWaitInfo, KeepAlive};
 use crate::decode::AppDecodeLevel;
-use crate::driver::token::PollOutcome;
 use crate::driver::PhysAddr;
+use crate::driver::token::PollOutcome;
 use crate::fmt::Span;
 use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
-use crate::transport::reader::Stack;
-#[cfg(test)]
-use crate::transport::writer::Transmission;
 use crate::transport::Fragment;
+use crate::transport::reader::Stack;
 use crate::util::clock::MonotonicTime;
 
 /// One outstation of a channel: its phase, response slots, session state, database and
 /// application, and the span it logs in
-pub(super) struct Station<A: OutstationApplication, D: DatabaseAccess> {
+pub(super) struct Station<A, D> {
     phase: Phase,
     slots: Slots,
     ctx: SessionContext<A, D>,
@@ -53,7 +51,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Station<A, D> {
 
     /// The station's link address
     pub(super) fn address(&self) -> EndpointAddress {
-        self.ctx.config.address
+        self.ctx.config.outstation_address
     }
 
     /// Begin a session with `master`, or the configured master if `None`, logging in a span of
@@ -61,11 +59,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> Station<A, D> {
     pub(super) fn begin_session(&mut self, master: Option<EndpointAddress>) {
         // building the station, and ending a session, leave it reset
         self.ctx.destination.link = master.unwrap_or(self.ctx.config.master_address);
-        self.span = StationSpan::begin(self.ctx.config.address);
+        self.span = StationSpan::begin(self.ctx.config.outstation_address);
     }
 
-    /// Forget the session's last request, a pending select and a deferred read, and the
-    /// transmission it staged, and re-arm the database
+    /// Forget the session's protocol state and the transmission it staged, and re-arm the database
     pub(super) fn end_session(&mut self) {
         self.phase.reset();
         self.slots.clear();
@@ -143,18 +140,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> Station<A, D> {
     pub(super) fn database(&mut self) -> &mut D {
         &mut self.ctx.db
     }
-
-    /// The confirm the station waits for, if any
-    #[cfg(test)]
-    pub(super) fn confirm_wait_info(&self) -> Option<ConfirmWaitInfo> {
-        self.phase.confirm_wait_info()
-    }
-
-    /// Where the staged transmission has got, if one is staged
-    #[cfg(test)]
-    pub(super) fn transmission(&self) -> Option<Transmission> {
-        self.phase.transmission()
-    }
 }
 
 /// The span a station logs in: the span of its address, created when a session begins, or within
@@ -221,5 +206,23 @@ impl StationSpan {
             }
             None => self.address.clone(),
         });
+    }
+}
+
+#[cfg(test)]
+mod test_access {
+    use super::*;
+    use crate::transport::writer::Transmission;
+
+    impl<A: OutstationApplication, D: DatabaseAccess> Station<A, D> {
+        /// The confirm the station waits for, if any
+        pub(in crate::outstation::session) fn confirm_wait_info(&self) -> Option<ConfirmWaitInfo> {
+            self.phase.confirm_wait_info()
+        }
+
+        /// Where the staged transmission has got, if one is staged
+        pub(crate) fn transmission(&self) -> Option<Transmission> {
+            self.phase.transmission()
+        }
     }
 }

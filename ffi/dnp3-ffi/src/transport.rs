@@ -4,248 +4,339 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! The transport classes: each holds the Rust transport value until a master or outstation starts
-//! on it
+//! What channels and servers connect with. The settings classes are copied into each channel or server
+//! created from them, which gets its Rust transport, with its callbacks, only then.
 
 use std::ffi::CStr;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use dnp3::app::Period;
+use dnp3::link::LinkErrorMode;
+use dnp3::tcp::{ChannelLoggingMode, Endpoint, InvalidEndpoint, TcpClient, TcpServer};
+use dnp3::udp::UdpEndpoint;
 
+use crate::SerialPortSettings;
 use crate::client_connection_handler::ClientConnectionHandlerAdapter;
 use crate::ffi;
 use crate::ffi::ParamError;
-use crate::slot::Slot;
+use crate::slot::Config;
 
-pub type TcpClient = Slot<dnp3::tcp::TcpClient>;
-pub type TcpServer = Slot<dnp3::tcp::TcpServer>;
-pub type UdpEndpoint = Slot<dnp3::udp::UdpEndpoint>;
-#[cfg(feature = "serial")]
-pub type SerialPort = Slot<dnp3::serial::SerialPort>;
-/// Never created: the library was built without serial support
-#[cfg(not(feature = "serial"))]
-pub struct SerialPort(!);
+pub type EndpointList = Config<dnp3::tcp::EndpointList>;
+pub type TcpClientConfig = Config<TcpClientSettings>;
+pub type TcpHandlerConfig = Config<TcpHandlerSettings>;
+pub type TcpServerConfig = Config<TcpServerSettings>;
+pub type SerialPortConfig = Config<SerialPortSettings>;
+pub type MasterUdpConfig = Config<UdpEndpoint>;
 
-/// A list of endpoints with their connection settings, copied into each client created from it
-pub struct EndpointList {
-    // always present: an option only so the consuming setters can replace it in place
-    list: Option<dnp3::tcp::EndpointList>,
+/// What a [`TcpClientConfig`] holds
+#[derive(Clone)]
+pub struct TcpClientSettings {
+    endpoints: dnp3::tcp::EndpointList,
+    options: TcpOptions,
 }
 
-impl EndpointList {
-    /// Replace the list with what `change` makes of it
-    fn update(&mut self, change: impl FnOnce(dnp3::tcp::EndpointList) -> dnp3::tcp::EndpointList) {
-        self.list = self.list.take().map(change);
+impl TcpClientSettings {
+    pub(crate) fn client(self, listener: ffi::ClientStateListener) -> TcpClient {
+        self.options
+            .apply(TcpClient::new(self.endpoints))
+            .listener(listener)
     }
 }
 
-pub(crate) unsafe fn endpoint_list_create(main_endpoint: &CStr) -> *mut EndpointList {
-    let list = dnp3::tcp::EndpointList::new(main_endpoint.to_string_lossy().to_string());
-    Box::into_raw(Box::new(EndpointList { list: Some(list) }))
+/// What a [`TcpHandlerConfig`] holds
+#[derive(Clone)]
+pub struct TcpHandlerSettings {
+    span_name: String,
+    options: TcpOptions,
+}
+
+impl TcpHandlerSettings {
+    pub(crate) fn client(
+        self,
+        handler: ffi::ClientConnectionHandler,
+        listener: ffi::ClientStateListener,
+    ) -> TcpClient {
+        let handler = ClientConnectionHandlerAdapter::new(handler, self.span_name);
+        self.options
+            .apply(TcpClient::with_handler(Box::new(handler)))
+            .listener(listener)
+    }
+}
+
+/// How a client treats its connections, where an option that isn't set keeps the default of
+/// [`TcpClient`]
+#[derive(Copy, Clone, Default)]
+struct TcpOptions {
+    link_error_mode: Option<LinkErrorMode>,
+    no_delay: Option<bool>,
+    channel_logging: Option<ChannelLoggingMode>,
+}
+
+impl TcpOptions {
+    fn apply(self, client: TcpClient) -> TcpClient {
+        let client = set(client, self.link_error_mode, TcpClient::link_error_mode);
+        let client = set(client, self.no_delay, TcpClient::no_delay);
+        set(client, self.channel_logging, TcpClient::channel_logging)
+    }
+}
+
+/// What a [`TcpServerConfig`] holds, where an option that isn't set keeps the default of [`TcpServer`]
+#[derive(Copy, Clone)]
+pub struct TcpServerSettings {
+    address: SocketAddr,
+    no_delay: Option<bool>,
+}
+
+impl TcpServerSettings {
+    pub(crate) fn server(self) -> TcpServer {
+        set(
+            TcpServer::new(self.address),
+            self.no_delay,
+            TcpServer::no_delay,
+        )
+    }
+}
+
+/// Set an option of a client or server with `setter`, if the application set it
+fn set<B, T, F: FnOnce(B, T) -> B>(builder: B, value: Option<T>, setter: F) -> B {
+    match value {
+        Some(value) => setter(builder, value),
+        None => builder,
+    }
+}
+
+/// The socket address of an IP address and a port
+pub(crate) fn socket_addr(address: &CStr, port: u16) -> Result<SocketAddr, ParamError> {
+    let address = address.to_str()?;
+    match address.parse::<IpAddr>() {
+        Ok(ip) => Ok(SocketAddr::new(ip, port)),
+        // the scope of an IPv6 address, as in fe80::1%3, parses only as part of a socket address
+        Err(_) => Ok(format!("[{address}]:{port}").parse()?),
+    }
+}
+
+impl From<ffi::ChannelLoggingMode> for ChannelLoggingMode {
+    fn from(from: ffi::ChannelLoggingMode) -> Self {
+        match from {
+            ffi::ChannelLoggingMode::Verbose => ChannelLoggingMode::Verbose,
+            ffi::ChannelLoggingMode::StateChanges => ChannelLoggingMode::StateChanges,
+        }
+    }
+}
+
+impl From<InvalidEndpoint> for ParamError {
+    fn from(_: InvalidEndpoint) -> Self {
+        ParamError::InvalidHost
+    }
+}
+
+pub(crate) unsafe fn endpoint_list_create(
+    host: &CStr,
+    port: u16,
+) -> Result<*mut EndpointList, ParamError> {
+    let endpoint = Endpoint::new(host.to_str()?, port)?;
+    Ok(Config::create(dnp3::tcp::EndpointList::new(endpoint)))
 }
 
 pub(crate) unsafe fn endpoint_list_destroy(list: *mut EndpointList) {
-    if !list.is_null() {
-        drop(Box::from_raw(list));
-    }
+    unsafe { Config::destroy(list) }
 }
 
-pub(crate) unsafe fn endpoint_list_add(list: *mut EndpointList, endpoint: &CStr) {
-    if let Some(list) = list.as_mut() {
-        let endpoint = endpoint.to_string_lossy().to_string();
-        list.update(|x| x.add_endpoint(endpoint));
-    }
+pub(crate) unsafe fn endpoint_list_add(
+    list: *mut EndpointList,
+    host: &CStr,
+    port: u16,
+) -> Result<(), ParamError> {
+    let endpoint = Endpoint::new(host.to_str()?, port)?;
+    unsafe { Config::update(list, |x| x.add_endpoint(endpoint)) }
 }
 
 pub(crate) unsafe fn endpoint_list_set_connect_strategy(
     list: *mut EndpointList,
     value: ffi::ConnectStrategy,
 ) {
-    if let Some(list) = list.as_mut() {
-        list.update(|x| x.connect_strategy(value.into()));
-    }
+    unsafe { Config::set(list, |x| x.connect_strategy(value.into())) };
 }
 
 pub(crate) unsafe fn endpoint_list_set_local_endpoint(
     list: *mut EndpointList,
-    endpoint: &CStr,
+    address: &CStr,
+    port: u16,
 ) -> Result<(), ParamError> {
-    let list = list.as_mut().ok_or(ParamError::NullParameter)?;
-    let addr: SocketAddr = endpoint
-        .to_string_lossy()
-        .parse()
-        .map_err(|_| ParamError::InvalidSocketAddress)?;
-    list.update(|x| x.local_endpoint(addr));
-    Ok(())
+    let addr = socket_addr(address, port)?;
+    unsafe { Config::update(list, |x| x.local_endpoint(addr)) }
 }
 
 pub(crate) unsafe fn endpoint_list_set_connect_timeout(list: *mut EndpointList, timeout: Duration) {
-    if let Some(list) = list.as_mut() {
-        list.update(|x| x.connect_timeout(Period::saturating(timeout)));
-    }
+    let timeout = crate::optional_period(timeout);
+    unsafe { Config::set(list, |x| dnp3::ffi::set_connect_timeout(x, timeout)) };
 }
 
-pub(crate) unsafe fn tcp_client_create(
+pub(crate) unsafe fn tcp_client_config_create(
     endpoints: *mut EndpointList,
-) -> Result<*mut TcpClient, ParamError> {
-    let list = endpoints
-        .as_ref()
-        .and_then(|x| x.list.clone())
-        .ok_or(ParamError::NullParameter)?;
-    Ok(Slot::create(dnp3::tcp::TcpClient::new(list)))
+) -> Result<*mut TcpClientConfig, ParamError> {
+    Ok(Config::create(TcpClientSettings {
+        endpoints: unsafe { Config::copy(endpoints) }?,
+        options: TcpOptions::default(),
+    }))
 }
 
-pub(crate) unsafe fn tcp_client_create_with_handler(
-    handler: ffi::ClientConnectionHandler,
-    span_name: &CStr,
-) -> Result<*mut TcpClient, ParamError> {
-    let span_name = span_name.to_str()?.to_string();
-    let handler = ClientConnectionHandlerAdapter::new(handler, span_name);
-    Ok(Slot::create(dnp3::tcp::TcpClient::with_handler(Box::new(
-        handler,
-    ))))
+pub(crate) unsafe fn tcp_client_config_destroy(instance: *mut TcpClientConfig) {
+    unsafe { Config::destroy(instance) }
 }
 
-pub(crate) unsafe fn tcp_client_destroy(instance: *mut TcpClient) {
-    Slot::destroy(instance)
-}
-
-pub(crate) unsafe fn tcp_client_set_link_error_mode(
-    instance: *mut TcpClient,
+pub(crate) unsafe fn tcp_client_config_set_link_error_mode(
+    instance: *mut TcpClientConfig,
     value: ffi::LinkErrorMode,
-) -> Result<(), ParamError> {
-    Slot::update(instance, |x| x.link_error_mode(value.into()))
+) {
+    unsafe {
+        Config::set(instance, |mut x| {
+            x.options.link_error_mode = Some(value.into());
+            x
+        })
+    };
 }
 
-pub(crate) unsafe fn tcp_client_set_no_delay(
-    instance: *mut TcpClient,
-    value: bool,
-) -> Result<(), ParamError> {
-    Slot::update(instance, |x| x.no_delay(value))
+pub(crate) unsafe fn tcp_client_config_set_no_delay(instance: *mut TcpClientConfig, value: bool) {
+    unsafe {
+        Config::set(instance, |mut x| {
+            x.options.no_delay = Some(value);
+            x
+        })
+    };
 }
 
-pub(crate) unsafe fn tcp_client_set_listener(
-    instance: *mut TcpClient,
-    listener: ffi::ClientStateListener,
-) -> Result<(), ParamError> {
-    Slot::update(instance, |x| x.listener(Box::new(listener)))
+pub(crate) unsafe fn tcp_client_config_set_channel_logging(
+    instance: *mut TcpClientConfig,
+    value: ffi::ChannelLoggingMode,
+) {
+    unsafe {
+        Config::set(instance, |mut x| {
+            x.options.channel_logging = Some(value.into());
+            x
+        })
+    };
 }
 
-#[cfg(feature = "tls")]
-pub(crate) unsafe fn tcp_client_set_tls(
-    instance: *mut TcpClient,
-    config: ffi::TlsClientConfig,
-) -> Result<(), ParamError> {
-    // checked first, so a client that can't take the configuration keeps its own
-    Slot::get(instance)?;
-    let config: dnp3::tcp::tls::TlsClientConfig = config.try_into()?;
-    Slot::update(instance, |x| x.tls(config))
+pub(crate) unsafe fn tcp_handler_config_create(
+    name: &CStr,
+) -> Result<*mut TcpHandlerConfig, ParamError> {
+    Ok(Config::create(TcpHandlerSettings {
+        span_name: name.to_str()?.to_string(),
+        options: TcpOptions::default(),
+    }))
 }
 
-#[cfg(not(feature = "tls"))]
-pub(crate) unsafe fn tcp_client_set_tls(
-    instance: *mut TcpClient,
-    _config: ffi::TlsClientConfig,
-) -> Result<(), ParamError> {
-    Slot::get(instance)?;
-    Err(ParamError::NoSupport)
+pub(crate) unsafe fn tcp_handler_config_destroy(instance: *mut TcpHandlerConfig) {
+    unsafe { Config::destroy(instance) }
 }
 
-pub(crate) unsafe fn tcp_server_create(address: &CStr) -> Result<*mut TcpServer, ParamError> {
-    let address: SocketAddr = address.to_str()?.parse()?;
-    Ok(Slot::create(dnp3::tcp::TcpServer::new(address)))
+pub(crate) unsafe fn tcp_handler_config_set_link_error_mode(
+    instance: *mut TcpHandlerConfig,
+    value: ffi::LinkErrorMode,
+) {
+    unsafe {
+        Config::set(instance, |mut x| {
+            x.options.link_error_mode = Some(value.into());
+            x
+        })
+    };
 }
 
-pub(crate) unsafe fn tcp_server_destroy(instance: *mut TcpServer) {
-    Slot::destroy(instance)
+pub(crate) unsafe fn tcp_handler_config_set_no_delay(instance: *mut TcpHandlerConfig, value: bool) {
+    unsafe {
+        Config::set(instance, |mut x| {
+            x.options.no_delay = Some(value);
+            x
+        })
+    };
 }
 
-pub(crate) unsafe fn tcp_server_set_no_delay(
-    instance: *mut TcpServer,
-    value: bool,
-) -> Result<(), ParamError> {
-    Slot::update(instance, |x| x.no_delay(value))
+pub(crate) unsafe fn tcp_handler_config_set_channel_logging(
+    instance: *mut TcpHandlerConfig,
+    value: ffi::ChannelLoggingMode,
+) {
+    unsafe {
+        Config::set(instance, |mut x| {
+            x.options.channel_logging = Some(value.into());
+            x
+        })
+    };
 }
 
-#[cfg(feature = "serial")]
-pub(crate) unsafe fn serial_port_create(
+pub(crate) unsafe fn tcp_server_config_create(
+    address: &CStr,
+    port: u16,
+) -> Result<*mut TcpServerConfig, ParamError> {
+    Ok(Config::create(TcpServerSettings {
+        address: socket_addr(address, port)?,
+        no_delay: None,
+    }))
+}
+
+pub(crate) unsafe fn tcp_server_config_destroy(instance: *mut TcpServerConfig) {
+    unsafe { Config::destroy(instance) }
+}
+
+pub(crate) unsafe fn tcp_server_config_set_no_delay(instance: *mut TcpServerConfig, value: bool) {
+    unsafe {
+        Config::set(instance, |x| TcpServerSettings {
+            no_delay: Some(value),
+            ..x
+        })
+    };
+}
+
+// the factories are in `tls.rs`, or `no_tls.rs` in a library built without TLS
+pub(crate) unsafe fn tls_client_config_destroy(instance: *mut crate::TlsClientConfig) {
+    unsafe { Config::destroy(instance) }
+}
+
+pub(crate) unsafe fn tls_server_config_destroy(instance: *mut crate::TlsServerConfig) {
+    unsafe { Config::destroy(instance) }
+}
+
+pub(crate) unsafe fn serial_port_config_create(
     path: &CStr,
     settings: ffi::SerialSettings,
-) -> Result<*mut SerialPort, ParamError> {
-    Ok(Slot::create(dnp3::serial::SerialPort::new(
-        path.to_string_lossy(),
-        settings.into(),
-    )))
+) -> Result<*mut SerialPortConfig, ParamError> {
+    let settings = SerialPortSettings::new(path.to_str()?, settings)?;
+    Ok(Config::create(settings))
 }
 
-#[cfg(not(feature = "serial"))]
-pub(crate) unsafe fn serial_port_create(
-    _path: &CStr,
-    _settings: ffi::SerialSettings,
-) -> Result<*mut SerialPort, ParamError> {
-    Err(ParamError::NoSupport)
+pub(crate) unsafe fn serial_port_config_destroy(instance: *mut SerialPortConfig) {
+    unsafe { Config::destroy(instance) }
 }
 
-#[cfg(feature = "serial")]
-pub(crate) unsafe fn serial_port_destroy(instance: *mut SerialPort) {
-    Slot::destroy(instance)
-}
-
-#[cfg(not(feature = "serial"))]
-pub(crate) unsafe fn serial_port_destroy(_instance: *mut SerialPort) {}
-
-#[cfg(feature = "serial")]
-pub(crate) unsafe fn serial_port_set_retry(
-    instance: *mut SerialPort,
+pub(crate) unsafe fn serial_port_config_set_retry_strategy(
+    instance: *mut SerialPortConfig,
     value: ffi::RetryStrategy,
-) -> Result<(), ParamError> {
-    Slot::update(instance, |x| x.retry(value.into()))
+) {
+    unsafe { Config::set(instance, |x| x.retry_strategy(value)) };
 }
 
-#[cfg(not(feature = "serial"))]
-pub(crate) unsafe fn serial_port_set_retry(
-    _instance: *mut SerialPort,
-    _value: ffi::RetryStrategy,
-) -> Result<(), ParamError> {
-    Err(ParamError::NoSupport)
+pub(crate) unsafe fn master_udp_config_create(
+    local_address: &CStr,
+    local_port: u16,
+) -> Result<*mut MasterUdpConfig, ParamError> {
+    let local = socket_addr(local_address, local_port)?;
+    Ok(Config::create(UdpEndpoint::new(local)))
 }
 
-#[cfg(feature = "serial")]
-pub(crate) unsafe fn serial_port_set_listener(
-    instance: *mut SerialPort,
-    listener: ffi::PortStateListener,
-) -> Result<(), ParamError> {
-    Slot::update(instance, |x| x.listener(Box::new(listener)))
+pub(crate) unsafe fn master_udp_config_destroy(instance: *mut MasterUdpConfig) {
+    unsafe { Config::destroy(instance) }
 }
 
-#[cfg(not(feature = "serial"))]
-pub(crate) unsafe fn serial_port_set_listener(
-    _instance: *mut SerialPort,
-    _listener: ffi::PortStateListener,
-) -> Result<(), ParamError> {
-    Err(ParamError::NoSupport)
-}
-
-pub(crate) unsafe fn udp_endpoint_create(local: &CStr) -> Result<*mut UdpEndpoint, ParamError> {
-    let local: SocketAddr = local.to_str()?.parse()?;
-    Ok(Slot::create(dnp3::udp::UdpEndpoint::new(local)))
-}
-
-pub(crate) unsafe fn udp_endpoint_destroy(instance: *mut UdpEndpoint) {
-    Slot::destroy(instance)
-}
-
-pub(crate) unsafe fn udp_endpoint_set_read_mode(
-    instance: *mut UdpEndpoint,
+pub(crate) unsafe fn master_udp_config_set_read_mode(
+    instance: *mut MasterUdpConfig,
     value: ffi::LinkReadMode,
-) -> Result<(), ParamError> {
-    Slot::update(instance, |x| x.read_mode(value.into()))
+) {
+    unsafe { Config::set(instance, |x| x.read_mode(value.into())) };
 }
 
-pub(crate) unsafe fn udp_endpoint_set_retry(
-    instance: *mut UdpEndpoint,
+pub(crate) unsafe fn master_udp_config_set_retry_strategy(
+    instance: *mut MasterUdpConfig,
     value: ffi::RetryStrategy,
-) -> Result<(), ParamError> {
-    Slot::update(instance, |x| x.retry(value.into()))
+) {
+    unsafe { Config::set(instance, |x| x.retry(value.into())) };
 }

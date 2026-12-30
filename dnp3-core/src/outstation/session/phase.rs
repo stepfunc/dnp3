@@ -6,15 +6,14 @@
 
 use core::future::Future;
 
-use super::admission::Priced;
 use super::context::SessionContext;
 use super::response::Slots;
 use super::state::{
-    ConfirmWaitInfo, ExpectedConfirm, FragmentType, Intake, KeepAlive, Received, ResponseKind,
-    ResponseSeries, SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
+    ConfirmWaitInfo, ExpectedConfirm, FragmentType, Intake, KeepAlive, Received, ResponseSeries,
+    SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
 };
 use super::station::StationSpan;
-use crate::app::{FunctionCode, Iin2, RequestHeader, ResponseHeader, Sequence};
+use crate::app::{FunctionCode, RequestHeader, ResponseFunction, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
 use crate::fmt::Instrument;
@@ -52,20 +51,11 @@ impl Phase {
         }
     }
 
-    /// Where the staged transmission has got, if one is staged
-    #[cfg(test)]
-    pub(super) fn transmission(&self) -> Option<Transmission> {
-        match &self.state {
-            State::Staged(staged) => Some(staged.frames),
-            State::Waiting(_) | State::InFlight => None,
-        }
-    }
-
     /// Recover a phase that a dropped `input` left in flight, then have `stack` offer the next
-    /// span of the transmission staged, if any, from the station of `ctx`.
+    /// frame of the transmission staged, if any, from the station of `ctx`.
     ///
     /// A returned [`PollOutcome::Transmit`] leaves its transmission staged, until
-    /// [`Self::written`] commits the post-send phase once its last span is written. Until then,
+    /// [`Self::written`] commits the post-send phase once its last frame is written. Until then,
     /// this offers the same transmission from where it got, unless [`Self::reset`] discards it
     /// first. Returns `None` once the phase is waiting.
     pub(super) fn offer_staged<A: OutstationApplication, D: DatabaseAccess>(
@@ -79,7 +69,7 @@ impl Phase {
     }
 
     /// Run the timers and idle work of a waiting phase, with the channel's `keep_alive`, and have
-    /// `stack` offer the first span of what that stages, as [`Self::offer_staged`] offers the
+    /// `stack` offer the first frame of what that stages, as [`Self::offer_staged`] offers the
     /// next. Returns `None` when nothing is staged.
     ///
     /// The channel has its stack process the frames read so far before this runs, so a confirm
@@ -107,7 +97,7 @@ impl Phase {
         }
     }
 
-    /// Put back the phase `active` if it's waiting; otherwise have `stack` offer the next span of
+    /// Put back the phase `active` if it's waiting; otherwise have `stack` offer the next frame of
     /// its transmission, keeping it staged, or drop it and wait if it can't be formatted
     fn offer<A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
@@ -125,7 +115,7 @@ impl Phase {
         };
         let offered = match staged.kind.outbound(slots, ctx.destination) {
             Some(outbound) => stack
-                .offer(&mut staged.frames, ctx.config.address, outbound)
+                .offer(&mut staged.frames, ctx.config.outstation_address, outbound)
                 .inspect_err(|err| {
                     error!("unable to format staged transmission: {err}");
                 })
@@ -197,8 +187,8 @@ impl Phase {
         }
     }
 
-    /// The span [`Self::offer_staged`] or [`Self::run_timers`] offered was written at `now`.
-    /// Returns true while the transmission continues; after its last span, commits the post-send
+    /// The frame [`Self::offer_staged`] or [`Self::run_timers`] offered was written at `now`.
+    /// Returns true while the transmission continues; after its last frame, commits the post-send
     /// transition, which restarts the channel's `keep_alive` after a link status request. The
     /// phase stays staged until then.
     pub(super) fn written<A: OutstationApplication, D: DatabaseAccess>(
@@ -240,7 +230,7 @@ impl Phase {
     }
 }
 
-/// A staged transmission and how far its spans have got. It stays in the phase while its spans
+/// A staged transmission and how far its frames have got. It stays in the phase while its frames
 /// are written, until [`Phase::written`] commits it after the last one.
 #[derive(Copy, Clone, Debug)]
 struct Staged {
@@ -473,9 +463,9 @@ impl Active {
                 // `Input::handle` future, which the budget test doesn't catch
                 Intake::Request(Received {
                     fragment: FragmentType::RepeatRead(..),
-                    info,
+                    from,
                     ..
-                }) => Handled::Done(Self::stage_sol(wait, info.addr)),
+                }) => Handled::Done(Self::stage_sol(wait, from)),
                 intake @ (Intake::UnknownFunction(..) | Intake::Request(_)) => {
                     ctx.application.on_solicited_confirm_wait_new_request();
                     info!("aborting solicited response due to new request");
@@ -504,21 +494,21 @@ impl Active {
         ctx: &mut SessionContext<A, D>,
         keep_alive: &KeepAlive,
     ) -> Self {
-        // Priority order in Idle: deferred READ -> keep-alive -> unsolicited.
+        // Priority order in Idle: held READ -> keep-alive -> unsolicited.
         // Keep-alive runs before unsolicited so an unconfirmed NULL unsolicited loop cannot starve
         // link status requests between confirm waits.
-        if let Some(sol) = ctx.stage_deferred_read(&mut slots.sol) {
+        if let Some(sol) = ctx.stage_held_read(&mut slots.sol) {
             return Self::stage_idle(IdleTx::Solicited(sol));
         }
 
-        if keep_alive.is_due(ctx.config.address, ctx.now) {
+        if keep_alive.is_due(ctx.config.outstation_address, ctx.now) {
             return Self::stage_idle(IdleTx::LinkStatus);
         }
 
-        if let Some(unsol) = &mut slots.unsol {
-            if let Some((seq, kind)) = ctx.stage_unsolicited(unsol) {
-                return Self::stage_idle(IdleTx::Unsolicited { seq, kind });
-            }
+        if let Some(unsol) = &mut slots.unsol
+            && let Some((seq, kind)) = ctx.stage_unsolicited(unsol)
+        {
+            return Self::stage_idle(IdleTx::Unsolicited { seq, kind });
         }
 
         Self::idle()
@@ -539,7 +529,7 @@ impl Active {
                 Self::idle_poll(slots, ctx, keep_alive)
             }
             UnsolicitedWaitKind::Events { mut retries } => {
-                let retry = !ctx.state.deferred_read.is_set() && retries.decrement();
+                let retry = ctx.state.queued_read.held().is_none() && retries.decrement();
                 ctx.application
                     .on_unsolicited_confirm_timeout(wait.seq, retry);
                 if retry {
@@ -571,16 +561,7 @@ impl Active {
                 Self::stage_idle(IdleTx::Transient(from))
             }
             Intake::Confirm(_, header) => {
-                ctx.application.on_request_from_idle(header);
-                let kind = if header.control.uns {
-                    "unsolicited"
-                } else {
-                    "solicited"
-                };
-                warn!(
-                    "ignoring {kind} CONFIRM from idle state with seq: {}",
-                    header.control.seq.value()
-                );
+                ctx.on_unexpected_confirm(header);
                 Self::idle()
             }
             Intake::Request(received) => {
@@ -605,8 +586,7 @@ impl Active {
     ) -> Self {
         let seq = header.control.seq;
         if header.control.uns {
-            ctx.application.on_unexpected_confirm(true, seq);
-            warn!("ignoring unsolicited confirm with seq: {}", seq.value());
+            ctx.on_unexpected_confirm(header);
             return Self::sol_wait(wait);
         }
         if seq != wait.series.ecsn {
@@ -620,8 +600,8 @@ impl Active {
         }
 
         ctx.application.on_solicited_confirmed(wait.series.ecsn);
-        ctx.state.broadcast.confirmed(ResponseKind::Solicited);
-        ctx.clear_written_events().await;
+        ctx.state.broadcast.confirmed(ResponseFunction::Response);
+        ctx.clear_written_events(wait.series.fin).await;
 
         if wait.series.fin {
             return Self::idle();
@@ -674,31 +654,30 @@ impl Active {
                 .take_if(|expected| expected.ecsn == seq)
                 .is_some()
             {
-                ctx.state.broadcast.confirmed(ResponseKind::Solicited);
+                ctx.state.broadcast.confirmed(ResponseFunction::Response);
             } else {
-                warn!("ignoring solicited confirm with seq: {}", seq.value());
+                ctx.on_unexpected_confirm(header);
             }
             return Self::unsol_wait(wait);
         }
         if seq != wait.seq {
-            warn!(
-                "ignoring unsolicited confirm with wrong sequence number ({})",
-                seq.value()
-            );
+            ctx.on_unexpected_confirm(header);
             return Self::unsol_wait(wait);
         }
 
-        ctx.state.broadcast.confirmed(ResponseKind::Unsolicited);
+        ctx.state
+            .broadcast
+            .confirmed(ResponseFunction::UnsolicitedResponse);
         ctx.application.on_unsolicited_confirmed(seq);
         match wait.kind {
             // the state the response left: the leftovers of its batch keep the batch's deadline
-            UnsolicitedWaitKind::Events { .. } => ctx.clear_written_events().await,
+            UnsolicitedWaitKind::Events { .. } => ctx.clear_written_events(true).await,
             UnsolicitedWaitKind::Null => ctx.state.unsolicited = UnsolicitedState::Ready,
         }
-        // IEEE 1815-2012 Table 6-1 row 2: a READ deferred during the wait is answered on entry
+        // IEEE 1815-2012 Table 6-1 row 2: a READ held during the wait is answered on entry
         // to idle, so it's staged here, before a request read with the confirm is processed,
         // which would take its place
-        match ctx.stage_deferred_read(&mut slots.sol) {
+        match ctx.stage_held_read(&mut slots.sol) {
             Some(sol) => Self::stage_idle(IdleTx::Solicited(sol)),
             None => Self::idle(),
         }
@@ -720,11 +699,20 @@ impl Active {
             // answer asks for one, `on_sent` arms it again.
             wait.solicited = None;
 
-            // a READ is admitted when it's deferred, and one that isn't is answered now
-            if let FragmentType::NewRead(hash, objects) | FragmentType::RepeatRead(hash, objects) =
-                received.fragment
-            {
-                return Self::unsol_wait_read(wait, slots, ctx, received, hash, objects);
+            // Table 6-1 row 25 and TB2015-002a rule 16: a READ is held until the wait ends,
+            // whatever its objects are, and so is one admission rejects
+            let read = match received.fragment {
+                FragmentType::NewRead(hash, objects) | FragmentType::RepeatRead(hash, objects) => {
+                    Some((hash, Ok(objects)))
+                }
+                FragmentType::MalformedRequest(hash, err) if function == FunctionCode::Read => {
+                    Some((hash, Err(err.into())))
+                }
+                _ => None,
+            };
+            if let Some((hash, objects)) = read {
+                ctx.hold_read(hash, received.header.control.seq, received.from, objects);
+                return Self::unsol_wait(wait);
             }
 
             let answer = ctx.accept_request(&mut slots.sol, received).await;
@@ -754,29 +742,6 @@ impl Active {
                     Self::unsol_wait(wait)
                 }
             }
-        }
-    }
-
-    /// Defer a READ, with `hash` and `objects`, received in the unsolicited confirm wait `wait`,
-    /// once it's admitted, or answer it now with the rejection
-    fn unsol_wait_read<A: OutstationApplication, D: DatabaseAccess>(
-        wait: UnsolConfirmWait,
-        slots: &mut Slots,
-        ctx: &mut SessionContext<A, D>,
-        received: Received<'_>,
-        hash: u64,
-        objects: Priced<'_>,
-    ) -> Self {
-        let (to, header) = (received.info.addr, received.header);
-        match ctx.admit(objects) {
-            Ok(objects) => {
-                ctx.defer_read(hash, header.control.seq, received.info, objects);
-                Self::unsol_wait(wait)
-            }
-            Err(_) => match ctx.reject(&mut slots.sol, to, header, hash, Iin2::PARAMETER_ERROR) {
-                Some(sol) => Self::stage_unsol(wait, UnsolTx::Solicited(sol)),
-                None => Self::unsol_wait(wait),
-            },
         }
     }
 
@@ -851,7 +816,10 @@ impl Waiting {
             Self::UnsolConfirmWait(wait) => Some(wait.next_deadline()),
             Self::Idle => {
                 let unsol = ctx.state.unsolicited.deadline();
-                match (unsol, keep_alive.next_deadline(ctx.config.address)) {
+                match (
+                    unsol,
+                    keep_alive.next_deadline(ctx.config.outstation_address),
+                ) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),
                 }
@@ -876,4 +844,19 @@ enum UnsolTx {
     Solicited(SolTx),
     Transient(FragmentAddr),
     Retry,
+}
+
+#[cfg(test)]
+mod test_access {
+    use super::*;
+
+    impl Phase {
+        /// Where the staged transmission has got, if one is staged
+        pub(crate) fn transmission(&self) -> Option<Transmission> {
+            match &self.state {
+                State::Staged(staged) => Some(staged.frames),
+                State::Waiting(_) | State::InFlight => None,
+            }
+        }
+    }
 }

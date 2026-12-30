@@ -11,21 +11,21 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dnp3_core::driver::IoFault;
-use dnp3_core::outstation::database::Database;
 use dnp3_core::outstation::OutstationTransport;
+use dnp3_core::outstation::database::Database;
 use tokio::task::JoinHandle;
 
 use super::application::{Event, EventReceiver, RecordingApplication};
 use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkErrorMode};
-use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
+use crate::outstation::database::{DatabaseConfig, EventBufferConfig, SharedDatabase};
 use crate::outstation::session::task::{ChannelSetup, OutstationRunner};
 use crate::outstation::{OutstationChannelConfig, OutstationConfig, OutstationHandle};
 use crate::phys::PhysLayer;
+use crate::session::RoleSession;
 use crate::util::lifecycle::RunError;
 use crate::util::test_support::{
-    segment_frame, transport_header, MASTER_USER_DATA, OUTSTATION_USER_DATA,
+    MASTER_USER_DATA, OUTSTATION_USER_DATA, segment_frame, transport_header,
 };
 
 /// the addresses of [`config`]
@@ -65,8 +65,8 @@ type Session = JoinHandle<(LinkTask, RunError)>;
 fn spawn_session(mut task: LinkTask) -> (sfio_tokio_mock_io::Handle, Session) {
     let (io, io_handle) = sfio_tokio_mock_io::mock();
     let session = tokio::spawn(async move {
-        let mut io = PhysLayer::mock(io);
-        let err = task.run(&mut io, None).await;
+        let io = PhysLayer::mock(io);
+        let err = task.run(io).await;
         (task, err)
     });
     (io_handle, session)
@@ -97,10 +97,12 @@ impl LinkHarness {
     /// The outstation `config` describes on a channel with `channel`'s settings
     pub(crate) fn with_channel(channel: OutstationChannelConfig, config: OutstationConfig) -> Self {
         let (application, control_delay, events) = RecordingApplication::create();
-        let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5)));
+        let database = SharedDatabase::new(Database::new(DatabaseConfig::new(
+            EventBufferConfig::all_classes(5),
+        )));
         let (mut setup, channel) = ChannelSetup::new(channel);
-        let database = setup
-            .add_outstation(config, database, |_| application)
+        setup
+            .add_outstation(config, database.clone(), application)
             .unwrap();
         channel.enable();
         let handle = OutstationHandle::new(database, channel);
@@ -123,7 +125,7 @@ impl LinkHarness {
         let reset = std::io::ErrorKind::ConnectionReset;
         self.io.read_error(reset);
         let (task, err) = (&mut self.session).await.expect("the session panicked");
-        assert_eq!(err, RunError::Io(IoFault::from(reset)));
+        assert_eq!(err, RunError::Io(reset.into()));
         // the mock reports the read error it returned as a write error
         assert_eq!(
             self.io.pop_event(),

@@ -8,10 +8,11 @@
 //! staged, in-flight drop recovery on an abandoned input, confirm-wait tracking, and callback
 //! DB-lock reentrancy) and cancellable-write tests on [`OutstationTask`].
 
-use crate::driver::token::commit;
 use crate::driver::PhysAddr;
+use crate::driver::token::commit;
 use crate::link::LinkErrorMode;
 use crate::link::LinkReadMode;
+use crate::outstation::OutstationTransport;
 use crate::outstation::database::Add;
 use crate::outstation::database::AnalogInputConfig;
 use crate::outstation::database::BinaryInputConfig;
@@ -23,11 +24,11 @@ use crate::outstation::database::EventBufferConfig;
 use crate::outstation::database::EventClass;
 use crate::outstation::database::Update;
 use crate::outstation::database::UpdateOptions;
-use crate::outstation::OutstationTransport;
-use crate::util::test_support::poll_once;
 use crate::util::test_support::NullApplication;
 use crate::util::test_support::WallClockBound;
+use crate::util::test_support::poll_once;
 use alloc::rc::Rc;
+use core::assert_matches;
 use core::cell::Cell;
 use core::net::SocketAddr;
 use core::pin::pin;
@@ -40,16 +41,16 @@ use crate::app::control::{CommandStatus, Group12Var1};
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{BufferSize, FunctionCode, Period, RequestHeader, Sequence};
 use crate::driver::token::{Action, Input, Transmit};
-use crate::link::{test_data, EndpointAddress};
+use crate::link::{EndpointAddress, test_data};
+use crate::outstation::OutstationSetup;
 use crate::outstation::config::{ChannelConfig, OutstationConfig};
 use crate::outstation::session::core::{Management, Outstation, Session};
 use crate::outstation::session::core_harness::{read_input, request_frames};
 use crate::outstation::session::state::ConfirmWaitInfo;
 use crate::outstation::traits::{OperateType, OutstationApplication, RestartDelay};
-use crate::outstation::OutstationSetup;
+use crate::transport::FragmentAddr;
 use crate::transport::header as transport;
 use crate::transport::sequence::Sequence as TransportSequence;
-use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(10);
@@ -100,7 +101,7 @@ fn input_fragment(data: &[u8]) -> Request<'_> {
 fn base_config() -> OutstationConfig {
     let mut config = OutstationConfig::new(OUTSTATION).master_address(MASTER);
     config.support_unsolicited = false;
-    config.confirm_timeout = Period::from_secs(5);
+    config.session.confirm_timeout = Period::from_secs(5);
     config
 }
 
@@ -191,7 +192,7 @@ fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
 ) {
     let input = read_request(session, clock, request);
     let fut = pin!(input.handle(clock.now()));
-    assert!(matches!(poll_once(fut), Poll::Ready(())));
+    assert_eq!(poll_once(fut), Poll::Ready(()));
 }
 
 /// Write every frame of the fragment the session sends next, returning the fragment
@@ -252,10 +253,10 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     );
     let mut session = core.begin_session(None);
 
-    assert!(matches!(
+    assert_matches!(
         session.poll(clock.now()),
         Action::Wait { deadline: None, .. }
-    ));
+    );
 
     // READ class 1 (g60v2, qualifier 0x06), seq 0 -> stages a response requiring confirm.
     let read_class_1 = [0xC0, 0x01, 60, 2, 0x06];
@@ -281,7 +282,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
             .manage()
             .database(OUTSTATION)
             .unwrap()
-            .with_database(|db| db.inner.unwritten_classes())
+            .with_database(|db| db.unwritten_classes())
             .class1
     );
 
@@ -302,8 +303,9 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     assert_eq!(info.take(), vec![InfoEvent::EnterSolWait(0)]);
 
     let expected_deadline = t2.saturating_add(Duration::from_secs(5));
-    assert!(
-        matches!(session.poll(clock.now()), Action::Wait { deadline: Some(d), .. } if d == expected_deadline)
+    assert_matches!(
+        session.poll(clock.now()),
+        Action::Wait { deadline: Some(d), .. } if d == expected_deadline
     );
 }
 
@@ -348,7 +350,7 @@ fn fragment_from(source: FragmentAddr, data: &[u8]) -> Request<'_> {
 // catches a dropped `Transmit` whose frame is formatted again, taking another transport sequence
 // number; frames that go where the core sends unsolicited responses rather than to the master
 // whose request they answer; and a confirm wait entered, or its deadline armed, by a frame other
-// than the last, or a `written` that reports the end of the transmission after another frame. No
+// than the last, or a `commit` that reports the end of the transmission after another frame. No
 // input can arrive between the frames: input comes only out of a poll, which hands it over only
 // once nothing is staged
 #[test]
@@ -379,7 +381,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
         panic!("expected the first frame");
     };
     let first = offered(&tx);
-    assert!(commit(tx, clock.now()).is_some());
+    assert!(commit(tx, clock.now()));
 
     // the write of the middle frame doesn't complete
     let middle = {
@@ -393,7 +395,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
         panic!("expected the middle frame again");
     };
     assert_eq!(offered(&tx), middle);
-    assert!(commit(tx, clock.now()).is_some());
+    assert!(commit(tx, clock.now()));
 
     let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the last frame");
@@ -401,7 +403,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
     let last = offered(&tx);
     assert_eq!(info.take(), vec![]);
     let written = clock.advance(Duration::from_secs(1));
-    assert!(commit(tx, clock.now()).is_none());
+    assert!(!commit(tx, clock.now()));
     assert_eq!(info.take(), vec![InfoEvent::EnterSolWait(0)]);
 
     // FIR with sequence 0, sequence 1, FIN with sequence 2
@@ -422,7 +424,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
 fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
     let clock = TestClock::new();
     let mut config = base_config();
-    config.respond_to_any_master = true;
+    config.session.respond_to_any_master = true;
     let mut core = single(
         &config,
         OutstationTransport::stream(LinkErrorMode::Close),
@@ -445,7 +447,7 @@ fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
         };
         let (frame, phys) = offered(&tx);
         assert_eq!((frame[4..6].to_vec(), phys), to_asked);
-        assert_eq!(commit(tx, clock.now()).is_some(), continues);
+        assert_eq!(commit(tx, clock.now()), continues);
     }
 }
 
@@ -485,7 +487,7 @@ fn a_session_after_a_dropped_one_drops_its_half_written_transmission_and_has_the
     let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the first frame");
     };
-    assert!(commit(tx, clock.now()).is_some());
+    assert!(commit(tx, clock.now()));
 
     let new_master = EndpointAddress::raw(2);
     drop(session);
@@ -507,7 +509,7 @@ fn a_session_after_a_dropped_one_drops_its_half_written_transmission_and_has_the
 fn multi_fragment_continuation_updates_confirm_wait() {
     let clock = TestClock::new();
     let mut config = base_config();
-    config.solicited_buffer_size = BufferSize::min();
+    config.session.solicited_buffer_size = BufferSize::min();
 
     let mut db = new_db_with(EventBufferConfig::all_classes(40));
     db.with_database(|db| {
@@ -582,7 +584,7 @@ fn multi_fragment_continuation_updates_confirm_wait() {
 fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
     let clock = TestClock::new();
     let mut config = base_config();
-    config.solicited_buffer_size = BufferSize::min();
+    config.session.solicited_buffer_size = BufferSize::min();
 
     let mut owner = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(10)));
     owner.with_database(|db| {
@@ -616,10 +618,10 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
     let frag1 = send_expect_fragment(&mut session, &clock);
     assert_eq!(&frag1[..4], &[0x41, 0x81, 0x80, 0x00]); // FIR=0, FIN=1, CON=0, seq=1
     assert_eq!(session.confirm_wait_info(OUTSTATION), None);
-    assert!(matches!(
+    assert_matches!(
         session.poll(clock.now()),
         Action::Wait { deadline: None, .. }
-    ));
+    );
 }
 
 struct PendingAttrApp;
@@ -686,7 +688,7 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
             .manage()
             .database(OUTSTATION)
             .unwrap()
-            .with_database(|db| db.inner.unwritten_classes())
+            .with_database(|db| db.unwritten_classes())
             .class1
     );
 
@@ -696,7 +698,7 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
     {
         let input = read_request(&mut session, &clock, input_fragment(&write_attr));
         let fut = pin!(input.handle(clock.now()));
-        assert!(matches!(poll_once(fut), Poll::Pending));
+        assert_eq!(poll_once(fut), Poll::Pending);
     }
 
     // Before recovery runs: DB still holds the unconfirmed event as Written (not yet reset),
@@ -706,7 +708,7 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
             .manage()
             .database(OUTSTATION)
             .unwrap()
-            .with_database(|db| db.inner.unwritten_classes())
+            .with_database(|db| db.unwritten_classes())
             .class1
     );
     assert_eq!(session.confirm_wait_info(OUTSTATION), None);
@@ -758,10 +760,10 @@ fn a_request_read_with_one_whose_handler_was_dropped_is_handed_over_after_the_re
         let input = read_input(&mut session, clock.now(), &frames, PhysAddr::NONE)
             .expect("the first request");
         let fut = pin!(input.handle(clock.now()));
-        assert!(matches!(poll_once(fut), Poll::Pending));
+        assert_eq!(poll_once(fut), Poll::Pending);
     }
 
-    assert!(matches!(session.poll(clock.now()), Action::Input { .. }));
+    assert_matches!(session.poll(clock.now()), Action::Input { .. });
 }
 
 // ---------- generic application ----------
@@ -859,7 +861,7 @@ fn dropping_a_session_re_arms_an_event_sent_but_not_confirmed() {
         manage
             .database(OUTSTATION)
             .unwrap()
-            .with_database(|db| db.inner.unwritten_classes())
+            .with_database(|db| db.unwritten_classes())
             .class1
     };
     // READ class 1 (g60v2, qualifier 0x06), whose response carries the event and awaits a confirm
@@ -911,7 +913,9 @@ fn a_session_end_right_after_a_select_ends_its_selection() {
     // the CROB echoed with status NO_SELECT (2)
     assert_eq!(
         send_expect_fragment(&mut session, &clock),
-        [0xC1, 0x81, 0x80, 0x00, 12, 1, 0x17, 1, 0, 0x03, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2]
+        [
+            0xC1, 0x81, 0x80, 0x00, 12, 1, 0x17, 1, 0, 0x03, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2
+        ]
     );
 }
 

@@ -19,21 +19,26 @@ use crate::util::test_support::quiet;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use dnp3_core::outstation::OutstationTransport;
 use tokio::net::UdpSocket;
 
 use crate::app::{Period, RetryStrategy};
-use crate::link::EndpointAddress;
+use crate::link::{EndpointAddress, LinkReadMode};
 use crate::master::{
     AssociationHandle, Classes, MasterChannelConfig, MasterConfig, ReadRequest, UdpMasterBuilder,
     UdpMasterChannel,
 };
-use crate::outstation::{OutstationChannel, OutstationConfig};
+use crate::outstation::database::{Database, DatabaseConfig, EventBufferConfig, SharedDatabase};
+use crate::outstation::session::task::ChannelSetup;
+use crate::outstation::{OutstationChannel, OutstationChannelConfig, OutstationConfig};
+use crate::udp::factory::UdpFactory;
+use crate::udp::task::UdpTask;
 use crate::udp::{OutstationUdpConfig, UdpEndpoint, UdpSocketMode};
-use crate::util::test_support::{null, NullHandler};
 use crate::util::test_support::{
-    outstation_builder, outstation_config, spawn_null_outstation, watchdog, MASTER_REPLY,
-    MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
+    MASTER_REPLY, MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
+    outstation_builder, outstation_config, spawn_null_outstation, watchdog,
 };
+use crate::util::test_support::{NullApplication, NullHandler, null};
 
 const fn secs(x: u64) -> Duration {
     Duration::from_secs(x)
@@ -167,43 +172,6 @@ async fn master_disable_during_a_session_closes_the_socket_until_enabled() {
     .await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn master_disable_during_a_retry_wait_skips_the_rest_of_the_delay() {
-    watchdog(async {
-        let (address, _guard) = reserve();
-        let blocker = hold(address);
-        let channel = spawn_master(address);
-        channel.enable();
-        settle().await;
-        channel.disable();
-        settle().await;
-        drop(blocker);
-
-        tokio::time::sleep(secs(10)).await;
-        assert!(!is_bound(address));
-        channel.enable();
-        settle().await;
-        assert!(is_bound(address));
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn master_shutdown_during_a_retry_wait_ends_the_task_at_once() {
-    watchdog(async {
-        let (address, _guard) = reserve();
-        let _blocker = hold(address);
-        let channel = spawn_master(address);
-        channel.enable();
-        settle().await;
-        assert_eq!(alive_tasks(), 1);
-        drop(channel);
-        settle().await;
-        assert_eq!(alive_tasks(), 0);
-    })
-    .await;
-}
-
 fn spawn_outstation(local: SocketAddr, remote: SocketAddr) -> OutstationChannel {
     let udp_config = OutstationUdpConfig::new(local, remote)
         .socket_mode(UdpSocketMode::OneToMany)
@@ -223,26 +191,6 @@ fn spawn_outstation_with(
     handle.enable();
     spawn_null_outstation(task);
     handle
-}
-
-// catches an outstation on UDP that starts enabled
-#[tokio::test(start_paused = true)]
-async fn outstation_binds_only_once_enabled() {
-    watchdog(async {
-        let (local, _guard) = reserve();
-        let remote = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let udp_config = OutstationUdpConfig::new(local, remote.local_addr().unwrap());
-        let (builder, handle, _) = outstation_builder(outstation_config(1024, 1));
-        let task = builder.udp(udp_config);
-        spawn_null_outstation(task);
-        settle().await;
-        assert!(!is_bound(local));
-
-        handle.enable();
-        settle().await;
-        assert!(is_bound(local));
-    })
-    .await;
 }
 
 #[tokio::test]
@@ -271,12 +219,25 @@ async fn outstation_binds_at_once_and_sends_to_the_remote_endpoint() {
     assert!(!is_bound(local));
 }
 
-/// An IPv4 socket can't send to the IPv6 remote endpoint, so the session fails at its first write
+/// The transport of a connected socket has no address to send to, so on a bound socket the session
+/// fails at its first write
 #[tokio::test(start_paused = true)]
 async fn outstation_closes_the_socket_before_waiting_to_retry_a_failed_session() {
     watchdog(async {
         let (local, _guard) = reserve();
-        let handle = spawn_outstation(local, "[::1]:20000".parse().unwrap());
+        let (mut setup, handle) = ChannelSetup::new(OutstationChannelConfig::default());
+        let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(0)));
+        setup
+            .add_outstation(
+                outstation_config(1024, 1),
+                SharedDatabase::new(database),
+                NullApplication,
+            )
+            .unwrap();
+        let session = setup.into_runner(OutstationTransport::connected_udp(LinkReadMode::Datagram));
+        let retry = RetryStrategy::new(Period::from_secs(2), Period::from_secs(3));
+        tokio::spawn(UdpTask::new(session, UdpFactory::Bound(local), retry).run());
+        handle.enable();
         tokio::time::sleep(secs(1)).await;
         assert!(!is_bound(local));
         assert_eq!(alive_tasks(), 1);

@@ -1,0 +1,97 @@
+---
+id: master_application
+title: MasterApplication
+sidebar_label: MasterApplication
+slug: /api/master/master_application
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+`MasterApplication` supplies the time the master synchronizes an outstation to, and tells you what the master does with
+it: the tasks it starts, whether yours or [automatic](./scheduling.mdx), and the unsolicited responses it processes.
+Each association has one, which you supply when you create it, beside the [ReadHandler](./read_handler.mdx) that
+receives its values.
+
+| Callback | Called when |
+|----------|-------------|
+| `getCurrentTime` | The master synchronizes the outstation's time. See [Time synchronization](./time_sync.mdx) |
+| `taskStart` | The master starts a task. It receives the task type, function code and sequence number |
+| `taskSuccess` | A task completes successfully |
+| `taskFail` | A task fails. It receives the reason |
+| `unsolicitedResponse` | The master processes an unsolicited response, or receives a repeat of the last one |
+
+Every callback but `getCurrentTime` does nothing by default, so implement only the ones you want; in C, leave the others
+`NULL`. [Supplying the time](./time_sync.mdx#supplying-the-time) describes `getCurrentTime`.
+
+The master calls them one at a time and waits for each one before it goes on, so keep them quick.
+
+## Task diagnostics
+
+The task callbacks are for alarms and metrics. A failing automatic task, such as a rejected enable-unsolicited, shows up
+here before anywhere else. A read with its own `ReadHandler` is still a task of the association, so it's reported here
+too.
+
+A failure can be reported while the channel shuts down, so `taskFail` must not wait for another unfinished request on
+the same channel. The same goes for a `FileReader`'s `aborted`.
+
+Keep-alives and link status checks aren't reported, and neither is a request that fails before it starts, for example
+because the channel isn't connected: only its caller sees that error. An unsolicited response that the master discards
+without confirming, because it's invalid or arrives before the startup procedure completes, isn't reported either.
+
+A successful file read task doesn't mean that the transfer succeeded. The [FileReader](./file_transfer.mdx) is the source
+of truth for the transfer.
+
+The examples log each task failure, and supply the system time.
+
+<Tabs
+groupId="language"
+defaultValue="Rust"
+values={[
+{label: 'Rust', value: 'Rust'},
+{label: 'C', value: 'C'},
+{label: 'C++', value: 'C++'},
+{label: 'Java', value: 'Java'},
+{label: 'C#', value: 'C#'},
+]}>
+<TabItem value="Rust">
+
+```rust
+{{#include ../examples/master/src/main.rs:master_application}}
+```
+
+:::note
+In Rust, `MasterApplication` is also the association's `ReadHandler`, and its callbacks are `current_time` and the `on_`
+methods, such as `on_task_fail`.
+:::
+
+</TabItem>
+<TabItem value="C">
+
+```c
+{{#include ../ffi/bindings/c/master_example.c:master_application}}
+```
+
+</TabItem>
+<TabItem value="C++">
+
+```cpp
+{{#include ../ffi/bindings/c/master_example.cpp:master_application}}
+```
+
+</TabItem>
+<TabItem value="Java">
+
+```java
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/MasterExample.java:master_application}}
+```
+
+</TabItem>
+<TabItem value="C#">
+
+```csharp
+{{#include ../ffi/bindings/dotnet/examples/master/Program.cs:master_application}}
+```
+
+</TabItem>
+</Tabs>

@@ -71,6 +71,8 @@ pub enum Variation {
     Group11Var1,
     /// Binary Output Event - With time
     Group11Var2,
+    /// Binary Output Command - Any variation
+    Group12Var0,
     /// Binary Output Command - Control relay output block
     Group12Var1,
     /// Binary Output Command Event - Any variation
@@ -209,6 +211,8 @@ pub enum Variation {
     Group40Var3,
     /// Analog Output Status - Double-precision floating point with flags
     Group40Var4,
+    /// Analog Output - Any variation
+    Group41Var0,
     /// Analog Output - 32-bit
     Group41Var1,
     /// Analog Output - 16-bit
@@ -351,6 +355,7 @@ impl Variation {
                 _ => None,
             },
             12 => match var {
+                0 => Some(Variation::Group12Var0),
                 1 => Some(Variation::Group12Var1),
                 _ => None,
             },
@@ -456,6 +461,7 @@ impl Variation {
                 _ => None,
             },
             41 => match var {
+                0 => Some(Variation::Group41Var0),
                 1 => Some(Variation::Group41Var1),
                 2 => Some(Variation::Group41Var2),
                 3 => Some(Variation::Group41Var3),
@@ -560,6 +566,7 @@ impl Variation {
             Variation::Group11Var0 => (11, 0),
             Variation::Group11Var1 => (11, 1),
             Variation::Group11Var2 => (11, 2),
+            Variation::Group12Var0 => (12, 0),
             Variation::Group12Var1 => (12, 1),
             Variation::Group13Var0 => (13, 0),
             Variation::Group13Var1 => (13, 1),
@@ -629,6 +636,7 @@ impl Variation {
             Variation::Group40Var2 => (40, 2),
             Variation::Group40Var3 => (40, 3),
             Variation::Group40Var4 => (40, 4),
+            Variation::Group41Var0 => (41, 0),
             Variation::Group41Var1 => (41, 1),
             Variation::Group41Var2 => (41, 2),
             Variation::Group41Var3 => (41, 3),
@@ -703,6 +711,7 @@ impl Variation {
             Variation::Group11Var0 => "Binary Output Event - Any variation",
             Variation::Group11Var1 => "Binary Output Event - Without time",
             Variation::Group11Var2 => "Binary Output Event - With time",
+            Variation::Group12Var0 => "Binary Output Command - Any variation",
             Variation::Group12Var1 => "Binary Output Command - Control relay output block",
             Variation::Group13Var0 => "Binary Output Command Event - Any variation",
             Variation::Group13Var1 => "Binary Output Command Event - Without time",
@@ -772,6 +781,7 @@ impl Variation {
             Variation::Group40Var2 => "Analog Output Status - 16-bit with flags",
             Variation::Group40Var3 => "Analog Output Status - Single-precision floating point with flags",
             Variation::Group40Var4 => "Analog Output Status - Double-precision floating point with flags",
+            Variation::Group41Var0 => "Analog Output - Any variation",
             Variation::Group41Var1 => "Analog Output - 32-bit",
             Variation::Group41Var2 => "Analog Output - 16-bit",
             Variation::Group41Var3 => "Analog Output - Single-precision floating point",

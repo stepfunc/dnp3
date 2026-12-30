@@ -5,7 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! The freeze functions: the indices, type and interval of each freeze callback, which functions
-//! are answered, and the IIN of a freeze that the request or the application rejects
+//! are answered, the IIN of a freeze that the request or the application rejects, and the work
+//! budget of a freeze
 
 use crate::app::FreezeInterval;
 use crate::app::{FunctionCode, Timestamp};
@@ -189,7 +190,8 @@ fn freeze_at_time_without_one_time_and_interval_sets_parameter_error() {
 }
 
 /// Counters are frozen with the schedule before them: those after an invalid schedule aren't
-/// frozen, with an earlier schedule or at all, and each valid schedule replaces the one before it
+/// frozen, with an earlier schedule or at all, and each valid schedule replaces the one before it.
+/// The response reports the errors of all the headers
 #[test]
 fn freeze_at_time_freezes_each_schedules_counters_with_its_own_schedule() {
     let mut outstation = TestOutstation::new(get_default_config());
@@ -204,6 +206,7 @@ fn freeze_at_time_freezes_each_schedules_counters_with_its_own_schedule() {
             &[
                 &first,
                 &counters(0, 1),
+                ALL_COUNTER_EVENTS,
                 &invalid,
                 &counters(2, 3),
                 &third,
@@ -212,7 +215,7 @@ fn freeze_at_time_freezes_each_schedules_counters_with_its_own_schedule() {
                 &counters(6, 7),
             ],
         ),
-        &empty_response(0, iin2::PARAMETER_ERROR),
+        &empty_response(0, iin2::OBJECT_UNKNOWN | iin2::PARAMETER_ERROR),
     );
 
     harness.check_events(&[
@@ -264,4 +267,47 @@ fn freeze_of_two_headers_reports_the_error_of_the_first() {
         Event::Freeze(PointIndices::Range(0, 1), FreezeType::ImmediateFreeze),
         Event::Freeze(PointIndices::Range(2, 3), FreezeType::ImmediateFreeze),
     ]);
+}
+
+/// A freeze is admitted with 16,384 units of work and rejected with one more, a schedule (g50v2,
+/// with a count) costing what a header of all counters does. Catches an off-by-one at the budget,
+/// a freeze that isn't priced, a schedule that isn't, and a rejected freeze that runs any header
+#[test]
+fn a_freeze_is_admitted_up_to_the_work_budget() {
+    let (schedule, periodically) = schedule(FREEZE_TIME, FREEZE_INTERVAL);
+    // (case, the function, the headers at the budget, and the freezes they call and their type)
+    let cases = [
+        (
+            "immediate",
+            FunctionCode::ImmediateFreeze,
+            vec![ALL_COUNTERS; 16],
+            16,
+            FreezeType::ImmediateFreeze,
+        ),
+        (
+            "at a time",
+            FunctionCode::FreezeAtTime,
+            [vec![schedule.as_slice()], vec![ALL_COUNTERS; 15]].concat(),
+            15,
+            periodically,
+        ),
+    ];
+    for (case, function, at_budget, freezes, freeze) in cases {
+        named_case(case, || {
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
+
+            harness.test_request_response(&request(function, &at_budget), &empty_response(0, 0));
+            let frozen = Event::Freeze(PointIndices::All, freeze);
+            harness.check_events(&vec![frozen; freezes]);
+
+            let counter_0 = counters(0, 0);
+            let over = [at_budget.as_slice(), &[counter_0.as_slice()]].concat();
+            harness.test_request_response(
+                &app_request(function, 1, &over),
+                &empty_response(1, iin2::PARAMETER_ERROR),
+            );
+            harness.check_no_events();
+        });
+    }
 }

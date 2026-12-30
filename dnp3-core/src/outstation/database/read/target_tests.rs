@@ -7,18 +7,17 @@
 //! Pins for what a READ of each variation selects, whatever its qualifier
 //!
 //! The READ header tests can't tell every target apart on the wire: with default configs a READ
-//! of the any-variation (v0) of a type and one of its default variation give the same response,
-//! and the frozen analog groups answer OBJECT_UNKNOWN whether they have a target or not, because
-//! the database holds no frozen analog points. This table pins the target itself.
+//! of the any-variation (v0) of a type and one of its default variation give the same response.
+//! This table pins the target itself.
 
 use crate::app::Variation;
-use crate::outstation::database::variations::*;
 use crate::outstation::database::EventClass;
+use crate::outstation::database::variations::*;
 use crate::outstation::target::Target;
 
 use super::{EventTarget as E, ReadTarget, StaticTarget as S};
 
-use ReadTarget::{Attr, Class0, Event, Static};
+use ReadTarget::{Attr, Class0, Event, Iin, Static, Time};
 
 /// The groups whose variations are sized or numbered by the request, sampled below
 const DYNAMIC_GROUPS: [u8; 3] = [0, 110, 111];
@@ -49,6 +48,7 @@ const ROWS: &[([u8; 2], Option<ReadTarget>)] = &[
     ([11, 1], Some(Event(E::BinaryOutputStatus(Some(EventBinaryOutputStatusVariation::Group11Var1))))),
     ([11, 2], Some(Event(E::BinaryOutputStatus(Some(EventBinaryOutputStatusVariation::Group11Var2))))),
     // binary commands and their events are not read
+    ([12, 0], None),
     ([12, 1], None),
     ([13, 0], None),
     ([13, 1], None),
@@ -94,25 +94,25 @@ const ROWS: &[([u8; 2], Option<ReadTarget>)] = &[
     ([32, 6], Some(Event(E::Analog(Some(EventAnalogInputVariation::Group32Var6))))),
     ([32, 7], Some(Event(E::Analog(Some(EventAnalogInputVariation::Group32Var7))))),
     ([32, 8], Some(Event(E::Analog(Some(EventAnalogInputVariation::Group32Var8))))),
-    // frozen analog input
-    ([31, 0], Some(Static(S::FrozenAnalog(None)))),
-    ([31, 1], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var1))))),
-    ([31, 2], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var2))))),
-    ([31, 3], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var3))))),
-    ([31, 4], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var4))))),
-    ([31, 5], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var5))))),
-    ([31, 6], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var6))))),
-    ([31, 7], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var7))))),
-    ([31, 8], Some(Static(S::FrozenAnalog(Some(StaticFrozenAnalogInputVariation::Group31Var8))))),
-    ([33, 0], Some(Event(E::FrozenAnalog(None)))),
-    ([33, 1], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var1))))),
-    ([33, 2], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var2))))),
-    ([33, 3], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var3))))),
-    ([33, 4], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var4))))),
-    ([33, 5], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var5))))),
-    ([33, 6], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var6))))),
-    ([33, 7], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var7))))),
-    ([33, 8], Some(Event(E::FrozenAnalog(Some(EventFrozenAnalogInputVariation::Group33Var8))))),
+    // frozen analog input, which the outstation doesn't store
+    ([31, 0], None),
+    ([31, 1], None),
+    ([31, 2], None),
+    ([31, 3], None),
+    ([31, 4], None),
+    ([31, 5], None),
+    ([31, 6], None),
+    ([31, 7], None),
+    ([31, 8], None),
+    ([33, 0], None),
+    ([33, 1], None),
+    ([33, 2], None),
+    ([33, 3], None),
+    ([33, 4], None),
+    ([33, 5], None),
+    ([33, 6], None),
+    ([33, 7], None),
+    ([33, 8], None),
     // analog input reporting deadband, which has no events
     ([34, 0], Some(Static(S::AnalogInputDeadBand(None)))),
     ([34, 1], Some(Static(S::AnalogInputDeadBand(Some(AnalogInputDeadBandVariation::Group34Var1))))),
@@ -134,6 +134,7 @@ const ROWS: &[([u8; 2], Option<ReadTarget>)] = &[
     ([42, 7], Some(Event(E::AnalogOutputStatus(Some(EventAnalogOutputStatusVariation::Group42Var7))))),
     ([42, 8], Some(Event(E::AnalogOutputStatus(Some(EventAnalogOutputStatusVariation::Group42Var8))))),
     // analog commands and their events are not read
+    ([41, 0], None),
     ([41, 1], None),
     ([41, 2], None),
     ([41, 3], None),
@@ -147,8 +148,8 @@ const ROWS: &[([u8; 2], Option<ReadTarget>)] = &[
     ([43, 6], None),
     ([43, 7], None),
     ([43, 8], None),
-    // time and delay objects are not read
-    ([50, 1], None),
+    // the outstation's time is read; the other time and delay objects are not
+    ([50, 1], Some(Time)),
     ([50, 2], None),
     ([50, 3], None),
     ([50, 4], None),
@@ -161,7 +162,7 @@ const ROWS: &[([u8; 2], Option<ReadTarget>)] = &[
     ([60, 2], Some(Event(E::Class(EventClass::Class1)))),
     ([60, 3], Some(Event(E::Class(EventClass::Class2)))),
     ([60, 4], Some(Event(E::Class(EventClass::Class3)))),
-    // file transfer, internal indications and unsigned integers are not read
+    // the internal indications are read; file transfer and unsigned integers are not
     ([70, 2], None),
     ([70, 3], None),
     ([70, 4], None),
@@ -169,7 +170,7 @@ const ROWS: &[([u8; 2], Option<ReadTarget>)] = &[
     ([70, 6], None),
     ([70, 7], None),
     ([70, 8], None),
-    ([80, 1], None),
+    ([80, 1], Some(Iin)),
     ([102, 0], None),
     ([102, 1], None),
 ];

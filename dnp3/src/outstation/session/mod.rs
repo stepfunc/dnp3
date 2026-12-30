@@ -5,8 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! The Tokio driver of the outstation: [`task::OutstationRunner`] wires the sans-I/O outstation to a
-//! [`PhysLayer`](crate::phys::PhysLayer), its clock, and the change notifications of a
-//! [`DatabaseHandle`](crate::outstation::database::DatabaseHandle).
+//! [`PhysLayer`](crate::phys::PhysLayer), its clock, and the change notifications of its
+//! [`OutstationHandle`](crate::outstation::OutstationHandle)s.
 
 mod driver;
 pub(crate) mod task;

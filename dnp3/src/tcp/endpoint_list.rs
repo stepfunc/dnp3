@@ -12,32 +12,21 @@ use crate::tcp::{ClientConnectionHandler, Endpoint};
 
 /// List of IP endpoints, and how a TCP client connects to them
 ///
-/// You can write IP addresses or DNS names and the port to connect to. e.g. `"127.0.0.1:20000"` or `"dnp3.myorg.com:20000"`.
-///
-/// The main endpoint is always favoured. When a successful connection is established, it resets the next endpoint
-/// to try, meaning if the connection is lost, the main endpoint will be retried first, then the other endpoints
-/// in the order they were defined.
-///
-/// An attempt that is cut short because the channel was disabled still counts as one: once the channel is
-/// enabled again, the client goes on to the next endpoint, or waits the current retry delay first if it has
-/// tried them all.
+/// Each one is an [`Endpoint`], or a [`SocketAddr`], which converts into one. After a connection is
+/// lost, the client tries the main endpoint first, then the others in the order they were added.
 #[derive(Clone, Debug)]
 pub struct EndpointList {
-    pub(crate) endpoints: Vec<String>,
+    pub(crate) endpoints: Vec<Endpoint>,
     pub(crate) connect_strategy: ConnectStrategy,
     pub(crate) local_endpoint: Option<SocketAddr>,
     pub(crate) connect_timeout: Option<Period>,
 }
 
 impl EndpointList {
-    pub(crate) fn endpoints(self) -> Vec<Endpoint> {
-        self.endpoints.into_iter().map(Endpoint::from).collect()
-    }
-
     /// Create a list with a main endpoint
-    pub fn new(addr: impl Into<String>) -> Self {
+    pub fn new<E: Into<Endpoint>>(endpoint: E) -> Self {
         Self {
-            endpoints: vec![addr.into()],
+            endpoints: vec![endpoint.into()],
             connect_strategy: ConnectStrategy::default(),
             local_endpoint: None,
             connect_timeout: None,
@@ -46,8 +35,8 @@ impl EndpointList {
 
     /// Add a fail-over endpoint, tried after those already in the list
     #[must_use]
-    pub fn add_endpoint(mut self, addr: impl Into<String>) -> Self {
-        self.endpoints.push(addr.into());
+    pub fn add_endpoint<E: Into<Endpoint>>(mut self, endpoint: E) -> Self {
+        self.endpoints.push(endpoint.into());
         self
     }
 

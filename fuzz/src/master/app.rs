@@ -8,7 +8,7 @@
 //! the record of the case and check each callback when it's made
 
 use std::cell::RefCell;
-use std::future::{ready, Future};
+use std::future::{Future, ready};
 use std::rc::Rc;
 
 use dnp3_core::app::attr::{AnyAttribute, AttrValue, FloatType, KnownAttribute};
@@ -490,8 +490,7 @@ impl Drop for FuzzFileReader {
 pub(crate) enum Sinks {}
 
 impl Completions for Sinks {
-    type Sink<T: 'static> = Sink<T>;
-    type ReadSink<R> = Sink<Result<Box<R>, TaskError>>;
+    type Sink<T> = Sink<T>;
 }
 
 /// The sink of one request, which tells the record whether the request succeeded once it's

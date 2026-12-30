@@ -17,23 +17,6 @@ use crate::app::FileStatus;
 use crate::app::FileType;
 use crate::app::Group70Var7;
 use crate::app::Timestamp;
-use crate::master::request::CommandSupport;
-use crate::master::tests::file::auth_response;
-use crate::master::tests::file::file_status_response;
-use crate::master::tests::file::file_transport_response;
-use crate::master::tests::file::file_transport_status_response;
-use crate::master::tests::file::last_block;
-use crate::master::tests::harness::requests::{
-    close_file_request, credentials, free_format_response, get_file_info_request,
-    latch_on_3_request, open_file_request, write_file_block_request, OpenFields, AUTH_REQUEST,
-};
-use crate::master::tests::harness::AssocInfoEvent;
-use crate::master::tests::harness::Entry;
-use crate::master::tests::harness::Log;
-use crate::master::tests::harness::ReadEvent;
-use crate::master::tests::harness::TestApp;
-use crate::master::tests::harness::TestTime;
-use crate::master::tests::harness::OTHER;
 use crate::master::AuthKey;
 use crate::master::BlockNumber;
 use crate::master::Classes;
@@ -47,6 +30,7 @@ use crate::master::FileError;
 use crate::master::FileHandle;
 use crate::master::FileReadConfig;
 use crate::master::OpenFile;
+use crate::master::OpenFileRequest;
 use crate::master::OpenMode;
 use crate::master::ReadAction;
 use crate::master::ReadRequest;
@@ -56,16 +40,33 @@ use crate::master::TaskError;
 use crate::master::TaskType;
 use crate::master::TimeSyncError;
 use crate::master::TimeSyncProcedure;
+use crate::master::request::CommandSupport;
+use crate::master::tests::file::auth_response;
+use crate::master::tests::file::file_status_response;
+use crate::master::tests::file::file_transport_response;
+use crate::master::tests::file::file_transport_status_response;
+use crate::master::tests::file::last_block;
+use crate::master::tests::harness::AssocInfoEvent;
+use crate::master::tests::harness::Entry;
+use crate::master::tests::harness::Log;
+use crate::master::tests::harness::OTHER;
+use crate::master::tests::harness::ReadEvent;
+use crate::master::tests::harness::TestApp;
+use crate::master::tests::harness::TestTime;
+use crate::master::tests::harness::requests::{
+    AUTH_REQUEST, OpenFields, close_file_request, credentials, free_format_response,
+    get_file_info_request, latch_on_3_request, open_file_request, write_file_block_request,
+};
 use crate::util::clock::MonotonicTime;
-use crate::util::test_support::named_case;
 use crate::util::test_support::Sent;
+use crate::util::test_support::named_case;
 use core::time::Duration;
 
-use crate::app::attr::{var, AttrSet, BadAttribute, OwnedAttrValue, OwnedAttribute};
+use crate::app::attr::{AttrSet, BadAttribute, OwnedAttrValue, OwnedAttribute, var};
 use crate::app::control::{CommandStatus, Group12Var1, OpType};
 use crate::app::{
-    ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Period, PermissionSet,
-    Permissions, Sequence, Variation,
+    BufferSize, ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Period,
+    PermissionSet, Permissions, Sequence, Variation,
 };
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
@@ -75,8 +76,8 @@ use crate::master::error::{
 };
 use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::{
-    create_association, create_association_as_configured, create_association_with_time,
-    MasterHarness, TestMaster, Transmission,
+    MasterHarness, TestMaster, Transmission, create_association, create_association_as_configured,
+    create_association_with_master, create_association_with_time, master,
 };
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};
@@ -242,12 +243,10 @@ impl Kind {
             }),
             Kind::OpenFile => Pending::new(
                 harness.open_file(
-                    OPEN_PATH,
-                    AuthKey::new(OPEN_AUTH_KEY),
-                    open_permissions(),
-                    OPEN_FILE_SIZE,
-                    OpenMode::Append,
-                    OPEN_MAX_BLOCK_SIZE,
+                    OpenFileRequest::new(OPEN_PATH, OpenMode::Append, open_permissions())
+                        .auth_key(AuthKey::new(OPEN_AUTH_KEY))
+                        .file_size(OPEN_FILE_SIZE)
+                        .max_block_size(OPEN_MAX_BLOCK_SIZE),
                 ),
                 Reply::Open,
             ),
@@ -785,7 +784,7 @@ fn every_task_fails_on_a_malformed_fragment_from_its_outstation() {
                 let mut owner = owner();
                 let mut started = start(&mut owner, kind);
                 started.harness.process_response(fragment);
-                started.expect_failure(TaskErrorDetail::Transport);
+                started.expect_failure(TaskErrorDetail::MalformedHeader);
             });
         }
     }
@@ -823,7 +822,7 @@ fn malformed_fragments_from_other_outstations_do_not_extend_any_task_deadline() 
 #[test]
 fn every_task_fails_with_the_reason_its_session_ends() {
     let reasons = vec![
-        (EndReason::Disconnected, TaskErrorDetail::NoConnection),
+        (EndReason::Disconnected, TaskErrorDetail::Disconnected),
         (EndReason::Disabled, TaskErrorDetail::Disabled),
         (EndReason::Shutdown, TaskErrorDetail::Shutdown),
     ];
@@ -871,6 +870,15 @@ impl Unsent {
         }
     }
 
+    /// What the application's diagnostics see of a task of `kind` whose response ended it with
+    /// `end`: a read ends only once its confirm is written or left unsent
+    fn events_of_ended(self, kind: Kind, end: AssocInfoEvent) -> Vec<AssocInfoEvent> {
+        match kind {
+            Kind::Read => self.events(end),
+            _ => vec![end],
+        }
+    }
+
     /// Leave the staged confirm unsent
     fn apply(self, harness: &mut MasterHarness) {
         match self {
@@ -879,8 +887,8 @@ impl Unsent {
         }
     }
 
-    /// What the application's diagnostics see of a task that ends with `end`: nothing once its
-    /// association was removed
+    /// What the application's diagnostics see of a task that ends with `end` once its confirm is
+    /// left unsent: nothing if its association was removed
     fn events(self, end: AssocInfoEvent) -> Vec<AssocInfoEvent> {
         match self {
             Unsent::SessionEnds => vec![end],
@@ -891,24 +899,23 @@ impl Unsent {
 
 /// Start a task of `kind` and process, without running the core, the response `respond` returns
 /// with CON set; then leave its confirm unsent with `unsent`. `respond` also returns, given the
-/// error `unsent` fails a task with more to request with, the reply the requester gets and the
-/// event that ends the task, which the application's diagnostics see unless the association was
-/// removed. Nothing is sent
+/// error `unsent` fails a task with more to request with, the reply the requester gets and what the
+/// application's diagnostics see. Nothing is sent
 fn leave_confirm_unsent<F>(kind: Kind, unsent: Unsent, respond: F)
 where
-    F: FnOnce(&mut Started<'_>, TaskErrorDetail) -> (Vec<u8>, Reply, AssocInfoEvent),
+    F: FnOnce(&mut Started<'_>, TaskErrorDetail) -> (Vec<u8>, Reply, Vec<AssocInfoEvent>),
 {
     named_case(format!("{unsent:?} {kind:?}"), || {
         let mut owner = owner();
         let mut started = start(&mut owner, kind);
-        let (response, reply, end) = respond(&mut started, unsent.error());
+        let (response, reply, events) = respond(&mut started, unsent.error());
         started
             .harness
             .process_response_without_running(&with_con(response));
 
         unsent.apply(&mut started.harness);
         assert_eq!(started.reply.take(), Some(reply));
-        assert_eq!(started.harness.assoc_events.pop(), unsent.events(end));
+        assert_eq!(started.harness.assoc_events.pop(), events);
         started.harness.expect_nothing_sent();
     });
 }
@@ -917,8 +924,8 @@ where
 // processed, with only the confirm that response asked for unsent, with its own error: the task's
 // requester would be led to retry what already ran, such as an OPERATE. And one that drops the
 // task, settles it with another outcome than the response established, success or the error the
-// response carried, or tells a removed association's application. A read its handler aborted on a
-// fragment that isn't the last is settled the same way, with the abort
+// response carried, or tells a removed association's application of a read, which ends only then. A
+// read its handler aborted on a fragment that isn't the last is settled the same way, with the abort
 #[test]
 fn every_task_settles_with_its_final_responses_outcome_when_its_confirm_is_left_unsent() {
     for unsent in UNSENT {
@@ -930,14 +937,18 @@ fn every_task_settles_with_its_final_responses_outcome_when_its_confirm_is_left_
             (
                 response,
                 Kind::Read.failed(aborted),
-                Kind::Read.failure_event(aborted),
+                unsent.events(Kind::Read.failure_event(aborted)),
             )
         });
         for kind in KINDS {
             leave_confirm_unsent(kind, unsent, |started, _| {
                 let (response, last) =
                     kind.final_response(&mut started.harness, &started.request, true);
-                (response, kind.ok(), kind.success_event(last))
+                (
+                    response,
+                    kind.ok(),
+                    unsent.events_of_ended(kind, kind.success_event(last)),
+                )
             });
             leave_confirm_unsent(kind, unsent, |_, _| {
                 let rejected = TaskErrorDetail::RejectedByIin2(REJECTED);
@@ -945,7 +956,7 @@ fn every_task_settles_with_its_final_responses_outcome_when_its_confirm_is_left_
                 (
                     response,
                     kind.failed(rejected),
-                    kind.failure_event(rejected),
+                    unsent.events_of_ended(kind, kind.failure_event(rejected)),
                 )
             });
         }
@@ -955,11 +966,10 @@ fn every_task_settles_with_its_final_responses_outcome_when_its_confirm_is_left_
                 let mut response = echo(&started.request);
                 *response.last_mut().unwrap() = CommandStatus::NotSupported.as_u8();
                 let status = CommandResponseError::BadStatus(CommandStatus::NotSupported);
-                let unexpected = TaskErrorDetail::UnexpectedResponseHeaders;
                 (
                     response,
                     Reply::Command(Err(status.into())),
-                    kind.failure_event(unexpected),
+                    vec![kind.failure_event(TaskErrorDetail::OperationFailed)],
                 )
             });
         }
@@ -980,7 +990,11 @@ fn every_task_with_more_to_request_fails_when_its_confirm_is_left_unsent() {
         ] {
             leave_confirm_unsent(kind, unsent, |started, err| {
                 let response = kind.first_response(&started.request);
-                (response, kind.failed(err), kind.failure_event(err))
+                (
+                    response,
+                    kind.failed(err),
+                    unsent.events(kind.failure_event(err)),
+                )
             });
         }
         leave_confirm_unsent(Kind::Read, unsent, |_, err| {
@@ -989,17 +1003,17 @@ fn every_task_with_more_to_request_fails_when_its_confirm_is_left_unsent() {
             (
                 response,
                 Kind::Read.failed(err),
-                Kind::Read.failure_event(err),
+                unsent.events(Kind::Read.failure_event(err)),
             )
         });
     }
 }
 
-// catches a link status check that an unsolicited response from its outstation already failed,
-// with only the confirm of that response unsent, failing with the session's reason or the removal
-// instead
+// catches a link status check that is dropped, or completed, when the session ends or its association
+// is removed while the confirm of an unsolicited response that arrived first is unsent: the check
+// still waits for its reply
 #[test]
-fn a_failed_link_check_keeps_its_outcome_when_its_confirm_is_left_unsent() {
+fn a_link_check_fails_with_the_reason_that_leaves_an_unsolicited_confirm_unsent() {
     for unsent in UNSENT {
         named_case(format!("{unsent:?}"), || {
             let mut owner = owner();
@@ -1007,10 +1021,10 @@ fn a_failed_link_check_keeps_its_outcome_when_its_confirm_is_left_unsent() {
             let check = harness.check_link_status();
             harness.expect_link_status_request();
             harness.process_response_without_running(&unsol_null(Sequence::new(0), false));
+            assert_eq!(check.take(), None);
 
             unsent.apply(&mut harness);
-            let unexpected = TaskErrorDetail::UnexpectedResponseHeaders;
-            assert_eq!(check.take(), Some(Err(unexpected.into())));
+            assert_eq!(check.take(), Some(Err(unsent.error().into())));
             harness.expect_nothing_sent();
         });
     }
@@ -1474,6 +1488,37 @@ fn reading_group0_var0_sends_nothing() {
             AssocInfoEvent::TaskFailure(TaskType::PeriodicPoll, err),
         ]
     );
+}
+
+// catches a count or length too large for its field reported as a request too large for the
+// transmit buffer, which no buffer size fixes, in a dead-band count or a file block's length; and
+// a request too large for the buffer reported as anything else
+#[test]
+fn a_count_or_length_too_large_for_its_field_is_a_bad_encoding() {
+    let overflow = TaskErrorDetail::from(BadEncoding::FieldOverflow);
+    let large = master().tx_buffer_size(BufferSize::saturating(70_000));
+    let mut owner = create_association_with_master(large, AssociationConfig::quiet());
+    let mut harness = owner.begin();
+
+    // 256 dead-bands, one more than their 8-bit count holds
+    let dead_bands = (0..=u8::MAX).map(|index| (index, 100)).collect();
+    let write = harness.write_dead_bands(vec![DeadBandHeader::group34_var1_u8(dead_bands)]);
+    assert_eq!(write.take(), Some(Err(TaskError::from(overflow))));
+    // with the handle and block number, a 65,536-byte object, one more than its 16-bit length holds
+    let block = BlockNumber::default();
+    let write = harness.write_file_block(FileHandle::new(HANDLE), block, vec![0; 65_528]);
+    assert_eq!(write.take(), Some(Err(FileError::from(overflow))));
+    harness.expect_nothing_sent();
+
+    let mut owner = create_association(AssociationConfig::quiet());
+    let mut harness = owner.begin();
+    let dead_bands = (0..100).map(|index| (index, 100)).collect();
+    let write = harness.write_dead_bands(vec![DeadBandHeader::group34_var1_u8(dead_bands)]);
+    let too_long = TaskErrorDetail::WriteError;
+    assert_eq!(write.take(), Some(Err(TaskError::from(too_long))));
+    let write = harness.write_file_block(FileHandle::new(HANDLE), block, vec![0; 1000]);
+    assert_eq!(write.take(), Some(Err(FileError::from(too_long))));
+    harness.expect_nothing_sent();
 }
 
 // ---------- on dnp3's Tokio I/O loop ----------

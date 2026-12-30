@@ -4,23 +4,16 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::measurement::*;
-use crate::app::parse::parser::HeaderCollection;
-use crate::app::EventClasses;
-use crate::app::Iin2;
-use crate::outstation::database::details::budget::OverBudget;
-use crate::outstation::database::details::range::static_db::{
-    Deadband, FlagsDetector, OctetStringDetector, PointConfig,
-};
-use crate::outstation::database::read::ReadHeaders;
-use crate::outstation::read_log::{ReadLog, Tracing};
-
-use crate::app::attr::{AttrProp, OwnedAttribute};
-use crate::outstation::ClassCount;
 use scursor::WriteCursor;
 
-use super::details;
 use super::details::WriteProgress;
+use super::details::attrs::AttrHandler;
+use super::details::attrs::map::SetMap;
+use super::details::event::buffer::{EventBuffer, InsertError};
+use super::details::family::{Family, UpdatableFlags};
+use super::details::range::static_db::{
+    Deadband, FlagsDetector, OctetStringDetector, PointConfig, StaticDatabase, StaticUpdate,
+};
 use super::{
     Add, AnalogInputConfig, AnalogOutputStatusConfig, AttrDefError, BinaryInputConfig,
     BinaryOutputStatusConfig, ClassZeroConfig, CounterConfig, DatabaseConfig,
@@ -28,15 +21,23 @@ use super::{
     EventsInfo, FrozenCounterConfig, Get, OctetStringConfig, Remove, ResponseInfo,
     StaticOctetStringVariation, Update, UpdateFlags, UpdateFlagsType, UpdateInfo, UpdateOptions,
 };
+use crate::app::attr::{AttrProp, OwnedAttribute};
+use crate::app::measurement::*;
+use crate::app::parse::parser::HeaderCollection;
+use crate::app::{EventClasses, Iin2};
+use crate::outstation::database::assign::Assignments;
+use crate::outstation::database::read::{DeviceValues, EventTarget, ReadHeader};
+use crate::outstation::read_log::{ReadLog, Tracing};
+use crate::outstation::{BufferState, ClassCount};
 
 /// The points, events and attributes of an outstation
 ///
-/// [`Self::new`] creates one from a [`DatabaseConfig`]. You add its points, then build an
-/// outstation over it, or over a [`DatabaseAccess`] that shares it, such as a handle other tasks
-/// change it through in transactions.
+/// Create one with [`Self::new`] and add its points, then build an outstation over it, or over a
+/// [`DatabaseAccess`] that shares it.
 pub struct Database {
-    pub(crate) inner: details::database::Database,
-    max_read_selection: u16,
+    static_db: StaticDatabase,
+    event_buffer: EventBuffer,
+    attrs: AttrHandler,
 }
 
 impl core::fmt::Debug for Database {
@@ -46,8 +47,7 @@ impl core::fmt::Debug for Database {
 }
 
 impl Database {
-    /// An empty database, configured by `config`: fill it, then build an outstation over it, or
-    /// share it through another [`DatabaseAccess`]
+    /// An empty database configured by `config`
     pub fn new(config: DatabaseConfig) -> Self {
         Self::create(
             config.max_read_selection,
@@ -64,69 +64,30 @@ impl Database {
         config: EventBufferConfig,
     ) -> Self {
         Self {
-            inner: details::database::Database::new(max_read_selection, class_zero_config, config),
-            max_read_selection,
+            static_db: StaticDatabase::new(max_read_selection, class_zero_config),
+            event_buffer: EventBuffer::new(config),
+            attrs: AttrHandler::new(AttrHandler::MAX_SELECTED),
         }
     }
 
-    /// The number of object headers a READ may select, which a deferred READ also holds
-    pub(crate) fn max_read_selection(&self) -> u16 {
-        self.max_read_selection
-    }
-
-    /// The classes with unwritten events and the overflow, for a response being published
-    ///
-    /// Reporting the overflow can end it: a dropped event can leave an overflow with no class
-    /// full, which then lasts until one response carries it.
-    pub(crate) fn events_info_for_response(&mut self) -> EventsInfo {
-        EventsInfo {
-            unwritten_classes: self.inner.unwritten_classes(),
-            is_overflown: self.inner.report_overflow(),
-        }
-    }
-
-    /// Select what the supported headers of a READ ask for, returning the IIN2 bits of those it
-    /// can't select. [`ReadHeaders::finish`] gives the bits of the unsupported ones.
-    pub(crate) fn select(&mut self, headers: &mut ReadHeaders<'_>) -> Iin2 {
-        self.inner
-            .select_read::<Tracing>(headers.map(|(header, _read_with)| header))
-    }
-
-    pub(crate) fn write_response_headers(&mut self, cursor: &mut WriteCursor) -> ResponseInfo {
-        self.inner.write_response_headers::<Tracing>(cursor)
-    }
-
-    /// Select the unsolicited events of `classes` and write them, returning how many it wrote and
-    /// whether they all fit
-    pub(crate) fn write_unsolicited<L: ReadLog>(
+    /// Define an attribute that will be exposed to the master
+    pub fn define_attr(
         &mut self,
-        classes: EventClasses,
-        cursor: &mut WriteCursor,
-    ) -> (usize, WriteProgress) {
-        self.inner.select_unsolicited(classes);
-        self.inner.write_events::<L>(cursor)
+        prop: AttrProp,
+        attr: OwnedAttribute,
+    ) -> Result<(), AttrDefError> {
+        self.attrs
+            .get_attr_map()
+            .define(prop, attr)
+            .map_err(AttrDefError::from)
     }
 
-    /// The number of events in `classes` that no response awaiting a confirm carries
-    pub(crate) fn unwritten_events(&self, classes: EventClasses) -> usize {
-        self.inner.unwritten_events(classes)
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.inner.reset()
-    }
-
-    /// Discard undelivered events of the given classes from the event buffer.
+    /// Discard the buffered events of `classes` that no response in progress has selected,
+    /// returning how many of each class it discarded
     ///
-    /// Only events that are NOT part of an in-flight response/confirm exchange are
-    /// removed. Returns the number of events discarded on a per-class basis; classes
-    /// not selected for discard always report zero.
-    ///
-    /// This is a lossy operation outside normal event-delivery semantics. Discarded
-    /// events are gone; they are not re-reported and no confirmation callback fires
-    /// for them. Discarding may also clear the event buffer overflow (IIN 2.3) flag
-    /// if it frees enough space. Intended only for specialized integrations that must
-    /// drop undelivered data on disconnect. Standard outstations should not use it.
+    /// Discarded events are lost: they aren't reported, and no confirm callback is called for
+    /// them. This is for integrations that must drop undelivered data on disconnect; standard
+    /// outstations don't use it.
     ///
     /// ```no_run
     /// use dnp3_core::app::EventClasses;
@@ -137,57 +98,183 @@ impl Database {
     /// }
     /// ```
     pub fn discard_unselected_events(&mut self, classes: EventClasses) -> ClassCount {
-        self.inner.discard_unselected_events(classes)
+        self.event_buffer.remove_unselected_by_class(classes)
     }
 
-    /// Define an attribute that will be exposed to the master
-    pub fn define_attr(
+    /// The number of object headers a READ may select, which a held READ also holds
+    pub(crate) fn max_read_selection(&self) -> usize {
+        self.static_db.selection_capacity()
+    }
+
+    /// Start the selection for a READ from a reset, so that it never inherits what an earlier
+    /// selection left selected or written
+    ///
+    /// The internal indications it reports are `device`'s, with the events' bits as they are
+    /// now: the overflow is only peeked, since the response's header reports it.
+    ///
+    /// Only an admitted READ is selected, so its work is bounded by its admission
+    pub(crate) fn select_read(
         &mut self,
-        prop: AttrProp,
-        attr: OwnedAttribute,
-    ) -> Result<(), AttrDefError> {
-        self.inner
-            .get_attr_map()
-            .define(prop, attr)
-            .map_err(AttrDefError::from)
+        headers: impl Iterator<Item = ReadHeader>,
+        device: DeviceValues,
+    ) -> Iin2 {
+        self.reset();
+        let events = EventsInfo {
+            unwritten_classes: self.unwritten_classes(),
+            is_overflown: self.event_buffer.is_overflown(),
+        };
+        self.static_db.capture(DeviceValues {
+            iin: device.iin | events.iin(),
+            ..device
+        });
+        let iin2 = headers.fold(Iin2::default(), |iin2, header| {
+            iin2 | self.select_by_header(header)
+        });
+        self.attrs.log_refused();
+        iin2
     }
-}
 
-/// Admit a READ's headers against the budget of `db`, counting the records they name if any
-/// does, and select them, in one access, returning the IIN2 bits of the headers it can't select
-/// and of those READ doesn't support, or why it wasn't admitted, in which case nothing is selected
-///
-/// Only admission and the selection hold the database lock: the rest of the headers are drained,
-/// and the unsupported ones logged, after it's released.
-pub(crate) fn select_read<D: DatabaseAccess>(
-    db: &mut D,
-    headers: &HeaderCollection,
-    names_records: bool,
-) -> Result<Iin2, OverBudget> {
-    let mut read = ReadHeaders::new(headers);
-    let selected = db.with_database(|db| {
-        if names_records {
-            db.inner.admit(headers)?;
+    /// Select what a header asks for
+    fn select_by_header(&mut self, header: ReadHeader) -> Iin2 {
+        match header {
+            ReadHeader::Class0 => self.static_db.select_class_zero(),
+            ReadHeader::Static(target, range) => self.static_db.select(target, range),
+            ReadHeader::Event(target, limit) => self.select_events(target, limit),
+            ReadHeader::Attr(header) => self.attrs.select(header),
+            ReadHeader::Iin(range) => self.static_db.select_iin(range),
+            ReadHeader::Time => self.static_db.select_time(),
         }
-        Ok(db.select(&mut read))
-    })?;
-    Ok(selected | read.finish::<Tracing>())
+    }
+
+    /// Select the events a header asks for, with IIN2.1 if it names a type that has no points
+    /// (TB2016-001)
+    ///
+    /// Events buffered for points that have since been removed are still reported,
+    /// without an error. This is independent of how many events the header selected,
+    /// because an earlier header in the same request may have selected them already.
+    pub(crate) fn select_events(&mut self, target: EventTarget, limit: Option<usize>) -> Iin2 {
+        self.event_buffer.select(target, limit);
+        match target.point_type() {
+            Some(x) if !self.static_db.has_points_of(x) && !self.event_buffer.has_events(x) => {
+                Iin2::OBJECT_UNKNOWN
+            }
+            _ => Iin2::default(),
+        }
+    }
+
+    /// Write events, then static data, then attributes, each only once the part before it is
+    /// complete
+    pub(crate) fn write_response_headers(&mut self, cursor: &mut WriteCursor) -> ResponseInfo {
+        let (num_events, progress) = self.write_events::<Tracing>(cursor);
+        let progress = progress
+            .then(|| self.static_db.write(cursor))
+            .then(|| self.attrs.write(cursor));
+
+        ResponseInfo {
+            has_events: num_events > 0,
+            complete: progress == WriteProgress::Complete,
+        }
+    }
+
+    /// Select the unsolicited events of `classes` from a reset and write them, returning how many it
+    /// wrote and whether they all fit
+    pub(crate) fn write_unsolicited<L: ReadLog>(
+        &mut self,
+        classes: EventClasses,
+        cursor: &mut WriteCursor,
+    ) -> (usize, WriteProgress) {
+        self.reset();
+        self.event_buffer.select_classes(classes);
+        self.write_events::<L>(cursor)
+    }
+
+    /// Write the selected events, returning how many and whether they all fit
+    pub(crate) fn write_events<L: ReadLog>(
+        &mut self,
+        cursor: &mut WriteCursor,
+    ) -> (usize, WriteProgress) {
+        self.event_buffer.write_events::<L>(cursor)
+    }
+
+    /// The classes with unwritten events and the overflow, for a response being published
+    ///
+    /// An overflow lasts until a response reports it, so reporting it ends it if no class is full
+    /// any more.
+    pub(crate) fn events_info_for_response(&mut self) -> EventsInfo {
+        EventsInfo {
+            unwritten_classes: self.unwritten_classes(),
+            is_overflown: self.event_buffer.report_overflow(),
+        }
+    }
+
+    pub(crate) fn unwritten_classes(&self) -> EventClasses {
+        self.event_buffer.unwritten_classes()
+    }
+
+    /// The number of events in `classes` that no response awaiting a confirm carries
+    pub(crate) fn unwritten_events(&self, classes: EventClasses) -> usize {
+        self.event_buffer.unwritten_events(classes)
+    }
+
+    /// Clear the events a confirmed response carried, calling `cleared` with each event's id, and
+    /// return the events that remain
+    pub(crate) fn clear_written_events<F: FnMut(u64)>(&mut self, cleared: F) -> BufferState {
+        self.event_buffer.clear_written(cleared)
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.static_db.reset();
+        self.event_buffer.reset();
+        self.attrs.reset();
+    }
+
+    /// Apply an ASSIGN_CLASS request: check every assignment against the installed points first,
+    /// then change the class of their points, so a request with any error changes nothing
+    pub(crate) fn assign_classes(&mut self, headers: &HeaderCollection) -> Result<(), Iin2> {
+        for assignment in Assignments::new(headers) {
+            self.static_db.check_assignment(assignment?)?;
+        }
+        for assignment in Assignments::new(headers).flatten() {
+            self.static_db.assign(assignment);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_analog_deadband(&mut self, index: u16, deadband: f64) -> Option<f64> {
+        self.static_db.set_analog_deadband(index, deadband)
+    }
+
+    pub(crate) fn get_attr_map(&mut self) -> &mut SetMap {
+        self.attrs.get_attr_map()
+    }
+
+    fn update_flags_by_type<T: UpdatableFlags>(
+        &mut self,
+        index: u16,
+        flags: Flags,
+        timestamp: Option<Time>,
+        options: UpdateOptions,
+    ) -> UpdateInfo {
+        match self.static_db.get::<T>(index) {
+            None => UpdateInfo::NoPoint,
+            Some(mut x) => {
+                x.update_flags(flags, timestamp);
+                self.update(index, &x, options)
+            }
+        }
+    }
 }
 
 /// Access to an outstation's database from a callback, a transaction, or user code
 ///
 /// Callbacks that change the database, such as
 /// [`OutstationApplication::operate_crob`](crate::outstation::OutstationApplication::operate_crob),
-/// receive it as `&mut impl DatabaseAccess`, so a helper written against this trait works there,
-/// on a [`Database`] lent by a transaction, and on whatever else gives access to the database.
+/// receive it as `&mut impl DatabaseAccess`, so a helper written against this trait works there
+/// and on a [`Database`].
 ///
-/// An access an outstation is built with must reach one database for the outstation's life: the
-/// outstation keeps what it read from it when it was built, such as the limit on the headers a
-/// READ selects.
+/// An access an outstation is built with must reach the same database for the outstation's life.
 pub trait DatabaseAccess {
     /// Run `func` with exclusive access to the database
-    ///
-    /// The closure can't await, so no lock is held across an await.
     fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R;
 }
 
@@ -206,71 +293,47 @@ impl UpdateFlags for Database {
         time: Option<Time>,
         options: UpdateOptions,
     ) -> UpdateInfo {
-        self.inner
-            .update_flags(index, flags_type, flags, time, options)
+        match flags_type {
+            UpdateFlagsType::BinaryInput => {
+                self.update_flags_by_type::<BinaryInput>(index, flags, time, options)
+            }
+            UpdateFlagsType::DoubleBitBinaryInput => {
+                self.update_flags_by_type::<DoubleBitBinaryInput>(index, flags, time, options)
+            }
+            UpdateFlagsType::BinaryOutputStatus => {
+                self.update_flags_by_type::<BinaryOutputStatus>(index, flags, time, options)
+            }
+            UpdateFlagsType::Counter => {
+                self.update_flags_by_type::<Counter>(index, flags, time, options)
+            }
+            UpdateFlagsType::FrozenCounter => {
+                self.update_flags_by_type::<FrozenCounter>(index, flags, time, options)
+            }
+            UpdateFlagsType::AnalogInput => {
+                self.update_flags_by_type::<AnalogInput>(index, flags, time, options)
+            }
+            UpdateFlagsType::AnalogOutputStatus => {
+                self.update_flags_by_type::<AnalogOutputStatus>(index, flags, time, options)
+            }
+        }
     }
 }
 
-impl Update<BinaryInput> for Database {
-    fn update(&mut self, index: u16, value: &BinaryInput, options: UpdateOptions) -> UpdateInfo {
-        self.inner.update(value, index, options)
-    }
-}
-
-impl Update<DoubleBitBinaryInput> for Database {
-    fn update(
-        &mut self,
-        index: u16,
-        value: &DoubleBitBinaryInput,
-        options: UpdateOptions,
-    ) -> UpdateInfo {
-        self.inner.update(value, index, options)
-    }
-}
-
-impl Update<BinaryOutputStatus> for Database {
-    fn update(
-        &mut self,
-        index: u16,
-        value: &BinaryOutputStatus,
-        options: UpdateOptions,
-    ) -> UpdateInfo {
-        self.inner.update(value, index, options)
-    }
-}
-
-impl Update<Counter> for Database {
-    fn update(&mut self, index: u16, value: &Counter, options: UpdateOptions) -> UpdateInfo {
-        self.inner.update(value, index, options)
-    }
-}
-
-impl Update<FrozenCounter> for Database {
-    fn update(&mut self, index: u16, value: &FrozenCounter, options: UpdateOptions) -> UpdateInfo {
-        self.inner.update(value, index, options)
-    }
-}
-
-impl Update<AnalogInput> for Database {
-    fn update(&mut self, index: u16, value: &AnalogInput, options: UpdateOptions) -> UpdateInfo {
-        self.inner.update(value, index, options)
-    }
-}
-
-impl Update<AnalogOutputStatus> for Database {
-    fn update(
-        &mut self,
-        index: u16,
-        value: &AnalogOutputStatus,
-        options: UpdateOptions,
-    ) -> UpdateInfo {
-        self.inner.update(value, index, options)
-    }
-}
-
-impl Update<OctetString> for Database {
-    fn update(&mut self, index: u16, value: &OctetString, options: UpdateOptions) -> UpdateInfo {
-        self.inner.update(value, index, options)
+impl<T: Family> Update<T> for Database {
+    fn update(&mut self, index: u16, value: &T, options: UpdateOptions) -> UpdateInfo {
+        let (variation, class) = match self.static_db.update(value, index, options) {
+            StaticUpdate::NoPoint => return UpdateInfo::NoPoint,
+            StaticUpdate::NoEvent => return UpdateInfo::NoEvent,
+            StaticUpdate::Event(variation, class) => (variation, class),
+        };
+        // Overflow is handled in the event buffer
+        match self.event_buffer.insert(index, class, value, variation) {
+            Ok(x) => UpdateInfo::Created(x),
+            Err(InsertError::ClassMaxIsZero) => UpdateInfo::NoEvent,
+            Err(InsertError::Overflow { created, discarded }) => {
+                UpdateInfo::Overflow { created, discarded }
+            }
+        }
     }
 }
 
@@ -278,7 +341,7 @@ impl Add<BinaryInputConfig> for Database {
     fn add(&mut self, index: u16, class: Option<EventClass>, config: BinaryInputConfig) -> bool {
         let config =
             PointConfig::<BinaryInput>::new(class, FlagsDetector {}, config.s_var, config.e_var);
-        self.inner.add(index, config)
+        self.static_db.add(index, config)
     }
 }
 
@@ -295,7 +358,7 @@ impl Add<DoubleBitBinaryInputConfig> for Database {
             config.s_var,
             config.e_var,
         );
-        self.inner.add(index, config)
+        self.static_db.add(index, config)
     }
 }
 
@@ -312,7 +375,7 @@ impl Add<BinaryOutputStatusConfig> for Database {
             config.s_var,
             config.e_var,
         );
-        self.inner.add(index, config)
+        self.static_db.add(index, config)
     }
 }
 
@@ -324,7 +387,7 @@ impl Add<CounterConfig> for Database {
             config.s_var,
             config.e_var,
         );
-        self.inner.add(index, config)
+        self.static_db.add(index, config)
     }
 }
 
@@ -336,7 +399,7 @@ impl Add<FrozenCounterConfig> for Database {
             config.s_var,
             config.e_var,
         );
-        self.inner.add(index, config)
+        self.static_db.add(index, config)
     }
 }
 
@@ -344,7 +407,7 @@ impl Add<AnalogInputConfig> for Database {
     fn add(&mut self, index: u16, class: Option<EventClass>, config: AnalogInputConfig) -> bool {
         let deadband = Deadband::from(config.deadband);
         let config = PointConfig::<AnalogInput>::new(class, deadband, config.s_var, config.e_var);
-        self.inner.add(index, config)
+        self.static_db.add(index, config)
     }
 }
 
@@ -358,7 +421,7 @@ impl Add<AnalogOutputStatusConfig> for Database {
         let deadband = Deadband::from(config.deadband);
         let config =
             PointConfig::<AnalogOutputStatus>::new(class, deadband, config.s_var, config.e_var);
-        self.inner.add(index, config)
+        self.static_db.add(index, config)
     }
 }
 
@@ -370,102 +433,30 @@ impl Add<OctetStringConfig> for Database {
             StaticOctetStringVariation,
             EventOctetStringVariation,
         );
-        self.inner.add(index, config)
+        self.static_db.add(index, config)
     }
 }
 
-impl Remove<BinaryInput> for Database {
+impl<T: Family> Remove<T> for Database {
     fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<BinaryInput>(index)
+        self.static_db.remove::<T>(index)
     }
 }
 
-impl Remove<DoubleBitBinaryInput> for Database {
-    fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<DoubleBitBinaryInput>(index)
+impl<T: Family> Get<T> for Database {
+    fn get(&self, index: u16) -> Option<T> {
+        self.static_db.get::<T>(index)
     }
 }
 
-impl Remove<BinaryOutputStatus> for Database {
-    fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<BinaryOutputStatus>(index)
-    }
-}
+#[cfg(all(test, dnp3_no_panic))]
+mod no_panic_access {
+    use super::*;
 
-impl Remove<Counter> for Database {
-    fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<Counter>(index)
-    }
-}
-
-impl Remove<FrozenCounter> for Database {
-    fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<FrozenCounter>(index)
-    }
-}
-
-impl Remove<AnalogInput> for Database {
-    fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<AnalogInput>(index)
-    }
-}
-
-impl Remove<AnalogOutputStatus> for Database {
-    fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<AnalogOutputStatus>(index)
-    }
-}
-
-impl Remove<OctetString> for Database {
-    fn remove(&mut self, index: u16) -> bool {
-        self.inner.remove::<OctetString>(index)
-    }
-}
-
-impl Get<BinaryInput> for Database {
-    fn get(&self, index: u16) -> Option<BinaryInput> {
-        self.inner.get::<BinaryInput>(index)
-    }
-}
-
-impl Get<DoubleBitBinaryInput> for Database {
-    fn get(&self, index: u16) -> Option<DoubleBitBinaryInput> {
-        self.inner.get::<DoubleBitBinaryInput>(index)
-    }
-}
-
-impl Get<BinaryOutputStatus> for Database {
-    fn get(&self, index: u16) -> Option<BinaryOutputStatus> {
-        self.inner.get::<BinaryOutputStatus>(index)
-    }
-}
-
-impl Get<Counter> for Database {
-    fn get(&self, index: u16) -> Option<Counter> {
-        self.inner.get::<Counter>(index)
-    }
-}
-
-impl Get<FrozenCounter> for Database {
-    fn get(&self, index: u16) -> Option<FrozenCounter> {
-        self.inner.get::<FrozenCounter>(index)
-    }
-}
-
-impl Get<AnalogInput> for Database {
-    fn get(&self, index: u16) -> Option<AnalogInput> {
-        self.inner.get::<AnalogInput>(index)
-    }
-}
-
-impl Get<AnalogOutputStatus> for Database {
-    fn get(&self, index: u16) -> Option<AnalogOutputStatus> {
-        self.inner.get::<AnalogOutputStatus>(index)
-    }
-}
-
-impl Get<OctetString> for Database {
-    fn get(&self, index: u16) -> Option<OctetString> {
-        self.inner.get::<OctetString>(index)
+    impl Database {
+        /// The event buffer, which the no-panic check drives directly
+        pub(crate) fn event_buffer(&mut self) -> &mut EventBuffer {
+            &mut self.event_buffer
+        }
     }
 }

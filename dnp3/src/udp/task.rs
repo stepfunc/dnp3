@@ -10,13 +10,12 @@ use std::future::Future;
 use std::time::Duration;
 
 use crate::phys::PhysLayer;
-use crate::session::connection::{run_connection, Connection, OpenError};
-use crate::session::{RoleSession, SessionSettings};
+use crate::session::RoleSession;
+use crate::session::connection::{Connection, OpenError, run_connection};
 use crate::udp::factory::UdpFactory;
-use crate::util::run_state::RunObserver;
-use dnp3_core::driver::EndReason;
+use crate::util::lifecycle::RunError;
 
-pub(crate) struct UdpTask<S: RoleSession> {
+pub(crate) struct UdpTask<S> {
     session: S,
     socket: UdpLink,
 }
@@ -39,7 +38,7 @@ impl<S: RoleSession> UdpTask<S> {
         }
     }
 
-    // an `async fn` would hold `self` twice: 1,144 more bytes for a master, 792 for an outstation
+    // an `async fn` would hold `self` twice, about 1 KB more
     pub(crate) fn run(mut self) -> impl Future<Output = ()> {
         async move {
             run_connection(&mut self).await;
@@ -49,14 +48,9 @@ impl<S: RoleSession> UdpTask<S> {
 }
 
 impl UdpLink {
-    async fn open(&mut self, stop: &mut RunObserver) -> Result<PhysLayer, OpenError> {
-        // biased, so a disable or a shutdown wins over an open that is ready
-        let result = tokio::select! {
-            biased;
-            reason = stop.stopped() => return Err(OpenError::Stop(reason)),
-            result = self.factory.open() => result,
-        };
-        match result {
+    async fn open(&mut self) -> Result<PhysLayer, OpenError> {
+        // a bind doesn't wait, so there is nothing to race with a stop
+        match self.factory.open().await {
             Ok(phys) => {
                 self.back_off.on_success();
                 Ok(phys)
@@ -73,24 +67,17 @@ impl<S: RoleSession> Connection for UdpTask<S> {
     type Role = S;
     type Peer = ();
 
-    const CLOSE_BEFORE_RETRY_WAIT: bool = true;
-
     fn session(&mut self) -> &mut S {
         &mut self.session
     }
 
     async fn disabled(&mut self) {}
 
-    async fn open(&mut self) -> Result<(PhysLayer, (), SessionSettings), OpenError> {
-        let stop = &mut self.session.messages().run;
-        Ok((
-            self.socket.open(stop).await?,
-            (),
-            SessionSettings::default(),
-        ))
+    async fn open(&mut self) -> Result<(PhysLayer, ()), OpenError> {
+        Ok((self.socket.open().await?, ()))
     }
 
-    async fn failed(&mut self, _: (), err: EndReason) -> Duration {
+    async fn failed(&mut self, _: (), err: RunError) -> Duration {
         tracing::warn!("{err}");
         self.socket.back_off.on_failure()
     }

@@ -5,7 +5,9 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::shared::{SharedDefinitions, TIMEOUT_VALUE};
-use crate::transport::TransportDefinitions;
+use crate::transport::{
+    COPIED_SETTINGS, START_ERRORS, TransportDefinitions, define_get_local_port,
+};
 use oo_bindgen::model::*;
 
 pub(crate) fn define_server_components(
@@ -29,31 +31,39 @@ pub(crate) fn define_server_components(
         .doc(
             doc("Shut down the server")
                 .details("The server stops accepting connections. Channels it already handed to the {interface:connection_handler} keep running until they are shut down. Calling it again does nothing.")
+                .details("The {interface:connection_handler} may receive one more channel after this returns. Shut it down too if you don't want it.")
                 .details("Shutting down doesn't free the object."),
         )?
         .build()?;
 
-    let start = lib
-        .define_function("master_server_start")?
+    let get_local_port = define_get_local_port(lib, &master_server)?;
+
+    let start_tcp = lib
+        .define_function("master_server_start_tcp")?
         .doc(
             doc("Start a TCP server that accepts connections from outstations")
                 .details("The behavior of each connection is controlled by callbacks to a user-defined implementation of a {interface:connection_handler}.")
-                .details("The server is consumed, even when binding fails: create a new {class:tcp_server} to retry. The link identification config is copied.")
+                .details(START_ERRORS)
         )?
         .param("runtime", shared.runtime_class.clone(), "Runtime on which to run the server")?
-        .param("server", transport.tcp_server.declaration(), "Where the server accepts connections")?
-        .param("link_id_config", link_id_config.declaration(), "Configuration used when identifying outstations based on received link-frames")?
-        .param("connection_handler", conn_handler, " Callbacks used to accept and start communication sessions")?
-        .returns(master_server.clone(), "Handle to the running server that allows it to be shut down")?
+        .param("tcp", transport.tcp_server_config.declaration(), COPIED_SETTINGS)?
+        .param("link_id_config", link_id_config.declaration(), "Configuration used when identifying outstations based on received link-frames, which is copied")?
+        .param("connection_handler", conn_handler, "Callbacks used to accept and start communication sessions. A call that fails uses it up too.")?
+        .returns(master_server.clone(), "The running server")?
         .fails_with(shared.error_type.clone())?
-        .build_static("start")?;
+        .build_static("start_tcp")?;
 
     let _master_server = lib
         .define_class(&master_server)?
         .destructor(destructor)?
+        .method(get_local_port)?
         .method(shutdown)?
-        .doc("A TCP server that accepts connections from outstations, each the channel of one master")?
-        .static_method(start)?
+        .doc(
+            doc("A TCP server that accepts connections from outstations, each the channel of one master")
+                .details("In .NET and Java, keep a reference to it for as long as the server should run: the garbage collector stops a server that nothing refers to.")
+                .details("Safe to use from any thread."),
+        )?
+        .static_method(start_tcp)?
         .build()?;
 
     Ok(())
@@ -79,7 +89,6 @@ fn define_link_id_config(
             Primitive::U16,
             "Number of tasks (0 is treated as 1)",
         )?
-        .fails_with(shared.error_type.clone())?
         .doc(doc("Set the maximum number of connections identified at once (default: 128)")
             .details("The server keeps accepting connections when the limit is reached, and closes each one the handler asks it to identify until an identification finishes; the outstation retries. Connections the handler accepts or rejects directly are served as usual. The limit applies to this server alone. A peer that connects and sends nothing holds its place for the timeout, so enough of them can refuse legitimate outstations: on an untrusted network, reject unknown addresses in {interface:connection_handler.accept()}."))?
         .build()?;
@@ -87,14 +96,12 @@ fn define_link_id_config(
     let set_timeout = lib
         .define_method("set_timeout", config.clone())?
         .param("value", DurationType::Milliseconds, TIMEOUT_VALUE)?
-        .fails_with(shared.error_type.clone())?
         .doc("Set how long to wait for the outstation's first link frame (default: 5 seconds)")?
         .build()?;
 
     let set_decode_level = lib
         .define_method("set_decode_level", config.clone())?
         .param("value", shared.levels.phys.clone(), "Decode level")?
-        .fails_with(shared.error_type.clone())?
         .doc("Set the decode level of the link header read to identify the outstation (default: nothing)")?
         .build()?;
 
@@ -124,7 +131,8 @@ fn define_connection_handler(
 
     let handler = lib.define_interface(
         "connection_handler",
-        "Callbacks to user code that determine how the server processes connections",
+        doc("Callbacks to user code that determine how the server processes connections")
+            .details("The callbacks run on the server's accept loop. Return promptly, so you don't delay other connections or the server's shutdown."),
     )?
     // --- accept ---
     .begin_callback("accept", doc("Filter the connection solely based on the remote address").details("The server calls it for every connection before any other work, so rejecting here is the cheapest way to refuse one. On an untrusted network, reject addresses you don't expect: each connection asked to be identified holds one of a limited number of places until its first frame arrives or it times out."))?
@@ -172,7 +180,7 @@ fn define_accept_method(
         .doc("Accept the connection and create a master channel")?
         .param("error_mode", shared.link_error_mode.clone(), "Error mode to use for the link-layer. This should typically be {enum:link_error_mode.close}")?
         .param("config", master_channel_config, "Configuration of the channel")?
-        .returns(shared.error_type.clone_enum(), "Enumeration describing the result of the operation")?
+        .fails_with(shared.error_type.clone())?
         .build()?;
 
     Ok(accept)
@@ -193,7 +201,7 @@ fn define_accept_handler(
             doc("Request that server attempt to identify the outstation by reading a link-layer header from the physical layer within a timeout.")
                 .details("This header is typically the beginning of an unsolicited fragment from the outstation. An outstation built with this library sends one when it connects only if unsolicited responses are turned on, which they aren't by default.")
         )?
-        .returns(shared.error_type.clone_enum(), "Enumeration describing the result of the operation")?
+        .fails_with(shared.error_type.clone())?
         .build()?;
 
     let handler = lib
@@ -217,7 +225,7 @@ fn define_identified_link_handler(
 
     let accept_handler = lib
         .define_class(&handler)?
-        .doc(doc("Class used to accept a connection, reject it, or defer it to link identification").warning("Only valid during the callback that receives it, so don't keep it after the callback returns."))?
+        .doc(doc("Class used to accept or reject a connection whose link addresses were identified").warning("Only valid during the callback that receives it, so don't keep it after the callback returns."))?
         .method(accept)?
         .build()?;
 

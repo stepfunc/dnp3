@@ -6,15 +6,13 @@
 
 use crate::app::attr::{AttrWriteError, OwnedAttribute};
 use crate::app::header::{ControlField, RequestHeader};
-#[cfg(test)]
-use crate::app::header::{Iin, ResponseFunction, ResponseHeader};
-#[cfg(test)]
-use crate::app::parse::parser::ParsedFragment;
 use crate::app::parse::traits::{FixedSizeVariation, Index};
 use crate::app::variations::Variation;
 use crate::app::{FunctionCode, QualifierCode};
 
+use crate::app::format::WriteError;
 use crate::app::format::free_format::FreeFormat;
+use crate::app::format::prefix::PrefixWriter;
 use scursor::WriteCursor;
 
 pub(crate) struct HeaderWriter<'a, 'b> {
@@ -31,28 +29,7 @@ pub(crate) fn start_request<'a, 'b>(
     Ok(HeaderWriter { cursor })
 }
 
-#[cfg(test)]
-pub(crate) fn start_response<'a, 'b>(
-    control: ControlField,
-    function: ResponseFunction,
-    iin: Iin,
-    cursor: &'b mut WriteCursor<'a>,
-) -> Result<HeaderWriter<'a, 'b>, scursor::WriteError> {
-    let header = ResponseHeader::new(control, function, iin);
-    cursor.write_bytes(&header.to_bytes())?;
-    Ok(HeaderWriter { cursor })
-}
-
 impl<'a, 'b> HeaderWriter<'a, 'b> {
-    #[cfg(test)]
-    pub(crate) fn write_class1230(&mut self) -> Result<(), scursor::WriteError> {
-        self.write_all_objects_header(Variation::Group60Var2)?;
-        self.write_all_objects_header(Variation::Group60Var3)?;
-        self.write_all_objects_header(Variation::Group60Var4)?;
-        self.write_all_objects_header(Variation::Group60Var1)?;
-        Ok(())
-    }
-
     pub(crate) fn new(cursor: &'b mut WriteCursor<'a>) -> Self {
         Self { cursor }
     }
@@ -76,7 +53,7 @@ impl<'a, 'b> HeaderWriter<'a, 'b> {
         T: Index,
     {
         variation.write(self.cursor)?;
-        T::RANGE_QUALIFIER.write(self.cursor)?;
+        T::WIDTH.range_qualifier().write(self.cursor)?;
         start.write(self.cursor)?;
         stop.write(self.cursor)?;
         Ok(())
@@ -91,7 +68,7 @@ impl<'a, 'b> HeaderWriter<'a, 'b> {
         T: Index,
     {
         variation.write(self.cursor)?;
-        T::LIMITED_COUNT_QUALIFIER.write(self.cursor)?;
+        T::WIDTH.count_qualifier().write(self.cursor)?;
         count.write(self.cursor)?;
         Ok(())
     }
@@ -102,27 +79,21 @@ impl<'a, 'b> HeaderWriter<'a, 'b> {
         Ok(())
     }
 
-    pub(crate) fn write_prefixed_items<'c, V, I>(
+    /// Write `items` in one count-and-prefix header, or nothing if there are none
+    pub(crate) fn write_prefixed_items<'c, V, I, It>(
         &mut self,
-        iter: impl Iterator<Item = &'c (V, I)>,
+        items: It,
     ) -> Result<(), scursor::WriteError>
     where
         V: FixedSizeVariation + 'c,
         I: Index + 'c,
+        It: IntoIterator<Item = &'c (V, I)>,
     {
-        V::VARIATION.write(self.cursor)?;
-        I::COUNT_AND_PREFIX_QUALIFIER.write(self.cursor)?;
-        let pos_of_count = self.cursor.position();
-        self.cursor.skip(I::SIZE.into())?;
-
-        let mut count = I::zero();
-        for (v, i) in iter {
-            count = count.next().ok_or(scursor::WriteError::NumericOverflow)?;
-            i.write(self.cursor)?;
-            v.write(self.cursor)?;
+        let mut writer = PrefixWriter::new(self.cursor);
+        for (value, index) in items {
+            writer.write(*value, *index)?;
         }
-
-        self.cursor.at_pos(pos_of_count, |cur| count.write(cur))
+        Ok(())
     }
 
     pub(crate) fn write_count_of_one<V>(&mut self, item: V) -> Result<(), scursor::WriteError>
@@ -147,10 +118,7 @@ impl<'a, 'b> HeaderWriter<'a, 'b> {
         Ok(())
     }
 
-    pub(crate) fn write_free_format<T: FreeFormat>(
-        &mut self,
-        value: &T,
-    ) -> Result<(), crate::app::format::WriteError> {
+    pub(crate) fn write_free_format<T: FreeFormat>(&mut self, value: &T) -> Result<(), WriteError> {
         T::VARIATION.write(self.cursor)?;
         QualifierCode::FreeFormat16.write(self.cursor)?;
         self.cursor.write_u8(1)?; // count of 1
@@ -162,20 +130,11 @@ impl<'a, 'b> HeaderWriter<'a, 'b> {
             .cursor
             .position()
             .checked_sub(object_start)
-            .ok_or(crate::app::format::WriteError::Overflow)?;
-        let length = crate::app::format::to_u16(length)?;
+            .ok_or(WriteError::Overflow)?;
+        let length = u16::try_from(length).map_err(|_| WriteError::Overflow)?;
         self.cursor
             .at_pos(length_pos, |cur| cur.write_u16_le(length))?;
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn to_parsed(&'a self) -> ParsedFragment<'a> {
-        ParsedFragment::parse(
-            crate::app::parse::options::ParseOptions::default(),
-            self.cursor.written(),
-        )
-        .unwrap()
     }
 }
 
@@ -216,22 +175,14 @@ mod test {
     }
 
     #[test]
-    fn formats_integrity_poll() {
-        let mut buffer: [u8; 100] = [0; 100];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        start_request(
-            ControlField::request(Sequence::new(0x01)),
-            FunctionCode::Read,
-            &mut cursor,
-        )
-        .unwrap()
-        .write_class1230()
-        .unwrap();
+    fn prefixed_items_write_no_header_when_there_are_none() {
+        let items: Vec<(Group41Var2, u8)> = Vec::new();
+        let mut buffer = [0u8; 16];
 
-        assert_eq!(
-            cursor.written(),
-            [0xC1, 0x01, 0x3C, 0x02, 0x06, 0x3C, 0x03, 0x06, 0x3C, 0x04, 0x06, 0x3C, 0x01, 0x06]
-        );
+        let mut cursor = WriteCursor::new(&mut buffer);
+        let mut writer = HeaderWriter::new(&mut cursor);
+        writer.write_prefixed_items(items.iter()).unwrap();
+        assert_eq!(cursor.position(), 0);
     }
 
     #[test]

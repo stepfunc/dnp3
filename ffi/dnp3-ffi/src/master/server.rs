@@ -10,17 +10,17 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use dnp3::app::Period;
+use dnp3::ffi::MasterHandle;
 use dnp3::master::MasterChannel;
 use dnp3::tcp::{AcceptAction, AcceptConfig, AcceptedSession, LinkIdConfig, Reject, ServerHandle};
 
 use crate::ffi;
 use crate::ffi::ParamError;
 use crate::handler::Application;
-use crate::slot::{Config, Slot};
+use crate::slot::Config;
 
-pub struct MasterServer {
-    handle: ServerHandle,
-}
+/// A running server, which stops when this is dropped
+pub type MasterServer = ServerHandle;
 
 pub struct AcceptHandler {
     action: Option<AcceptAction>,
@@ -32,35 +32,32 @@ pub struct IdentifiedLinkHandler {
 
 pub(crate) unsafe fn master_server_destroy(instance: *mut MasterServer) {
     if !instance.is_null() {
-        drop(Box::from_raw(instance));
+        drop(unsafe { Box::from_raw(instance) });
     }
+}
+
+pub(crate) unsafe fn master_server_get_local_port(instance: *mut MasterServer) -> u16 {
+    unsafe { instance.as_ref() }.map_or(0, |server| server.local_addr().port())
 }
 
 pub(crate) unsafe fn master_server_shutdown(instance: *mut MasterServer) {
-    if let Some(server) = instance.as_ref() {
-        server.handle.shutdown();
+    if let Some(server) = unsafe { instance.as_ref() } {
+        server.shutdown();
     }
 }
 
-pub(crate) unsafe fn master_server_start(
+pub(crate) unsafe fn master_server_start_tcp(
     runtime: *mut crate::Runtime,
-    server: *mut crate::TcpServer,
+    tcp: *mut crate::TcpServerConfig,
     link_id_config: *mut crate::LinkIdConfig,
     connection_handler: ffi::ConnectionHandler,
 ) -> Result<*mut MasterServer, ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
-    let link_id_config = Config::copy(link_id_config)?;
-    let server_slot = Slot::get(server)?;
-    // taken inside the future the runtime runs, so a refused call leaves the server unconsumed
-    let (handle, task) = runtime.block_on(async {
-        let server = server_slot.take()?;
-        dnp3::tcp::MasterServer::new(server, link_id_config)
-            .bind()
-            .await
-            .map_err(ParamError::from)
-    })??;
+    let runtime = unsafe { crate::runtime_handle(runtime) }?;
+    let tcp = unsafe { Config::copy(tcp) }?.server();
+    let server = dnp3::tcp::MasterServer::new(tcp, unsafe { Config::copy(link_id_config) }?);
+    let (handle, task) = runtime.block_on(server.bind())??;
     runtime.spawn(task.run(connection_handler))?;
-    Ok(Box::into_raw(Box::new(MasterServer { handle })))
+    Ok(Box::into_raw(Box::new(handle)))
 }
 
 pub(crate) fn link_id_config_create() -> *mut crate::LinkIdConfig {
@@ -68,91 +65,59 @@ pub(crate) fn link_id_config_create() -> *mut crate::LinkIdConfig {
 }
 
 pub(crate) unsafe fn link_id_config_destroy(instance: *mut crate::LinkIdConfig) {
-    Config::destroy(instance)
+    unsafe { Config::destroy(instance) }
 }
 
-pub(crate) unsafe fn link_id_config_set_max_tasks(
-    instance: *mut crate::LinkIdConfig,
-    value: u16,
-) -> Result<(), ParamError> {
+pub(crate) unsafe fn link_id_config_set_max_tasks(instance: *mut crate::LinkIdConfig, value: u16) {
     let value = NonZeroUsize::new(value.into()).unwrap_or(NonZeroUsize::MIN);
-    Config::update(instance, |x| x.max_tasks(value))
+    unsafe { Config::set(instance, |x| x.max_tasks(value)) };
 }
 
 pub(crate) unsafe fn link_id_config_set_timeout(
     instance: *mut crate::LinkIdConfig,
     value: Duration,
-) -> Result<(), ParamError> {
+) {
     let value = Period::saturating(value);
-    Config::update(instance, |x| x.timeout(value))
+    unsafe { Config::set(instance, |x| x.timeout(value)) };
 }
 
 pub(crate) unsafe fn link_id_config_set_decode_level(
     instance: *mut crate::LinkIdConfig,
     value: ffi::PhysDecodeLevel,
-) -> Result<(), ParamError> {
-    Config::update(instance, |x| x.decode_level(value.into()))
+) {
+    unsafe { Config::set(instance, |x| x.decode_level(value.into())) };
 }
 
-pub unsafe fn accept_handler_accept(
+pub(crate) unsafe fn accept_handler_accept(
     instance: *mut AcceptHandler,
     error_mode: ffi::LinkErrorMode,
     config: *mut crate::MasterChannelConfig,
-) -> ParamError {
-    unsafe fn inner(
-        instance: *mut AcceptHandler,
-        error_mode: ffi::LinkErrorMode,
-        config: *mut crate::MasterChannelConfig,
-    ) -> Result<(), ParamError> {
-        let handler = instance.as_mut().ok_or(ParamError::NullParameter)?;
-
-        handler.action = Some(AcceptAction::Accept(
-            AcceptConfig::new(Config::copy(config)?.to_config()).link_error_mode(error_mode.into()),
-        ));
-
-        Ok(())
-    }
-
-    match inner(instance, error_mode, config) {
-        Ok(()) => ParamError::Ok,
-        Err(err) => err,
-    }
+) -> Result<(), ParamError> {
+    let handler = unsafe { instance.as_mut() }.ok_or(ParamError::NullParameter)?;
+    handler.action = Some(AcceptAction::Accept(
+        AcceptConfig::new(unsafe { Config::copy(config) }?).link_error_mode(error_mode.into()),
+    ));
+    Ok(())
 }
 
-pub unsafe fn identified_link_handler_accept(
+pub(crate) unsafe fn identified_link_handler_accept(
     instance: *mut IdentifiedLinkHandler,
     error_mode: ffi::LinkErrorMode,
     config: *mut crate::MasterChannelConfig,
-) -> ParamError {
-    unsafe fn inner(
-        instance: *mut IdentifiedLinkHandler,
-        error_mode: ffi::LinkErrorMode,
-        config: *mut crate::MasterChannelConfig,
-    ) -> Result<(), ParamError> {
-        let handler = instance.as_mut().ok_or(ParamError::NullParameter)?;
-
-        handler.action = Some(
-            AcceptConfig::new(Config::copy(config)?.to_config()).link_error_mode(error_mode.into()),
-        );
-
-        Ok(())
-    }
-
-    match inner(instance, error_mode, config) {
-        Ok(()) => ParamError::Ok,
-        Err(err) => err,
-    }
+) -> Result<(), ParamError> {
+    let handler = unsafe { instance.as_mut() }.ok_or(ParamError::NullParameter)?;
+    handler.action = Some(
+        AcceptConfig::new(unsafe { Config::copy(config) }?).link_error_mode(error_mode.into()),
+    );
+    Ok(())
 }
 
-pub unsafe fn accept_handler_get_link_identity(instance: *mut AcceptHandler) -> ParamError {
-    let handler = match instance.as_mut() {
-        None => return ParamError::NullParameter,
-        Some(x) => x,
-    };
-
+pub(crate) unsafe fn accept_handler_get_link_identity(
+    instance: *mut AcceptHandler,
+) -> Result<(), ParamError> {
+    let handler = unsafe { instance.as_mut() }.ok_or(ParamError::NullParameter)?;
     handler.action = Some(AcceptAction::GetLinkIdentity);
-
-    ParamError::Ok
+    Ok(())
 }
 
 impl dnp3::tcp::ConnectionHandler for ffi::ConnectionHandler {
@@ -230,5 +195,8 @@ fn binding_channel(
 ) -> Option<(CString, *mut crate::MasterChannel)> {
     let addr = CString::new(addr.to_string()).ok()?;
     let runtime = crate::RuntimeHandle::new(tokio::runtime::Handle::current());
-    Some((addr, crate::MasterChannel::accepted(runtime, channel)))
+    Some((
+        addr,
+        crate::MasterChannel::create(runtime, MasterHandle::Stream(channel)),
+    ))
 }

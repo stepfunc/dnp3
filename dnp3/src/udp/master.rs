@@ -11,7 +11,7 @@ use crate::link::LinkReadMode;
 
 /// The local UDP socket of a master
 ///
-/// The socket is bound when the task runs. A failure to bind it, or to use it, is retried.
+/// The socket is bound when the channel is enabled. A failure to bind it, or to use it, is retried.
 #[derive(Copy, Clone, Debug)]
 pub struct UdpEndpoint {
     pub(crate) local: SocketAddr,
@@ -21,6 +21,9 @@ pub struct UdpEndpoint {
 
 impl UdpEndpoint {
     /// A socket bound to `local`
+    ///
+    /// An IPv4 socket can't reach an IPv6 outstation, nor the reverse, except that on Linux a
+    /// socket bound to `[::]` reaches both by default.
     pub fn new(local: SocketAddr) -> Self {
         Self {
             local,

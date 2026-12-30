@@ -10,10 +10,10 @@ use scursor::{WriteCursor, WriteError};
 
 use super::context::SessionContext;
 use super::phase::SolTx;
-use super::state::ResponseKind;
 use crate::app::*;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::DatabaseAccess;
+use crate::outstation::database::read::{DeviceValues, ReadHeader};
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::FragmentAddr;
 
@@ -32,7 +32,7 @@ pub(super) struct Slots {
 impl Slots {
     pub(super) fn new(config: &OutstationConfig) -> Self {
         Self {
-            sol: ResponseSlot::new(config.solicited_buffer_size),
+            sol: ResponseSlot::new(config.session.solicited_buffer_size),
             unsol: config
                 .support_unsolicited
                 .then(|| ResponseSlot::new(config.unsolicited_buffer_size)),
@@ -194,18 +194,16 @@ impl ResponseSlot {
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) fn publish_solicited(&mut self, to: FragmentAddr, response: Prepared<'_>) -> SolTx {
-        let header = self.publish(response, ResponseKind::Solicited);
+        let header = self.publish(response);
         SolTx::new(to, header)
     }
 
     pub(super) fn publish_unsolicited(&mut self, response: Prepared<'_>) -> Sequence {
-        self.publish(response, ResponseKind::Unsolicited)
-            .control
-            .seq
+        self.publish(response).control.seq
     }
 
-    fn publish(&mut self, mut response: Prepared<'_>, kind: ResponseKind) -> ResponseHeader {
-        self.finish_header(response.header_mut(), kind);
+    fn publish(&mut self, mut response: Prepared<'_>) -> ResponseHeader {
+        self.finish_header(response.header_mut());
         let header = response.header();
         response.publish();
         header
@@ -217,44 +215,57 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         transient: &mut [u8; ResponseHeader::LENGTH],
         mut header: ResponseHeader,
     ) {
-        self.finish_header(&mut header, ResponseKind::Solicited);
+        self.finish_header(&mut header);
         *transient = header.to_bytes();
     }
 
-    fn finish_header(&mut self, header: &mut ResponseHeader, kind: ResponseKind) {
+    fn finish_header(&mut self, header: &mut ResponseHeader) {
         header.iin |= self.get_response_iin();
-        self.state.broadcast.report(header, kind);
+        self.state.broadcast.report(header);
     }
 
     fn get_response_iin(&mut self) -> Iin {
-        let mut iin = Iin::default();
-
-        // Restart IIN bit
-        if self.state.restart_iin_asserted {
-            iin |= Iin1::RESTART
-        }
-
         // Events available & buffer overflow (short DB lock, released before application callback)
         // reporting the overflow can end it, so only a published response reads it
         let events_info = self.db.with_database(|db| db.events_info_for_response());
-        if events_info.unwritten_classes.class1 {
-            iin |= Iin1::CLASS_1_EVENTS;
-        }
-        if events_info.unwritten_classes.class2 {
-            iin |= Iin1::CLASS_2_EVENTS;
-        }
-        if events_info.unwritten_classes.class3 {
-            iin |= Iin1::CLASS_3_EVENTS;
-        }
+        events_info.iin() | self.own_iin()
+    }
 
-        if events_info.is_overflown {
-            iin |= Iin2::EVENT_BUFFER_OVERFLOW;
+    /// What a READ's internal indications (g80v1) and time (g50v1) report, as far as the session
+    /// knows them, before the database adds the events' bits: the restart bit, the application's
+    /// bits and a broadcast's IIN1.0, which this doesn't report, and the application's time. Only
+    /// what the READ's `headers` name is asked of the application, since in the bindings each is
+    /// a call into the application's language.
+    pub(super) fn device_values<I: Iterator<Item = ReadHeader>>(&self, headers: I) -> DeviceValues {
+        let (mut iin, mut time) = (false, false);
+        for header in headers {
+            match header {
+                ReadHeader::Iin(_) => iin = true,
+                ReadHeader::Time => time = true,
+                _ => {}
+            }
         }
+        DeviceValues {
+            iin: if iin {
+                self.own_iin() | self.state.broadcast.iin()
+            } else {
+                Iin::default()
+            },
+            time: if time {
+                self.application.current_time()
+            } else {
+                None
+            },
+        }
+    }
 
-        // Application-controlled IIN bits (outside DB lock)
-        iin = self.application.application_iin().apply(iin);
-
-        iin
+    /// The restart bit and the application's bits
+    fn own_iin(&self) -> Iin {
+        let mut iin = Iin::default();
+        if self.state.restart_iin_asserted {
+            iin |= Iin1::RESTART
+        }
+        self.application.application_iin().apply(iin)
     }
 }
 
@@ -276,9 +287,11 @@ mod tests {
     #[test]
     fn the_unsolicited_slot_has_space_only_when_unsolicited_responses_are_on() {
         let config = get_library_default_config();
-        assert!(Slots::new(&config.support_unsolicited(false))
-            .unsol
-            .is_none());
+        assert!(
+            Slots::new(&config.support_unsolicited(false))
+                .unsol
+                .is_none()
+        );
         assert_eq!(
             Slots::new(&config.support_unsolicited(true))
                 .unsol

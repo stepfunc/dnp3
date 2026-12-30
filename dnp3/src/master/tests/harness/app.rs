@@ -4,10 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-
-use tokio::sync::oneshot;
 
 use crate::app::measurement::AnalogInput;
 use crate::app::{FunctionCode, ResponseHeader, Sequence, Timestamp};
@@ -15,8 +12,7 @@ use crate::master::tests::harness::{
     AssocInfoEvent, AssocInfoEventQueue, ReadEventHandler, ReadEventQueue, TestFileReader,
 };
 use crate::master::{
-    HeaderInfo, MasterApplication, MasterChannel, ReadAction, ReadHandler, ReadType, TaskError,
-    TaskType,
+    HeaderInfo, MasterApplication, ReadAction, ReadHandler, ReadType, TaskError, TaskType,
 };
 
 /// The system time an application with [`TestTime::Fixed`] reports
@@ -29,15 +25,6 @@ pub(crate) enum TestTime {
     Clock,
     /// always [`SYSTEM_TIME`]
     Fixed,
-    /// never, counting how often it's asked
-    None(Arc<AtomicUsize>),
-}
-
-/// An `end_fragment` that signals `entered`, waits for `gate`, then signals `finished`
-pub(crate) struct Gate {
-    pub(crate) entered: oneshot::Sender<()>,
-    pub(crate) gate: oneshot::Receiver<()>,
-    pub(crate) finished: oneshot::Sender<()>,
 }
 
 /// The application of the tests' associations: it records its callbacks, and the tests that need it
@@ -46,8 +33,6 @@ pub(crate) struct TestApp {
     read: ReadEventHandler,
     info: Arc<Mutex<Vec<AssocInfoEvent>>>,
     time: TestTime,
-    gate: Option<Gate>,
-    shutdown_on_failure: Option<MasterChannel<TestApp>>,
 }
 
 impl TestApp {
@@ -56,8 +41,6 @@ impl TestApp {
             read: ReadEventHandler::new(),
             info: Default::default(),
             time: TestTime::Clock,
-            gate: None,
-            shutdown_on_failure: None,
         }
     }
 
@@ -74,22 +57,6 @@ impl TestApp {
         Self { time, ..self }
     }
 
-    /// Hold up the first `end_fragment` at `gate`
-    pub(crate) fn gate(self, gate: Gate) -> Self {
-        Self {
-            gate: Some(gate),
-            ..self
-        }
-    }
-
-    /// Shut `master` down when a task fails
-    pub(crate) fn shutdown_on_failure(self, master: MasterChannel<TestApp>) -> Self {
-        Self {
-            shutdown_on_failure: Some(master),
-            ..self
-        }
-    }
-
     fn push(&mut self, event: AssocInfoEvent) {
         self.info.lock().unwrap().push(event);
     }
@@ -101,13 +68,7 @@ impl ReadHandler for TestApp {
     }
 
     async fn end_fragment(&mut self, read_type: ReadType, header: ResponseHeader) -> ReadAction {
-        let action = self.read.end_fragment(read_type, header).await;
-        if let Some(gate) = self.gate.take() {
-            gate.entered.send(()).unwrap();
-            gate.gate.await.unwrap();
-            gate.finished.send(()).unwrap();
-        }
-        action
+        self.read.end_fragment(read_type, header).await
     }
 
     fn handle_analog_input(
@@ -127,10 +88,6 @@ impl MasterApplication for TestApp {
         match &self.time {
             TestTime::Clock => clock_time,
             TestTime::Fixed => Some(SYSTEM_TIME),
-            TestTime::None(count) => {
-                count.fetch_add(1, Ordering::SeqCst);
-                None
-            }
         }
     }
 
@@ -148,9 +105,6 @@ impl MasterApplication for TestApp {
 
     fn on_task_fail(&mut self, task_type: TaskType, error: TaskError) {
         self.push(AssocInfoEvent::TaskFailure(task_type, error));
-        if let Some(master) = &self.shutdown_on_failure {
-            master.shutdown();
-        }
     }
 
     fn on_unsolicited_response(&mut self, is_duplicate: bool, seq: Sequence) {

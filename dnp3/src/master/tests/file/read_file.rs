@@ -15,14 +15,15 @@ use tokio::spawn;
 use tokio::sync::oneshot;
 
 use crate::app::Shutdown;
-use crate::master::tests::harness::link::{endpoint, fragment, LinkHarness, OUTSTATION};
+use crate::master::tests::harness::link::{LinkHarness, OUTSTATION, endpoint, fragment};
 use crate::master::tests::harness::requests::{
-    close_request, file_status_response, file_transport_response, open_request, read_block_request,
-    AUTH_REQUEST,
+    AUTH_REQUEST, close_request, file_status_response, file_transport_response, open_request,
+    read_block_request,
 };
 use crate::master::tests::harness::{ReaderEvent, RecordingReader, TestApp, TestFileReader};
 use crate::master::{
-    AssociationHandle, Channel, FileCredentials, FileErrorKind, FileReadConfig, TaskError,
+    AssociationHandle, FileCredentials, FileErrorKind, FileReadConfig, MasterChannel,
+    MasterChannelConfig, MasterConfig, TaskError,
 };
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{poll_once, watchdog};
@@ -279,7 +280,9 @@ async fn file_read_requested_after_the_master_stops_aborts_the_reader_once() {
 #[tokio::test]
 async fn file_read_cancelled_while_waiting_for_room_aborts_the_reader_once() {
     watchdog(async {
-        let (channel, _receiver) = Channel::<TestApp>::create(NonZeroUsize::MIN);
+        let config = MasterChannelConfig::new(MasterConfig::new(endpoint(1)))
+            .request_queue_size(NonZeroUsize::MIN);
+        let (channel, _receiver) = MasterChannel::<TestApp>::create(&config);
         // takes the queue's only slot
         channel
             .remove_association(endpoint(OUTSTATION))

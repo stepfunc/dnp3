@@ -21,9 +21,13 @@
 // default endpoints and serial port, the optional command line argument replaces them
 #define TCP_ENDPOINT "127.0.0.1:20000"
 #define TLS_ENDPOINT "127.0.0.1:20001"
-#define UDP_LOCAL_ENDPOINT "127.0.0.1:20000"
+#define UDP_LOCAL_ADDRESS "127.0.0.1"
+#define UDP_LOCAL_PORT 20000
 #define UDP_REMOTE_ENDPOINT "127.0.0.1:20001"
 #define SERIAL_PORT "/dev/ttyS0"
+
+// size of a buffer for the host of an endpoint
+#define HOST_SIZE 256
 
 // TLS files, relative to the repository root
 #define TLS_DOMAIN "test.com"
@@ -51,21 +55,21 @@ typedef struct outstation_application_t {
     bool need_time;
 } outstation_application_t;
 
-int run_tcp_server(dnp3_runtime_t *runtime, const char *endpoint);
 int run_tcp_client(dnp3_runtime_t *runtime, const char *endpoint);
 int run_udp(dnp3_runtime_t *runtime, const char *remote_endpoint);
 int run_serial(dnp3_runtime_t *runtime, const char *port_path);
-int run_tls_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t config);
-dnp3_outstation_server_t *create_server(dnp3_runtime_t *runtime, const char *endpoint);
-int run_server(dnp3_outstation_server_t *server);
-dnp3_outstation_builder_t *create_outstation_builder(dnp3_outstation_t **outstation);
+int run_tls_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t *tls_config);
+int run_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t *tls_config);
+dnp3_param_error_t start_server(dnp3_runtime_t *runtime, dnp3_outstation_server_builder_t *server_builder,
+                                dnp3_tls_server_config_t *tls_config, dnp3_outstation_server_t **server);
+dnp3_outstation_channel_builder_t *create_outstation_builder(dnp3_outstation_t **outstation);
 void outstation_transaction_startup(dnp3_database_t *db, void *context);
 int run_outstation(dnp3_outstation_channel_t *channel, dnp3_outstation_t *outstation);
 void print_help(void);
 dnp3_outstation_config_t *get_outstation_config(void);
 dnp3_event_buffer_config_t get_event_buffer_config(void);
-dnp3_tls_server_config_t get_tls_ca_config(void);
-dnp3_tls_server_config_t get_tls_self_signed_config(void);
+dnp3_tls_server_config_t *get_tls_ca_config(void);
+dnp3_tls_server_config_t *get_tls_self_signed_config(void);
 dnp3_logger_t get_logger(void);
 dnp3_outstation_application_t get_outstation_application(void);
 dnp3_connection_state_listener_t get_connection_state_listener(void);
@@ -82,7 +86,9 @@ void analog_output_status_transaction(dnp3_database_t *db, void *context);
 void octet_string_transaction(dnp3_database_t *db, void *context);
 void run_transaction(dnp3_outstation_t *outstation, void (*execute)(dnp3_database_t *, void *), void *context);
 dnp3_timestamp_t now(void);
+uint64_t now_ms(void);
 bool read_line(char *line, size_t size);
+bool split_endpoint(const char *endpoint, char *host, size_t host_size, uint16_t *port);
 void print_usage(void);
 
 int main(int argc, char *argv[])
@@ -109,7 +115,7 @@ int main(int argc, char *argv[])
 
     int ret = EXIT_FAILURE;
     if (strcmp(transport, "tcp-server") == 0) {
-        ret = run_tcp_server(runtime, argument ? argument : TCP_ENDPOINT);
+        ret = run_server(runtime, argument ? argument : TCP_ENDPOINT, NULL);
     }
     else if (strcmp(transport, "tcp-client") == 0) {
         ret = run_tcp_client(runtime, argument ? argument : TCP_ENDPOINT);
@@ -135,59 +141,37 @@ int main(int argc, char *argv[])
     return ret;
 }
 
-// the server on `endpoint`, or NULL
-dnp3_outstation_server_t *create_server(dnp3_runtime_t *runtime, const char *endpoint)
+int run_tcp_client(dnp3_runtime_t *runtime, const char *endpoint)
 {
-    // ANCHOR: create_tcp_server
-    dnp3_outstation_server_t *server = NULL;
-    dnp3_tcp_server_t *tcp = NULL;
-    dnp3_param_error_t err = dnp3_tcp_server_create(endpoint, &tcp);
-    if (!err) {
-        err = dnp3_outstation_server_create(runtime, tcp, DNP3_LINK_ERROR_MODE_CLOSE, &server);
-    }
-    // the outstation server took the TCP server, so it can be freed
-    dnp3_tcp_server_destroy(tcp);
-    // ANCHOR_END: create_tcp_server
-
-    if (err) {
-        printf("unable to create server: %s\n", dnp3_param_error_to_string(err));
-    }
-    return server;
-}
-
-int run_tcp_server(dnp3_runtime_t *runtime, const char *endpoint)
-{
-    printf("Starting TCP server on %s\n", endpoint);
-    dnp3_outstation_server_t *server = create_server(runtime, endpoint);
-    if (!server) {
+    char host[HOST_SIZE];
+    uint16_t port = 0;
+    if (!split_endpoint(endpoint, host, sizeof(host), &port)) {
         return EXIT_FAILURE;
     }
 
-    int ret = run_server(server);
-    dnp3_outstation_server_destroy(server);
-    return ret;
-}
-
-int run_tcp_client(dnp3_runtime_t *runtime, const char *endpoint)
-{
     printf("Starting TCP client to %s\n", endpoint);
+    // ANCHOR: create_tcp_client
     dnp3_outstation_t *outstation = NULL;
-    dnp3_outstation_builder_t *builder = create_outstation_builder(&outstation);
+    dnp3_outstation_channel_builder_t *builder = create_outstation_builder(&outstation);
     dnp3_outstation_channel_t *channel = NULL;
-    dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
-    dnp3_tcp_client_t *client = NULL;
-    dnp3_param_error_t err = dnp3_tcp_client_create(endpoints, &client);
+    dnp3_endpoint_list_t *endpoints = NULL;
+    dnp3_tcp_client_config_t *client = NULL;
+    dnp3_param_error_t err = dnp3_endpoint_list_create(host, port, &endpoints);
     if (!err) {
-        dnp3_tcp_client_set_listener(client, get_client_state_listener());
-        err = dnp3_outstation_builder_start_tcp_client(builder, runtime, client, &channel);
+        err = dnp3_tcp_client_config_create(endpoints, &client);
     }
-    dnp3_tcp_client_destroy(client);
+    if (!err) {
+        err = dnp3_outstation_channel_create_tcp_client(runtime, client, builder, get_client_state_listener(), &channel);
+    }
+    // creating the channel copied the client and used up the builder, so all three can be freed
+    dnp3_tcp_client_config_destroy(client);
     dnp3_endpoint_list_destroy(endpoints);
-    dnp3_outstation_builder_destroy(builder);
+    dnp3_outstation_channel_builder_destroy(builder);
+    // ANCHOR_END: create_tcp_client
 
     int ret = EXIT_FAILURE;
     if (err) {
-        printf("unable to start TCP client: %s\n", dnp3_param_error_to_string(err));
+        printf("unable to create TCP client: %s\n", dnp3_param_error_to_string(err));
     }
     else {
         ret = run_outstation(channel, outstation);
@@ -200,24 +184,30 @@ int run_tcp_client(dnp3_runtime_t *runtime, const char *endpoint)
 
 int run_udp(dnp3_runtime_t *runtime, const char *remote_endpoint)
 {
-    printf("Starting UDP transport from %s to %s\n", UDP_LOCAL_ENDPOINT, remote_endpoint);
+    char host[HOST_SIZE];
+    uint16_t port = 0;
+    if (!split_endpoint(remote_endpoint, host, sizeof(host), &port)) {
+        return EXIT_FAILURE;
+    }
+
+    printf("Starting UDP transport from %s:%d to %s\n", UDP_LOCAL_ADDRESS, UDP_LOCAL_PORT, remote_endpoint);
     // ANCHOR: create_udp
     dnp3_outstation_t *outstation = NULL;
-    dnp3_outstation_builder_t *builder = create_outstation_builder(&outstation);
+    dnp3_outstation_channel_builder_t *builder = create_outstation_builder(&outstation);
     dnp3_outstation_channel_t *channel = NULL;
     dnp3_outstation_udp_config_t *udp = NULL;
-    dnp3_param_error_t err = dnp3_outstation_udp_config_create(UDP_LOCAL_ENDPOINT, remote_endpoint, &udp);
+    dnp3_param_error_t err = dnp3_outstation_udp_config_create(UDP_LOCAL_ADDRESS, UDP_LOCAL_PORT, host, port, &udp);
     if (!err) {
-        err = dnp3_outstation_builder_start_udp(builder, runtime, udp, &channel);
+        err = dnp3_outstation_channel_create_udp(runtime, udp, builder, &channel);
     }
-    // starting the channel took the builder and the socket, so both can be freed
+    // creating the channel copied the socket and used up the builder, so both can be freed
     dnp3_outstation_udp_config_destroy(udp);
-    dnp3_outstation_builder_destroy(builder);
+    dnp3_outstation_channel_builder_destroy(builder);
     // ANCHOR_END: create_udp
 
     int ret = EXIT_FAILURE;
     if (err) {
-        printf("unable to start UDP outstation: %s\n", dnp3_param_error_to_string(err));
+        printf("unable to create UDP outstation: %s\n", dnp3_param_error_to_string(err));
     }
     else {
         ret = run_outstation(channel, outstation);
@@ -232,22 +222,21 @@ int run_serial(dnp3_runtime_t *runtime, const char *port_path)
     printf("Starting serial transport on %s\n", port_path);
     // ANCHOR: create_serial_server
     dnp3_outstation_t *outstation = NULL;
-    dnp3_outstation_builder_t *builder = create_outstation_builder(&outstation);
+    dnp3_outstation_channel_builder_t *builder = create_outstation_builder(&outstation);
     dnp3_outstation_channel_t *channel = NULL;
-    dnp3_serial_port_t *port = NULL;
+    dnp3_serial_port_config_t *port = NULL;
     // 9600 8N1, no flow control
-    dnp3_param_error_t err = dnp3_serial_port_create(port_path, dnp3_serial_settings_init(), &port);
+    dnp3_param_error_t err = dnp3_serial_port_config_create(port_path, dnp3_serial_settings_init(), &port);
     if (!err) {
-        dnp3_serial_port_set_listener(port, get_port_state_listener());
-        err = dnp3_outstation_builder_start_serial(builder, runtime, port, &channel);
+        err = dnp3_outstation_channel_create_serial(runtime, port, builder, get_port_state_listener(), &channel);
     }
-    dnp3_serial_port_destroy(port);
-    dnp3_outstation_builder_destroy(builder);
+    dnp3_serial_port_config_destroy(port);
+    dnp3_outstation_channel_builder_destroy(builder);
     // ANCHOR_END: create_serial_server
 
     int ret = EXIT_FAILURE;
     if (err) {
-        printf("unable to start serial outstation: %s\n", dnp3_param_error_to_string(err));
+        printf("unable to create serial outstation: %s\n", dnp3_param_error_to_string(err));
     }
     else {
         ret = run_outstation(channel, outstation);
@@ -257,84 +246,110 @@ int run_serial(dnp3_runtime_t *runtime, const char *port_path)
     return ret;
 }
 
-int run_tls_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t config)
+// run a TLS server, then destroy its configuration
+int run_tls_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t *tls_config)
 {
-    printf("Starting TLS server on %s\n", endpoint);
-    dnp3_outstation_server_t *server = create_server(runtime, endpoint);
-    if (!server) {
+    if (!tls_config) {
+        // the function that creates it printed the error
         return EXIT_FAILURE;
     }
-    // ANCHOR: create_tls_server
-    dnp3_param_error_t err = dnp3_outstation_server_set_tls(server, config);
-    // ANCHOR_END: create_tls_server
-
-    int ret = EXIT_FAILURE;
-    if (err) {
-        printf("unable to configure TLS: %s\n", dnp3_param_error_to_string(err));
-    }
-    else {
-        ret = run_server(server);
-    }
-    dnp3_outstation_server_destroy(server);
+    int ret = run_server(runtime, endpoint, tls_config);
+    dnp3_tls_server_config_destroy(tls_config);
     return ret;
 }
 
-int run_server(dnp3_outstation_server_t *server)
+// run a TLS server, or a TCP server if `tls_config` is NULL
+int run_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t *tls_config)
 {
+    char host[HOST_SIZE];
+    uint16_t port = 0;
+    if (!split_endpoint(endpoint, host, sizeof(host), &port)) {
+        return EXIT_FAILURE;
+    }
+
+    printf("Starting %s server on %s\n", tls_config ? "TLS" : "TCP", endpoint);
+    // ANCHOR: create_tcp_server
+    dnp3_outstation_server_builder_t *server_builder = NULL;
+    dnp3_tcp_server_config_t *tcp = NULL;
+    dnp3_param_error_t err = dnp3_tcp_server_config_create(host, port, &tcp);
+    if (!err) {
+        err = dnp3_outstation_server_builder_create(tcp, DNP3_LINK_ERROR_MODE_CLOSE, &server_builder);
+    }
+    // the server's builder copied the settings, so they can be freed
+    dnp3_tcp_server_config_destroy(tcp);
+    // ANCHOR_END: create_tcp_server
+
+    if (err) {
+        printf("unable to create the server's builder: %s\n", dnp3_param_error_to_string(err));
+        return EXIT_FAILURE;
+    }
+
     dnp3_outstation_t *outstation = NULL;
     // ANCHOR: tcp_server_add_outstation
-    dnp3_outstation_builder_t *builder = create_outstation_builder(&outstation);
+    dnp3_outstation_channel_builder_t *builder = create_outstation_builder(&outstation);
     dnp3_address_filter_t *address_filter = dnp3_address_filter_any();
     dnp3_outstation_channel_t *channel = NULL;
-    dnp3_param_error_t err = dnp3_outstation_server_add_channel(
-        server,
+    err = dnp3_outstation_server_builder_add_channel(
+        server_builder,
         builder,
         address_filter,
         get_connection_state_listener(),
         &channel
     );
     dnp3_address_filter_destroy(address_filter);
-    dnp3_outstation_builder_destroy(builder);
+    dnp3_outstation_channel_builder_destroy(builder);
     // ANCHOR_END: tcp_server_add_outstation
 
-    if (err) {
-        printf("unable to add the channel: %s\n", dnp3_param_error_to_string(err));
-        dnp3_outstation_destroy(outstation);
-        return EXIT_FAILURE;
+    dnp3_outstation_server_t *server = NULL;
+    if (!err) {
+        err = start_server(runtime, server_builder, tls_config, &server);
     }
-
-    // ANCHOR: tcp_server_bind
-    err = dnp3_outstation_server_bind(server);
-    // ANCHOR_END: tcp_server_bind
+    dnp3_outstation_server_builder_destroy(server_builder);
 
     int ret = EXIT_FAILURE;
     if (err) {
-        printf("unable to bind server: %s\n", dnp3_param_error_to_string(err));
+        printf("unable to add the channel or start the server: %s\n", dnp3_param_error_to_string(err));
     }
     else {
         ret = run_outstation(channel, outstation);
     }
-    // the server holds the channel until it is destroyed
+    // destroying the server stops it and its channel
+    dnp3_outstation_server_destroy(server);
     dnp3_outstation_channel_destroy(channel);
     dnp3_outstation_destroy(outstation);
     return ret;
 }
 
+dnp3_param_error_t start_server(dnp3_runtime_t *runtime, dnp3_outstation_server_builder_t *server_builder,
+                                dnp3_tls_server_config_t *tls_config, dnp3_outstation_server_t **server)
+{
+    if (tls_config) {
+        // ANCHOR: create_tls_server
+        dnp3_param_error_t err = dnp3_outstation_server_start_tls(runtime, server_builder, tls_config, server);
+        // ANCHOR_END: create_tls_server
+        return err;
+    }
+    // ANCHOR: tcp_server_bind
+    dnp3_param_error_t err = dnp3_outstation_server_start_tcp(runtime, server_builder, server);
+    // ANCHOR_END: tcp_server_bind
+    return err;
+}
+
 // the builder of the example's channel and its one outstation, whose handle it writes to
 // `outstation`; the caller destroys both
-dnp3_outstation_builder_t *create_outstation_builder(dnp3_outstation_t **outstation)
+dnp3_outstation_channel_builder_t *create_outstation_builder(dnp3_outstation_t **outstation)
 {
     // ANCHOR: outstation_builder
-    dnp3_outstation_builder_t *builder = dnp3_outstation_builder_create();
+    dnp3_outstation_channel_builder_t *builder = dnp3_outstation_channel_builder_create();
     // override the default application decoding level of the channel
     dnp3_decode_level_t level = dnp3_decode_level_init();
     level.application = DNP3_APP_DECODE_LEVEL_OBJECT_VALUES;
-    dnp3_outstation_builder_set_decode_level(builder, level);
+    dnp3_outstation_channel_builder_set_decode_level(builder, level);
 
     dnp3_outstation_config_t *config = get_outstation_config();
     dnp3_database_config_t *database = dnp3_database_config_create(get_event_buffer_config());
     // fails only if the channel already has an outstation with this address
-    dnp3_outstation_builder_add_outstation(
+    dnp3_outstation_channel_builder_add_outstation(
         builder,
         config,
         database,
@@ -347,7 +362,7 @@ dnp3_outstation_builder_t *create_outstation_builder(dnp3_outstation_t **outstat
     // ANCHOR_END: outstation_builder
 
     // ANCHOR: database_init
-    // add the points before the channel starts
+    // add the points before the channel is enabled
     dnp3_database_transaction_t startup_transaction = {
         .execute = &outstation_transaction_startup,
         .on_destroy = NULL,
@@ -497,33 +512,43 @@ dnp3_event_buffer_config_t get_event_buffer_config(void)
 }
 // ANCHOR_END: event_buffer_config
 
-dnp3_tls_server_config_t get_tls_ca_config(void)
+dnp3_tls_server_config_t *get_tls_ca_config(void)
 {
     // ANCHOR: tls_ca_chain_config
-    dnp3_tls_server_config_t config = dnp3_tls_server_config_init(
+    dnp3_tls_identity_files_t identity = dnp3_tls_identity_files_init(CA_CHAIN_ENTITY_CERT, CA_CHAIN_ENTITY_KEY);
+    dnp3_tls_server_config_t *tls_config = NULL;
+    dnp3_param_error_t err = dnp3_tls_server_config_trust_ca(
         TLS_DOMAIN,
         CA_CHAIN_CA_CERT,
-        CA_CHAIN_ENTITY_CERT,
-        CA_CHAIN_ENTITY_KEY,
-        "" // no password
+        identity,
+        DNP3_MIN_TLS_VERSION_V12,
+        &tls_config
     );
     // ANCHOR_END: tls_ca_chain_config
-    return config;
+
+    if (err) {
+        printf("unable to create TLS configuration: %s\n", dnp3_param_error_to_string(err));
+    }
+    return tls_config;
 }
 
-dnp3_tls_server_config_t get_tls_self_signed_config(void)
+dnp3_tls_server_config_t *get_tls_self_signed_config(void)
 {
     // ANCHOR: tls_self_signed_config
-    dnp3_tls_server_config_t config = dnp3_tls_server_config_init(
-        TLS_DOMAIN,
+    dnp3_tls_identity_files_t identity = dnp3_tls_identity_files_init(SELF_SIGNED_ENTITY_CERT, SELF_SIGNED_ENTITY_KEY);
+    dnp3_tls_server_config_t *tls_config = NULL;
+    dnp3_param_error_t err = dnp3_tls_server_config_pin_certificate(
         SELF_SIGNED_PEER_CERT,
-        SELF_SIGNED_ENTITY_CERT,
-        SELF_SIGNED_ENTITY_KEY,
-        "" // no password
+        identity,
+        DNP3_MIN_TLS_VERSION_V12,
+        &tls_config
     );
-    config.certificate_mode = DNP3_CERTIFICATE_MODE_SELF_SIGNED;
     // ANCHOR_END: tls_self_signed_config
-    return config;
+
+    if (err) {
+        printf("unable to create TLS configuration: %s\n", dnp3_param_error_to_string(err));
+    }
+    return tls_config;
 }
 
 // Logger interface
@@ -545,6 +570,9 @@ dnp3_application_iin_t get_application_iin(void *context)
     iin.need_time = ((outstation_application_t *)context)->need_time;
     return iin;
 }
+
+// the system time, which a READ of the time reports; a device without a clock returns dnp3_utc_timestamp_invalid()
+dnp3_utc_timestamp_t get_current_time(void *context) { return dnp3_utc_timestamp_valid(now_ms()); }
 
 dnp3_write_time_result_t write_absolute_time(uint64_t time, void *context)
 {
@@ -636,14 +664,14 @@ void assign_class_range(dnp3_point_type_t point_type, uint16_t start, uint16_t s
 }
 
 void end_assign_class(void *context) { printf("end assigning classes: save them here\n"); }
-// ANCHOR_END: save_changes
 
 bool write_string_attr(uint8_t set, uint8_t variation, dnp3_string_attr_t attr, const char *value, void *context)
 {
     printf("write device attribute: %s set=%u variation=%u value=%s\n", dnp3_string_attr_to_string(attr), set, variation, value);
-    // allow writing any attribute that has been defined as writable
+    // accept the value: a device would check it and save it here
     return true;
 }
+// ANCHOR_END: save_changes
 
 // controls
 // ANCHOR: control_handler
@@ -764,6 +792,7 @@ dnp3_outstation_application_t get_outstation_application(void)
     return (dnp3_outstation_application_t){
         .get_application_iin = &get_application_iin,
         .write_absolute_time = &write_absolute_time,
+        .get_current_time = &get_current_time,
         .freeze_counters_all = &freeze_counters_all,
         .freeze_counters_range = &freeze_counters_range,
         .support_write_analog_dead_bands = &support_write_analog_dead_bands,
@@ -927,6 +956,14 @@ dnp3_timestamp_t now(void)
     return dnp3_timestamp_synchronized_timestamp(milliseconds);
 }
 
+// current time in milliseconds since the UNIX epoch
+uint64_t now_ms(void)
+{
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
 // read one line without its line ending, returns false at the end of input
 bool read_line(char *line, size_t size)
 {
@@ -942,6 +979,40 @@ bool read_line(char *line, size_t size)
         }
     }
     line[length] = '\0';
+    return true;
+}
+
+// split "host:port" at the last ':', since the bindings take the host and port separately, and an IPv6
+// address without its brackets; a failure is printed
+bool split_endpoint(const char *endpoint, char *host, size_t host_size, uint16_t *port)
+{
+    const char *colon = strrchr(endpoint, ':');
+    if (!colon) {
+        printf("invalid endpoint '%s', expected host:port\n", endpoint);
+        return false;
+    }
+
+    char *end = NULL;
+    unsigned long value = strtoul(colon + 1, &end, 10);
+    if (end == colon + 1 || *end != '\0' || value > UINT16_MAX) {
+        printf("invalid port in endpoint '%s'\n", endpoint);
+        return false;
+    }
+
+    const char *start = endpoint;
+    size_t length = (size_t)(colon - endpoint);
+    if (length >= 2 && start[0] == '[' && start[length - 1] == ']') {
+        start += 1;
+        length -= 2;
+    }
+    if (length >= host_size) {
+        printf("the host of endpoint '%s' is too long\n", endpoint);
+        return false;
+    }
+
+    memcpy(host, start, length);
+    host[length] = '\0';
+    *port = (uint16_t)value;
     return true;
 }
 

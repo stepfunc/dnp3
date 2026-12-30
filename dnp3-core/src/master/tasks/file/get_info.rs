@@ -9,11 +9,11 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::parse::free_format::FreeFormatVariation;
 use crate::app::parse::parser::{ObjectHeader, Response};
 use crate::app::{FunctionCode, Timestamp};
+use crate::master::MasterApplication;
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
-use crate::master::MasterApplication;
 use crate::master::{FileInfo, TaskType};
 use alloc::string::String;
 
@@ -52,7 +52,7 @@ impl OneShotRequest for GetFileInfoRequest {
     }
 
     fn parse(&self, response: Response<'_>) -> Result<FileInfo, FileErrorDetail> {
-        let header = response.objects?.get_only_header()?;
+        let header = response.get_only_object_header()?;
 
         match header {
             ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var7(obj)) => Ok(obj.into()),

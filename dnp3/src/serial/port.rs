@@ -6,10 +6,10 @@
 
 use tokio_serial::SerialStream;
 
-use crate::app::{Listener, NullListener, RetryStrategy};
+use crate::app::{BoxedListener, Listener, NullListener, RetryStrategy};
 use crate::serial::{PortState, SerialSettings};
 
-/// A serial port, opened when the task runs and reopened after it fails
+/// A serial port, opened when its channel is enabled and reopened after it fails
 ///
 /// Masters and outstations both take one. A port that doesn't exist yet is retried until it
 /// appears.
@@ -17,7 +17,7 @@ pub struct SerialPort {
     pub(crate) path: String,
     pub(crate) settings: SerialSettings,
     pub(crate) retry: RetryStrategy,
-    pub(crate) listener: Box<dyn Listener<PortState>>,
+    pub(crate) listener: Box<dyn BoxedListener<PortState>>,
 }
 
 impl std::fmt::Debug for SerialPort {
@@ -37,7 +37,7 @@ impl SerialPort {
             path: path.into(),
             settings,
             retry: RetryStrategy::default(),
-            listener: NullListener::create(),
+            listener: Box::new(NullListener),
         }
     }
 
@@ -53,9 +53,9 @@ impl SerialPort {
 
     /// Receives the port's state (default: none)
     #[must_use]
-    pub fn listener(self, value: Box<dyn Listener<PortState>>) -> Self {
+    pub fn listener<L: Listener<PortState> + 'static>(self, value: L) -> Self {
         Self {
-            listener: value,
+            listener: Box::new(value),
             ..self
         }
     }
@@ -63,12 +63,8 @@ impl SerialPort {
     /// Open the port now, so that a missing or busy port is reported before the task runs
     ///
     /// The task uses the open port for its first session, and reopens it by path after it fails.
-    /// A task that starts disabled keeps the port open until it is first enabled. Dropping the
-    /// task without running it closes the port.
-    ///
-    /// Call it inside a Tokio runtime with I/O enabled, which registers the port with its reactor.
-    /// Outside a runtime it fails with [`std::io::ErrorKind::Other`]; in a runtime built without
-    /// I/O, Tokio panics.
+    /// Call it inside a Tokio runtime with I/O enabled: outside one it returns an error, and without
+    /// I/O it can panic.
     pub fn open(self) -> std::io::Result<OpenSerialPort> {
         if tokio::runtime::Handle::try_current().is_err() {
             return Err(std::io::Error::other(

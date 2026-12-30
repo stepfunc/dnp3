@@ -10,14 +10,15 @@ The code generator creates the following Rust source files:
 - `../src/app/control/enums.rs` - Control-related enumerations (CommandStatus, OpType, TripCloseCode)
 - `../src/app/control/variations.rs` - The control variations (Group12Var1, Group41Var1-4) and their fixed-size parsing implementations
 - `../src/app/variations.rs` - The `Variation` enum, the other variation definitions and their fixed-size parsing implementations
-- `../src/app/gen/ranged.rs` - Range-based variations
-- `../src/app/gen/all.rs` - All objects variations
-- `../src/app/gen/count.rs` - Count-based variations
-- `../src/app/gen/prefixed.rs` - Prefixed variations (with size prefix)
-- `../src/app/gen/read.rs` - The variations a READ request can carry with each qualifier
-- `../src/app/gen/conversion.rs` - Type conversion implementations
+- `../src/app/generated/ranged.rs` - Range-based variations
+- `../src/app/generated/count.rs` - Count-based variations
+- `../src/app/generated/prefixed.rs` - Prefixed variations (with size prefix)
+- `../src/app/generated/read.rs` - The variations a READ request can carry with each qualifier
+- `../src/app/generated/conversion.rs` - Type conversion implementations
 - `../src/master/extract/generated.rs` - Master read-handler delivery of parsed objects
 - `../src/outstation/database/variations.rs` - The static and event variation enums of the outstation's point types
+- `../src/outstation/database/variation_lists.rs` - The variation lists the outstation's tests use as inputs (test builds only)
+- `../src/outstation/database/details/event/variation.rs` - How the outstation writes each event variation
 - `../src/outstation/database/read/target.rs` - What the outstation selects when a READ names each variation
 - `../../ffi/dnp3-schema/src/variation.rs` - The FFI `Variation` enum in the bindings schema
 - `../../ffi/dnp3-ffi/src/variation.rs` - Conversions between the FFI `Variation` enum and `dnp3::app::Variation`

@@ -2,38 +2,94 @@ Commercial library by [Step Function I/O](https://stepfunc.io/)
 
 # DNP3 core
 
-The sans-I/O DNP3 (IEEE 1815) master and outstation that the [`dnp3`](https://crates.io/crates/dnp3)
-crate runs on [Tokio](https://tokio.rs/). Each role is a full stack, its application layer state
-machine with the link and transport layers beneath it, that does no I/O, reads no clock and spawns
-nothing, so you can run it on any runtime: Tokio, an embedded executor, or a blocking loop on bare
-metal. It's `no_std` with `alloc`; its `std` feature adds the I/O causes of `std::io` and wall time
-from `SystemTime`. It logs through the [`tracing`](https://crates.io/crates/tracing) crate when its
-`tracing` feature is on, through the [`log`](https://crates.io/crates/log) crate when its `log`
-feature is on, and logs nothing with neither. The two features can't be enabled together. It builds for targets without atomic
-compare-and-swap, such as Cortex-M0 and M0+ (`thumbv6m`) and `riscv32imc`, with the `tracing`
-feature off, since `tracing` needs them.
+A DNP3 (IEEE 1815) master and outstation, both with a [sans-I/O](https://sans-io.readthedocs.io/)
+API: the library implements the protocol, and your code does the I/O. It never touches a socket,
+reads a clock or spawns a task, so it runs anywhere: on Tokio, on an embedded executor, or in a
+blocking loop on bare metal.
 
-When a connection is up, your I/O loop begins a session of the role and calls the session's `poll`
-with the time, and the role says the one thing to do next: write the bytes it offers, handle the
-input it has ready, read into the space it lends until a deadline, or end the session. The
-documentation of the [`driver`][driver] module is the guide to writing that loop.
+Most applications use [dnp3] instead. It runs this crate on [Tokio](https://tokio.rs/) over
+TCP, TLS, UDP and serial, and the bindings for C, C++, .NET and Java are built on it.
 
-[`examples/blocking_outstation.rs`][blocking-outstation] and
-[`examples/blocking_master.rs`][blocking-master] are each the whole integration in one loop: an
-outstation and a master on a blocking TCP socket, using nothing but `std`. Run them with
-`cargo run -p dnp3-core --features std --example blocking_outstation` and
-`cargo run -p dnp3-core --features std --example blocking_master`.
+# Features
 
-[driver]: https://docs.rs/dnp3-core/latest/dnp3_core/driver/
-[blocking-outstation]: examples/blocking_outstation.rs
-[blocking-master]: examples/blocking_master.rs
+- [Subset Level 4](https://docs.stepfunc.io/dnp3/2.0.0-M1/guide/docs/interop#subset-levels) master
+  and outstation, plus octet strings and master file transfer
+- Converts between DNP3 objects and measurement types such as `BinaryInput` and `AnalogInput`
+- Zero-copy, zero-allocation parsing of application data
+- `no_std`, with buffers allocated once at startup. Polling, event reporting and time
+  synchronization don't allocate after that
+- Written in safe Rust, with sources of panics restricted by lints, and the parsing of data received
+  from the network proven panic-free at link time. See the
+  [security page](https://docs.stepfunc.io/dnp3/2.0.0-M1/guide/docs/security) of the guide for what is
+  enforced and proven.
 
-This crate is for embedded targets and for applications with a runtime or an I/O loop of their own.
-Most applications use the `dnp3` crate, which provides TCP, TLS, UDP and serial transports, Tokio
-I/O loops that run both roles, the handles that control them, and bindings for C, C++, .NET and
-Java.
+# Cargo features and targets
+
+The crate is `no_std`. None of its Cargo features are on by default:
+
+- **std**: I/O errors from `std::io`, and wall time from `SystemTime`.
+- **tracing**: log through the [tracing](https://crates.io/crates/tracing) crate.
+- **log**: log through the [log](https://crates.io/crates/log) crate instead. It can't be enabled
+  with the tracing feature, which the dnp3 crate enables: to send dnp3's logs to log, enable the
+  log feature of the tracing crate, which forwards them when no tracing subscriber is set.
+
+With neither logging feature, nothing is logged.
+
+It builds for targets without atomic compare-and-swap, such as Cortex-M0 and M0+ (thumbv6m) and
+riscv32imc, with the tracing feature off. On those targets the master isn't `Send`.
 
 The minimum supported Rust version is 1.100.
+
+# Memory
+
+The crate uses `alloc`, so your program provides a global allocator. Buffers, queues and the event
+buffer are allocated at fixed sizes when you create a master or outstation, and the rest of the setup
+is adding its associations, polls and points. Once running, these are what still allocate:
+
+- Octet string events
+- Device attributes the master writes to the outstation
+- Some of the requests your application makes of the master, such as commands and file transfers
+
+# How it runs
+
+When a connection is up, your I/O loop begins a session and calls its `poll` with the time, and
+the session says the one thing to do next: write bytes, handle input, wait for input with an optional deadline, or
+end the session.
+
+Two examples each run the whole integration in one loop, on a blocking TCP socket, using only the
+standard library:
+
+- [`examples/blocking_outstation.rs`][blocking-outstation]
+- [`examples/blocking_master.rs`][blocking-master]
+
+```sh
+cargo run -p dnp3-core --features std --example blocking_outstation
+cargo run -p dnp3-core --features std --example blocking_master
+```
+
+[blocking-outstation]: https://github.com/stepfunc/dnp3/blob/2.0.0-M1/dnp3-core/examples/blocking_outstation.rs
+[blocking-master]: https://github.com/stepfunc/dnp3/blob/2.0.0-M1/dnp3-core/examples/blocking_master.rs
+[dnp3]: https://docs.rs/dnp3/2.0.0-M1
+
+# Where to start
+
+- [`driver`][driver] is the guide to running a master or outstation on your own I/O, and has the
+  types the I/O loop works with.
+- [`master`][master] has the `Master` and its `Session`, the callbacks of an association
+  (`MasterApplication` and `ReadHandler`), and its requests.
+- [`outstation`][outstation] has the `Outstation` and its `Session`, its callbacks
+  (`OutstationApplication`), and the `database` of points and events it reports.
+- [`app`][app] has what both roles share at the application layer: measurements, controls,
+  variations, timeouts and retry strategies.
+- [`link`][link] has link-layer addresses and settings.
+- [`decode`][decode] sets how much of what is sent and received is logged.
+
+[driver]: https://docs.rs/dnp3-core/latest/dnp3_core/driver/
+[master]: https://docs.rs/dnp3-core/latest/dnp3_core/master/
+[outstation]: https://docs.rs/dnp3-core/latest/dnp3_core/outstation/
+[app]: https://docs.rs/dnp3-core/latest/dnp3_core/app/
+[link]: https://docs.rs/dnp3-core/latest/dnp3_core/link/
+[decode]: https://docs.rs/dnp3-core/latest/dnp3_core/decode/
 
 # License
 

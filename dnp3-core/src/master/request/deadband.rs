@@ -6,13 +6,15 @@
 
 use alloc::vec::Vec;
 
+use crate::app::format::write::HeaderWriter;
+use crate::app::parse::traits::Index;
 use crate::app::variations::*;
 
 /// Represents a single header in a WRITE request to modify dead-bands within the outstation
 #[derive(Debug, Clone)]
 pub struct DeadBandHeader {
     // hidden implementation
-    pub(crate) inner: DeadBandHeaderVariants,
+    inner: DeadBandHeaderVariants,
 }
 
 impl DeadBandHeader {
@@ -52,6 +54,14 @@ impl DeadBandHeader {
         Self::u16(DeadBands::V3(objects))
     }
 
+    /// Write the header's dead-bands, prefixed by their indices
+    pub(crate) fn write(&self, writer: &mut HeaderWriter) -> Result<(), scursor::WriteError> {
+        match &self.inner {
+            DeadBandHeaderVariants::U8(x) => x.write(writer),
+            DeadBandHeaderVariants::U16(x) => x.write(writer),
+        }
+    }
+
     fn u8(dead_bands: DeadBands<u8>) -> Self {
         Self {
             inner: DeadBandHeaderVariants::U8(dead_bands),
@@ -75,7 +85,7 @@ fn objects<I, T, V>(dead_bands: Vec<(I, T)>, object: impl Fn(T) -> V) -> Vec<(V,
 
 /// A header of dead-bands, by the width of its indices
 #[derive(Debug, Clone)]
-pub(crate) enum DeadBandHeaderVariants {
+enum DeadBandHeaderVariants {
     /// 8-bit indices
     U8(DeadBands<u8>),
     /// 16-bit indices
@@ -84,11 +94,21 @@ pub(crate) enum DeadBandHeaderVariants {
 
 /// The dead-bands of a header, by variation
 #[derive(Debug, Clone)]
-pub(crate) enum DeadBands<I> {
+enum DeadBands<I> {
     /// Group 34 variation 1
     V1(Vec<(Group34Var1, I)>),
     /// Group 34 variation 2
     V2(Vec<(Group34Var2, I)>),
     /// Group 34 variation 3
     V3(Vec<(Group34Var3, I)>),
+}
+
+impl<I: Index> DeadBands<I> {
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), scursor::WriteError> {
+        match self {
+            Self::V1(x) => writer.write_prefixed_items(x.iter()),
+            Self::V2(x) => writer.write_prefixed_items(x.iter()),
+            Self::V3(x) => writer.write_prefixed_items(x.iter()),
+        }
+    }
 }

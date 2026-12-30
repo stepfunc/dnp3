@@ -7,8 +7,8 @@
 use std::time::Duration;
 
 use crate::app::measurement::{BinaryInput, Flags, Time};
-use crate::outstation::database::{Add, BinaryInputConfig, EventClass, Update, UpdateOptions};
 use crate::outstation::OutstationChannelConfig;
+use crate::outstation::database::{Add, BinaryInputConfig, EventClass, Update, UpdateOptions};
 use crate::util::test_support::watchdog;
 
 use super::harness::*;

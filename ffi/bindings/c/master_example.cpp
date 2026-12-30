@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -21,7 +22,8 @@ constexpr uint16_t OUTSTATION_ADDRESS = 1024;
 // default endpoints and serial port, the optional command line argument replaces them
 constexpr const char *TCP_ENDPOINT = "127.0.0.1:20000";
 constexpr const char *TLS_ENDPOINT = "127.0.0.1:20001";
-constexpr const char *UDP_LOCAL_ENDPOINT = "127.0.0.1:20001";
+constexpr const char *UDP_LOCAL_ADDRESS = "127.0.0.1";
+constexpr uint16_t UDP_LOCAL_PORT = 20001;
 constexpr const char *UDP_REMOTE_ENDPOINT = "127.0.0.1:20000";
 constexpr const char *SERIAL_PORT = "/dev/ttyS0";
 
@@ -34,10 +36,16 @@ constexpr const char *SELF_SIGNED_PEER_CERT = "./certs/self_signed/entity2_cert.
 constexpr const char *SELF_SIGNED_ENTITY_CERT = "./certs/self_signed/entity1_cert.pem";
 constexpr const char *SELF_SIGNED_ENTITY_KEY = "./certs/self_signed/entity1_key.pem";
 
+// host and port of an endpoint, which the bindings take separately
+struct HostAndPort {
+    std::string host;
+    uint16_t port;
+};
+
 dnp3::MasterChannel create_tcp_channel(dnp3::Runtime &runtime, const std::string &endpoint);
-dnp3::MasterChannel create_udp_channel(dnp3::Runtime &runtime, const std::string &local_endpoint);
+dnp3::MasterChannel create_udp_channel(dnp3::Runtime &runtime);
 dnp3::MasterChannel create_serial_channel(dnp3::Runtime &runtime, const std::string &path);
-dnp3::MasterChannel create_tls_channel(dnp3::Runtime &runtime, const std::string &endpoint, const dnp3::TlsClientConfig &config);
+dnp3::MasterChannel create_tls_channel(dnp3::Runtime &runtime, const std::string &endpoint, dnp3::TlsClientConfig tls_config);
 dnp3::AssociationId add_association(dnp3::MasterChannel &channel);
 dnp3::AssociationId add_udp_association(dnp3::MasterChannel &channel, const std::string &remote_endpoint);
 void run_channel(dnp3::MasterChannel &channel, dnp3::AssociationId assoc);
@@ -64,6 +72,7 @@ std::unique_ptr<dnp3::FileReader> create_file_reader();
 void start_write_file(dnp3::MasterChannel &channel, dnp3::AssociationId assoc);
 std::unique_ptr<dnp3::LinkStatusCallback> create_link_status_callback(const char *cmd);
 void print_file_info(const dnp3::FileInfo &info);
+HostAndPort split_endpoint(const std::string &endpoint);
 void print_usage();
 
 /*
@@ -100,7 +109,7 @@ int main(int argc, char *argv[])
             run_channel(*channel, add_association(*channel));
         }
         else if (transport == "udp") {
-            channel = std::make_unique<dnp3::MasterChannel>(create_udp_channel(runtime, UDP_LOCAL_ENDPOINT));
+            channel = std::make_unique<dnp3::MasterChannel>(create_udp_channel(runtime));
             run_channel(*channel, add_udp_association(*channel, argument ? argument : UDP_REMOTE_ENDPOINT));
         }
         else if (transport == "serial") {
@@ -130,24 +139,24 @@ int main(int argc, char *argv[])
 
 dnp3::MasterChannel create_tcp_channel(dnp3::Runtime &runtime, const std::string &endpoint)
 {
+    const auto server = split_endpoint(endpoint);
     // ANCHOR: create_tcp_channel
     auto config = get_master_channel_config();
-    dnp3::EndpointList endpoints(endpoint);
-    dnp3::TcpClient client(endpoints);
-    client.set_listener(create_client_state_listener());
+    dnp3::EndpointList endpoints(server.host, server.port);
+    dnp3::TcpClientConfig client(endpoints);
 
-    auto channel = dnp3::MasterChannel::start_tcp_client(runtime, config, client);
+    auto channel = dnp3::MasterChannel::create_tcp_client(runtime, client, config, create_client_state_listener());
     // ANCHOR_END: create_tcp_channel
     return channel;
 }
 
-dnp3::MasterChannel create_udp_channel(dnp3::Runtime &runtime, const std::string &local_endpoint)
+dnp3::MasterChannel create_udp_channel(dnp3::Runtime &runtime)
 {
     // ANCHOR: create_udp_channel
     auto config = get_master_channel_config();
-    dnp3::UdpEndpoint endpoint(local_endpoint);
+    dnp3::MasterUdpConfig udp(UDP_LOCAL_ADDRESS, UDP_LOCAL_PORT);
 
-    auto channel = dnp3::MasterChannel::start_udp(runtime, config, endpoint);
+    auto channel = dnp3::MasterChannel::create_udp(runtime, udp, config);
     // ANCHOR_END: create_udp_channel
     return channel;
 }
@@ -156,24 +165,22 @@ dnp3::MasterChannel create_serial_channel(dnp3::Runtime &runtime, const std::str
 {
     // ANCHOR: create_serial_channel
     auto config = get_master_channel_config();
-    dnp3::SerialPort port(path, dnp3::SerialSettings()); // 9600 8N1, no flow control
-    port.set_listener(create_port_state_listener());
+    dnp3::SerialPortConfig port(path, dnp3::SerialSettings()); // 9600 8N1, no flow control
 
-    auto channel = dnp3::MasterChannel::start_serial(runtime, config, port);
+    auto channel = dnp3::MasterChannel::create_serial(runtime, port, config, create_port_state_listener());
     // ANCHOR_END: create_serial_channel
     return channel;
 }
 
-dnp3::MasterChannel create_tls_channel(dnp3::Runtime &runtime, const std::string &endpoint, const dnp3::TlsClientConfig &tls_config)
+dnp3::MasterChannel create_tls_channel(dnp3::Runtime &runtime, const std::string &endpoint, dnp3::TlsClientConfig tls_config)
 {
+    const auto server = split_endpoint(endpoint);
     // ANCHOR: create_tls_channel
     auto config = get_master_channel_config();
-    dnp3::EndpointList endpoints(endpoint);
-    dnp3::TcpClient client(endpoints);
-    client.set_listener(create_client_state_listener());
-    client.set_tls(tls_config);
+    dnp3::EndpointList endpoints(server.host, server.port);
+    dnp3::TcpClientConfig client(endpoints);
 
-    auto channel = dnp3::MasterChannel::start_tcp_client(runtime, config, client);
+    auto channel = dnp3::MasterChannel::create_tls_client(runtime, client, tls_config, config, create_client_state_listener());
     // ANCHOR_END: create_tls_channel
     return channel;
 }
@@ -194,11 +201,13 @@ dnp3::AssociationId add_association(dnp3::MasterChannel &channel)
 
 dnp3::AssociationId add_udp_association(dnp3::MasterChannel &channel, const std::string &remote_endpoint)
 {
+    const auto remote = split_endpoint(remote_endpoint);
     // ANCHOR: association_create_udp
     auto config = get_association_config();
     auto assoc = channel.add_udp_association(
         OUTSTATION_ADDRESS,
-        remote_endpoint,
+        remote.host,
+        remote.port,
         config,
         create_read_handler(),
         create_master_application()
@@ -448,31 +457,26 @@ dnp3::AssociationConfig get_association_config()
 dnp3::TlsClientConfig get_tls_ca_config()
 {
     // ANCHOR: tls_ca_chain_config
-    // defaults to CA mode
-    dnp3::TlsClientConfig config(
+    auto tls_config = dnp3::TlsClientConfig::trust_ca(
         TLS_DOMAIN,
         CA_CHAIN_CA_CERT,
-        CA_CHAIN_ENTITY_CERT,
-        CA_CHAIN_ENTITY_KEY,
-        "" // no password
+        dnp3::TlsIdentityFiles(CA_CHAIN_ENTITY_CERT, CA_CHAIN_ENTITY_KEY),
+        dnp3::MinTlsVersion::v12
     );
     // ANCHOR_END: tls_ca_chain_config
-    return config;
+    return tls_config;
 }
 
 dnp3::TlsClientConfig get_tls_self_signed_config()
 {
     // ANCHOR: tls_self_signed_config
-    dnp3::TlsClientConfig config(
-        TLS_DOMAIN,
+    auto tls_config = dnp3::TlsClientConfig::pin_certificate(
         SELF_SIGNED_PEER_CERT,
-        SELF_SIGNED_ENTITY_CERT,
-        SELF_SIGNED_ENTITY_KEY,
-        "" // no password
+        dnp3::TlsIdentityFiles(SELF_SIGNED_ENTITY_CERT, SELF_SIGNED_ENTITY_KEY),
+        dnp3::MinTlsVersion::v12
     );
-    config.certificate_mode = dnp3::CertificateMode::self_signed;
     // ANCHOR_END: tls_self_signed_config
-    return config;
+    return tls_config;
 }
 
 // ANCHOR: logging_interface
@@ -767,12 +771,17 @@ void print_attribute_start(const dnp3::HeaderInfo &info, uint8_t set, uint8_t va
 // ANCHOR_END: read_handler
 
 // ANCHOR: master_application
-// the task callbacks keep their default: do nothing
+// the other task callbacks keep their default: do nothing
 class MasterApplication : public dnp3::MasterApplication {
     dnp3::UtcTimestamp get_current_time() override
     {
         const auto time_since_epoch = std::chrono::system_clock::now().time_since_epoch();
         return dnp3::UtcTimestamp::valid(std::chrono::duration_cast<std::chrono::milliseconds>(time_since_epoch).count());
+    }
+
+    void task_fail(dnp3::TaskType task_type, dnp3::TaskError error) override
+    {
+        std::cout << "task " << dnp3::to_string(task_type) << " failed: " << dnp3::to_string(error) << std::endl;
     }
 };
 
@@ -1030,16 +1039,17 @@ void write_hello_world_block(dnp3::MasterChannel &channel, dnp3::AssociationId a
 
 void start_write_file(dnp3::MasterChannel &channel, dnp3::AssociationId assoc)
 {
-    channel.open_file(
-        assoc,
-        "hello_world.txt",
-        0, // no authentication key
-        dnp3::Permissions::none(),
-        0xFFFFFFFF, // indicate that we don't know the size
-        dnp3::FileMode::write,
-        512, // maximum block size
-        std::make_unique<WriteFileOpened>(channel, assoc)
-    );
+    // everyone may read and write the file
+    dnp3::PermissionSet read_write;
+    read_write.read = true;
+    read_write.write = true;
+    const dnp3::Permissions permissions(read_write, read_write, read_write);
+
+    dnp3::OpenFileRequest request("hello_world.txt", dnp3::FileMode::write, permissions);
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    request.set_time_created(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
+    request.set_max_block_size(512);
+    channel.open_file(assoc, request, std::make_unique<WriteFileOpened>(channel, assoc));
 }
 // ANCHOR_END: write_file
 
@@ -1061,6 +1071,30 @@ void print_file_info(const dnp3::FileInfo &info)
     std::cout << "         world: " << permissions(info.permissions.world) << std::endl;
     std::cout << "         group: " << permissions(info.permissions.group) << std::endl;
     std::cout << "         owner: " << permissions(info.permissions.owner) << std::endl;
+}
+
+// split "host:port" at the last ':', and take the brackets off an IPv6 address
+HostAndPort split_endpoint(const std::string &endpoint)
+{
+    const auto colon = endpoint.rfind(':');
+    if (colon == std::string::npos) {
+        throw std::invalid_argument("invalid endpoint '" + endpoint + "', expected host:port");
+    }
+
+    const auto digits = endpoint.substr(colon + 1);
+    if (digits.empty() || digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos) {
+        throw std::invalid_argument("invalid port in endpoint '" + endpoint + "'");
+    }
+    const auto port = std::stoul(digits);
+    if (port > UINT16_MAX) {
+        throw std::invalid_argument("invalid port in endpoint '" + endpoint + "'");
+    }
+
+    auto host = endpoint.substr(0, colon);
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+        host = host.substr(1, host.size() - 2);
+    }
+    return HostAndPort{host, static_cast<uint16_t>(port)};
 }
 
 void print_usage()

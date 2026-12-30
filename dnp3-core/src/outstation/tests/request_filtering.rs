@@ -13,9 +13,9 @@ use core::time::Duration;
 
 use crate::app::FunctionCode;
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
+use crate::link::EndpointAddress;
 use crate::link::header::{AnyAddress, BroadcastConfirmMode, ControlField, Header};
 use crate::link::test_data;
-use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::session::core_harness::request_frames;
 use crate::outstation::traits::{BroadcastAction, OperateType};
@@ -186,6 +186,25 @@ fn requests_from_another_master_are_answered_when_any_master_is_allowed() {
     }
 }
 
+/// The confirm that ends the wait comes from the configured master, so neither its source nor the
+/// configured address is where the answer goes
+#[test]
+fn a_held_read_is_answered_to_the_master_that_sent_it() {
+    let config = get_default_unsolicited_config().respond_to_any_master(true);
+    let mut outstation = TestOutstation::new(config);
+    let mut harness = outstation.begin();
+    harness.expect_response_to(MASTER, &null_unsolicited(0));
+    harness.check_events(&[Event::EnterUnsolicitedConfirmWait(0)]);
+
+    harness.send_from(OTHER_MASTER, OUTSTATION, &read_class_0(1));
+    harness.expect_nothing_sent();
+
+    harness.send_from(MASTER, OUTSTATION, &unsolicited_confirm(0));
+    harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+    harness.expect_response_to(OTHER_MASTER, &empty_response(1, 0));
+    harness.expect_nothing_sent();
+}
+
 #[test]
 fn unknown_function_is_answered_only_from_the_configured_master() {
     for level in decode_levels() {
@@ -236,7 +255,13 @@ fn fragments_that_are_not_requests_are_dropped_from_any_master() {
         let mut harness = outstation.begin();
         for source in [MASTER, OTHER_MASTER] {
             for app in NOT_REQUESTS {
-                harness.send_dropped(source, OUTSTATION, app);
+                harness.send_from(source, OUTSTATION, app);
+                // the application hears only of its own master's confirms
+                if let (MASTER, [control, 0x00]) = (source, app) {
+                    let unsolicited = control & 0x10 != 0;
+                    harness.check_events(&[Event::UnexpectedConfirm(unsolicited, 1)]);
+                }
+                harness.expect_nothing();
             }
         }
         harness.probe();
@@ -369,7 +394,9 @@ fn unknown_function_from_the_master_ends_the_solicited_confirm_wait() {
         harness.expect_nothing();
 
         // the wait is over
-        harness.send_dropped(MASTER, OUTSTATION, &confirm(0));
+        harness.send_from_master(&confirm(0));
+        harness.check_events(&[Event::UnexpectedConfirm(false, 0)]);
+        harness.expect_nothing();
     }
 }
 
@@ -605,8 +632,8 @@ fn link_status_request_from_the_master_postpones_the_link_status_request() {
 }
 
 #[test]
-fn link_status_request_from_the_master_in_the_solicited_confirm_wait_postpones_the_link_status_request(
-) {
+fn link_status_request_from_the_master_in_the_solicited_confirm_wait_postpones_the_link_status_request()
+ {
     let mut outstation = TestOutstation::logging(
         with_keep_alive(get_default_config(), KEEP_ALIVE_PERIOD),
         DecodeLevel::default(),
@@ -626,8 +653,8 @@ fn link_status_request_from_the_master_in_the_solicited_confirm_wait_postpones_t
 /// the null unsolicited response is sent again every 5 seconds, and the link status request is
 /// only checked between the waits
 #[test]
-fn link_status_request_from_the_master_in_the_unsolicited_confirm_wait_postpones_the_link_status_request(
-) {
+fn link_status_request_from_the_master_in_the_unsolicited_confirm_wait_postpones_the_link_status_request()
+ {
     let mut outstation = TestOutstation::logging(
         with_keep_alive(get_default_unsolicited_config(), KEEP_ALIVE_PERIOD),
         DecodeLevel::default(),

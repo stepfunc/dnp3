@@ -16,11 +16,13 @@
 #include <exception>
 #include <iostream>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 
 namespace {
 
-const char *const endpoint = "127.0.0.1:20102";
+const char *const host = "127.0.0.1";
+const uint16_t port = 20102;
 const uint16_t outstation_address = 1024;
 const uint16_t master_address = 1;
 const auto wait_timeout = std::chrono::seconds(10);
@@ -39,6 +41,7 @@ struct State {
     double analog_value = 0.0;
     Result read_result = Result::pending;
     Result command_result = Result::pending;
+    dnp3::CommandError command_error = dnp3::CommandError::ok;
     bool control_received = false;
     uint16_t control_index = 0;
     dnp3::OpType control_op_type = dnp3::OpType::nul;
@@ -74,7 +77,7 @@ void check(bool condition, const std::string &what)
 
 // ---- outstation ----
 
-// keeps every default but the CROB operate
+// keeps every default but the CROB operate, and two selects that throw
 class OutstationApplication : public dnp3::OutstationApplication {
 public:
     explicit OutstationApplication(State &state) : state(state) {}
@@ -96,6 +99,13 @@ private:
         });
         return dnp3::CommandStatus::success;
     }
+
+    // one throws an exception, the other a value of another type, which the bindings catch apart
+    dnp3::CommandStatus select_g12v1(const dnp3::Group12Var1 &control, uint16_t index, dnp3::DatabaseHandle &database) override
+    {
+        throw std::runtime_error("the select fails");
+    }
+    dnp3::CommandStatus select_g41v2(int16_t value, uint16_t index, dnp3::DatabaseHandle &database) override { throw 42; }
 };
 
 // ---- master ----
@@ -171,8 +181,10 @@ private:
 
     void on_failure(dnp3::CommandError error) override
     {
-        std::cerr << "command failed: " << dnp3::to_string(error) << std::endl;
-        state.update([&]() { state.command_result = Result::failure; });
+        state.update([&]() {
+            state.command_result = Result::failure;
+            state.command_error = error;
+        });
     }
 };
 
@@ -185,11 +197,11 @@ void run(State &state)
     runtime_config.num_core_threads = 2;
     dnp3::Runtime runtime(runtime_config);
 
-    dnp3::TcpServer tcp{std::string(endpoint)};
-    auto server = dnp3::OutstationServer::create(runtime, tcp, dnp3::LinkErrorMode::close);
+    dnp3::TcpServerConfig tcp{host, port};
+    dnp3::OutstationServerBuilder server_builder(tcp, dnp3::LinkErrorMode::close);
     dnp3::OutstationConfig outstation_config(outstation_address, master_address);
     dnp3::DatabaseConfig database_config(dnp3::EventBufferConfig::no_events());
-    dnp3::OutstationBuilder builder;
+    dnp3::OutstationChannelBuilder builder;
     builder.set_write_timeout(std::chrono::seconds(10));
     auto add_points = dnp3::functional::database_transaction([](dnp3::Database &db) {
         const dnp3::Flags online(dnp3::flag::online);
@@ -201,35 +213,27 @@ void run(State &state)
     auto outstation = builder.add_outstation(outstation_config, database_config, std::make_unique<OutstationApplication>(state));
     outstation.transaction(add_points);
     auto filter = dnp3::AddressFilter::any();
-    auto outstation_channel = server.add_channel(builder, filter, dnp3::functional::connection_state_listener([](dnp3::ConnectionState) {}));
-    // the started channel took the builder: what's left only reports that it was consumed
+    auto outstation_channel = server_builder.add_channel(builder, filter, dnp3::functional::connection_state_listener([](dnp3::ConnectionState) {}));
+    // adding the channel took the builder: what's left only reports that it was consumed
     try {
-        builder.set_write_timeout(std::chrono::seconds(10));
-        check(false, "a started builder is consumed");
+        builder.add_outstation(outstation_config, database_config, std::make_unique<OutstationApplication>(state));
+        check(false, "an added builder is consumed");
     }
     catch (const dnp3::ParamException &ex) {
-        check(ex.error == dnp3::ParamError::consumed, "a started builder is consumed");
+        check(ex.error == dnp3::ParamError::consumed, "an added builder is consumed");
     }
-    server.bind();
+    auto server = dnp3::OutstationServer::start_tcp(runtime, server_builder);
     // a channel starts disabled
     outstation_channel.enable();
 
-    dnp3::EndpointList endpoints{std::string(endpoint)};
-    dnp3::TcpClient client(endpoints);
-    client.set_listener(dnp3::functional::client_state_listener([&state](dnp3::ClientState client_state) {
-        state.update([&]() { state.connected = client_state == dnp3::ClientState::connected; });
-    }));
+    dnp3::EndpointList endpoints{host, port};
+    dnp3::TcpClientConfig client(endpoints);
     dnp3::MasterChannelConfig channel_config(master_address);
     channel_config.set_write_timeout(std::chrono::seconds(10));
-    auto channel = dnp3::MasterChannel::start_tcp_client(runtime, channel_config, client);
-    // the channel took the client: what's left only reports that it was consumed
-    try {
-        client.set_no_delay(false);
-        check(false, "a client a master started on is consumed");
-    }
-    catch (const dnp3::ParamException &ex) {
-        check(ex.error == dnp3::ParamError::consumed, "a client a master started on is consumed");
-    }
+    auto channel = dnp3::MasterChannel::create_tcp_client(
+        runtime, client, channel_config, dnp3::functional::client_state_listener([&state](dnp3::ClientState client_state) {
+            state.update([&]() { state.connected = client_state == dnp3::ClientState::connected; });
+        }));
     // no startup integrity poll or unsolicited setup, so only the test's own requests are made
     dnp3::AssociationConfig config;
     config.set_disable_unsol_classes(dnp3::EventClasses::none());
@@ -252,14 +256,36 @@ void run(State &state)
         check(state.analog_received && state.analog_value == 42.0, "analog input 0 is read as 42.0");
     }
 
+    const auto operate = [&](dnp3::CommandMode mode, dnp3::CommandSet &commands) {
+        state.update([&]() { state.command_result = Result::pending; });
+        channel.operate(association, mode, commands, std::make_unique<CommandTaskCallback>(state));
+        state.wait_for([&]() { return state.command_result != Result::pending; }, "the operate");
+    };
+    const auto check_bad_status = [&](const std::string &what) {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        check(state.command_result == Result::failure, what);
+        check(state.command_error == dnp3::CommandError::bad_status, what + " with bad_status, not " + dnp3::to_string(state.command_error));
+    };
+
+    // a select that throws answers a failure without IIN2.2 (HARDWARE_ERROR), and the operate below
+    // shows that the session goes on: catches a throw that ends the process, or that answers SUCCESS or
+    // the default of NOT_SUPPORTED, which the master reports as an IIN error
+    dnp3::CommandSet throws_exception;
+    throws_exception.add_g12_v1_u16(0, dnp3::Group12Var1(dnp3::ControlCode(dnp3::TripCloseCode::nul, false, dnp3::OpType::latch_on), 1, 1000, 2000));
+    operate(dnp3::CommandMode::select_before_operate, throws_exception);
+    check_bad_status("a select that throws an exception fails");
+    dnp3::CommandSet throws_int;
+    throws_int.add_g41_v2_u16(0, 5);
+    operate(dnp3::CommandMode::select_before_operate, throws_int);
+    check_bad_status("a select that throws an int fails");
+
     // a direct operate reaches the outstation's control handler
     dnp3::CommandSet commands;
     commands.add_g12_v1_u16(0, dnp3::Group12Var1(dnp3::ControlCode(dnp3::TripCloseCode::nul, false, dnp3::OpType::latch_on), 1, 1000, 2000));
-    channel.operate(association, dnp3::CommandMode::direct_operate, commands, std::make_unique<CommandTaskCallback>(state));
-    state.wait_for([&]() { return state.command_result != Result::pending; }, "the operate");
+    operate(dnp3::CommandMode::direct_operate, commands);
     {
         std::lock_guard<std::mutex> lock(state.mutex);
-        check(state.command_result == Result::success, "the operate succeeds");
+        check(state.command_result == Result::success, std::string("the operate succeeds, not: ") + dnp3::to_string(state.command_error));
         check(state.control_received, "the outstation receives the control");
         check(state.control_index == 0, "the control is for index 0");
         check(state.control_op_type == dnp3::OpType::latch_on, "the control is latch on");

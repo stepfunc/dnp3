@@ -21,7 +21,7 @@ first send an empty response and report the outcome of a file request later as a
 
 ## Get file info
 
-Information about a single file or directory may be retrieved from outstation using a single method invocation.
+`getFileInfo` returns the information the outstation has about one file or directory.
 
 <Tabs
 groupId="language"
@@ -80,8 +80,9 @@ values={[
 
 ## Read a file
 
-File data may be asynchronously read from the outstation using a callback interface. Reading a file consists of multiple
-DNP3 requests. Obtaining an authentication key from the outstation is optional, depending on outstation requirements.
+`readFile` reads a file from the outstation in the background and passes its data to a callback interface. Reading a
+file takes several DNP3 requests. An outstation that requires [credentials](#credentials) first gives the master an
+authentication key for them.
 
 ```mermaid
 sequenceDiagram
@@ -95,8 +96,8 @@ sequenceDiagram
     Outstation->>Master: response;
 ```
 
-The `FileReader` interface is used to receive data from the outstation as it is read. Your code is responsible for doing
-something with this data, e.g. writing it to a local file.
+The `FileReader` interface receives the data as it's read. Your code does something with it, such as writing it to a
+local file.
 
 <Tabs
 groupId="language"
@@ -175,13 +176,12 @@ left idle on its own.
 
 ## Read a directory
 
-A directory listing in DNP3 is just a special kind of file with a special encoding. We implement this feature by starting
-a background file transfer, accumulating the file data over possibly multiple blocks, and then parsing it into a collection
-of `FileInfo` instances.
+A directory listing in DNP3 is a file with a special encoding. `readDirectory` reads it in the background, accumulates
+its blocks, and parses the result into a list of `FileInfo`.
 
 :::warning
 The master limits the size of a directory listing it accumulates, to 2048 bytes unless the read configuration sets a
-maximum file size (`FileReadConfig` in Rust, `DirReadConfig` in the bindings). Raise it if listings are large.
+maximum file size (`DirReadConfig`; Rust: `FileReadConfig`). Raise it if listings are large.
 :::
 
 <Tabs
@@ -244,6 +244,21 @@ values={[
 Writing a file opens it for writing, writes its data one block at a time, and closes it. The last block is marked as the
 last one, so that the outstation knows the file is complete. The examples write two lines of text to `hello_world.txt`.
 
+An `OpenFileRequest` says how to open the file: its name, whether to replace the file or append to it, and its permissions.
+The permissions replace those of an existing file, even when appending. Without any, the outstation may refuse the request,
+or leave a file that nobody can access. Give world, group and owner the same permissions, unless the outstation's
+documentation says that it supports different ones.
+
+If you know how many bytes you'll write, set the file size of the request. By default, it says that the size is unknown,
+which an outstation may refuse.
+
+Also set the time the file was created or last modified, usually the current time, as the examples do. The outstation
+gives it to the file, replacing the time of an existing file, even when appending. By default the request says that the
+time is unknown, which replaces it as well.
+
+Keep each block within the block size that the outstation returns when it opens the file. A block and its 16 bytes of
+headers must also fit the master's transmit buffer, which leaves 2032 bytes for a block by default.
+
 <Tabs
 groupId="language"
 defaultValue="Rust"
@@ -264,6 +279,8 @@ values={[
 <TabItem value="C">
 
 ```c
+{{#include ../ffi/bindings/c/master_example.c:now_ms}}
+
 {{#include ../ffi/bindings/c/master_example.c:write_file}}
 ```
 
@@ -290,3 +307,11 @@ values={[
 
 </TabItem>
 </Tabs>
+
+## Credentials
+
+An outstation can require a user name and password before it opens a file. To read a file or a directory with them,
+call `readFileWithAuth` or `readDirectoryWithAuth` (Rust: pass `Some(FileCredentials)` as the `credentials` of
+`read_file` or `read_directory`); the master gets an authentication key before it opens the file. To write a file, get
+the key yourself with `getFileAuthKey` and set it on the `OpenFileRequest`. A key is good for one use, so get a new one for
+each file you open. The examples use no credentials.

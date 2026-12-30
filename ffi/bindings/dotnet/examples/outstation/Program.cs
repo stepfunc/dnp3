@@ -13,7 +13,8 @@ class ExampleOutstation
     const ushort MasterAddress = 1;
     const string TcpEndpoint = "127.0.0.1:20000";
     const string TlsEndpoint = "127.0.0.1:20001";
-    const string UdpLocalEndpoint = "127.0.0.1:20000";
+    const string UdpLocalAddress = "127.0.0.1";
+    const ushort UdpLocalPort = 20000;
     const string UdpRemoteEndpoint = "127.0.0.1:20001";
     const string SerialPortPath = "/dev/ttyS0";
     const string TlsDomain = "test.com";
@@ -32,12 +33,12 @@ class ExampleOutstation
         var argument = args.Length == 2 ? args[1] : null;
         Action<Runtime> run = args.Length < 1 || args.Length > 2 ? null : args[0] switch
         {
-            "tcp-server" => runtime => RunTcpServer(runtime, argument ?? TcpEndpoint),
+            "tcp-server" => runtime => RunServer(runtime, argument ?? TcpEndpoint, null),
             "tcp-client" => runtime => RunTcpClient(runtime, argument ?? TcpEndpoint),
             "udp" => runtime => RunUdp(runtime, argument ?? UdpRemoteEndpoint),
             "serial" => runtime => RunSerial(runtime, argument ?? SerialPortPath),
-            "tls-ca" => runtime => RunTlsServer(runtime, argument ?? TlsEndpoint, GetCaTlsConfig()),
-            "tls-self-signed" => runtime => RunTlsServer(runtime, argument ?? TlsEndpoint, GetSelfSignedTlsConfig()),
+            "tls-ca" => runtime => RunServer(runtime, argument ?? TlsEndpoint, GetCaTlsConfig()),
+            "tls-self-signed" => runtime => RunServer(runtime, argument ?? TlsEndpoint, GetSelfSignedTlsConfig()),
             _ => null,
         };
         if (run == null)
@@ -67,47 +68,28 @@ class ExampleOutstation
         }
     }
 
-    private static OutstationServer CreateServer(Runtime runtime, string endpoint)
-    {
-        // ANCHOR: create_tcp_server
-        var server = OutstationServer.Create(runtime, new TcpServer(endpoint), LinkErrorMode.Close);
-        // ANCHOR_END: create_tcp_server
-        return server;
-    }
-
-    private static void RunTcpServer(Runtime runtime, string endpoint)
-    {
-        var server = CreateServer(runtime, endpoint);
-        try
-        {
-            RunServer(server);
-        }
-        finally
-        {
-            // shutting the server down here also keeps it referenced (not finalized) while the console loop runs
-            server.Shutdown();
-        }
-    }
-
     private static void RunTcpClient(Runtime runtime, string endpoint)
     {
-        var client = new TcpClient(new EndpointList(endpoint));
-        client.SetListener(new LogListener("client"));
-        var builder = new OutstationBuilder();
+        var (host, port) = SplitEndpoint(endpoint);
+        // ANCHOR: create_tcp_client
+        var client = new TcpClientConfig(new EndpointList(host, port));
+        var builder = new OutstationChannelBuilder();
         var outstation = AddOutstation(builder);
-        var channel = builder.StartTcpClient(runtime, client);
+        var channel = OutstationChannel.CreateTcpClient(runtime, client, builder, new LogListener("client"));
+        // ANCHOR_END: create_tcp_client
 
         RunOutstation(channel, outstation);
     }
 
     private static void RunUdp(Runtime runtime, string remoteEndpoint)
     {
+        var (host, port) = SplitEndpoint(remoteEndpoint);
         // ANCHOR: create_udp
-        var config = new OutstationUdpConfig(UdpLocalEndpoint, remoteEndpoint);
+        var config = new OutstationUdpConfig(UdpLocalAddress, UdpLocalPort, host, port);
 
-        var builder = new OutstationBuilder();
+        var builder = new OutstationChannelBuilder();
         var outstation = AddOutstation(builder);
-        var channel = builder.StartUdp(runtime, config);
+        var channel = OutstationChannel.CreateUdp(runtime, config, builder);
         // ANCHOR_END: create_udp
 
         RunOutstation(channel, outstation);
@@ -116,26 +98,38 @@ class ExampleOutstation
     private static void RunSerial(Runtime runtime, string path)
     {
         // ANCHOR: create_serial_server
-        var port = new SerialPort(path, new SerialSettings()); // 9600 8N1, no flow control
-        port.SetListener(new LogListener("port"));
-        var builder = new OutstationBuilder();
+        var port = new SerialPortConfig(path, new SerialSettings()); // 9600 8N1, no flow control
+        var builder = new OutstationChannelBuilder();
         var outstation = AddOutstation(builder);
-        var channel = builder.StartSerial(runtime, port);
+        var channel = OutstationChannel.CreateSerial(runtime, port, builder, new LogListener("port"));
         // ANCHOR_END: create_serial_server
 
         RunOutstation(channel, outstation);
     }
 
-    private static void RunTlsServer(Runtime runtime, string endpoint, TlsServerConfig config)
+    // run a TLS server, or a TCP server if `tls` is null
+    private static void RunServer(Runtime runtime, string endpoint, TlsServerConfig tls)
     {
-        var server = CreateServer(runtime, endpoint);
-        // ANCHOR: create_tls_server
-        server.SetTls(config);
-        // ANCHOR_END: create_tls_server
+        var (host, port) = SplitEndpoint(endpoint);
+        // ANCHOR: create_tcp_server
+        var tcp = new TcpServerConfig(host, port);
+        var serverBuilder = new OutstationServerBuilder(tcp, LinkErrorMode.Close);
+        // ANCHOR_END: create_tcp_server
 
+        // ANCHOR: tcp_server_add_outstation
+        var builder = new OutstationChannelBuilder();
+        var outstation = AddOutstation(builder);
+        var channel = serverBuilder.AddChannel(
+            builder,
+            AddressFilter.Any(),
+            new LogListener("connection")
+        );
+        // ANCHOR_END: tcp_server_add_outstation
+
+        var server = StartServer(runtime, serverBuilder, tls);
         try
         {
-            RunServer(server);
+            RunOutstation(channel, outstation);
         }
         finally
         {
@@ -144,27 +138,23 @@ class ExampleOutstation
         }
     }
 
-    private static void RunServer(OutstationServer server)
+    private static OutstationServer StartServer(Runtime runtime, OutstationServerBuilder serverBuilder, TlsServerConfig config)
     {
-        // ANCHOR: tcp_server_add_outstation
-        var builder = new OutstationBuilder();
-        var outstation = AddOutstation(builder);
-        var channel = server.AddChannel(
-            builder,
-            AddressFilter.Any(),
-            new LogListener("connection")
-        );
-        // ANCHOR_END: tcp_server_add_outstation
-
+        if (config != null)
+        {
+            // ANCHOR: create_tls_server
+            var tlsServer = OutstationServer.StartTls(runtime, serverBuilder, config);
+            // ANCHOR_END: create_tls_server
+            return tlsServer;
+        }
         // ANCHOR: tcp_server_bind
-        server.Bind();
+        var server = OutstationServer.StartTcp(runtime, serverBuilder);
         // ANCHOR_END: tcp_server_bind
-
-        RunOutstation(channel, outstation);
+        return server;
     }
 
     // the example's one outstation, added to the channel the builder builds, with its points
-    private static Outstation AddOutstation(OutstationBuilder builder)
+    private static Outstation AddOutstation(OutstationChannelBuilder builder)
     {
         // ANCHOR: outstation_builder
         // override the default application decoding level of the channel
@@ -180,7 +170,7 @@ class ExampleOutstation
         // ANCHOR_END: outstation_builder
 
         // ANCHOR: database_init
-        // add the points before the channel starts
+        // add the points before the channel is enabled
         outstation.Transaction(InitializeDatabase);
         // ANCHOR_END: database_init
         return outstation;
@@ -216,12 +206,11 @@ class ExampleOutstation
     private static TlsServerConfig GetCaTlsConfig()
     {
         // ANCHOR: tls_ca_chain_config
-        var config = new TlsServerConfig(
+        var config = TlsServerConfig.TrustCa(
             TlsDomain,
             CaCert,
-            CaEntityCert,
-            CaEntityKey,
-            "" // no password
+            new TlsIdentityFiles(CaEntityCert, CaEntityKey),
+            MinTlsVersion.V12
         );
         // ANCHOR_END: tls_ca_chain_config
         return config;
@@ -230,13 +219,11 @@ class ExampleOutstation
     private static TlsServerConfig GetSelfSignedTlsConfig()
     {
         // ANCHOR: tls_self_signed_config
-        var config = new TlsServerConfig(
-            TlsDomain,
+        var config = TlsServerConfig.PinCertificate(
             SelfSignedPeerCert,
-            SelfSignedEntityCert,
-            SelfSignedEntityKey,
-            "" // no password
-        ).WithCertificateMode(CertificateMode.SelfSigned);
+            new TlsIdentityFiles(SelfSignedEntityCert, SelfSignedEntityKey),
+            MinTlsVersion.V12
+        );
         // ANCHOR_END: tls_self_signed_config
         return config;
     }
@@ -417,6 +404,12 @@ class ExampleOutstation
             return new ApplicationIin { NeedTime = needTime };
         }
 
+        public UtcTimestamp GetCurrentTime()
+        {
+            // the system time, which a READ of the time reports; a device without a clock returns an invalid time
+            return UtcTimestamp.Valid((ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        }
+
         public WriteTimeResult WriteAbsoluteTime(ulong time)
         {
             // a real device sets its clock here, and sets NeedTime again when its clock drifts
@@ -513,14 +506,14 @@ class ExampleOutstation
         {
             Console.WriteLine("end assigning classes: save them here");
         }
-        // ANCHOR_END: save_changes
 
         public bool WriteStringAttr(byte set, byte variation, StringAttr attrType, string value)
         {
             Console.WriteLine($"write device attribute: {attrType} set={set} variation={variation} value={value}");
-            // allow writing any string attribute that has been defined as writable
+            // accept the value: a device would check it and save it here
             return true;
         }
+        // ANCHOR_END: save_changes
 
         // ANCHOR: control_handler
         public CommandStatus SelectG12v1(Group12Var1 control, ushort index, DatabaseHandle database)
@@ -638,6 +631,23 @@ class ExampleOutstation
         {
             Console.WriteLine($"{name} state: {state}");
         }
+    }
+
+    // split "host:port" at the last ':', since the bindings take the host and port separately, and an
+    // IPv6 address without its brackets
+    private static (string, ushort) SplitEndpoint(string endpoint)
+    {
+        var colon = endpoint.LastIndexOf(':');
+        if (colon < 0 || !ushort.TryParse(endpoint.Substring(colon + 1), out var port))
+        {
+            throw new FormatException($"invalid endpoint '{endpoint}', expected host:port");
+        }
+        var host = endpoint.Substring(0, colon);
+        if (host.StartsWith('[') && host.EndsWith(']'))
+        {
+            host = host.Substring(1, host.Length - 2);
+        }
+        return (host, port);
     }
 
     private static Timestamp Now()

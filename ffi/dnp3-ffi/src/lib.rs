@@ -19,9 +19,17 @@ pub use client_connection_handler::*;
 pub use command::*;
 pub use handler::*;
 pub use master::*;
+#[cfg(not(feature = "serial"))]
+pub use no_serial::*;
+#[cfg(not(feature = "tls"))]
+pub use no_tls::*;
 pub use outstation::*;
 pub use request::*;
 pub use runtime::*;
+#[cfg(feature = "serial")]
+pub use serial::*;
+#[cfg(feature = "tls")]
+pub use tls::*;
 pub use transport::*;
 pub use write_dead_band_request::*;
 
@@ -33,10 +41,18 @@ mod command;
 mod decoding;
 mod handler;
 mod master;
+#[cfg(not(feature = "serial"))]
+mod no_serial;
+#[cfg(not(feature = "tls"))]
+mod no_tls;
 mod outstation;
 mod request;
 mod runtime;
+#[cfg(feature = "serial")]
+mod serial;
 mod slot;
+#[cfg(feature = "tls")]
+mod tls;
 mod tracing;
 mod transport;
 #[rustfmt::skip]
@@ -52,28 +68,28 @@ mod write_dead_band_request;
 pub mod ffi;
 
 // The config classes: each holds its Rust value, copied into whatever it configures
-pub type MasterChannelConfig = slot::Config<ChannelSettings>;
+pub type MasterChannelConfig = slot::Config<dnp3::master::MasterChannelConfig>;
 pub type AssociationConfig = slot::Config<dnp3::master::AssociationConfig>;
+pub type OpenFileRequest = slot::Config<dnp3::master::OpenFileRequest>;
 pub type LinkIdConfig = slot::Config<dnp3::tcp::LinkIdConfig>;
 pub type OutstationConfig = slot::Config<dnp3::outstation::OutstationConfig>;
 pub type DatabaseConfig = slot::Config<dnp3::outstation::database::DatabaseConfig>;
-pub type OutstationUdpConfig = slot::Slot<dnp3::udp::OutstationUdpConfig>;
-/// An outstation channel and its outstations, until it starts
-pub type OutstationBuilder = slot::Slot<outstation::ChannelBuilder>;
+pub type OutstationUdpConfig = slot::Config<dnp3::udp::OutstationUdpConfig>;
+/// An outstation channel and its outstations, until a call creates the channel
+pub type OutstationChannelBuilder = slot::Slot<outstation::ChannelBuilder>;
+/// An outstation server and its channels, until a call starts the server
+pub type OutstationServerBuilder = slot::Slot<outstation::ServerBuilder>;
 
 /// The handle of `runtime`, or the error of a null or shut-down runtime
 pub(crate) unsafe fn runtime_handle(
     runtime: *mut Runtime,
 ) -> Result<RuntimeHandle, ffi::ParamError> {
-    Ok(runtime
-        .as_ref()
+    Ok(unsafe { runtime.as_ref() }
         .ok_or(ffi::ParamError::NullParameter)?
         .handle()?)
 }
 
-lazy_static::lazy_static! {
-    static ref VERSION: std::ffi::CString = version_c_string();
-}
+static VERSION: std::sync::LazyLock<std::ffi::CString> = std::sync::LazyLock::new(version_c_string);
 
 #[expect(clippy::expect_used, reason = "the crate version is a constant")]
 fn version_c_string() -> std::ffi::CString {
@@ -99,7 +115,7 @@ impl From<crate::runtime::RuntimeError> for std::os::raw::c_int {
 
 impl From<dnp3::app::Shutdown> for crate::ffi::ParamError {
     fn from(_: dnp3::app::Shutdown) -> Self {
-        crate::ffi::ParamError::AlreadyShutdown
+        crate::ffi::ParamError::Shutdown
     }
 }
 
@@ -107,7 +123,7 @@ impl From<dnp3::ffi::requests::Refused> for crate::ffi::ParamError {
     fn from(refused: dnp3::ffi::requests::Refused) -> Self {
         match refused {
             dnp3::ffi::requests::Refused::QueueFull => crate::ffi::ParamError::TooManyRequests,
-            dnp3::ffi::requests::Refused::Shutdown => crate::ffi::ParamError::AlreadyShutdown,
+            dnp3::ffi::requests::Refused::Shutdown => crate::ffi::ParamError::Shutdown,
         }
     }
 }
@@ -128,7 +144,7 @@ impl From<RuntimeError> for crate::ffi::ParamError {
     }
 }
 
-/// The bindings have no optional duration, so a zero keep-alive turns keep-alives off
-fn keep_alive(value: std::time::Duration) -> Option<dnp3::app::Period> {
+/// The bindings have no optional duration, so zero turns off a setting that is optional in Rust
+fn optional_period(value: std::time::Duration) -> Option<dnp3::app::Period> {
     (!value.is_zero()).then(|| dnp3::app::Period::saturating(value))
 }

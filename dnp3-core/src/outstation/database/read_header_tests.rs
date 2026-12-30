@@ -28,6 +28,7 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2, ObjectParseError, QualifierCode, Variation};
 use crate::outstation::database::*;
+use crate::util::test_support::select_read;
 
 use ObjectParseError as E;
 
@@ -37,6 +38,7 @@ const TIME: u64 = 0x0000_0605_0403_0201;
 const NONE: Iin2 = Iin2::new(0);
 const OU: Iin2 = Iin2::OBJECT_UNKNOWN;
 const PE: Iin2 = Iin2::PARAMETER_ERROR;
+const PE_OU: Iin2 = Iin2::new(Iin2::PARAMETER_ERROR.value | Iin2::OBJECT_UNKNOWN.value);
 
 /// What a READ of some object headers does
 #[derive(Debug, PartialEq)]
@@ -133,7 +135,7 @@ fn read(objects: &[u8]) -> Outcome {
     );
     handle.with_database(setup);
     handle.with_database(|db| db.reset());
-    let iin2 = select_read(&mut handle, &headers, true).unwrap();
+    let iin2 = select_read(&mut handle, &headers);
     let mut buffer = [0u8; 4096];
     let mut cursor = WriteCursor::new(&mut buffer);
     let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
@@ -151,7 +153,7 @@ fn new_read_discards_attributes_left_by_an_unfinished_response() {
     handle.with_database(setup);
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &[0, 254, 6]).unwrap();
-    assert_eq!(select_read(&mut handle, &headers, true), Ok(NONE));
+    assert_eq!(select_read(&mut handle, &headers), NONE);
 
     // Only the serial-number attribute fits; the private-set attribute remains selected.
     let mut buffer = [0; 8];
@@ -163,7 +165,7 @@ fn new_read_discards_attributes_left_by_an_unfinished_response() {
 
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &[]).unwrap();
-    assert_eq!(select_read(&mut handle, &headers, true), Ok(NONE));
+    assert_eq!(select_read(&mut handle, &headers), NONE);
     let mut cursor = WriteCursor::new(&mut buffer);
     let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
     assert!(info.complete);
@@ -271,6 +273,7 @@ const ROWS: &[Row] = &[
     row([11, 0], R(NONE, &[11, 2, 40, 2, 0, 0, 0, 129, 1, 2, 3, 4, 5, 6, 1, 0, 129, 1, 2, 3, 4, 5, 6]), BadQ, R(NONE, &[11, 2, 40, 1, 0, 0, 0, 129, 1, 2, 3, 4, 5, 6]), R(NONE, &[]), BadQ, BadQ),
     row([11, 1], R(NONE, &[11, 1, 40, 2, 0, 0, 0, 129, 1, 0, 129]), BadQ, R(NONE, &[11, 1, 40, 1, 0, 0, 0, 129]), R(NONE, &[]), R(PE, &[]), BadQ),
     row([11, 2], R(NONE, &[11, 2, 40, 2, 0, 0, 0, 129, 1, 2, 3, 4, 5, 6, 1, 0, 129, 1, 2, 3, 4, 5, 6]), BadQ, R(NONE, &[11, 2, 40, 1, 0, 0, 0, 129, 1, 2, 3, 4, 5, 6]), R(NONE, &[]), R(PE, &[]), BadQ),
+    row([12, 0], R(OU, &[]), R(OU, &[]), BadQ, BadQ, BadQ, BadQ),
     row([12, 1], BadQ, BadQ, BadQ, BadQ, R(OU, &[]), BadQ),
     row([13, 0], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), BadQ, BadQ),
     row([13, 1], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
@@ -323,14 +326,14 @@ const ROWS: &[Row] = &[
     row([32, 7], R(NONE, &[32, 7, 40, 2, 0, 0, 0, 1, 0, 0, 224, 64, 1, 2, 3, 4, 5, 6, 1, 0, 1, 0, 0, 224, 64, 1, 2, 3, 4, 5, 6]), BadQ, R(NONE, &[32, 7, 40, 1, 0, 0, 0, 1, 0, 0, 224, 64, 1, 2, 3, 4, 5, 6]), R(NONE, &[]), R(PE, &[]), BadQ),
     row([32, 8], R(NONE, &[32, 8, 40, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 28, 64, 1, 2, 3, 4, 5, 6, 1, 0, 1, 0, 0, 0, 0, 0, 0, 28, 64, 1, 2, 3, 4, 5, 6]), BadQ, R(NONE, &[32, 8, 40, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 28, 64, 1, 2, 3, 4, 5, 6]), R(NONE, &[]), R(PE, &[]), BadQ),
     row([33, 0], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), BadQ, BadQ),
-    row([33, 1], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(PE, &[]), BadQ),
-    row([33, 2], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(PE, &[]), BadQ),
-    row([33, 3], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(PE, &[]), BadQ),
-    row([33, 4], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(PE, &[]), BadQ),
-    row([33, 5], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(PE, &[]), BadQ),
-    row([33, 6], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(PE, &[]), BadQ),
-    row([33, 7], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(PE, &[]), BadQ),
-    row([33, 8], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(PE, &[]), BadQ),
+    row([33, 1], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
+    row([33, 2], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
+    row([33, 3], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
+    row([33, 4], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
+    row([33, 5], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
+    row([33, 6], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
+    row([33, 7], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
+    row([33, 8], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
     row([34, 0], R(NONE, &[34, 3, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]), R(NONE, &[34, 3, 1, 1, 0, 1, 0, 0, 0, 0, 0]), BadQ, BadQ, BadQ, BadQ),
     row([34, 1], R(NONE, &[34, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0]), R(NONE, &[34, 1, 1, 1, 0, 1, 0, 0, 0]), BadQ, BadQ, R(PE, &[]), BadQ),
     row([34, 2], R(NONE, &[34, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]), R(NONE, &[34, 2, 1, 1, 0, 1, 0, 0, 0, 0, 0]), BadQ, BadQ, R(PE, &[]), BadQ),
@@ -340,6 +343,7 @@ const ROWS: &[Row] = &[
     row([40, 2], R(NONE, &[40, 2, 1, 0, 0, 1, 0, 1, 8, 0, 1, 8, 0]), R(NONE, &[40, 2, 1, 1, 0, 1, 0, 1, 8, 0]), BadQ, BadQ, BadQ, BadQ),
     row([40, 3], R(NONE, &[40, 3, 1, 0, 0, 1, 0, 1, 0, 0, 0, 65, 1, 0, 0, 0, 65]), R(NONE, &[40, 3, 1, 1, 0, 1, 0, 1, 0, 0, 0, 65]), BadQ, BadQ, BadQ, BadQ),
     row([40, 4], R(NONE, &[40, 4, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 32, 64, 1, 0, 0, 0, 0, 0, 0, 32, 64]), R(NONE, &[40, 4, 1, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 32, 64]), BadQ, BadQ, BadQ, BadQ),
+    row([41, 0], R(OU, &[]), R(OU, &[]), BadQ, BadQ, BadQ, BadQ),
     row([41, 1], BadQ, BadQ, BadQ, BadQ, R(OU, &[]), BadQ),
     row([41, 2], BadQ, BadQ, BadQ, BadQ, R(OU, &[]), BadQ),
     row([41, 3], BadQ, BadQ, BadQ, BadQ, R(OU, &[]), BadQ),
@@ -362,7 +366,7 @@ const ROWS: &[Row] = &[
     row([43, 6], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
     row([43, 7], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
     row([43, 8], R(OU, &[]), BadQ, R(OU, &[]), R(OU, &[]), R(OU, &[]), BadQ),
-    row([50, 1], BadQ, BadQ, R(OU, &[]), R(OU, &[]), BadQ, BadQ),
+    row([50, 1], BadQ, BadQ, R(OU, &[]), R(PE, &[]), BadQ, BadQ),
     row([50, 2], BadQ, BadQ, R(OU, &[]), R(OU, &[]), BadQ, BadQ),
     row([50, 3], BadQ, BadQ, R(OU, &[]), R(OU, &[]), BadQ, BadQ),
     row([50, 4], BadQ, BadQ, R(OU, &[]), R(OU, &[]), BadQ, BadQ),
@@ -381,7 +385,7 @@ const ROWS: &[Row] = &[
     row([70, 6], BadQ, BadQ, BadQ, BadQ, BadQ, Bad(E::InsufficientBytes)),
     row([70, 7], BadQ, BadQ, BadQ, BadQ, BadQ, Bad(E::InsufficientBytes)),
     row([70, 8], BadQ, BadQ, BadQ, BadQ, BadQ, R(OU, &[])),
-    row([80, 1], R(OU, &[]), R(OU, &[]), BadQ, BadQ, BadQ, BadQ),
+    row([80, 1], R(PE, &[]), R(NONE, &[80, 1, 1, 1, 0, 1, 0, 1]), BadQ, BadQ, BadQ, BadQ),
     row([102, 0], R(OU, &[]), R(OU, &[]), BadQ, BadQ, BadQ, BadQ),
     row([102, 1], R(OU, &[]), R(OU, &[]), BadQ, BadQ, BadQ, BadQ),
     row([110, 0], R(NONE, &[110, 1, 1, 0, 0, 1, 0, 9, 9]), R(NONE, &[110, 1, 1, 1, 0, 1, 0, 9]), BadQ, BadQ, BadQ, BadQ),
@@ -438,14 +442,16 @@ fn a_range_with_start_after_stop_is_rejected_for_every_variation() {
 #[rustfmt::skip]
 const EDGES: &[([u8; 2], QualifierCode, &[u8], Expect)] = &[
     ([0, 1], QualifierCode::Range8, &[5, 6], R(PE, &[])),
-    ([0, 1], QualifierCode::Range8, &[1, 6], R(PE, &[])),
-    ([0, 1], QualifierCode::Range8, &[0, 255], R(PE, &[])),
+    ([0, 1], QualifierCode::Range8, &[1, 6], R(PE, &[0, 1, 0, 1, 1, 5, 1, 170])),
+    ([0, 1], QualifierCode::Range8, &[0, 255], R(PE_OU, &[0, 1, 0, 1, 1, 5, 1, 170])),
     ([0, 1], QualifierCode::Range16, &[0, 0, 255, 255], R(PE, &[])),
     ([0, 1], QualifierCode::Count8, &[255], BadQ),
     ([0, 1], QualifierCode::Count16, &[255, 255], BadQ),
     ([0, 254], QualifierCode::Range8, &[5, 6], R(PE, &[])),
-    ([0, 254], QualifierCode::Range8, &[1, 6], R(PE, &[])),
-    ([0, 254], QualifierCode::Range8, &[0, 255], R(PE, &[])),
+    ([0, 254], QualifierCode::Range8, &[1, 6], R(PE, &[0, 1, 0, 1, 1, 5, 1, 170])),
+    ([0, 254], QualifierCode::Range8, &[0, 255], R(PE, &[0, 248, 0, 0, 0, 1, 1, 83, 0, 1, 0, 1, 1, 5, 1, 170])),
+    ([0, 254], QualifierCode::Range16, &[0, 0, 255, 0], R(PE, &[0, 248, 0, 0, 0, 1, 1, 83, 0, 1, 0, 1, 1, 5, 1, 170])),
+    ([0, 254], QualifierCode::Range16, &[0, 0, 0, 1], R(PE, &[])),
     ([0, 254], QualifierCode::Range16, &[0, 0, 255, 255], R(PE, &[])),
     ([0, 254], QualifierCode::Count8, &[255], BadQ),
     ([0, 254], QualifierCode::Count16, &[255, 255], BadQ),
@@ -567,8 +573,8 @@ const EDGES: &[([u8; 2], QualifierCode, &[u8], Expect)] = &[
     ([50, 1], QualifierCode::Range8, &[1, 6], BadQ),
     ([50, 1], QualifierCode::Range8, &[0, 255], BadQ),
     ([50, 1], QualifierCode::Range16, &[0, 0, 255, 255], BadQ),
-    ([50, 1], QualifierCode::Count8, &[255], R(OU, &[])),
-    ([50, 1], QualifierCode::Count16, &[255, 255], R(OU, &[])),
+    ([50, 1], QualifierCode::Count8, &[255], R(PE, &[])),
+    ([50, 1], QualifierCode::Count16, &[255, 255], R(PE, &[])),
     ([60, 1], QualifierCode::Range8, &[5, 6], BadQ),
     ([60, 1], QualifierCode::Range8, &[1, 6], BadQ),
     ([60, 1], QualifierCode::Range8, &[0, 255], BadQ),
@@ -593,10 +599,10 @@ const EDGES: &[([u8; 2], QualifierCode, &[u8], Expect)] = &[
     ([60, 4], QualifierCode::Range16, &[0, 0, 255, 255], BadQ),
     ([60, 4], QualifierCode::Count8, &[255], R(NONE, &[32, 1, 40, 1, 0, 0, 0, 1, 7, 0, 0, 0, 42, 1, 40, 1, 0, 0, 0, 1, 8, 0, 0, 0, 111, 1, 40, 1, 0, 0, 0, 9, 32, 1, 40, 1, 0, 1, 0, 1, 7, 0, 0, 0, 42, 1, 40, 1, 0, 1, 0, 1, 8, 0, 0, 0, 111, 1, 40, 1, 0, 1, 0, 9])),
     ([60, 4], QualifierCode::Count16, &[255, 255], R(NONE, &[32, 1, 40, 1, 0, 0, 0, 1, 7, 0, 0, 0, 42, 1, 40, 1, 0, 0, 0, 1, 8, 0, 0, 0, 111, 1, 40, 1, 0, 0, 0, 9, 32, 1, 40, 1, 0, 1, 0, 1, 7, 0, 0, 0, 42, 1, 40, 1, 0, 1, 0, 1, 8, 0, 0, 0, 111, 1, 40, 1, 0, 1, 0, 9])),
-    ([80, 1], QualifierCode::Range8, &[5, 6], R(OU, &[])),
-    ([80, 1], QualifierCode::Range8, &[1, 6], R(OU, &[])),
-    ([80, 1], QualifierCode::Range8, &[0, 255], R(OU, &[])),
-    ([80, 1], QualifierCode::Range16, &[0, 0, 255, 255], R(OU, &[])),
+    ([80, 1], QualifierCode::Range8, &[5, 6], R(NONE, &[80, 1, 1, 5, 0, 6, 0, 0])),
+    ([80, 1], QualifierCode::Range8, &[1, 6], R(NONE, &[80, 1, 1, 1, 0, 6, 0, 7])),
+    ([80, 1], QualifierCode::Range8, &[0, 255], R(PE, &[])),
+    ([80, 1], QualifierCode::Range16, &[0, 0, 255, 255], R(PE, &[])),
     ([80, 1], QualifierCode::Count8, &[255], BadQ),
     ([80, 1], QualifierCode::Count16, &[255, 255], BadQ),
     ([102, 0], QualifierCode::Range8, &[5, 6], R(OU, &[])),

@@ -4,6 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+use crate::driver::PhysAddr;
+
 /// the bytes of the file named by `DNP3_NO_PANIC_INPUT`, which the compiler can't know
 ///
 /// The binary is linked and started only to list its tests, never to run them: the file only makes
@@ -18,6 +22,9 @@ pub(super) fn input() -> Vec<u8> {
 }
 
 /// Values drawn from the input in order, zero once it runs out
+///
+/// A value the library takes from outside covers every value its type can hold, not one widened
+/// from fewer bits: the optimizer knows the smaller range, and drops a panic outside it.
 pub(super) struct Source<'a>(pub(super) &'a [u8]);
 
 impl<'a> Source<'a> {
@@ -54,6 +61,16 @@ impl<'a> Source<'a> {
             self.u8(),
             self.u8(),
         ])
+    }
+
+    /// no physical address, or any IPv4 or IPv6 one
+    pub(super) fn phys_addr(&mut self) -> PhysAddr {
+        let ip: IpAddr = match self.u8() % 3 {
+            0 => return PhysAddr::NONE,
+            1 => Ipv4Addr::from_bits(self.u32()).into(),
+            _ => Ipv6Addr::from_bits(u128::from(self.u64()) << 64 | u128::from(self.u64())).into(),
+        };
+        SocketAddr::new(ip, self.u16()).into()
     }
 
     /// a length from 0 to 16 MiB

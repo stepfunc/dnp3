@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::ffi::CString;
-use std::future::{ready, Future};
+use std::future::{Future, ready};
 
 use dnp3::app::attr::*;
 use dnp3::app::measurement::*;
@@ -35,7 +35,7 @@ impl<'a> AttrItemIter<'a> {
 pub(crate) unsafe fn attr_item_iter_next(
     iter: *mut crate::AttrItemIter<'_>,
 ) -> Option<&ffi::AttrItem> {
-    let iter = iter.as_mut()?;
+    let iter = unsafe { iter.as_mut() }?;
 
     iter.current = iter.inner.next().map(|x| x.into());
 
@@ -670,13 +670,7 @@ impl From<Iin2> for ffi::Iin2 {
 impl From<ResponseHeader> for ffi::ResponseHeader {
     fn from(header: ResponseHeader) -> ffi::ResponseHeader {
         ffi::ResponseHeaderFields {
-            control_field: ffi::ControlField {
-                fir: header.control.fir,
-                fin: header.control.fin,
-                con: header.control.con,
-                uns: header.control.uns,
-                seq: header.control.seq.value(),
-            },
+            control_field: header.control.into(),
             func: match header.function {
                 ResponseFunction::Response => ffi::ResponseFunction::Response,
                 ResponseFunction::UnsolicitedResponse => ffi::ResponseFunction::UnsolicitedResponse,
@@ -773,8 +767,8 @@ macro_rules! implement_iterator {
             }
         }
 
-        pub unsafe fn $ffi_func_name(it: *mut $it_name<'_>) -> Option<&$ffi_type> {
-            let it = it.as_mut();
+        pub(crate) unsafe fn $ffi_func_name(it: *mut $it_name<'_>) -> Option<&$ffi_type> {
+            let it = unsafe { it.as_mut() };
             it.map(|it| {
                 it.next();
                 it.next.as_ref()
@@ -1040,10 +1034,10 @@ impl<'a> OctetStringIterator<'a> {
     }
 }
 
-pub unsafe fn octet_string_iterator_next(
+pub(crate) unsafe fn octet_string_iterator_next(
     it: *mut OctetStringIterator<'_>,
 ) -> Option<&ffi::OctetString<'_>> {
-    let it = it.as_mut();
+    let it = unsafe { it.as_mut() };
     it.and_then(|it| {
         it.next();
         it.next.as_ref()

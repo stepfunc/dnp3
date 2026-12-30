@@ -4,7 +4,28 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+// The README's links suit crates.io. In rustdoc these definitions come first, so they take the
+// place of the README's: the items in these docs, the dnp3-core this crate uses, and the examples
+// and guide of the release the docs are built from
+#![doc = concat!(
+    "[`MasterBuilder`]: master::MasterBuilder\n",
+    "[`UdpMasterBuilder`]: master::UdpMasterBuilder\n",
+    "[`tcp::MasterServer`]: tcp::MasterServer\n",
+    "[`OutstationBuilder`]: outstation::OutstationBuilder\n",
+    "[`tcp::Server`]: tcp::Server\n",
+    "[dnp3-core]: dnp3_core\n",
+    "[examples]: https://github.com/stepfunc/dnp3/tree/",
+    env!("CARGO_PKG_VERSION"),
+    "/examples\n",
+    "[guide]: https://docs.stepfunc.io/dnp3/",
+    env!("CARGO_PKG_VERSION"),
+    "/guide/\n\n",
+)]
 #![doc = include_str!("../README.md")]
+// docs.rs builds the documentation with `docsrs` set, so it shows which items need a feature
+#![cfg_attr(docsrs, feature(doc_cfg))]
+// the items of dnp3-core that need its `std` feature are always here, since `dnp3` enables it
+#![cfg_attr(docsrs, doc(auto_cfg(hide(feature, values("std")))))]
 // the asserts that panic (listed in clippy.toml) are denied outside of test builds, and check
 // results in them
 #![cfg_attr(not(test), deny(clippy::disallowed_macros))]
@@ -63,18 +84,36 @@
 /// Current version of the library
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Application layer types shared by both the master and outstation APIs
+/// Application layer types shared by the master and outstation, and helpers for running them:
+/// connection retry strategies and listeners
 pub mod app;
 /// Types used to control decoding in the log
 pub mod decode;
 /// Types specific to the link-layer
 pub mod link;
-/// Types and traits specific to masters
+/// Masters: their builders, configuration, callbacks and handles
+///
+/// [`MasterBuilder::new`](crate::master::MasterBuilder::new) returns a builder and the
+/// [`MasterChannel`](crate::master::MasterChannel) that controls the master. Add associations and
+/// their polls to the builder, then give it a transport to get a
+/// [`MasterTask`](crate::master::MasterTask), and spawn the future its `run` returns. The channel
+/// and the [`AssociationHandle`](crate::master::AssociationHandle) and
+/// [`PollHandle`](crate::master::PollHandle) of each association and poll make requests while
+/// the master runs.
 pub mod master;
-/// Types and traits specific to outstations
+/// Outstations: their builders, configuration, callbacks, databases and handles
+///
+/// [`OutstationBuilder::new`](crate::outstation::OutstationBuilder::new) returns a builder and the
+/// [`OutstationChannel`](crate::outstation::OutstationChannel) that controls the channel. Add each
+/// outstation, with its configuration, database and application, to get its
+/// [`OutstationHandle`](crate::outstation::OutstationHandle), then give the builder a transport
+/// to get an [`OutstationTask`](crate::outstation::OutstationTask), or add it to a
+/// [`tcp::Server`], and spawn the future its `run` returns. Each
+/// outstation's handle updates its database.
 pub mod outstation;
 /// Entry points and types for serial
 #[cfg(feature = "serial")]
+#[cfg_attr(docsrs, doc(cfg(feature = "serial")))]
 pub mod serial;
 /// Entry points and types for TCP
 pub mod tcp;

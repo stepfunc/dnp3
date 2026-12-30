@@ -18,11 +18,11 @@ use std::time::Duration;
 
 use dnp3_core::app::measurement::{AnalogInput, BinaryInput, Counter, Flags};
 use dnp3_core::app::{EventClasses, Variation};
-use dnp3_core::driver::{Action, Core, Input, MonotonicTime, Now, PhysAddr, Read, Transmit};
+use dnp3_core::driver::{Action, Core, Input, MonotonicTime, Now, PhysAddr, Read};
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::master::{
     self, AssociationConfig, Complete, Completions, HeaderInfo, Master, MasterApplication,
-    MasterConfig, MasterSetup, NoReader, ReadHandler, ReadRequest, TaskError,
+    MasterConfig, MasterSetup, NoReader, ReadHandler, ReadRequest, TaskError, UserRequest,
 };
 use dnp3_core::outstation::database::Database;
 use dnp3_core::outstation::{
@@ -164,7 +164,10 @@ impl Pair<'_> {
         self.observed.fold.set(Fold::EMPTY);
         self.observed.events_cleared.set(0);
         self.master
-            .read(outstation_address(), request, Slot(self.read.clone()))
+            .request(
+                outstation_address(),
+                UserRequest::read(request, Slot(self.read.clone())),
+            )
             .expect("the master queues the read");
         self.settle();
         let fold = self.observed.fold.get();
@@ -254,10 +257,10 @@ struct MasterApp(Rc<Observed>);
 
 impl MasterApp {
     fn fold<I: Iterator<Item = (u16, u64, Flags)>>(&self, info: HeaderInfo, values: I) {
-        if let Some(variations) = self.0.variations.borrow_mut().as_mut() {
-            if !variations.contains(&info.variation) {
-                variations.push(info.variation);
-            }
+        if let Some(variations) = self.0.variations.borrow_mut().as_mut()
+            && !variations.contains(&info.variation)
+        {
+            variations.push(info.variation);
         }
         let fold = values.fold(self.0.fold.get(), Fold::add);
         self.0.fold.set(black_box(fold));
@@ -314,8 +317,7 @@ impl OutstationApplication for OutstationApp {
 enum Slots {}
 
 impl Completions for Slots {
-    type Sink<T: 'static> = Slot<T>;
-    type ReadSink<R> = Slot<Result<Box<R>, TaskError>>;
+    type Sink<T> = Slot<T>;
 }
 
 /// Holds the result a request is completed with until the fixture takes it
@@ -337,7 +339,8 @@ fn act<'a, C: Core, H: FnOnce(Input<'a, C>)>(
 ) -> Step {
     match action {
         Action::Transmit { tx, .. } => {
-            transmit(tx, outgoing);
+            outgoing.push(tx.chunk().bytes());
+            tx.written(NOW);
             Step::Busy
         }
         Action::Input { input, .. } => {
@@ -346,17 +349,6 @@ fn act<'a, C: Core, H: FnOnce(Input<'a, C>)>(
         }
         Action::Wait { read, deadline, .. } => incoming.wait(read, deadline),
         Action::Close { fault, .. } => panic!("a session closed: {fault:?}"),
-    }
-}
-
-/// Write the frames of the transmission `tx` begins into `wire`
-fn transmit<C: Core>(mut tx: Transmit<'_, C>, wire: &mut Wire) {
-    loop {
-        wire.push(tx.chunk().bytes());
-        match tx.written(NOW) {
-            Some(next) => tx = next,
-            None => return,
-        }
     }
 }
 

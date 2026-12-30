@@ -10,20 +10,15 @@ use crate::app::parse::bit::BitSequence;
 use crate::app::parse::count::CountSequence;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::parse::prefix::Prefix;
-use crate::app::parse::range::RangedSequence;
 use crate::app::parse::traits::{FixedSizeVariation, Index};
 use crate::app::variations::{Group34Var1, Group34Var2, Group34Var3, Group50Var1, Group50Var3};
-use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence, Variation};
+use crate::app::{FunctionCode, Iin2, Variation};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::target::{DeadBands, Refusal, Selector, WriteHeader, WriteTarget};
 use crate::outstation::traits::OutstationApplication;
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
-    pub(super) async fn handle_write(
-        &mut self,
-        seq: Sequence,
-        object_headers: HeaderCollection<'_>,
-    ) -> ResponseHeader {
+    pub(super) async fn handle_write(&mut self, object_headers: HeaderCollection<'_>) -> Iin2 {
         let mut iin2 = Iin2::default();
         let mut empty = true;
         let mut selector = Selector::new(FunctionCode::Write);
@@ -41,7 +36,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             warn!("empty WRITE request");
         }
 
-        ResponseHeader::solicited(seq, Iin::default() | iin2)
+        iin2
     }
 
     async fn handle_single_write_header(
@@ -77,7 +72,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         // First validate that attribute can be written.
         if let Err(err) = self
             .db
-            .with_database(|db| db.inner.get_attr_map().can_write(attr))
+            .with_database(|db| db.get_attr_map().can_write(attr))
         {
             return selector.refuse(Refusal::Attribute(err));
         }
@@ -91,10 +86,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }
 
         // This can't fail today: nothing removes an attribute or changes its type once defined.
-        if let Err(err) = self
-            .db
-            .with_database(|db| db.inner.get_attr_map().write(attr))
-        {
+        if let Err(err) = self.db.with_database(|db| db.get_attr_map().write(attr)) {
             error!("Unable to store the WRITE of an attribute: {err}");
             return Iin2::PARAMETER_ERROR;
         }
@@ -174,7 +166,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         let iin = self.db.with_database(|db| {
             let mut iin2 = Iin2::default();
             for (index, deadband) in items.by_ref() {
-                match db.inner.set_analog_deadband(index, deadband) {
+                match db.set_analog_deadband(index, deadband) {
                     Some(deadband) => self.application.write_analog_dead_band(index, deadband),
                     None => iin2 |= Iin2::PARAMETER_ERROR,
                 }
@@ -183,16 +175,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         });
 
         DeadBandsWritten::Written(iin)
-    }
-
-    fn apply_write_ranged_analog_deadbands<V>(
-        &mut self,
-        items: RangedSequence<'_, V>,
-    ) -> DeadBandsWritten
-    where
-        V: FixedSizeVariation + Into<f64>,
-    {
-        self.apply_write_analog_deadbands(items.iter().map(|(value, index)| (index, value.into())))
     }
 
     fn apply_write_prefixed_analog_deadbands<I, V>(
@@ -215,7 +197,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         V: FixedSizeVariation + Into<f64>,
     {
         match items {
-            DeadBands::Range(seq) => self.apply_write_ranged_analog_deadbands(seq),
+            DeadBands::Range(seq) => self.apply_write_analog_deadbands(
+                seq.iter().map(|(value, index)| (index, value.into())),
+            ),
             DeadBands::OneBytePrefix(seq) => self.apply_write_prefixed_analog_deadbands(seq),
             DeadBands::TwoBytePrefix(seq) => self.apply_write_prefixed_analog_deadbands(seq),
         }

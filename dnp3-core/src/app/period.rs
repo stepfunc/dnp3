@@ -10,8 +10,7 @@ use crate::util::clock::MonotonicTime;
 
 /// A length of time of at least [`Period::MIN`], such as a timeout or the time between polls
 ///
-/// Every constructor raises a shorter value to [`Period::MIN`], since a zero timeout would expire
-/// at once and a zero period would repeat an action without pause. There is no maximum.
+/// Every constructor raises a shorter value to [`Period::MIN`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Period(Duration);
 

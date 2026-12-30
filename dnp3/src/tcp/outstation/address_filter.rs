@@ -78,25 +78,21 @@ impl WildcardIPv4 {
     }
 }
 
-/// Address filter used to control which master address(es) may connect to an outstation.
+/// Which master addresses may connect to an outstation channel
 ///
 /// An IPv4 address and its IPv4-mapped IPv6 form (`::ffff:a.b.c.d`) are the same address, so IPv4
-/// filters match IPv4 masters on a server bound to an IPv6 address such as `[::]`.
-///
-/// Two filters conflict when at least one address matches both. An empty [`AddressFilter::AnyOf`]
-/// matches no address, so it conflicts with no filter, including [`AddressFilter::Any`].
-///
-/// Note: User code not exhaustively match against this enum as new variants may be added in the future.
+/// filters match IPv4 masters on a server bound to an IPv6 address such as `[::]`. Two filters
+/// conflict when an address matches both.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddressFilter {
-    /// allow any address
+    /// Allow any address
     Any,
-    /// allow a specific address
+    /// Allow a specific address
     Exact(std::net::IpAddr),
-    /// allow any of set of addresses (an empty set allows none)
+    /// Allow any of a set of addresses (an empty set allows none)
     AnyOf(std::collections::HashSet<std::net::IpAddr>),
-    /// matches against an IPv4 address with wildcards
+    /// Allow the IPv4 addresses that a wildcard matches
     WildcardIpv4(WildcardIPv4),
 }
 
@@ -145,31 +141,14 @@ mod test {
     use std::net::IpAddr;
 
     #[test]
-    fn parses_address_with_subnet_wildcard() {
-        let wc: WildcardIPv4 = "172.17.20.*".parse().unwrap();
-        assert_eq!(
-            wc,
-            WildcardIPv4 {
-                b3: Some(172),
-                b2: Some(17),
-                b1: Some(20),
-                b0: None
-            }
-        )
-    }
-
-    #[test]
-    fn parses_all_wildcards() {
-        let wc: WildcardIPv4 = "*.*.*.*".parse().unwrap();
-        assert_eq!(
-            wc,
-            WildcardIPv4 {
-                b3: None,
-                b2: None,
-                b1: None,
-                b0: None
-            }
-        )
+    fn parses_subnet_and_all_wildcards() {
+        for (text, octets) in [
+            ("172.17.20.*", [Some(172), Some(17), Some(20), None]),
+            ("*.*.*.*", [None; 4]),
+        ] {
+            let wc: WildcardIPv4 = text.parse().unwrap();
+            assert_eq!([wc.b3, wc.b2, wc.b1, wc.b0], octets);
+        }
     }
 
     #[test]
