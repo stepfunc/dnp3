@@ -36,7 +36,8 @@ The crate is `no_std`. None of its Cargo features are on by default:
 With neither logging feature, nothing is logged.
 
 It builds for targets without atomic compare-and-swap, such as Cortex-M0 and M0+ (thumbv6m) and
-riscv32imc, with the tracing feature off. On those targets the master isn't `Send`.
+riscv32imc, with the tracing feature off. On those targets the master, the outstation and its
+`Database` aren't `Send`.
 
 The minimum supported Rust version is 1.100.
 
@@ -46,7 +47,7 @@ The crate uses `alloc`, so your program provides a global allocator. Buffers, qu
 buffer are allocated at fixed sizes when you create a master or outstation, and the rest of the setup
 is adding its associations, polls and points. Once running, these are what still allocate:
 
-- Octet string events
+- Octet strings, when your application creates one to update a point
 - Device attributes the master writes to the outstation
 - Some of the requests your application makes of the master, such as commands and file transfers
 

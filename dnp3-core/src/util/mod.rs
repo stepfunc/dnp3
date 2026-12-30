@@ -6,6 +6,7 @@
 
 pub(crate) use bad_write::*;
 pub(crate) use chunk::*;
+pub(crate) use shared::*;
 
 mod bad_write;
 pub(crate) mod bounded;
@@ -15,6 +16,7 @@ pub(crate) mod clock;
 pub(crate) mod end;
 pub(crate) mod float;
 pub(crate) mod rfc3339;
+mod shared;
 pub(crate) mod skipped;
 #[cfg(test)]
 pub(crate) mod test_support;

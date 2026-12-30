@@ -8,7 +8,7 @@ use crate::app::measurement::*;
 use crate::app::parse::traits::FixedSizeVariation;
 use crate::outstation::database::config::*;
 use crate::outstation::database::details::event::write_fn::ToVariationCto;
-use alloc::boxed::Box;
+use core::borrow::Borrow;
 
 /// A variation of events of type `T`
 pub(crate) trait EventVariation<T>: Copy {
@@ -52,18 +52,18 @@ pub(crate) trait Encoder<T> {
     /// an octet string, whose variation is its length
     fn octet_string(self) -> Self::Output
     where
-        T: AsRef<[u8]>;
+        T: Borrow<OctetString>;
 }
 
-impl EventVariation<Box<[u8]>> for EventOctetStringVariation {
+impl EventVariation<OctetString> for EventOctetStringVariation {
     fn encode<E>(self, encoder: E) -> E::Output
     where
-        E: Encoder<Box<[u8]>>,
+        E: Encoder<OctetString>,
     {
         encoder.octet_string()
     }
 
-    fn for_event(self, _event: &Box<[u8]>) -> Self {
+    fn for_event(self, _event: &OctetString) -> Self {
         // octet string events have no time
         self
     }

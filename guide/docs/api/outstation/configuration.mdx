@@ -191,7 +191,7 @@ There's a tradeoff between preserving events and memory usage. Consider these fa
 
 Not all events are created equal. For example, it may be important to capture every binary state transition, while missing an analog or counter value might not matter at all. Put the events you must keep in a class sized for them, apart from points that change often: a burst of events in a class can only discard events of the same class.
 
-Each buffered event takes the same space, whatever its type. The exception is the data of an Octet String event, which is allocated when the event is buffered: in the worst case, a class holds up to 255 bytes more for each of its events.
+Each buffered event takes the same space, whatever its type. The exception is the data of an Octet String event, which is allocated when your application creates the value and stays in memory while the event is buffered: in the worst case, a class holds up to 255 bytes more for each of its events.
 
 An Octet String event of 255 bytes needs a response buffer of 266 bytes. If an event can't fit as the first event in an empty response fragment, the outstation drops it with a warning and goes on with the events after it. The size of the solicited or unsolicited buffer being written decides whether it fits.
 
