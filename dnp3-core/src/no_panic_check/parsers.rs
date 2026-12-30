@@ -6,8 +6,6 @@
 
 use core::hint::black_box;
 
-use scursor::ReadCursor;
-
 use crate::app::attr::{AnyAttribute, AttrValue, Attribute, KnownAttribute};
 use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
@@ -19,7 +17,7 @@ use crate::link::header::{
     Header as LinkHeader,
 };
 use crate::link::layer::{Layer, Local};
-use crate::link::parser::{FramePayload, LinkIdentity, Parser};
+use crate::link::parser::{FramePayload, LinkIdentity};
 use crate::link::reader::{Reader, Step};
 use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode, LinkReadMode, LinkRole};
 use crate::master::extract::{Delivered, Extracted, ProcessableResponse, extract_header};
@@ -156,6 +154,15 @@ impl ReadHandler for Drain {
     fn handle_abs_time(&mut self, _: HeaderInfo, time: crate::app::Timestamp) {
         black_box(time);
     }
+}
+
+/// a fragment, as a request and as a response, returning its objects if they parse
+#[no_panic::no_panic]
+fn parse(options: ParseOptions, data: &[u8]) -> Option<HeaderCollection<'_>> {
+    let fragment = ParsedFragment::parse(options, data).ok()?;
+    black_box(fragment.to_request().is_ok());
+    black_box(fragment.to_response().is_ok());
+    fragment.objects.ok()
 }
 
 /// the master's extraction of every header in a response
@@ -396,6 +403,7 @@ fn receive_side_steps(data: &[u8]) {
 }
 
 /// a master server's identification of a link from the first header of the input
+#[no_panic::no_panic]
 fn link_identity(data: &[u8]) {
     let mut header = [0; LINK_HEADER_LENGTH];
     for (dest, src) in header.iter_mut().zip(data) {
@@ -436,21 +444,12 @@ fn parsers_with_unknown_input() {
     receive_side_steps(&data);
     link_identity(&data);
 
-    let mut parser = Parser::new(LinkErrorMode::Discard);
-    let mut payload = FramePayload::new();
-    let mut cursor = ReadCursor::new(&data);
-    black_box(parser.parse(&mut cursor, &mut payload).is_ok());
-
     // both settings of the option, chosen by the input
     let options = ParseOptions {
         parse_zero_length_strings: data.first().is_some_and(|x| x & 0x01 != 0),
     };
-    if let Ok(fragment) = ParsedFragment::parse(options, &data) {
-        black_box(fragment.to_request().is_ok());
-        black_box(fragment.to_response().is_ok());
-        if let Ok(objects) = fragment.objects {
-            black_box(validate(objects));
-            extract(objects);
-        }
+    if let Some(objects) = parse(options, &data) {
+        black_box(validate(objects));
+        extract(objects);
     }
 }

@@ -100,7 +100,6 @@ pub(crate) struct PackedIterator<'a, P> {
 impl<P: Packed> Iterator for PackedIterator<'_, P> {
     type Item = (P, u16);
 
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     fn next(&mut self) -> Option<Self::Item> {
         if self.pos >= self.count {
             return None;

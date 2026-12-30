@@ -153,7 +153,6 @@ impl Reader {
     }
 
     /// Parse the data in the buffer, and report what happened
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub(crate) fn step(&mut self, payload: &mut FramePayload) -> Result<Step, LinkFault> {
         // how much data is currently in the buffer?
         let length = self.buffer.num_bytes_unread();
@@ -190,7 +189,6 @@ impl Reader {
     /// for the largest read: a stream parser leaves at most one incomplete frame unread, and a
     /// datagram parser nothing. A stream takes what fits, so they move only once the buffer is
     /// full.
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub(crate) fn read_space(&mut self) -> Result<&mut [u8], LogicError> {
         if self.config.datagram_socket() || self.buffer.is_full() {
             self.buffer.shift_unread_bytes()?;
@@ -207,7 +205,6 @@ impl Reader {
     ///
     /// Reading nothing changes nothing. A count larger than the space is rejected, leaving the
     /// unread bytes and their source as they were.
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub(crate) fn received(&mut self, count: usize, source: PhysAddr) -> Result<(), LogicError> {
         if count == 0 {
             return Ok(());

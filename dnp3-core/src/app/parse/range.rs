@@ -90,7 +90,6 @@ where
 {
     type Item = (T, u16);
 
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     fn next(&mut self) -> Option<Self::Item> {
         let value = self.values.next()?;
         let index = self.index;
