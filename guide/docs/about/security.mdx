@@ -8,34 +8,45 @@ slug: /security
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-This page describes how the library defends against malformed or malicious input, and which of those defenses are
-proven rather than just enforced. For how to report a vulnerability, and for how we manage dependencies, see the
+All of the DNP3 protocol is implemented in one crate, `dnp3-core`: the link, transport and application layers, the
+master and outstation sessions, the database and the event buffers. It takes the bytes received and the time, and
+returns the bytes to send. It has no sockets, threads or clock of its own, and no `unsafe` code.
+
+Every byte of DNP3 a peer sends is processed there, so most of this page is about `dnp3-core`. The `dnp3` crate, and the
+bindings for C, C++, .NET and Java, run it over TCP, TLS, UDP and serial ports, and
+[the last part](#around-the-core) covers what they add.
+
+For how to report a vulnerability, and for how we manage dependencies, see the
 [security policy](https://github.com/stepfunc/.github/blob/main/SECURITY.md).
 
 ## At a glance
 
-| Defense | How | Checked by |
+| `dnp3-core` | How | Checked by |
 |---|---|---|
-| [Memory safety](#memory-safety) | `unsafe` code is forbidden in the Rust library | The compiler |
+| [Memory safety](#memory-safety) | `unsafe` code is forbidden | The compiler |
 | [Restricted sources of panics](#restricting-sources-of-panics) | Panic-prone constructs are denied, with documented exceptions | `clippy`, in CI |
-| [Proven panic freedom](#proven-panic-freedom) | Parsing what is received, and formatting and framing what is sent, can't panic, whatever the input | A link-time check, in CI |
-| [Fuzzing](#fuzzing) | Both protocol stacks driven with generated traffic, and what they send checked against the standard | A fuzzer |
-| [Bounded resources](#bounded-resources) | Fixed buffers, and limits on how much of a request or a new connection is processed | Tests |
+| [Proven panic freedom](#proven-panic-freedom) | Parsing what is received, formatting what is sent, and the steps of a session in between can't panic, whatever the input | A link-time check, in CI |
+| [Fuzzing](#fuzzing) | Both roles driven with generated traffic, and what they send checked against the standard | A fuzzer |
+| [Bounded resources](#bounded-resources) | Fixed buffers, and limits on how much of a request is processed | Tests |
 | [Protocol validation](#protocol-validation) | IEEE 1815-2012 as amended by the technical bulletins | Tests, and [conformance testing](interoperability.mdx#conformance-testing) |
+
+| Around the core | How | Checked by |
+|---|---|---|
 | [TLS](#tls) | rustls, mutual authentication, and only the trust you configure | rustls |
+| [Connections](#connections) | Write timeouts, and limits on what a new connection can hold up | Tests |
+| [Language bindings](#language-bindings) | A thin layer over the safe Rust library | Tests |
 
-## Memory safety
+## The protocol core
 
-The Rust library is written in safe Rust: `unsafe` code is forbidden, which the compiler enforces. The bindings for C,
-C++, .NET and Java are generated from an API schema, with a thin layer of hand-written adapters. They use `unsafe` at
-the boundary with the other language, where they trust the pointers and handles your application passes in. DNP3
-protocol parsing is implemented in the safe Rust library, and the bindings adapt its values and iterators for your
-callbacks.
+### Memory safety
 
-## Restricting sources of panics
+`dnp3-core` is written in safe Rust: `unsafe` code is forbidden, which the compiler enforces. So a malformed message
+can't cause a buffer overflow, a use after free or a data race in it.
+
+### Restricting sources of panics
 
 A panic in Rust ends the task or thread it happens in, so a panic that input can trigger is a denial-of-service
-vulnerability. CI runs `clippy` on the library with these lints denied:
+vulnerability. CI runs `clippy` with these lints denied:
 
 * `unwrap` and `expect` on `Option` and `Result`
 * indexing and slicing that can go out of bounds
@@ -44,13 +55,14 @@ vulnerability. CI runs `clippy` on the library with these lints denied:
 * slicing a string at a position that may not be a character boundary
 * `as` conversions, which can truncate or change sign without warning
 
-Tests may unwrap and index. In the library, the few exceptions are places input can't reach, and each one states why.
+Tests may unwrap and index. Outside them, the few exceptions are places input can't reach, and each one states why.
 
-## Proven panic freedom
+### Proven panic freedom
 
 The lints restrict panics in our own code, but a call into the standard library or a dependency can still panic. So
-CI also proves, at link time, that the steps that parse what the library receives, and format and frame what it sends,
-can't panic **for any input**, including in the standard library and dependency code they call. Each diagram follows a
+CI also proves, at link time, that the steps that parse what the library receives, decide what to do with it, and format
+and frame what it sends can't panic **for any input**, including in the standard library and dependency code they call.
+Each diagram follows a
 request or response down from the bytes received, through the processing in your role, and back up to the bytes sent:
 
 <Tabs
@@ -76,7 +88,8 @@ flowchart TB
         stransport["Transport layer: segmenting fragments"]:::proven
         sapp["Application layer: formatting every request"]:::proven
     end
-    session["Session: scheduling tasks, and matching responses to requests"]:::outside
+    session["Session: scheduling tasks, timeouts, and matching and checking responses"]:::proven
+    async["Async code that calls your callbacks"]:::outside
     extract["Extracting every type of measurement"]:::proven
     handler(["Your ReadHandler"]):::user
     rx --> rlink --> rtransport --> rapp --> session
@@ -84,7 +97,7 @@ flowchart TB
     slink <--> stransport
     stransport <--> sapp
     sapp <--> session
-    session --> extract --> handler
+    session --> async --> extract --> handler
     %% each sending link is listed from the step above to the one below, so the column rises; only its upper arrowhead is drawn
     linkStyle 4,5,6,7 marker-end:none
     classDef proven fill:#d9f2e3,stroke:#1b7f45,color:#0b3d20
@@ -109,14 +122,15 @@ flowchart TB
         stransport["Transport layer: segmenting fragments"]:::proven
         sapp["Application layer: writing events, static values and device attributes"]:::proven
     end
-    session["Session: processing requests, and walking the stored static points and attributes"]:::outside
+    session["Session: timers, checking and answering requests, and selecting events and static values"]:::proven
+    async["Async code that calls your callbacks"]:::outside
     handlers(["Your OutstationApplication and other callbacks"]):::user
     rx --> rlink --> rtransport --> rapp --> session
     tx <--> slink
     slink <--> stransport
     stransport <--> sapp
     sapp <--> session
-    session --- handlers
+    session --- async --- handlers
     %% each sending link is listed from the step above to the one below, so the column rises; only its upper arrowhead is drawn
     linkStyle 4,5,6,7 marker-end:none
     classDef proven fill:#d9f2e3,stroke:#1b7f45,color:#0b3d20
@@ -133,19 +147,18 @@ are code we can't check.
 <details>
 <summary>How the proof works</summary>
 
-The proof uses the [no-panic](https://github.com/dtolnay/no-panic) technique. Each function on the green path is
-compiled so that a reachable panic leaves a reference to a symbol that doesn't exist, and the optimizer removes the
-reference only if it can prove that no path to a panic exists. A test harness calls the functions with input read at
-run time, so the optimizer can't specialize them to known values, and with output buffers of every size from empty to
-far larger than a fragment. If the test binary links, these functions can't panic.
+The proof uses the [no-panic](https://github.com/dtolnay/no-panic) technique. The function that starts each green step
+is compiled so that a reachable panic, in it or in anything it calls, leaves a reference to a symbol that doesn't exist.
+The optimizer removes the reference only if it can prove that no path to a panic exists. A test harness calls these
+functions with input read at run time, so the optimizer can't specialize them to known values, and with output buffers
+of every size from empty to far larger than a fragment. If the test binary links, the steps can't panic.
 
-Where a step calls code the library doesn't own, such as logging, the harness passes a stand-in, so the proof covers the
-step around the call but not the call itself. CI links the test binary twice, the second time with overflow checks on,
-so arithmetic overflow can't panic in these steps either.
+Logging is left out: the harness passes a stand-in for it, or is built without it. CI links the test binary with
+overflow checks off and again with them on, so arithmetic overflow can't panic in these steps either.
 
-The check fails closed: if any of these functions could panic, the test binary doesn't link, and the error names the
-function. We verified this in each layer by temporarily adding a panic that only specific input could reach; each one
-broke the link.
+The check fails closed: if any of these steps could panic, the test binary doesn't link, and the error names the
+function that starts it. We verified this in each layer by temporarily adding a panic that only specific input could
+reach; each one broke the link.
 
 </details>
 
@@ -153,66 +166,54 @@ The `no-panic` job in [CI](https://github.com/stepfunc/dnp3/blob/main/.github/wo
 every pull request and release tag.
 
 :::note What the proof doesn't cover
-The session state machines that schedule the master's tasks and process the outstation's requests, the outstation's
-walks and searches of its stored static points and attributes, the tasks that run each channel, I/O and logging, and
-code you supply, such as a `ReadHandler` or an `OutstationApplication`.
+* **The async code that calls your callbacks.** The technique can't check async functions. While a session handles a
+  message it received, the functions this code calls are proven, but not the code that connects them.
+* **A few steps that allocate memory:** storing a device attribute that the master wrote, and reading a directory's
+  listing or a file's information.
+* **Passing a response's measurements to your `ReadHandler`**. Extracting them from each object header is proven.
+* **Changes your application makes** to a database, or to a master's associations and polls.
+* **What surrounds a session:** the tasks that run each channel, I/O and logging.
+* **Code you supply**, such as a `ReadHandler` or an `OutstationApplication`.
 :::
 
-## Fuzzing
+### Fuzzing
 
-The proof above shows that parsing and formatting can't panic. Fuzzing tests what the master and the outstation do
-with the traffic they receive: the frames and responses they send back, and what they report to your application.
+The proof above shows that these steps can't panic, not that they do the right thing. Fuzzing tests what the master and
+the outstation do with the traffic they receive: the frames and responses they send back, and what they report to your
+application.
 
-Two fuzz targets drive the complete stack through its public API: from raw bytes, through the link, transport and
-application layers, to the session state machines, the database and the event buffers. The fuzzer generates whole
-conversations, with well-formed and malformed requests and responses, corrupted and repeated frames, timeouts,
-reconnects, point updates and configuration changes. After every step, independent checkers test what the library sent
-and reported against rules from the standard and against what the fuzzer sent: frames and sequence numbers, confirms
-and retries, IIN bits, and the values and order of reported events. Together the targets reach over 90% of the lines of
-the protocol core, and we confirm the checkers work by planting bugs in the library and verifying that the fuzzer
+Two fuzz targets, a master and an outstation, drive `dnp3-core` through its public API: from raw bytes, through the
+link, transport and application layers, to the session state machines, the database and the event buffers. The fuzzer
+generates whole conversations, with well-formed and malformed requests and responses, corrupted and repeated frames,
+timeouts, reconnects, point updates and configuration changes. After every step, independent checkers test what the
+library sent and reported against rules from the standard and against what the fuzzer sent: frames and sequence numbers,
+confirms and retries, IIN bits, and the values and order of reported events. Together the targets reach over 90% of the
+lines of `dnp3-core`, and we confirm the checkers work by planting bugs in the library and verifying that the fuzzer
 catches each one.
 
 The targets are in the repository's `fuzz` directory, so you can run them yourself.
 
-## Bounded resources
+### Bounded resources
 
-The buffers that receive DNP3 data are allocated once, at fixed sizes, when a channel is created, and each of its
-connections reuses them. Before the outstation processes any of a request, it checks the object headers of a request
+The buffers that receive DNP3 data are allocated once, at fixed sizes, when a master or an outstation is created, and
+each session reuses them. Before the outstation processes any of a request, it checks the object headers of a request
 other than a READ (`max_non_read_headers`), and the work its headers ask for against a fixed allowance per request, the
 same whatever the size of its database. It accepts a control request only if the echo of its controls fits a response. A
 request over any of these is refused whole instead of consuming the CPU: answered with an error, or ignored if it gets
 no response. The READ selection limit of the database configuration (`max_read_selection`, 64 headers by default) caps
 the memory a READ's selections take.
 
-Each write has a timeout, 30 seconds by default, so a peer that stops reading, or a stalled serial line, can't hold a
-channel forever: the write fails, and the connection closes as it does after any I/O error. Set it with
-`MasterChannelConfig::write_timeout` or `OutstationChannelConfig::write_timeout` in Rust, and `set_write_timeout` in
-the bindings.
-
-The TCP servers also bound what a peer can make them do before a session starts. The outstation server checks each new
-connection against its channels' address filters before anything else, and closes one that no filter matches. It runs
-the TLS handshake of each connection it keeps in a task of its own, and the master server runs the link identification
-your `accept` callback asks for the same way, so a peer that stalls holds up only itself:
-
-| Server | Task | Limit | Default | Each lasts at most |
-|---|---|---|---|---|
-| Outstation | TLS handshake | `max_handshakes` | 16 | 5 seconds |
-| Master | Link identification | `max_tasks` | 128 | Its timeout, 5 seconds by default |
-
-Set `max_handshakes` on the `Server` in Rust and on the `TlsServerConfig` in the bindings, and `max_tasks` on the
-`LinkIdConfig`. The limit applies to each listener. While all of its tasks are taken, the server keeps accepting, closes each new
-connection that needs a task, and serves the others; the closed peers retry. Peers that stall on purpose can still take
-every task and refuse legitimate connections until they time out. On an untrusted network, give each outstation channel
-a filter naming its masters' addresses instead of accepting any address, and have the master server's `accept` callback
-reject addresses it doesn't expect.
-
-## Protocol validation
+### Protocol validation
 
 The library follows IEEE 1815-2012 as amended by the DNP Users Group technical bulletins. Requests and responses that
 don't follow the standard are rejected, or answered with the error it prescribes, and select-before-operate is enforced
 strictly. [Conformance testing](interoperability.mdx#conformance-testing) checks this behavior.
 
-## TLS
+## Around the core
+
+The `dnp3` crate connects `dnp3-core` to the network. It forbids `unsafe` code and denies the same sources of panics.
+
+### TLS
 
 TLS is implemented with [rustls](https://github.com/rustls/rustls), not OpenSSL, and is mutually authenticated.
 
@@ -223,5 +224,35 @@ TLS is implemented with [rustls](https://github.com/rustls/rustls), not OpenSSL,
 * TLS sessions aren't resumed. Every connection makes a full handshake, which checks the peer's certificate, so
   a peer can't reconnect once its certificate has expired.
 
-A server's handshakes run in a limited number of tasks, as [Bounded resources](#bounded-resources) describes. See
+A server's handshakes run in a limited number of tasks, as [Connections](#connections) describes. See
 [TLS](../api/tls.mdx) for configuration.
+
+### Connections
+
+Each write has a timeout, 30 seconds by default, so a peer that stops reading, or a stalled serial line, can't hold a
+channel forever: the write fails, and the connection closes as it does after any I/O error. Set it with
+`MasterChannelConfig::write_timeout` or `OutstationChannelConfig::write_timeout` in Rust, and `set_write_timeout` in
+the bindings.
+
+The TCP servers bound what a peer can make them do before a session starts. The outstation server checks each new
+connection against its channels' address filters before anything else, and closes one that no filter matches. It runs
+the TLS handshake of each connection it keeps in a task of its own, and the master server runs the link identification
+your `accept` callback asks for the same way, so a peer that stalls holds up only itself:
+
+| Server | Task | Limit | Default | Each lasts at most |
+|---|---|---|---|---|
+| Outstation | TLS handshake | `max_handshakes` | 16 | 5 seconds |
+| Master | Link identification | `max_tasks` | 128 | Its timeout, 5 seconds by default |
+
+Set `max_handshakes` on the `Server` in Rust and on the `TlsServerConfig` in the bindings, and `max_tasks` on the
+`LinkIdConfig`. The limit applies to each listener. While all of its tasks are taken, the server keeps accepting, closes
+each new connection that needs a task, and serves the others; the closed peers retry. Peers that stall on purpose can
+still take every task and refuse legitimate connections until they time out. On an untrusted network, give each
+outstation channel a filter naming its masters' addresses instead of accepting any address, and have the master server's
+`accept` callback reject addresses it doesn't expect.
+
+### Language bindings
+
+The bindings for C, C++, .NET and Java are generated from an API schema, with a thin layer of hand-written adapters.
+They use `unsafe` at the boundary with the other language, where they trust the pointers and handles your application
+passes in. They don't parse DNP3 themselves: they adapt the values and iterators of the Rust library for your callbacks.
