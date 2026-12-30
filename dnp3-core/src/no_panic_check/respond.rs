@@ -40,7 +40,7 @@
 //! - [`discard`]: `remove_unselected_by_class`
 //! - [`static_points`]: `write_points` for every static type and analog input dead-bands, with any
 //!   points, default and requested variations, and range: the choice and promotion of each
-//!   point's variation, every static encoder, packing of bits and double bits, and the range to
+//!   point's variation, writing every one, packing of bits and double bits, and the range to
 //!   resume at when a point doesn't fit. A continuation is another call with the rest of the
 //!   range, which the input ranges already include
 //! - [`attributes`]: `write_attr_list` (g0v255) for any set and list, and `write_attribute` for

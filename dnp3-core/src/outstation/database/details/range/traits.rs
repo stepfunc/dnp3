@@ -5,76 +5,12 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::measurement::*;
-use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::*;
 use crate::outstation::database::config::*;
+use crate::outstation::database::details::range::writer::RangeWriter;
 use crate::outstation::database::variations::*;
+use crate::util::BadWrite;
 use crate::util::float::{f64_to_f32, round_to_u16, round_to_u32};
-
-/// A measurement written as one bit of a packed variation
-pub(crate) trait ToBit {
-    fn to_bit(&self) -> bool;
-}
-
-/// A measurement written as two bits of a packed variation
-pub(crate) trait ToDoubleBit {
-    fn to_double_bit(&self) -> DoubleBit;
-}
-
-impl ToBit for BinaryInput {
-    fn to_bit(&self) -> bool {
-        self.value
-    }
-}
-
-impl ToBit for BinaryOutputStatus {
-    fn to_bit(&self) -> bool {
-        self.value
-    }
-}
-
-/// A measurement written as the bytes of an octet string
-pub(crate) trait ToOctets {
-    fn to_octets(&self) -> &[u8];
-}
-
-impl ToOctets for OctetString {
-    fn to_octets(&self) -> &[u8] {
-        self.value()
-    }
-}
-
-impl ToDoubleBit for DoubleBitBinaryInput {
-    fn to_double_bit(&self) -> DoubleBit {
-        self.value
-    }
-}
-
-/// Writes a static value in the encoding its variation chooses
-pub(crate) trait StaticEncoder<T> {
-    type Output;
-
-    /// a fixed-size variation
-    fn fixed<V>(self) -> Self::Output
-    where
-        V: FixedSizeVariation,
-        T: ToVariation<V>;
-
-    /// a packed variation of one bit per value
-    fn bits(self, variation: Variation) -> Self::Output
-    where
-        T: ToBit;
-
-    /// a packed variation of two bits per value
-    fn double_bits(self, variation: Variation) -> Self::Output
-    where
-        T: ToDoubleBit;
-
-    /// an octet string, whose variation is its length
-    fn octet_string(self) -> Self::Output
-    where
-        T: ToOctets;
-}
 
 pub(crate) trait StaticVariation<T>: Copy {
     // most of the time this just returns itself
@@ -84,13 +20,8 @@ pub(crate) trait StaticVariation<T>: Copy {
         *self
     }
 
-    /// apply the encoder to the encoding of this variation
-    ///
-    /// Each variation names its encoding once: the type a fixed-size variation is written as,
-    /// or the wire variation of a packed one.
-    fn encode<E>(self, encoder: E) -> E::Output
-    where
-        E: StaticEncoder<T>;
+    /// Write `value` at `index` in the encoding of this variation, failing if it doesn't fit
+    fn write(self, writer: &mut RangeWriter, index: u16, value: &T) -> Result<(), BadWrite>;
 }
 
 impl StaticVariation<BinaryInput> for StaticBinaryInputVariation {
@@ -106,13 +37,15 @@ impl StaticVariation<BinaryInput> for StaticBinaryInputVariation {
         }
     }
 
-    fn encode<E>(self, encoder: E) -> E::Output
-    where
-        E: StaticEncoder<BinaryInput>,
-    {
+    fn write(
+        self,
+        writer: &mut RangeWriter,
+        index: u16,
+        value: &BinaryInput,
+    ) -> Result<(), BadWrite> {
         match self {
-            Self::Group1Var1 => encoder.bits(Variation::Group1Var1),
-            Self::Group1Var2 => encoder.fixed::<Group1Var2>(),
+            Self::Group1Var1 => writer.write_packed(index, Variation::Group1Var1, value.value),
+            Self::Group1Var2 => writer.write_fixed::<Group1Var2, _>(index, value),
         }
     }
 }
@@ -130,13 +63,15 @@ impl StaticVariation<DoubleBitBinaryInput> for StaticDoubleBitBinaryInputVariati
         }
     }
 
-    fn encode<E>(self, encoder: E) -> E::Output
-    where
-        E: StaticEncoder<DoubleBitBinaryInput>,
-    {
+    fn write(
+        self,
+        writer: &mut RangeWriter,
+        index: u16,
+        value: &DoubleBitBinaryInput,
+    ) -> Result<(), BadWrite> {
         match self {
-            Self::Group3Var1 => encoder.double_bits(Variation::Group3Var1),
-            Self::Group3Var2 => encoder.fixed::<Group3Var2>(),
+            Self::Group3Var1 => writer.write_packed(index, Variation::Group3Var1, value.value),
+            Self::Group3Var2 => writer.write_fixed::<Group3Var2, _>(index, value),
         }
     }
 }
@@ -154,13 +89,15 @@ impl StaticVariation<BinaryOutputStatus> for StaticBinaryOutputStatusVariation {
         }
     }
 
-    fn encode<E>(self, encoder: E) -> E::Output
-    where
-        E: StaticEncoder<BinaryOutputStatus>,
-    {
+    fn write(
+        self,
+        writer: &mut RangeWriter,
+        index: u16,
+        value: &BinaryOutputStatus,
+    ) -> Result<(), BadWrite> {
         match self {
-            Self::Group10Var1 => encoder.bits(Variation::Group10Var1),
-            Self::Group10Var2 => encoder.fixed::<Group10Var2>(),
+            Self::Group10Var1 => writer.write_packed(index, Variation::Group10Var1, value.value),
+            Self::Group10Var2 => writer.write_fixed::<Group10Var2, _>(index, value),
         }
     }
 }
@@ -178,28 +115,22 @@ impl StaticVariation<Counter> for StaticCounterVariation {
         }
     }
 
-    fn encode<E>(self, encoder: E) -> E::Output
-    where
-        E: StaticEncoder<Counter>,
-    {
+    fn write(self, writer: &mut RangeWriter, index: u16, value: &Counter) -> Result<(), BadWrite> {
         match self {
-            StaticCounterVariation::Group20Var1 => encoder.fixed::<Group20Var1>(),
-            StaticCounterVariation::Group20Var2 => encoder.fixed::<Group20Var2>(),
-            StaticCounterVariation::Group20Var5 => encoder.fixed::<Group20Var5>(),
-            StaticCounterVariation::Group20Var6 => encoder.fixed::<Group20Var6>(),
+            Self::Group20Var1 => writer.write_fixed::<Group20Var1, _>(index, value),
+            Self::Group20Var2 => writer.write_fixed::<Group20Var2, _>(index, value),
+            Self::Group20Var5 => writer.write_fixed::<Group20Var5, _>(index, value),
+            Self::Group20Var6 => writer.write_fixed::<Group20Var6, _>(index, value),
         }
     }
 }
 
 impl StaticVariation<f64> for AnalogInputDeadBandVariation {
-    fn encode<E>(self, encoder: E) -> E::Output
-    where
-        E: StaticEncoder<f64>,
-    {
+    fn write(self, writer: &mut RangeWriter, index: u16, value: &f64) -> Result<(), BadWrite> {
         match self {
-            AnalogInputDeadBandVariation::Group34Var1 => encoder.fixed::<Group34Var1>(),
-            AnalogInputDeadBandVariation::Group34Var2 => encoder.fixed::<Group34Var2>(),
-            AnalogInputDeadBandVariation::Group34Var3 => encoder.fixed::<Group34Var3>(),
+            Self::Group34Var1 => writer.write_fixed::<Group34Var1, _>(index, value),
+            Self::Group34Var2 => writer.write_fixed::<Group34Var2, _>(index, value),
+            Self::Group34Var3 => writer.write_fixed::<Group34Var3, _>(index, value),
         }
     }
 }
@@ -249,17 +180,19 @@ impl StaticVariation<FrozenCounter> for StaticFrozenCounterVariation {
         }
     }
 
-    fn encode<E>(self, encoder: E) -> E::Output
-    where
-        E: StaticEncoder<FrozenCounter>,
-    {
+    fn write(
+        self,
+        writer: &mut RangeWriter,
+        index: u16,
+        value: &FrozenCounter,
+    ) -> Result<(), BadWrite> {
         match self {
-            StaticFrozenCounterVariation::Group21Var1 => encoder.fixed::<Group21Var1>(),
-            StaticFrozenCounterVariation::Group21Var2 => encoder.fixed::<Group21Var2>(),
-            StaticFrozenCounterVariation::Group21Var5 => encoder.fixed::<Group21Var5>(),
-            StaticFrozenCounterVariation::Group21Var6 => encoder.fixed::<Group21Var6>(),
-            StaticFrozenCounterVariation::Group21Var9 => encoder.fixed::<Group21Var9>(),
-            StaticFrozenCounterVariation::Group21Var10 => encoder.fixed::<Group21Var10>(),
+            Self::Group21Var1 => writer.write_fixed::<Group21Var1, _>(index, value),
+            Self::Group21Var2 => writer.write_fixed::<Group21Var2, _>(index, value),
+            Self::Group21Var5 => writer.write_fixed::<Group21Var5, _>(index, value),
+            Self::Group21Var6 => writer.write_fixed::<Group21Var6, _>(index, value),
+            Self::Group21Var9 => writer.write_fixed::<Group21Var9, _>(index, value),
+            Self::Group21Var10 => writer.write_fixed::<Group21Var10, _>(index, value),
         }
     }
 }
@@ -280,41 +213,47 @@ impl StaticVariation<AnalogInput> for StaticAnalogInputVariation {
         }
     }
 
-    fn encode<E>(self, encoder: E) -> E::Output
-    where
-        E: StaticEncoder<AnalogInput>,
-    {
+    fn write(
+        self,
+        writer: &mut RangeWriter,
+        index: u16,
+        value: &AnalogInput,
+    ) -> Result<(), BadWrite> {
         match self {
-            StaticAnalogInputVariation::Group30Var1 => encoder.fixed::<Group30Var1>(),
-            StaticAnalogInputVariation::Group30Var2 => encoder.fixed::<Group30Var2>(),
-            StaticAnalogInputVariation::Group30Var3 => encoder.fixed::<Group30Var3>(),
-            StaticAnalogInputVariation::Group30Var4 => encoder.fixed::<Group30Var4>(),
-            StaticAnalogInputVariation::Group30Var5 => encoder.fixed::<Group30Var5>(),
-            StaticAnalogInputVariation::Group30Var6 => encoder.fixed::<Group30Var6>(),
+            Self::Group30Var1 => writer.write_fixed::<Group30Var1, _>(index, value),
+            Self::Group30Var2 => writer.write_fixed::<Group30Var2, _>(index, value),
+            Self::Group30Var3 => writer.write_fixed::<Group30Var3, _>(index, value),
+            Self::Group30Var4 => writer.write_fixed::<Group30Var4, _>(index, value),
+            Self::Group30Var5 => writer.write_fixed::<Group30Var5, _>(index, value),
+            Self::Group30Var6 => writer.write_fixed::<Group30Var6, _>(index, value),
         }
     }
 }
 
 impl StaticVariation<AnalogOutputStatus> for StaticAnalogOutputStatusVariation {
-    fn encode<E>(self, encoder: E) -> E::Output
-    where
-        E: StaticEncoder<AnalogOutputStatus>,
-    {
+    fn write(
+        self,
+        writer: &mut RangeWriter,
+        index: u16,
+        value: &AnalogOutputStatus,
+    ) -> Result<(), BadWrite> {
         match self {
-            StaticAnalogOutputStatusVariation::Group40Var1 => encoder.fixed::<Group40Var1>(),
-            StaticAnalogOutputStatusVariation::Group40Var2 => encoder.fixed::<Group40Var2>(),
-            StaticAnalogOutputStatusVariation::Group40Var3 => encoder.fixed::<Group40Var3>(),
-            StaticAnalogOutputStatusVariation::Group40Var4 => encoder.fixed::<Group40Var4>(),
+            Self::Group40Var1 => writer.write_fixed::<Group40Var1, _>(index, value),
+            Self::Group40Var2 => writer.write_fixed::<Group40Var2, _>(index, value),
+            Self::Group40Var3 => writer.write_fixed::<Group40Var3, _>(index, value),
+            Self::Group40Var4 => writer.write_fixed::<Group40Var4, _>(index, value),
         }
     }
 }
 
 impl StaticVariation<OctetString> for StaticOctetStringVariation {
-    fn encode<E>(self, encoder: E) -> E::Output
-    where
-        E: StaticEncoder<OctetString>,
-    {
-        encoder.octet_string()
+    fn write(
+        self,
+        writer: &mut RangeWriter,
+        index: u16,
+        value: &OctetString,
+    ) -> Result<(), BadWrite> {
+        writer.write_octets(index, value)
     }
 }
 

@@ -813,7 +813,7 @@ where
         // first determine what variation should be written
         let selected = variation.unwrap_or(default).promote(value);
 
-        if writer.write(index, value, selected).is_err() {
+        if selected.write(&mut writer, index, value).is_err() {
             // ran out of space, tell calling code to resume at this index, which the
             // range always includes
             return range.resume_at(index).map_or(Ok(()), Err);
