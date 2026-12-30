@@ -216,18 +216,14 @@ async fn run_session(
     }
 }
 
-/// Write the bytes `chunk` offers, and each frame that follows them
-async fn transmit(socket: &mut TcpSocket<'_>, mut chunk: Transmit<'_, Core>) -> Result<(), Closed> {
-    loop {
-        socket
-            .write_all(chunk.chunk().bytes())
-            .await
-            .map_err(|_| Closed)?;
-        match chunk.written(now()) {
-            Some(next) => chunk = next,
-            None => return Ok(()),
-        }
-    }
+/// Write the frame `chunk` offers; the next poll offers the one that follows it, if any
+async fn transmit(socket: &mut TcpSocket<'_>, chunk: Transmit<'_, Core>) -> Result<(), Closed> {
+    socket
+        .write_all(chunk.chunk().bytes())
+        .await
+        .map_err(|_| Closed)?;
+    chunk.written(now());
+    Ok(())
 }
 
 /// Read into the space `read` lends until bytes arrive, the core's deadline or the next input

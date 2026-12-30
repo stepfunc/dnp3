@@ -23,7 +23,7 @@ Timestamps are milliseconds since boot, marked unsynchronized.
 
 | | F091RC | H723ZG |
 |---|---|---|
-| Flash (code and read-only data) | 138,752 bytes | 160,560 bytes |
+| Flash (code and read-only data) | 132,856 bytes | 154,508 bytes |
 | Statics | 2,828 bytes | 20,796 bytes |
 | Heap, high-water mark | 8,876 of 14,336 bytes | not yet measured on the board |
 | Stack, deepest | 5,156 bytes | not yet measured on the board |

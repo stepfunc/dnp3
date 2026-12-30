@@ -151,16 +151,11 @@ async fn main(_spawner: Spawner) -> ! {
     }
 }
 
-/// Write the bytes `chunk` offers, and each frame that follows them
-async fn transmit(tx: &mut UartTx<'static, Async>, mut chunk: Transmit<'_, Core>) {
-    loop {
-        // a failed write leaves part of a frame on the wire, which the master discards
-        let _ = tx.write(chunk.chunk().bytes()).await;
-        match chunk.written(now()) {
-            Some(next) => chunk = next,
-            None => return,
-        }
-    }
+/// Write the frame `chunk` offers; the next poll offers the one that follows it, if any
+async fn transmit(tx: &mut UartTx<'static, Async>, chunk: Transmit<'_, Core>) {
+    // a failed write leaves part of a frame on the wire, which the master discards
+    let _ = tx.write(chunk.chunk().bytes()).await;
+    chunk.written(now());
 }
 
 /// Read into the space `read` lends until bytes arrive, the core's deadline or the next input
