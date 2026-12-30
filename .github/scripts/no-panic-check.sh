@@ -17,13 +17,12 @@
 set -euo pipefail
 
 # link the library's tests with the features in $1, and check that the binary holds exactly the
-# harnesses in $2, sorted as LC_ALL=C sort orders them. A diff means it doesn't; pipefail fails on
-# cargo or sort too
+# harnesses in $2. A diff means it doesn't; pipefail fails on cargo or sort too
 check() {
   cargo test -p dnp3-core --features "$1" --lib --release \
     -- --list --format terse no_panic_check:: |
     LC_ALL=C sort |
-    diff -u <(printf '%s\n' "$2") -
+    diff -u <(printf '%s\n' "$2" | LC_ALL=C sort) -
 }
 
 # as dnp3 ships it
@@ -35,8 +34,9 @@ no_panic_check::respond::responses_with_unknown_input: test
 no_panic_check::rfc3339::rfc3339_with_unknown_input: test'
 check std,tracing "$harnesses"
 
-# without logging, which the check can't see into, the outstation's whole poll too
+# without logging, which the check can't see into, the sessions of both roles too
 check std "$harnesses
+no_panic_check::master_session::master_sessions_with_unknown_input: test
 no_panic_check::session::outstation_sessions_with_unknown_input: test"
 
 # the canary must fail to link, and on its own panic rather than for some other reason

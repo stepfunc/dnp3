@@ -10,6 +10,23 @@ use crate::app::Timestamp;
 
 const NANOS_PER_SEC: u32 = 1_000_000_000;
 
+/// `a - b`, or `None` if `b` is longer
+///
+/// This is [`Duration::checked_sub`] without its carry into the seconds, which can't happen, but
+/// the no-panic check can't tell.
+pub(crate) fn checked_sub(a: Duration, b: Duration) -> Option<Duration> {
+    let secs = a.as_secs().checked_sub(b.as_secs())?;
+    let (a, b) = (a.subsec_nanos(), b.subsec_nanos());
+    let (secs, nanos) = match a.checked_sub(b) {
+        Some(nanos) => (secs, nanos),
+        None => (
+            secs.checked_sub(1)?,
+            NANOS_PER_SEC.saturating_sub(b).saturating_add(a),
+        ),
+    };
+    Duration::from_secs(secs).checked_add(Duration::from_nanos(nanos.into()))
+}
+
 /// A point in time on a clock that never goes backwards, measured from an epoch you choose
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MonotonicTime(Duration);
@@ -37,18 +54,7 @@ impl MonotonicTime {
 
     /// Duration elapsed since `earlier`, or `None` if `self < earlier`.
     pub(crate) fn checked_duration_since(self, earlier: Self) -> Option<Duration> {
-        // not `Duration::checked_sub`, whose carry the no-panic check can't tell is impossible
-        let (now, earlier) = (self.0, earlier.0);
-        let secs = now.as_secs().checked_sub(earlier.as_secs())?;
-        let (now, earlier) = (now.subsec_nanos(), earlier.subsec_nanos());
-        let (secs, nanos) = match now.checked_sub(earlier) {
-            Some(nanos) => (secs, nanos),
-            None => (
-                secs.checked_sub(1)?,
-                NANOS_PER_SEC.saturating_sub(earlier).saturating_add(now),
-            ),
-        };
-        Duration::from_secs(secs).checked_add(Duration::from_nanos(nanos.into()))
+        checked_sub(self.0, earlier.0)
     }
 }
 

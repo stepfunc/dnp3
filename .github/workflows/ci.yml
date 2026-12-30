@@ -257,7 +257,7 @@ jobs:
   # Check that the parsers can't panic for any input, and the encoders, the outstation's event
   # buffer and deferred READ storage for any value, database and output buffer up to 16 MiB
   # (dnp3-core/src/no_panic_check/). Each step links them twice: with std and tracing, as dnp3 uses
-  # it, and without logging, which adds the outstation's whole poll. One step has arithmetic
+  # it, and without logging, which adds the sessions of both roles. One step has arithmetic
   # overflow checks off as in release, the other on as in debug. The proof comes from the optimizer, so it
   # depends on the toolchain rust-toolchain.toml pins: a new one can lose an optimization and fail
   # the link without any change to the code. dnp3-core links with fat LTO: with thin LTO, whether a
@@ -281,7 +281,7 @@ jobs:
         # TEMPORARY(2.0): keep only the condition on the event
         if: github.event_name == 'pull_request' && github.base_ref != '2.0' # zizmor: ignore[cache-poisoning]
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Link the parsers, encoders, responses and the outstation's poll with the no-panic check
+      - name: Link the parsers, encoders, responses and sessions with the no-panic check
         # TEMPORARY(2.0): remove this condition
         if: (github.event_name != 'pull_request' || github.base_ref != '2.0')
         run: .github/scripts/no-panic-check.sh

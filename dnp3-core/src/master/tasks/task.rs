@@ -4,8 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::future::Future;
-
 use crate::app::EventClasses;
 use crate::app::FunctionCode;
 use crate::app::ResponseHeader;
@@ -165,12 +163,6 @@ pub(crate) trait ResponseTask {
 
     fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail>;
 
-    /// Handle the response to the last request
-    fn on_response(
-        &mut self,
-        response: Response<'_>,
-    ) -> impl Future<Output = Result<Step<Self::Output>, Self::Error>>;
-
     /// Report the outcome to whoever is waiting for it
     fn complete(self, result: Result<Self::Output, Self::Error>);
 }
@@ -248,30 +240,28 @@ impl RequestError for FileErrorDetail {
 /// nothing once it's done, or the error it failed with. Its requester was told of either end
 pub(crate) type Responded<A, S> = Result<Option<NonReadTask<A, S>>, TaskErrorDetail>;
 
-/// Handle a response, completing the task unless it has another request to send, which `next` wraps
-// an `async fn` would add 104 bytes to the future of the master's `Input::handle`
-pub(crate) fn respond<'a, A, S, T, N>(
-    mut task: T,
-    response: Response<'a>,
+/// Go on with a task after the step its response led to: complete it, unless it has another request
+/// to send, which `next` wraps
+pub(crate) fn proceed<A, S, T, N>(
+    task: T,
+    result: Result<Step<T::Output>, T::Error>,
     next: N,
-) -> impl Future<Output = Responded<A, S>> + 'a
+) -> Responded<A, S>
 where
     A: MasterApplication,
     S: Completions,
-    T: ResponseTask + 'a,
-    N: FnOnce(T) -> NonReadTask<A, S> + 'a,
+    T: ResponseTask,
+    N: FnOnce(T) -> NonReadTask<A, S>,
 {
-    async move {
-        match task.on_response(response).await {
-            Ok(Step::Next) => Ok(Some(next(task))),
-            Ok(Step::Done(output)) => {
-                task.complete(Ok(output));
-                Ok(None)
-            }
-            Err(err) => {
-                task.complete(Err(err));
-                Err(err.task_error())
-            }
+    match result {
+        Ok(Step::Next) => Ok(Some(next(task))),
+        Ok(Step::Done(output)) => {
+            task.complete(Ok(output));
+            Ok(None)
+        }
+        Err(err) => {
+            task.complete(Err(err));
+            Err(err.task_error())
         }
     }
 }
@@ -315,6 +305,22 @@ impl<R: OneShotRequest, D> OneShot<R, D> {
     }
 }
 
+impl<R: OneShotRequest, D: Complete<OneShotResult<R>>> OneShot<R, D> {
+    /// Complete the task with its response: one always ends it
+    pub(crate) fn respond<A: MasterApplication, S: Completions>(
+        self,
+        response: Response<'_>,
+    ) -> Responded<A, S> {
+        let result = self.request.parse(response);
+        let ended = result
+            .as_ref()
+            .map(|_| None)
+            .map_err(|err| err.task_error());
+        self.complete(result);
+        ended
+    }
+}
+
 impl<A: MasterApplication, S: Completions, R: OneShotRequest> From<OneShotTask<R, S>>
     for Task<A, S>
 {
@@ -337,10 +343,6 @@ impl<R: OneShotRequest, D: Complete<OneShotResult<R>>> ResponseTask for OneShot<
 
     fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         self.request.write(writer)
-    }
-
-    async fn on_response(&mut self, response: Response<'_>) -> Result<Step<R::Output>, R::Error> {
-        self.request.parse(response).map(Step::Done)
     }
 
     fn complete(self, result: Result<R::Output, R::Error>) {

@@ -142,12 +142,17 @@ fn handle(input: Input<'_, Core>, now: Now) {
     black_box(matches!(result, Poll::Ready(())));
 }
 
-fn period(source: &mut Source) -> Period {
-    Period::saturating(Duration::from_millis(source.u64()))
+/// Every duration, not only whole milliseconds, whose narrower range the optimizer would use
+fn duration(source: &mut Source) -> Duration {
+    Duration::from_nanos(source.u64()).saturating_add(Duration::from_secs(source.u64()))
+}
+
+pub(super) fn period(source: &mut Source) -> Period {
+    Period::saturating(duration(source))
 }
 
 /// What `value` draws, or none
-fn maybe<T, F: FnOnce(&mut Source) -> T>(source: &mut Source, value: F) -> Option<T> {
+pub(super) fn maybe<T, F: FnOnce(&mut Source) -> T>(source: &mut Source, value: F) -> Option<T> {
     if source.bool() {
         Some(value(source))
     } else {
@@ -206,10 +211,9 @@ fn transport(source: &mut Source) -> OutstationTransport {
     }
 }
 
-fn now(source: &mut Source) -> Now {
-    // every duration, not only whole milliseconds, whose narrower range the optimizer would use
-    let time = Duration::from_nanos(source.u64()).saturating_add(Duration::from_secs(source.u64()));
-    Now::new(MonotonicTime::from_elapsed(time), None)
+pub(super) fn now(source: &mut Source) -> Now {
+    let time = MonotonicTime::from_elapsed(duration(source));
+    Now::new(time, maybe(source, |source| Timestamp::new(source.u64())))
 }
 
 fn step(session: &mut OutstationSession<'_>, source: &mut Source) {

@@ -22,7 +22,7 @@ use crate::link::layer::{Layer, Local};
 use crate::link::parser::{FramePayload, LinkIdentity, Parser};
 use crate::link::reader::{Reader, Step};
 use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode, LinkReadMode, LinkRole};
-use crate::master::extract::{Extracted, ProcessableResponse, extract_header};
+use crate::master::extract::{Delivered, Extracted, ProcessableResponse, extract_header};
 use crate::master::{HeaderInfo, ReadHandler};
 use crate::transport::assembler::Assembler;
 use crate::transport::header::Header;
@@ -162,11 +162,15 @@ impl ReadHandler for Drain {
 #[no_panic::no_panic]
 fn extract(objects: HeaderCollection) {
     let mut cto = None;
+    let mut delivered = Delivered::default();
     for header in objects.iter() {
-        if let Extracted::Cto(x) = extract_header(&header, cto, &mut Drain) {
-            cto = Some(x);
+        match extract_header(&header, cto, &mut Drain) {
+            Extracted::Handled { events } => delivered.add(&header, events),
+            Extracted::Cto(x) => cto = Some(x),
+            Extracted::Ignored => {}
         }
     }
+    black_box(delivered);
 }
 
 /// the master's check that it can process a response

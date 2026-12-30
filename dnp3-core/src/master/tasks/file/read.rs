@@ -257,6 +257,58 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
         Self { settings, state }
     }
 
+    /// Handle the response to the last request
+    pub(crate) async fn on_response(
+        &mut self,
+        response: Response<'_>,
+    ) -> Result<Step<()>, FileErrorDetail> {
+        let header = response
+            .get_only_object_header()
+            .map_err(FileErrorDetail::from);
+
+        match self.state {
+            State::GetAuth(_) => {
+                self.state = State::Open(parse_auth_response(header?)?);
+                Ok(Step::Next)
+            }
+            State::Open(_) => {
+                let file = parse_open_response(header?)?;
+                if self.settings.reader.opened(file.file_size).is_abort() {
+                    warn!("File transfer aborted by user");
+                    self.end_early(file.file_handle, FileErrorDetail::AbortByUser);
+                } else {
+                    self.state = State::Read(ReadState::new(file.file_handle));
+                }
+                Ok(Step::Next)
+            }
+            State::Read(rs) => {
+                let result = match header {
+                    Ok(header) => Self::handle_read_response(&mut self.settings, rs, header).await,
+                    Err(err) => Err(err),
+                };
+                match result {
+                    Ok(None) => {
+                        self.settings.reader.completed();
+                        self.state = State::Close(rs.handle, None);
+                    }
+                    Ok(Some(rs)) => self.state = State::Read(rs),
+                    // the outstation reported the error and closed the file, so there's nothing to
+                    // close
+                    Err(err @ FileErrorDetail::BadStatus(_)) => return Err(err),
+                    Err(err) => self.end_early(rs.handle, err),
+                }
+                Ok(Step::Next)
+            }
+            State::Close(handle, ref mut early) => {
+                let closed = header.and_then(|header| check_close_response(handle, header));
+                match early.take() {
+                    None => closed.map(Step::Done),
+                    Some(err) => closed_early(err, closed).map(Step::Done),
+                }
+            }
+        }
+    }
+
     /// Abort the reader with `err`, and close the file once without retries
     fn end_early(&mut self, handle: FileHandle, err: FileErrorDetail) {
         self.settings.reader.aborted(err);
@@ -270,10 +322,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
         mut rs: ReadState,
         header: ObjectHeader<'a>,
     ) -> impl Future<Output = Result<Option<ReadState>, FileErrorDetail>> + 'a {
-        let block = file_block(&rs, header).and_then(|obj| {
-            rs.receive(&obj, settings.max_block_size, settings.max_size)?;
-            Ok(obj)
-        });
+        let block = receive_block(settings, &mut rs, header);
         async move {
             let obj = block?;
             if settings
@@ -288,6 +337,17 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
             rs.next()
         }
     }
+}
+
+/// The block a READ response carries, checked and recorded in `rs` as received
+fn receive_block<'a, F: FileReader, D: Complete<DirectoryResult>>(
+    settings: &Settings<F, D>,
+    rs: &mut ReadState,
+    header: ObjectHeader<'a>,
+) -> Result<Group70Var5<'a>, FileErrorDetail> {
+    let obj = file_block(rs, header)?;
+    rs.receive(&obj, settings.max_block_size, settings.max_size)?;
+    Ok(obj)
 }
 
 /// The block of file data a READ response carries, or the error status the outstation reports
@@ -348,54 +408,6 @@ impl<F: FileReader, D: Complete<DirectoryResult>> ResponseTask for FileReadTask<
         Ok(result?)
     }
 
-    async fn on_response(&mut self, response: Response<'_>) -> Result<Step<()>, FileErrorDetail> {
-        let header = response
-            .get_only_object_header()
-            .map_err(FileErrorDetail::from);
-
-        match self.state {
-            State::GetAuth(_) => {
-                self.state = State::Open(parse_auth_response(header?)?);
-                Ok(Step::Next)
-            }
-            State::Open(_) => {
-                let file = parse_open_response(header?)?;
-                if self.settings.reader.opened(file.file_size).is_abort() {
-                    warn!("File transfer aborted by user");
-                    self.end_early(file.file_handle, FileErrorDetail::AbortByUser);
-                } else {
-                    self.state = State::Read(ReadState::new(file.file_handle));
-                }
-                Ok(Step::Next)
-            }
-            State::Read(rs) => {
-                let result = match header {
-                    Ok(header) => Self::handle_read_response(&mut self.settings, rs, header).await,
-                    Err(err) => Err(err),
-                };
-                match result {
-                    Ok(None) => {
-                        self.settings.reader.completed();
-                        self.state = State::Close(rs.handle, None);
-                    }
-                    Ok(Some(rs)) => self.state = State::Read(rs),
-                    // the outstation reported the error and closed the file, so there's nothing to
-                    // close
-                    Err(err @ FileErrorDetail::BadStatus(_)) => return Err(err),
-                    Err(err) => self.end_early(rs.handle, err),
-                }
-                Ok(Step::Next)
-            }
-            State::Close(handle, ref mut early) => {
-                let closed = header.and_then(|header| check_close_response(handle, header));
-                match early.take() {
-                    None => closed.map(Step::Done),
-                    Some(err) => closed_early(err, closed).map(Step::Done),
-                }
-            }
-        }
-    }
-
     fn complete(mut self, result: Result<(), FileErrorDetail>) {
         if let Err(err) = result {
             if let State::Close(_, Some(early)) = self.state {
@@ -424,6 +436,46 @@ fn closed_early(
         | FileErrorDetail::BadBlockNum
         | FileErrorDetail::BadBlockSize
         | FileErrorDetail::Task(_) => Err(err),
+    }
+}
+
+#[cfg(all(test, dnp3_no_panic, not(any(feature = "tracing", feature = "log"))))]
+mod no_panic_steps {
+    use super::*;
+
+    impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
+        /// What [`Self::on_response`] does with `response`, but for passing a block to the
+        /// reader, and completing it, which for a directory allocates the listing
+        pub(crate) fn run_steps(
+            &mut self,
+            response: Response<'_>,
+        ) -> Result<Step<()>, FileErrorDetail> {
+            let header = response.get_only_object_header()?;
+            match self.state {
+                State::GetAuth(_) => self.state = State::Open(parse_auth_response(header)?),
+                State::Open(_) => {
+                    let file = parse_open_response(header)?;
+                    self.state = State::Read(ReadState::new(file.file_handle));
+                }
+                State::Read(mut rs) => {
+                    let block = receive_block(&self.settings, &mut rs, header);
+                    match block.and_then(|_| rs.next()) {
+                        Ok(Some(rs)) => self.state = State::Read(rs),
+                        Ok(None) => self.state = State::Close(rs.handle, None),
+                        Err(err) => self.end_early(rs.handle, err),
+                    }
+                }
+                State::Close(handle, early) => {
+                    let closed = check_close_response(handle, header);
+                    return match early {
+                        None => closed,
+                        Some(err) => closed_early(err, closed),
+                    }
+                    .map(Step::Done);
+                }
+            }
+            Ok(Step::Next)
+        }
     }
 }
 
