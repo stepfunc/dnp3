@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use crate::app::Period;
@@ -43,6 +43,7 @@ impl PollId {
 
 /// A periodic poll of an association
 struct Poll {
+    serial: u64,
     /// Read request to perform
     request: PollRequest,
     /// Period to wait between two polls
@@ -84,16 +85,14 @@ fn after(period: Period, now: MonotonicTime) -> Option<MonotonicTime> {
     now.checked_add(period.into())
 }
 
-/// Map of all the polls of an association, by serial
+/// The polls of an association, in the order they were added, which is the order of their serials
 pub(crate) struct PollMap {
-    polls: BTreeMap<u64, Poll>,
+    polls: Vec<Poll>,
 }
 
 impl PollMap {
     pub(crate) fn new() -> Self {
-        Self {
-            polls: BTreeMap::new(),
-        }
+        Self { polls: Vec::new() }
     }
 
     /// Add a poll whose first run is one period after `now`
@@ -104,22 +103,28 @@ impl PollMap {
         period: Period,
         now: MonotonicTime,
     ) {
-        let poll = Poll {
+        self.polls.push(Poll {
+            serial,
             request,
             period,
             next: after(period, now),
             demands: 0,
             disabled: false,
-        };
-        self.polls.insert(serial, poll);
+        });
+    }
+
+    fn get_mut(&mut self, serial: u64) -> Option<&mut Poll> {
+        self.polls.iter_mut().find(|poll| poll.serial == serial)
     }
 
     pub(crate) fn remove(&mut self, serial: u64) -> bool {
-        self.polls.remove(&serial).is_some()
+        let count = self.polls.len();
+        self.polls.retain(|poll| poll.serial != serial);
+        self.polls.len() < count
     }
 
     pub(crate) fn demand(&mut self, serial: u64) -> bool {
-        if let Some(poll) = self.polls.get_mut(&serial) {
+        if let Some(poll) = self.get_mut(serial) {
             poll.demand();
             true
         } else {
@@ -130,7 +135,7 @@ impl PollMap {
     /// Schedule the poll after `run` completes: one period later, or at once if it was demanded
     /// while it ran, unless it's disabled
     pub(crate) fn complete(&mut self, run: PollRun, now: MonotonicTime) {
-        if let Some(x) = self.polls.get_mut(&run.serial)
+        if let Some(x) = self.get_mut(run.serial)
             && x.demands == run.demands
             && !x.disabled
         {
@@ -141,7 +146,7 @@ impl PollMap {
     /// Disable the poll of `run`, whose request can't be formatted: it stays until it's removed,
     /// but never runs again
     pub(crate) fn disable(&mut self, run: PollRun) {
-        if let Some(x) = self.polls.get_mut(&run.serial) {
+        if let Some(x) = self.get_mut(run.serial) {
             x.disable();
         }
     }
@@ -150,11 +155,11 @@ impl PollMap {
     pub(crate) fn next(&self, now: MonotonicTime) -> Next<ActivePoll> {
         let mut earliest: Option<MonotonicTime> = None;
 
-        for (serial, poll) in &self.polls {
+        for poll in &self.polls {
             if poll.is_ready(now) {
                 return Next::Now(ActivePoll {
                     run: PollRun {
-                        serial: *serial,
+                        serial: poll.serial,
                         demands: poll.demands,
                     },
                     request: poll.request.clone(),

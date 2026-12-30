@@ -7,8 +7,7 @@
 use crate::driver::PhysAddr;
 use crate::master::AssociationError;
 use crate::master::ReadRequest;
-use alloc::collections::btree_map::Entry;
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use xxhash_rust::xxh64::xxh64;
@@ -35,6 +34,7 @@ use crate::master::{MasterApplication, ReadAction, ReadType, TaskType};
 use crate::transport::FragmentAddr;
 use crate::util::bounded::{BoundedQueue, Full};
 use crate::util::clock::{MonotonicTime, Now};
+use crate::util::vec_map::VecMap;
 
 #[derive(Clone, Debug)]
 pub(crate) enum AutoTaskState {
@@ -666,8 +666,10 @@ impl<T> Next<T> {
 }
 
 pub(crate) struct AssociationMap<A: MasterApplication, S: Completions> {
-    map: BTreeMap<EndpointAddress, Association<A, S>>,
-    priority: VecDeque<EndpointAddress>,
+    /// by link address
+    map: VecMap<u16, Association<A, S>>,
+    /// the addresses of the associations, in the order they get a turn
+    priority: Vec<EndpointAddress>,
     /// the time the master was last entered at, which the associations are passed
     now: Now,
     /// the serial of the next poll added to any association
@@ -785,8 +787,8 @@ pub(crate) struct NoAssociation {
 impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     pub(crate) fn new() -> Self {
         Self {
-            map: BTreeMap::new(),
-            priority: VecDeque::new(),
+            map: VecMap::default(),
+            priority: Vec::new(),
             now: Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None),
             next_poll_serial: 0,
         }
@@ -796,14 +798,14 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// the next session. The timers keep running from one session to the next
     pub(crate) fn end_session(&mut self, err: TaskErrorDetail) {
         self.schedule_ended();
-        for association in &mut self.map.values_mut() {
+        for association in self.map.values_mut() {
             association.reset(err);
         }
     }
 
     /// Whether the master has an association with `address`
     pub(crate) fn contains(&self, address: EndpointAddress) -> bool {
-        self.map.contains_key(&address)
+        self.map.contains(address.raw_value())
     }
 
     /// Enter the master at `now`
@@ -833,20 +835,21 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         app: A,
         now: MonotonicTime,
     ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
-        match self.map.entry(address) {
-            Entry::Occupied(_) => Err(AssociationErrorDetail::DuplicateAddress(address).into()),
-            Entry::Vacant(entry) => {
-                let address = FragmentAddr {
-                    link: address,
-                    phys: destination,
-                };
-                self.priority.push_back(address.link);
-                Ok(AssociationSetup {
-                    association: entry.insert(Association::new(address, config, app, now)),
-                    next_poll_serial: &mut self.next_poll_serial,
-                })
-            }
-        }
+        let to = FragmentAddr {
+            link: address,
+            phys: destination,
+        };
+        let association = self
+            .map
+            .insert_with(address.raw_value(), || {
+                Association::new(to, config, app, now)
+            })
+            .ok_or(AssociationErrorDetail::DuplicateAddress(address))?;
+        self.priority.push(address);
+        Ok(AssociationSetup {
+            association,
+            next_poll_serial: &mut self.next_poll_serial,
+        })
     }
 
     /// Add a poll to the association with `address`, whose timer starts `now`
@@ -859,7 +862,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     ) -> Result<PollId, NoAssociation> {
         let association = self
             .map
-            .get_mut(&address)
+            .get_mut(address.raw_value())
             .ok_or(NoAssociation { address })?;
         Ok(add_poll_at(
             association,
@@ -874,7 +877,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     pub(crate) fn demand_poll(&mut self, id: PollId) -> Result<(), PollErrorDetail> {
         let found = self
             .map
-            .get_mut(&id.address())
+            .get_mut(id.address().raw_value())
             .is_some_and(|x| x.polls.demand(id.serial()));
         if !found {
             return Err(PollErrorDetail::NoSuchPoll(id));
@@ -885,7 +888,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     pub(crate) fn remove_poll(&mut self, id: PollId) -> Result<(), PollErrorDetail> {
         let found = self
             .map
-            .get_mut(&id.address())
+            .get_mut(id.address().raw_value())
             .is_some_and(|x| x.polls.remove(id.serial()));
         if !found {
             return Err(PollErrorDetail::NoSuchPoll(id));
@@ -897,7 +900,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// application
     pub(crate) fn remove(&mut self, address: EndpointAddress) -> Option<A> {
         self.priority.retain(|x| *x != address);
-        let mut association = self.map.remove(&address)?;
+        let mut association = self.map.remove(address.raw_value())?;
         association.fail_queued_requests(TaskErrorDetail::NoSuchAssociation(address));
         Some(association.app)
     }
@@ -910,7 +913,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         address: EndpointAddress,
         task: Task<A, S>,
     ) -> Result<(), TaskError> {
-        let (task, err) = match self.map.get_mut(&address) {
+        let (task, err) = match self.map.get_mut(address.raw_value()) {
             None => (task, TaskErrorDetail::NoSuchAssociation(address)),
             Some(association) => match association.request_queue.try_push(task) {
                 Ok(()) => return Ok(()),
@@ -926,7 +929,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         &mut self,
         address: EndpointAddress,
     ) -> Result<&mut Association<A, S>, NoAssociation> {
-        match self.map.get_mut(&address) {
+        match self.map.get_mut(address.raw_value()) {
             Some(x) => Ok(x),
             None => Err(NoAssociation { address }),
         }
@@ -944,8 +947,9 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// The oldest request of the first association in line with one, which moves to the back of
     /// the line, as in the schedule's pass
     fn next_request(&mut self) -> Option<AssociationTask<A, S>> {
-        for (index, address) in self.priority.iter().enumerate() {
-            let Some(association) = self.map.get_mut(address) else {
+        // `enumerate` panics past `usize::MAX` items, which the no-panic check can't rule out
+        for (index, address) in (0..self.priority.len()).zip(&self.priority) {
+            let Some(association) = self.map.get_mut(address.raw_value()) else {
                 continue;
             };
             if let Some(task) = association.next_request() {
@@ -959,8 +963,9 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// The task the schedule of the first association in line has due, or when the earliest one is
     fn next_scheduled(&mut self) -> Next<AssociationTask<A, S>> {
         let mut next = Next::None;
-        for (index, address) in self.priority.iter().enumerate() {
-            let Some(association) = self.map.get_mut(address) else {
+        // `enumerate` panics past `usize::MAX` items, which the no-panic check can't rule out
+        for (index, address) in (0..self.priority.len()).zip(&self.priority) {
+            let Some(association) = self.map.get_mut(address.raw_value()) else {
                 continue;
             };
             match association.next_scheduled(self.now) {
@@ -980,9 +985,16 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
 }
 
 /// Move the association at `index` in line to the back of the line
-fn move_to_back(priority: &mut VecDeque<EndpointAddress>, index: usize) {
-    if let Some(address) = priority.remove(index) {
-        priority.push_back(address);
+///
+/// It swaps it along, rather than removing it and adding it back, so it never allocates.
+fn move_to_back(line: &mut [EndpointAddress], index: usize) {
+    let mut places = line.iter_mut().skip(index);
+    let Some(mut place) = places.next() else {
+        return;
+    };
+    for next in places {
+        core::mem::swap(place, next);
+        place = next;
     }
 }
 

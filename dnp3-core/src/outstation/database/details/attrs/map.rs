@@ -138,10 +138,9 @@ impl SetMap {
     ) -> Result<(), AttrDefErrorDetail> {
         let number = attr.set.value();
         if let Some(set) = self.sets.get_mut(number) {
-            return if set.insert(variation.value, (prop, attr)) {
-                Ok(())
-            } else {
-                Err(AttrDefErrorDetail::AlreadyDefined)
+            return match set.insert(variation.value, (prop, attr)) {
+                Some(_) => Ok(()),
+                None => Err(AttrDefErrorDetail::AlreadyDefined),
             };
         }
         // the first attribute of the set

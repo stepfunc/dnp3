@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 ///
 /// It holds an outstation's points. They're added when the outstation is set up, mostly in order,
 /// and looked up for as long as it runs. Their indices are contiguous, or in segments with gaps
-/// between them.
+/// between them. It also holds a master's associations, by address: far fewer, but larger.
 ///
 /// - A lookup first tries the position the key has if no key is missing before it, and searches
 ///   only if that fails. It never compares values, so their size doesn't slow it down.
@@ -45,6 +45,11 @@ impl<K, V> VecMap<K, V> {
     pub(crate) fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
+
+    /// The values, in the order of their keys
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.values.iter_mut()
+    }
 }
 
 impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
@@ -66,14 +71,18 @@ impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
         self.values.get_mut(position)
     }
 
-    /// Add `value` at `key`, returning false and leaving the map unchanged if the key exists
-    pub(crate) fn insert(&mut self, key: K, value: V) -> bool {
-        let Err(position) = self.find(key) else {
-            return false;
-        };
+    /// Add `value` at `key` and return it, or `None` if the key exists, which leaves the map
+    /// unchanged
+    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<&mut V> {
+        self.insert_with(key, || value)
+    }
+
+    /// [`Self::insert`] for a value that's only made if the key doesn't exist
+    pub(crate) fn insert_with<F: FnOnce() -> V>(&mut self, key: K, value: F) -> Option<&mut V> {
+        let position = self.find(key).err()?;
         insert_at(&mut self.keys, position, key);
-        insert_at(&mut self.values, position, value);
-        true
+        insert_at(&mut self.values, position, value());
+        self.values.get_mut(position)
     }
 
     pub(crate) fn remove(&mut self, key: K) -> Option<V> {
@@ -197,7 +206,7 @@ mod tests {
         for keys in layouts() {
             let mut map = VecMap::default();
             for key in &keys {
-                assert!(map.insert(*key, *key));
+                assert!(map.insert(*key, *key).is_some());
             }
             for key in 0..=u16::MAX {
                 assert_eq!(map.find(key), keys.binary_search(&key));
@@ -211,7 +220,7 @@ mod tests {
         let mut map = VecMap::default();
         // the last key follows a gap
         for key in (1000u16..1100).chain([1101]) {
-            assert!(map.insert(key, ()));
+            assert!(map.insert(key, ()).is_some());
         }
         for position in 0..100 {
             let key = map.keys[position];
@@ -225,7 +234,7 @@ mod tests {
     fn growing_leaves_at_most_an_eighth_unused() {
         let mut map = VecMap::default();
         for key in 0u16..1000 {
-            assert!(map.insert(key, key));
+            assert!(map.insert(key, key).is_some());
             let most = map.len() + map.len() / 8 + 1;
             assert!(map.keys.capacity() <= most);
             assert!(map.values.capacity() <= most);
@@ -334,7 +343,7 @@ mod tests {
                 let mut map = VecMap::default();
                 let mut model = BTreeMap::new();
                 for key in keys {
-                    prop_assert!(map.insert(key, 0));
+                    prop_assert!(map.insert(key, 0).is_some());
                     model.insert(key, 0);
                 }
                 check(&map, &model)?;
@@ -343,7 +352,7 @@ mod tests {
                         Op::Insert(key, value) => {
                             let is_new = !model.contains_key(&key);
                             model.entry(key).or_insert(value);
-                            prop_assert_eq!(map.insert(key, value), is_new);
+                            prop_assert_eq!(map.insert(key, value).copied(), is_new.then_some(value));
                         }
                         Op::Remove(key) => {
                             prop_assert_eq!(map.contains(key), model.contains_key(&key));

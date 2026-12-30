@@ -413,6 +413,7 @@ impl StaticDatabase {
         self.get_mut_map::<T>()
             .inner
             .insert(index, Point::new(config))
+            .is_some()
     }
 
     pub(crate) fn remove<T>(&mut self, index: u16) -> bool
