@@ -152,12 +152,7 @@ mod tests {
     use super::*;
     use crate::app::attr::AttrParseError;
     use crate::app::header::Iin1;
-    use crate::app::parse::options::ParseOptions;
-    use crate::app::parse::test_support::control;
-
-    fn parse(input: &[u8]) -> ParsedFragment<'_> {
-        ParsedFragment::parse(ParseOptions::default(), input).unwrap()
-    }
+    use crate::app::parse::test_support::{control, parse};
 
     #[test]
     fn response_validation_checks_the_function_then_uns_then_fir_fin() {

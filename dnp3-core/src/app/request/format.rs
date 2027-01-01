@@ -12,7 +12,7 @@ use crate::app::format;
 use crate::app::format::free_format::FreeFormat;
 use crate::app::format::patch::Patch;
 use crate::app::format::write::HeaderWriter;
-use crate::app::header::{ControlField, RequestHeader};
+use crate::app::header::ControlField;
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::traits::{FixedSize, FixedSizeVariation, Index};
 use crate::app::sequence::Sequence;
@@ -39,18 +39,6 @@ impl ControlField {
             seq,
         }
     }
-
-    pub(crate) fn write(self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
-        cursor.write_u8(self.to_u8())
-    }
-}
-
-impl RequestHeader {
-    pub(crate) fn write(self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
-        self.control.write(cursor)?;
-        self.function.write(cursor)?;
-        Ok(())
-    }
 }
 
 pub(crate) fn start_request<'a, 'b>(
@@ -58,8 +46,8 @@ pub(crate) fn start_request<'a, 'b>(
     function: FunctionCode,
     cursor: &'b mut WriteCursor<'a>,
 ) -> Result<HeaderWriter<'a, 'b>, WriteError> {
-    let header = RequestHeader::new(control, function);
-    header.write(cursor)?;
+    cursor.write_u8(control.to_u8())?;
+    function.write(cursor)?;
     Ok(HeaderWriter::new(cursor))
 }
 

@@ -158,12 +158,7 @@ impl FunctionCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::parse::options::ParseOptions;
-    use crate::app::parse::test_support::control;
-
-    fn parse(input: &[u8]) -> ParsedFragment<'_> {
-        ParsedFragment::parse(ParseOptions::default(), input).unwrap()
-    }
+    use crate::app::parse::test_support::{control, parse};
 
     #[test]
     fn request_validation_checks_the_function_then_fir_fin_then_uns() {

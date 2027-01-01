@@ -9,6 +9,8 @@
 use proptest::prelude::*;
 
 use crate::app::header::ControlField;
+use crate::app::parse::options::ParseOptions;
+use crate::app::parse::parser::ParsedFragment;
 use crate::app::sequence::Sequence;
 
 /// a start and stop up to 32 indices apart, with the top of the index space more likely
@@ -43,4 +45,9 @@ pub(crate) fn control(fir: bool, fin: bool, con: bool, uns: bool, seq: u8) -> Co
         uns,
         seq: Sequence::new(seq),
     }
+}
+
+/// The fragment `input` holds, whose header is complete
+pub(crate) fn parse(input: &[u8]) -> ParsedFragment<'_> {
+    ParsedFragment::parse(ParseOptions::default(), input).unwrap()
 }
