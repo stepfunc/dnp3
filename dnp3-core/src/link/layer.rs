@@ -27,16 +27,6 @@ pub(crate) struct Local {
     pub(crate) self_address: bool,
 }
 
-impl Local {
-    /// `address`, which doesn't answer the self address
-    pub(crate) fn new(address: EndpointAddress) -> Self {
-        Self {
-            address,
-            self_address: false,
-        }
-    }
-}
-
 /// The secondary station state of one local address, owned by the peer that last reset the link
 #[derive(Copy, Clone)]
 enum SecondaryState {
@@ -280,7 +270,7 @@ impl Layer {
 
     pub(crate) fn get_header(&self, reply: Reply) -> Header {
         Header::new(
-            ControlField::new(self.role.dir_bit(), reply.function),
+            ControlField::new(self.role.dir_bit, reply.function),
             reply.address.wrap(),
             reply.source.wrap(),
         )
@@ -390,7 +380,7 @@ impl Layer {
         mut ignore: F,
     ) -> (Option<FrameInfo>, Option<Reply>) {
         // ignore frames sent from the same endpoint type
-        if header.control.master == self.role.dir_bit() {
+        if header.control.master == self.role.dir_bit {
             // we don't log this
             return (None, None);
         }
@@ -428,14 +418,14 @@ impl Layer {
             AnyAddress::Reserved(destination) => {
                 return Err(Ignored::ReservedDestination(destination));
             }
-            AnyAddress::Broadcast(mode) => match self.role {
-                LinkRole::Master => return Err(Ignored::BroadcastToMaster),
-                LinkRole::Outstation => Target::Broadcast {
-                    mode,
-                    only: match &mut *self.table {
-                        [only] => Some(only),
-                        _ => None,
-                    },
+            AnyAddress::Broadcast(_) if !self.role.accepts_broadcast => {
+                return Err(Ignored::BroadcastToMaster);
+            }
+            AnyAddress::Broadcast(mode) => Target::Broadcast {
+                mode,
+                only: match &mut *self.table {
+                    [only] => Some(only),
+                    _ => None,
                 },
             },
         };
@@ -558,14 +548,14 @@ mod test {
     ];
 
     fn master() -> Layer {
-        Layer::new(STREAM, 2048, LinkRole::Master, &[Local::new(MASTER)])
+        Layer::new(STREAM, 2048, LinkRole::MASTER, &[Local::new(MASTER)])
     }
 
     fn outstation() -> Layer {
         Layer::new(
             STREAM,
             2048,
-            LinkRole::Outstation,
+            LinkRole::OUTSTATION,
             &[Local::new(OUTSTATION)],
         )
     }
@@ -637,7 +627,7 @@ mod test {
         let mut layer = Layer::new(
             STREAM,
             2048,
-            LinkRole::Outstation,
+            LinkRole::OUTSTATION,
             &[
                 Local::new(OUTSTATION),
                 Local::new(EndpointAddress::raw(1025)),
@@ -766,7 +756,7 @@ mod test {
         impl Setup {
             fn master() -> Self {
                 Self {
-                    role: LinkRole::Master,
+                    role: LinkRole::MASTER,
                     locals: vec![Local::new(MASTER)],
                 }
             }
@@ -775,7 +765,7 @@ mod test {
             /// the self address
             fn outstation(locals: &[(EndpointAddress, bool)]) -> Self {
                 Self {
-                    role: LinkRole::Outstation,
+                    role: LinkRole::OUTSTATION,
                     locals: locals
                         .iter()
                         .map(|&(address, self_address)| Local {
@@ -787,7 +777,7 @@ mod test {
             }
 
             fn is_master(&self) -> bool {
-                matches!(self.role, LinkRole::Master)
+                matches!(self.role, LinkRole::MASTER)
             }
 
             /// the local address at `index`, wrapped to the table's length
@@ -1055,10 +1045,10 @@ mod test {
                         }
                     }
                     (AnyAddress::Reserved(x), _) => reasons.push(Ignored::ReservedDestination(x)),
-                    (AnyAddress::Broadcast(_), LinkRole::Master) => {
+                    (AnyAddress::Broadcast(_), role) if !role.accepts_broadcast => {
                         reasons.push(Ignored::BroadcastToMaster)
                     }
-                    (AnyAddress::Broadcast(mode), LinkRole::Outstation) => {
+                    (AnyAddress::Broadcast(mode), _) => {
                         destination = Some(Destination::Broadcast(mode));
                         if !is_user_data {
                             reasons.push(Ignored::BroadcastFunction(control.func));

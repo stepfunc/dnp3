@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use core::fmt::Write;
-use scursor::{ReadCursor, WriteCursor};
+use scursor::ReadCursor;
 
 /// Defines read, write, execute permissions for particular group or user
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -44,20 +44,6 @@ impl PermissionSet {
             write: false,
             read: true,
         }
-    }
-
-    fn value(self) -> u16 {
-        let mut x = 0;
-        if self.execute {
-            x |= 0b001;
-        }
-        if self.write {
-            x |= 0b010;
-        }
-        if self.read {
-            x |= 0b100;
-        }
-        x
     }
 
     fn from_value(x: u16) -> Self {
@@ -102,14 +88,6 @@ impl core::fmt::Display for Permissions {
 }
 
 impl Permissions {
-    fn value(self) -> u16 {
-        self.world.value() | (self.group.value() << 3) | (self.owner.value() << 6)
-    }
-
-    pub(crate) fn write(&self, cursor: &mut WriteCursor) -> Result<(), scursor::WriteError> {
-        cursor.write_u16_le(self.value())
-    }
-
     pub(crate) fn read(cursor: &mut ReadCursor) -> Result<Self, scursor::ReadError> {
         let value = cursor.read_u16_le()?;
         Ok(Self {
@@ -123,6 +101,7 @@ impl Permissions {
 #[cfg(test)]
 mod test {
     use super::*;
+    use scursor::WriteCursor;
 
     fn test_permission_parsing(bytes: &[u8], expected: Permissions) {
         let mut cursor = ReadCursor::new(bytes);

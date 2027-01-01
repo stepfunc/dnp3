@@ -303,7 +303,7 @@ mod test {
         for attr in too_long {
             assert_eq!(
                 map.define(AttrProp::default(), attr),
-                Err(AttrDefErrorDetail::BadValue(BadAttribute::BadLength(256)))
+                Err(AttrDefErrorDetail::BadValue(AttrTooLong(256)))
             );
         }
     }

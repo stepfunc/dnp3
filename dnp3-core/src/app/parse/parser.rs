@@ -11,7 +11,6 @@ use crate::app::generated::count::CountVariation;
 use crate::app::generated::prefixed::PrefixedVariation;
 use crate::app::generated::ranged::RangedVariation;
 use crate::app::header::{ControlField, Iin, ResponseFunction};
-use crate::app::measurement::Time;
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::range::Range;
 use crate::app::parse::traits::{FixedSizeVariation, Index};
@@ -49,7 +48,6 @@ pub(crate) struct ParsedFragment<'a> {
     pub(crate) kind: FragmentKind,
     pub(crate) options: ParseOptions,
     pub(crate) objects: Result<HeaderCollection<'a>, ObjectParseError>,
-    pub(crate) raw_fragment: &'a [u8],
     pub(crate) raw_objects: &'a [u8],
 }
 
@@ -119,7 +117,6 @@ impl<'a> ParsedFragment<'a> {
             kind,
             options,
             objects: HeaderCollection::parse(options, function, objects),
-            raw_fragment: fragment,
             raw_objects: objects,
         };
 
@@ -257,54 +254,6 @@ impl ObjectHeader<'_> {
         }
     }
 
-    pub(crate) fn count(&self) -> Option<&CountVariation<'_>> {
-        match self {
-            ObjectHeader::Count(_, _, objects) => Some(objects),
-            _ => None,
-        }
-    }
-
-    /// True if the header carries at least one object
-    pub(crate) fn has_objects(&self) -> bool {
-        match self {
-            ObjectHeader::HeaderOnly(..) | ObjectHeader::IndexList(..) => false,
-            // a range covers at least one index, and a free-format header holds one object
-            ObjectHeader::Range(..) | ObjectHeader::FreeFormat(_) => true,
-            ObjectHeader::Count(_, count, _) => *count > 0,
-            ObjectHeader::CountAndPrefix8(count, _) => *count > 0,
-            ObjectHeader::CountAndPrefix16(count, _) => *count > 0,
-        }
-    }
-
-    /// True if the header carries objects whose time is relative to a common time of occurrence.
-    /// Only prefixed headers can: the variations with relative time (g2v3, g4v3) parse with no
-    /// other qualifier that carries objects
-    fn has_relative_time(&self) -> bool {
-        let has_relative_time = match self {
-            ObjectHeader::CountAndPrefix8(_, objects) => objects.has_relative_time(),
-            ObjectHeader::CountAndPrefix16(_, objects) => objects.has_relative_time(),
-            ObjectHeader::Range(..)
-            | ObjectHeader::Count(..)
-            | ObjectHeader::FreeFormat(_)
-            | ObjectHeader::HeaderOnly(..)
-            | ObjectHeader::IndexList(..) => false,
-        };
-        has_relative_time && self.has_objects()
-    }
-
-    /// The time if the header is a common time of occurrence for the headers that follow it
-    pub(crate) fn cto(&self) -> Option<Time> {
-        match self {
-            ObjectHeader::Count(_, 1, CountVariation::Group51Var1(seq)) => {
-                seq.single().map(|x| Time::Synchronized(x.time))
-            }
-            ObjectHeader::Count(_, 1, CountVariation::Group51Var2(seq)) => {
-                seq.single().map(|x| Time::Unsynchronized(x.time))
-            }
-            _ => None,
-        }
-    }
-
     pub(crate) fn format(&self, format_values: bool, f: &mut Formatter) -> core::fmt::Result {
         let variation = self.variation();
         write!(
@@ -366,7 +315,6 @@ pub(crate) struct HeaderCollection<'a> {
     options: ParseOptions,
     pub(in crate::app) function: FunctionCode,
     pub(in crate::app) data: &'a [u8],
-    pub(in crate::app) relative_time_without_cto: Option<Variation>,
 }
 
 impl<'a> HeaderCollection<'a> {
@@ -377,16 +325,8 @@ impl<'a> HeaderCollection<'a> {
         data: &'a [u8],
     ) -> Result<Self, ObjectParseError> {
         // we first do a single pass to ensure the ASDU is well-formed, returning an error if it occurs
-        let mut has_cto = false;
-        let mut relative_time_without_cto = None;
         for result in ObjectParser::one_pass(options, function, data) {
-            let header = result?;
-            if header.cto().is_some() {
-                has_cto = true;
-            } else if !has_cto && relative_time_without_cto.is_none() && header.has_relative_time()
-            {
-                relative_time_without_cto = Some(header.variation());
-            }
+            result?;
         }
 
         // the headers are well-formed, so the iterator can read them again in a second pass
@@ -394,7 +334,6 @@ impl<'a> HeaderCollection<'a> {
             options,
             function,
             data,
-            relative_time_without_cto,
         })
     }
 
@@ -1740,7 +1679,6 @@ mod test {
                             function,
                         }
                     );
-                    assert_eq!(request.raw_fragment, &fragment);
                     // a request has no IIN, so the two bytes after the function code are objects
                     assert_eq!(
                         request.objects.err(),
@@ -1783,7 +1721,6 @@ mod test {
         ] {
             let request = parse_header(fragment).unwrap().to_request().unwrap();
             assert_eq!(request.header.function, function);
-            assert_eq!(request.raw_fragment, fragment);
             assert!(request.objects.unwrap().is_empty());
         }
     }

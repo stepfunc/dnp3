@@ -4,16 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum WriteError {
-    /// cursor error
-    WriteError(scursor::WriteError),
-    /// provided data would overflow a numeric representation
-    Overflow,
-}
+//! What a master does with a map of associations besides looking them up
 
-impl From<scursor::WriteError> for WriteError {
-    fn from(value: scursor::WriteError) -> Self {
-        Self::WriteError(value)
+use crate::util::vec_map::VecMap;
+
+impl<K, V> VecMap<K, V> {
+    /// The values, in the order of their keys
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.values.iter_mut()
     }
 }

@@ -16,7 +16,9 @@
 // This file is auto-generated. Do not edit manually
 //
 
+use crate::app::generated::prefixed::PrefixedVariation;
 use crate::app::measurement::*;
+use crate::app::parse::traits::Index;
 use crate::app::variations::*;
 
 impl From<Group2Var2> for BinaryInput {
@@ -725,3 +727,10 @@ impl From<Group31Var1> for FrozenAnalogInput {
     }
 }
 
+
+impl<I: Index> PrefixedVariation<'_, I> {
+    /// True if objects of this variation have a time relative to a common time of occurrence
+    pub(crate) fn has_relative_time(&self) -> bool {
+        matches!(self, PrefixedVariation::Group2Var3(_) | PrefixedVariation::Group4Var3(_))
+    }
+}

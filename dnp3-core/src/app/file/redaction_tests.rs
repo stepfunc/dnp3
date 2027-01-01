@@ -10,10 +10,10 @@
 //! from the formatted output and asserts nothing else about it.
 
 use crate::app::file::{FileMode, Group70Var2, Group70Var3};
-use crate::app::format::free_format::FreeFormat;
 use crate::app::parse::free_format::FreeFormatVariation;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{ObjectHeader, ParsedFragment};
+use crate::app::request::file::FreeFormat;
 use crate::app::request::format::start_request;
 use crate::app::{ControlField, FunctionCode, Permissions, Sequence, Timestamp};
 use crate::decode::AppDecodeLevel;

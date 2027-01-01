@@ -88,6 +88,9 @@ extern crate std;
 #[macro_use]
 extern crate assert_matches;
 
+#[cfg(not(any(feature = "master", feature = "outstation")))]
+compile_error!("dnp3-core needs its `master` feature, its `outstation` feature, or both");
+
 // first, so that its logging macros are in scope in every module declared after it
 #[macro_use]
 mod fmt;
@@ -109,6 +112,7 @@ pub mod link;
 /// [`Master`](crate::master::Master) from it with [`Master::stream`](crate::master::Master::stream)
 /// or [`Master::udp`](crate::master::Master::udp), and when a connection is up, begin a
 /// [`Session`](crate::master::Session) and poll it as [`driver`] describes.
+#[cfg(feature = "master")]
 pub mod master;
 /// The outstation: its setup, the core, its sessions, its callbacks and its database
 ///
@@ -117,6 +121,7 @@ pub mod master;
 /// [`Outstation`](crate::outstation::Outstation) from it with
 /// [`Outstation::new`](crate::outstation::Outstation::new), and when a connection is up, begin a
 /// [`Session`](crate::outstation::Session) and poll it as [`driver`] describes.
+#[cfg(feature = "outstation")]
 pub mod outstation;
 
 pub(crate) mod transport;

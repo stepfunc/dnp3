@@ -58,6 +58,14 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for Master<A, S> {
     }
 }
 
+impl LinkRole {
+    /// A master sets the DIR bit, and nothing broadcasts to it
+    pub(crate) const MASTER: Self = Self {
+        dir_bit: true,
+        accepts_broadcast: false,
+    };
+}
+
 impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// A master on a stream, such as TCP, TLS or a serial port, with the associations and polls
     /// of `setup`
@@ -84,8 +92,11 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
             tx: Buffer::new(config.tx_buffer_size.value()),
             stack: Stack::new(
                 link,
-                LinkRole::Master,
-                &[Local::new(config.master_address)],
+                LinkRole::MASTER,
+                &[Local {
+                    address: config.master_address,
+                    self_address: false,
+                }],
                 config.rx_buffer_size.value(),
             ),
             address: config.master_address,
@@ -105,8 +116,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// Pass the link `identity` a server read to identify a stream connection, and the session
     /// processes that header as if it had read it. Otherwise, and always on UDP, pass `None`.
     pub fn begin_session(&mut self, identity: Option<LinkIdentity>) -> Session<'_, A, S> {
-        self.stack
-            .reset(identity.as_ref().map(LinkIdentity::header));
+        self.stack.reset(identity.as_ref().map(|x| &x.header));
         Session {
             guard: DropGuard::new(self, Self::drop_session),
         }
@@ -137,11 +147,8 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// association over for the next session. The associations and their polls stay
     fn end_session(&mut self, reason: EndReason) {
         let reason = reason.into();
-        {
-            let span = self.phase.span().clone();
-            let _span = span.enter();
-            self.phase.settle(&mut self.associations, reason);
-        }
+        let span = self.phase.span().clone();
+        span.in_scope(|| self.phase.settle(&mut self.associations, reason));
         self.associations.end_session(reason);
     }
 }

@@ -188,10 +188,6 @@ impl FunctionCode {
             FunctionCode::UnsolicitedResponse => 130,
         }
     }
-
-    pub(crate) fn write(self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
-        cursor.write_u8(self.as_u8())
-    }
 }
 
 /// The FunctionCode whose underlying value is the byte, or the byte itself if it names none

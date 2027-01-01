@@ -50,7 +50,7 @@ fn continued_response(seq: Sequence, con: bool, data: Option<i16>) -> Vec<u8> {
 
 /// The response sequence after `seq`
 fn after(seq: Sequence) -> Sequence {
-    Sequence::new(seq.next())
+    Sequence::new(seq.value().wrapping_add(1))
 }
 
 /// What a read whose response has IIN2.1 and no data fails with

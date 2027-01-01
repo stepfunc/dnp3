@@ -10,13 +10,14 @@ use xxhash_rust::xxh64::xxh64;
 
 use crate::app::FunctionCode;
 use crate::app::header::RequestHeader;
+use crate::app::parse::count::CountSequence;
 use crate::app::parse::parser::{FragmentKind, HeaderCollection, ParsedFragment};
+use crate::app::parse::traits::FixedSize;
 use crate::app::parse_error::ObjectParseError;
 
 #[derive(Copy, Clone)]
 pub(crate) struct Request<'a> {
     pub(crate) header: RequestHeader,
-    pub(crate) raw_fragment: &'a [u8],
     pub(crate) objects: Result<HeaderCollection<'a>, ObjectParseError>,
 }
 
@@ -52,10 +53,19 @@ impl<'a> ParsedFragment<'a> {
         }
 
         Ok(Request {
-            header: RequestHeader::new(self.control, function),
-            raw_fragment: self.raw_fragment,
+            header: RequestHeader {
+                control: self.control,
+                function,
+            },
             objects: self.objects,
         })
+    }
+}
+
+impl<'a, T: FixedSize> CountSequence<'a, T> {
+    /// The encoded values
+    pub(crate) fn bytes(&self) -> &'a [u8] {
+        self.data
     }
 }
 

@@ -18,7 +18,7 @@ use crate::transport::assembler::{Assembler, Discard};
 use crate::transport::display::display_segment;
 use crate::transport::header::Header;
 use crate::transport::writer::{Chunk, FrameFormatter, Transmission};
-use crate::transport::{LinkLayerMessage, LinkLayerMessageType, Outbound, TransportData};
+use crate::transport::{Fragment, LinkLayerMessage, LinkLayerMessageType, Outbound};
 
 /// What [`Receiver::step`] reports, which [`Event::log`] logs
 #[derive(Copy, Clone)]
@@ -173,7 +173,8 @@ pub(crate) struct Receiver {
 pub(crate) enum ReceiveStep {
     /// write this link-layer reply to [`Receiver::source`], then call [`Receiver::reply_written`]
     Reply([u8; LINK_HEADER_LENGTH]),
-    /// a fragment or link-layer message is ready for [`Receiver::pop`]
+    /// a link-layer message is ready for [`Receiver::pop_message`], or a fragment for
+    /// [`Receiver::pop_fragment`]
     Input,
     /// read into [`Receiver::space`], then report what was read to [`Receiver::received`]
     Read,
@@ -273,13 +274,14 @@ impl Receiver {
         self.link.received(count, source)
     }
 
-    /// Take the fragment or link-layer message that is ready, if any
-    pub(crate) fn pop(&mut self) -> Option<TransportData<'_>> {
-        if let Some(msg) = self.pending_link_layer_message.take() {
-            return Some(TransportData::LinkLayerMessage(msg));
-        }
+    /// Take the link-layer message that is ready, if any
+    pub(crate) fn pop_message(&mut self) -> Option<LinkLayerMessage> {
+        self.pending_link_layer_message.take()
+    }
 
-        self.assembler.pop().map(TransportData::Fragment)
+    /// Take the fragment that is ready, if any
+    pub(crate) fn pop_fragment(&mut self) -> Option<Fragment<'_>> {
+        self.assembler.pop()
     }
 
     fn has_input(&self) -> bool {
@@ -323,7 +325,6 @@ mod tests {
     use crate::link::layer::Local;
     use crate::link::test_data;
     use crate::link::{EndpointAddress, LinkReadMode, LinkRole};
-    use crate::transport::TransportData;
     use crate::transport::reader::{ReceiveStep, Receiver, Stack};
     use crate::transport::test_support::*;
 
@@ -488,13 +489,13 @@ mod tests {
     fn a_frame_to_another_address_leaves_the_request_after_it() {
         let station = EndpointAddress::raw(1025);
         let locals = [Local::new(OUTSTATION), Local::new(station)];
-        let mut h = Harness::new(receiver_of(LinkRole::Outstation, &locals));
+        let mut h = Harness::new(receiver_of(LinkRole::OUTSTATION, &locals));
         h.queue(&[
             segment_to(EndpointAddress::raw(2), true, true, 0, &[1]),
             segment_to(station, true, true, 1, &[2]),
         ]);
         assert!(h.read());
-        let Some(TransportData::Fragment(fragment)) = h.receiver.pop() else {
+        let Some(fragment) = h.receiver.pop_fragment() else {
             panic!("expected a fragment");
         };
         assert_eq!(fragment.info.destination, Destination::Station(station));
@@ -509,7 +510,7 @@ mod tests {
         // the smallest fragment size, which one frame carries
         let mut h = Harness::new(Receiver::new(
             LinkConfig::Udp(LinkReadMode::Stream),
-            LinkRole::Outstation,
+            LinkRole::OUTSTATION,
             &[Local::new(OUTSTATION)],
             MAX_APP_BYTES_PER_FRAME,
         ));

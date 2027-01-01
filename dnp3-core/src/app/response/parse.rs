@@ -7,7 +7,9 @@
 //! What a master does to a parsed fragment to use it as a response
 
 use crate::app::FunctionCode;
+use crate::app::generated::count::CountVariation;
 use crate::app::header::{Iin, Iin2, ResponseHeader};
+use crate::app::measurement::Time;
 use crate::app::parse::parser::{FragmentKind, HeaderCollection, ObjectHeader, ParsedFragment};
 use crate::app::parse_error::ObjectParseError;
 use crate::app::variations::Variation;
@@ -85,10 +87,13 @@ impl From<ObjectParseError> for SingleHeaderError {
 }
 
 impl<'a> HeaderCollection<'a> {
-    /// The variation of the first header with objects whose time is relative to a common time of
-    /// occurrence, if no common time of occurrence precedes it
+    /// The variation of the first objects whose time is relative to a common time of occurrence
+    /// that no header before them gives
     pub(crate) fn relative_time_without_cto(&self) -> Option<Variation> {
-        self.relative_time_without_cto
+        self.iter()
+            .take_while(|header| header.cto().is_none())
+            .find(ObjectHeader::has_relative_time)
+            .map(|header| header.variation())
     }
 
     pub(crate) fn get_only_header(&self) -> Result<ObjectHeader<'a>, SingleHeaderError> {
@@ -144,6 +149,49 @@ impl Iin {
 
     pub(crate) fn has_bad_request_error(self) -> bool {
         self.bad_request_errors().value != 0
+    }
+}
+
+impl ObjectHeader<'_> {
+    /// True if the header carries at least one object
+    pub(crate) fn has_objects(&self) -> bool {
+        match self {
+            ObjectHeader::HeaderOnly(..) | ObjectHeader::IndexList(..) => false,
+            // a range covers at least one index, and a free-format header holds one object
+            ObjectHeader::Range(..) | ObjectHeader::FreeFormat(_) => true,
+            ObjectHeader::Count(_, count, _) => *count > 0,
+            ObjectHeader::CountAndPrefix8(count, _) => *count > 0,
+            ObjectHeader::CountAndPrefix16(count, _) => *count > 0,
+        }
+    }
+
+    /// True if the header carries objects whose time is relative to a common time of occurrence.
+    /// Only prefixed headers can: the variations with relative time (g2v3, g4v3) parse with no
+    /// other qualifier that carries objects
+    fn has_relative_time(&self) -> bool {
+        let has_relative_time = match self {
+            ObjectHeader::CountAndPrefix8(_, objects) => objects.has_relative_time(),
+            ObjectHeader::CountAndPrefix16(_, objects) => objects.has_relative_time(),
+            ObjectHeader::Range(..)
+            | ObjectHeader::Count(..)
+            | ObjectHeader::FreeFormat(_)
+            | ObjectHeader::HeaderOnly(..)
+            | ObjectHeader::IndexList(..) => false,
+        };
+        has_relative_time && self.has_objects()
+    }
+
+    /// The time if the header is a common time of occurrence for the headers that follow it
+    pub(crate) fn cto(&self) -> Option<Time> {
+        match self {
+            ObjectHeader::Count(_, 1, CountVariation::Group51Var1(seq)) => {
+                seq.single().map(|x| Time::Synchronized(x.time))
+            }
+            ObjectHeader::Count(_, 1, CountVariation::Group51Var2(seq)) => {
+                seq.single().map(|x| Time::Unsynchronized(x.time))
+            }
+            _ => None,
+        }
     }
 }
 

@@ -4,12 +4,12 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::BadAttribute;
+use crate::app::attr::AttrTooLong;
 
 pub(crate) fn log_selection_full(max: usize, refused: usize) {
     warn!("READ exceeds the maximum of {max} attribute selections per request: {refused} refused");
 }
 
-pub(crate) fn log_not_encodable(err: BadAttribute) {
+pub(crate) fn log_not_encodable(err: AttrTooLong) {
     error!("Unable to write attribute: {}", err);
 }

@@ -11,7 +11,6 @@
 //! value that is only a span's field doesn't become unused, and nothing is evaluated.
 
 use core::future::Future;
-use core::marker::PhantomData;
 
 /// Takes a name and fields as `"key" = value`, where the value may have the `?` or `%` sigil of
 /// `tracing`, and returns a [`Span`]
@@ -29,16 +28,9 @@ macro_rules! info_span {
 #[derive(Clone, Debug)]
 pub(crate) struct Span;
 
-/// Returned by [`Span::enter`]. It borrows the span, as the guard of `tracing` does.
-pub(crate) struct Entered<'a>(PhantomData<&'a Span>);
-
 impl Span {
     pub(crate) const fn none() -> Self {
         Self
-    }
-
-    pub(crate) fn enter(&self) -> Entered<'_> {
-        Entered(PhantomData)
     }
 
     pub(crate) fn in_scope<F: FnOnce() -> T, T>(&self, f: F) -> T {

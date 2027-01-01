@@ -6,7 +6,7 @@
 
 use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
-use crate::link::header::Destination;
+use crate::link::header::FrameInfo;
 
 /// What a sans-I/O core wants its I/O loop to transmit
 #[derive(Copy, Clone, Debug)]
@@ -39,29 +39,21 @@ pub(crate) struct FragmentAddr {
     pub(crate) phys: PhysAddr,
 }
 
-#[derive(Debug, Copy, Clone)]
-pub(crate) struct FragmentInfo {
-    /// where it came from
-    pub(crate) addr: FragmentAddr,
-    /// where it was sent
-    pub(crate) destination: Destination,
-}
-
-impl FragmentInfo {
-    pub(crate) fn new(addr: FragmentAddr, destination: Destination) -> Self {
-        FragmentInfo { addr, destination }
-    }
-}
-
 #[derive(Copy, Clone)]
 pub(crate) struct Fragment<'a> {
-    pub(crate) info: FragmentInfo,
+    /// what the link layer said of the last frame it came in
+    pub(crate) info: FrameInfo,
     pub(crate) data: &'a [u8],
 }
 
-pub(crate) enum TransportData<'a> {
-    Fragment(Fragment<'a>),
-    LinkLayerMessage(LinkLayerMessage),
+impl Fragment<'_> {
+    /// Where it came from
+    pub(crate) fn source(&self) -> FragmentAddr {
+        FragmentAddr {
+            link: self.info.source,
+            phys: self.info.phys_addr,
+        }
+    }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq)]

@@ -108,7 +108,7 @@ fn echo_with_the_other_signed_zero_is_an_object_value_mismatch() {
 
 #[test]
 fn attribute_with_a_variation_that_cannot_carry_a_value_leaves_the_cursor_untouched() {
-    use crate::app::attr::{BadAttribute, OwnedAttrValue, var};
+    use crate::app::attr::{OwnedAttrValue, var};
 
     let request = |variation| {
         Request::new()
@@ -131,7 +131,7 @@ fn attribute_with_a_variation_that_cannot_carry_a_value_leaves_the_cursor_untouc
 
         assert_eq!(
             request(variation).write(&mut HeaderWriter::new(&mut cursor)),
-            Err(BadEncoding::Attribute(BadAttribute::BadVariation(variation)).into())
+            Err(BadEncoding::AttributeVariation(variation).into())
         );
         assert_eq!(cursor.written(), &[0xAA]);
     }

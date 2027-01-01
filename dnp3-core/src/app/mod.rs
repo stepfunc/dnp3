@@ -12,6 +12,7 @@ pub use freeze_interval::*;
 pub use header::*;
 pub(crate) use parse_error::*;
 pub use period::*;
+pub use point_type::*;
 pub use retry::*;
 pub use sequence::*;
 pub use shutdown::*;

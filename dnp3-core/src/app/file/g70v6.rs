@@ -46,8 +46,8 @@ impl<'a> Group70Var6<'a> {
 mod test {
     use super::*;
     use crate::app::Variation;
-    use crate::app::format::WriteError;
-    use crate::app::format::free_format::FreeFormat;
+    use crate::app::request::file::FreeFormat;
+    use crate::app::request::file::WriteError;
     use scursor::WriteCursor;
 
     impl FreeFormat for Group70Var6<'_> {

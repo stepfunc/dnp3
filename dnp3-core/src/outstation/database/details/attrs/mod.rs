@@ -8,6 +8,7 @@ pub(crate) use handler::*;
 pub(crate) use log::*;
 pub(crate) use write::*;
 
+mod convert;
 mod handler;
 mod log;
 pub(crate) mod map;

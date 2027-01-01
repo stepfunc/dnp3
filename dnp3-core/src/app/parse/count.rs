@@ -14,7 +14,7 @@ where
     T: FixedSize,
 {
     count: usize,
-    data: &'a [u8],
+    pub(in crate::app) data: &'a [u8],
     phantom: core::marker::PhantomData<T>,
 }
 
@@ -41,11 +41,6 @@ where
     /// The number of values
     pub(crate) fn len(&self) -> usize {
         self.count
-    }
-
-    /// The encoded values
-    pub(crate) fn bytes(&self) -> &'a [u8] {
-        self.data
     }
 
     pub(crate) fn single(&self) -> Option<T> {

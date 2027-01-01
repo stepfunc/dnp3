@@ -4,16 +4,15 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-/// The role of a link-layer endpoint, which sets the direction bit it sends and the frames it accepts
+/// The role of a link-layer endpoint, which sets the direction bit it sends and the frames it
+/// accepts
+///
+/// Each role is a constant that its own module defines: `LinkRole::MASTER` and
+/// `LinkRole::OUTSTATION`.
 #[derive(Copy, Clone, Debug, PartialEq)]
-pub(crate) enum LinkRole {
-    Master,
-    Outstation,
-}
-
-impl LinkRole {
-    /// the DIR bit of frames sent by this endpoint
-    pub(crate) fn dir_bit(self) -> bool {
-        matches!(self, Self::Master)
-    }
+pub(crate) struct LinkRole {
+    /// the DIR bit of the frames it sends
+    pub(crate) dir_bit: bool,
+    /// whether it accepts frames sent to a broadcast address
+    pub(crate) accepts_broadcast: bool,
 }

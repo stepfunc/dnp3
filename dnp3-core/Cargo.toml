@@ -39,6 +39,10 @@ proptest = { version = "1.12", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 
 [features]
+default = ["master", "outstation"]
+# the two roles: a build needs at least one, and the tests need both
+master = []
+outstation = []
 # I/O causes from std::io, wall time from SystemTime, and tracing's per-thread dispatchers
 std = ["tracing?/std"]
 # log with the tracing crate; without it or log, the crate logs nothing
@@ -49,4 +53,8 @@ log = ["dep:log"]
 # reports the I/O error that ended a session, and reads the wall time
 [[example]]
 name = "blocking_master"
-required-features = ["std"]
+required-features = ["std", "master"]
+
+[[example]]
+name = "blocking_outstation"
+required-features = ["outstation"]

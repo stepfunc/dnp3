@@ -5,8 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::file::FileMode;
-use crate::app::format::WriteError;
 use crate::app::format::write::HeaderWriter;
+use crate::app::request::file::WriteError;
 use crate::app::{
     FileStatus, Group70Var2, Group70Var3, Group70Var4, Group70Var5, Permissions, Timestamp,
 };

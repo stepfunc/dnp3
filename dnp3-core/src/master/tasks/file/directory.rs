@@ -93,7 +93,7 @@ mod tests {
     use scursor::WriteCursor;
 
     use super::*;
-    use crate::app::format::free_format::FreeFormat;
+    use crate::app::request::file::FreeFormat;
     use crate::app::{FileType, PermissionSet, Permissions, Timestamp};
     use crate::master::test_fixtures::test_result;
 

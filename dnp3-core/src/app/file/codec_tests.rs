@@ -30,12 +30,12 @@
 )]
 
 use super::*;
-use crate::app::format::WriteError;
-use crate::app::format::free_format::FreeFormat;
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::free_format::FreeFormatVariation;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
+use crate::app::request::file::FreeFormat;
+use crate::app::request::file::WriteError;
 use crate::app::{FunctionCode, ObjectParseError, Timestamp};
 use proptest::prelude::*;
 use proptest::sample::Index;

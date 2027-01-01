@@ -97,10 +97,6 @@ object PrefixedVariationModule extends Module {
             variations.flatMap(variationMatcher)
           }
         } ++ space ++
-        "/// True if objects of this variation have a time relative to a common time of occurrence".eol ++
-        bracket("pub(crate) fn has_relative_time(&self) -> bool") {
-          s"matches!(self, ${relativeTimeVariations.mkString(" | ")})".eol
-        } ++ space ++
         oneArmPerVariation ++ bracket("pub(crate) fn format_objects(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result") {
           bracket("match self") {
             variations.flatMap(fmtMatcher).iterator
@@ -175,7 +171,7 @@ object PrefixedVariationModule extends Module {
     }
   }
 
-  private def relativeTimeVariations : Iterator[String] = {
+  def relativeTimeVariations : Iterator[String] = {
     variations.collect {
       case fs : FixedSize if fs.hasRelativeTime => s"PrefixedVariation::${fs.name}(_)"
     }

@@ -9,7 +9,6 @@ use super::writer::FrameFormatter;
 use crate::driver::PhysAddr;
 use crate::link::header::AnyAddress;
 use crate::link::{EndpointAddress, LinkRole, test_data};
-use crate::transport::TransportData;
 
 /// a data frame carrying a whole fragment in one segment
 fn fragment_frame(
@@ -27,7 +26,7 @@ fn fragment_frame(
 // frames carry
 #[test]
 fn master_formats_frames_from_the_master() {
-    let mut formatter = FrameFormatter::new(LinkRole::Master);
+    let mut formatter = FrameFormatter::new(LinkRole::MASTER);
     assert_eq!(
         frames(&mut formatter, MASTER, fragment(OUTSTATION, &[1, 2, 3])),
         [fragment_frame(
@@ -55,7 +54,7 @@ fn master_formats_frames_from_the_master() {
 
 #[test]
 fn outstation_formats_frames_from_the_outstation() {
-    let mut formatter = FrameFormatter::new(LinkRole::Outstation);
+    let mut formatter = FrameFormatter::new(LinkRole::OUTSTATION);
     assert_eq!(
         frames(&mut formatter, OUTSTATION, fragment(MASTER, &[1, 2, 3])),
         [fragment_frame(
@@ -366,9 +365,9 @@ mod properties {
 
     fn writer_role(master_writes: bool) -> LinkRole {
         if master_writes {
-            LinkRole::Master
+            LinkRole::MASTER
         } else {
-            LinkRole::Outstation
+            LinkRole::OUTSTATION
         }
     }
 
@@ -445,14 +444,12 @@ mod properties {
         for frame in frames {
             h.queue(core::slice::from_ref(frame));
             if h.read() {
-                items.extend(h.receiver.pop().map(|data| match data {
-                    TransportData::Fragment(x) => Item::Fragment {
-                        source: x.info.addr.link,
-                        phys: x.info.addr.phys,
-                        broadcast: x.info.destination.broadcast(),
-                        data: x.data.to_vec(),
-                    },
-                    TransportData::LinkLayerMessage(_) => Item::LinkLayerMessage,
+                items.extend(h.receiver.pop_message().map(|_| Item::LinkLayerMessage));
+                items.extend(h.receiver.pop_fragment().map(|x| Item::Fragment {
+                    source: x.info.source,
+                    phys: x.info.phys_addr,
+                    broadcast: x.info.destination.broadcast(),
+                    data: x.data.to_vec(),
                 }));
                 // each frame completes at most one fragment or link-layer message
                 assert!(!h.read(), "a frame completed more than one item");

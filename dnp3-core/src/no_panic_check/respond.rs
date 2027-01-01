@@ -60,7 +60,7 @@ use core::hint::black_box;
 use scursor::WriteCursor;
 
 use crate::app::EventClasses;
-use crate::app::attr::{AttrItem, AttrProp, AttrSet, BadAttribute, OwnedAttribute};
+use crate::app::attr::{AttrItem, AttrProp, AttrSet, AttrTooLong, OwnedAttribute};
 use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
@@ -92,7 +92,7 @@ impl ReadLog for Quiet {
         black_box((header, count));
     }
 
-    fn attr_not_encodable(err: BadAttribute) {
+    fn attr_not_encodable(err: AttrTooLong) {
         black_box(err);
     }
 

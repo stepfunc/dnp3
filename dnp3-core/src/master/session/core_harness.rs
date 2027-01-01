@@ -930,7 +930,7 @@ pub(crate) fn response_frames(
     seq: &mut TransportSequence,
     fragment: &[u8],
 ) -> Vec<u8> {
-    fragment_frames(LinkRole::Outstation, source, MASTER, seq, fragment)
+    fragment_frames(LinkRole::OUTSTATION, source, MASTER, seq, fragment)
 }
 
 /// A link status reply from the outstation at `source` to the master
@@ -977,7 +977,7 @@ pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
                 Some((None, _)) => 1,
                 None => panic!("the master offered a frame of nothing it's sending"),
             };
-            FrameCollector::new(LinkRole::Master, most)
+            FrameCollector::new(LinkRole::MASTER, most)
         });
         let frame = tx.chunk().bytes.to_vec();
         let ended = !commit(tx, now);

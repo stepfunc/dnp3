@@ -5,10 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use super::*;
-use crate::app::Variation;
-use crate::app::format::WriteError;
-use crate::app::format::free_format::FreeFormat;
-use scursor::{ReadCursor, WriteCursor};
+use scursor::ReadCursor;
 
 /// Group 70 Variation 4 - file command status
 ///
@@ -53,23 +50,11 @@ impl<'a> Group70Var4<'a> {
     }
 }
 
-impl FreeFormat for Group70Var4<'_> {
-    const VARIATION: Variation = Variation::Group70Var4;
-
-    fn write(&self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
-        cursor.write_u32_le(self.file_handle)?;
-        cursor.write_u32_le(self.file_size)?;
-        cursor.write_u16_le(self.max_block_size)?;
-        cursor.write_u16_le(self.request_id)?;
-        cursor.write_u8(self.status_code.to_u8())?;
-        cursor.write_bytes(self.text)?;
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::app::request::file::FreeFormat;
+    use scursor::WriteCursor;
 
     const OBJECT: Group70Var4 = Group70Var4 {
         file_handle: 0x01020304,

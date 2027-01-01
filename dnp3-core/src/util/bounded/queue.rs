@@ -12,9 +12,9 @@ use alloc::boxed::Box;
 /// are occupied and every other slot is empty. A slice that can't grow, rather than a
 /// `VecDeque`, leaves no path to a reallocation for the optimizer to keep.
 pub(crate) struct BoundedQueue<T> {
-    slots: Box<[Option<T>]>,
-    head: usize,
-    len: usize,
+    pub(super) slots: Box<[Option<T>]>,
+    pub(super) head: usize,
+    pub(super) len: usize,
 }
 
 /// The queue was full: the item it refused
@@ -30,17 +30,13 @@ impl<T> BoundedQueue<T> {
         }
     }
 
-    pub(crate) fn max(&self) -> usize {
-        self.slots.len()
-    }
-
     pub(crate) fn is_full(&self) -> bool {
         self.len >= self.slots.len()
     }
 
     /// The slot `offset` places past the head, wrapping at the end, or `None` if there are no
     /// slots
-    fn slot(&self, offset: usize) -> Option<usize> {
+    pub(super) fn slot(&self, offset: usize) -> Option<usize> {
         self.head.checked_add(offset)?.checked_rem(self.slots.len())
     }
 
@@ -60,33 +56,11 @@ impl<T> BoundedQueue<T> {
         Ok(())
     }
 
-    pub(crate) fn front(&self) -> Option<&T> {
-        self.slots.get(self.head)?.as_ref()
-    }
-
-    pub(crate) fn front_mut(&mut self) -> Option<&mut T> {
-        self.slots.get_mut(self.head)?.as_mut()
-    }
-
     pub(crate) fn pop_front(&mut self) -> Option<T> {
         let item = self.slots.get_mut(self.head)?.take()?;
         self.head = self.slot(1).unwrap_or(0);
         self.len = self.len.saturating_sub(1);
         Some(item)
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
-        (0..self.len).filter_map(|offset| {
-            self.slot(offset)
-                .and_then(|x| self.slots.get(x))
-                .and_then(Option::as_ref)
-        })
-    }
-
-    /// Empty the queue, visiting only the occupied slots
-    pub(crate) fn clear(&mut self) {
-        while self.pop_front().is_some() {}
-        self.head = 0;
     }
 }
 

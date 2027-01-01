@@ -4,12 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::Variation;
-use crate::app::format::WriteError;
-use scursor::WriteCursor;
+pub(crate) use map::*;
 
-pub(crate) trait FreeFormat {
-    const VARIATION: Variation;
-
-    fn write(&self, cursor: &mut WriteCursor) -> Result<(), WriteError>;
-}
+#[cfg(feature = "master")]
+mod associations;
+mod map;
+#[cfg(feature = "outstation")]
+mod points;

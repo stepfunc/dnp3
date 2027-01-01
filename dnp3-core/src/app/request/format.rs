@@ -8,13 +8,12 @@
 
 use scursor::{WriteCursor, WriteError};
 
-use crate::app::format;
-use crate::app::format::free_format::FreeFormat;
 use crate::app::format::patch::Patch;
 use crate::app::format::write::HeaderWriter;
 use crate::app::header::ControlField;
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::traits::{FixedSize, FixedSizeVariation, Index};
+use crate::app::request::file::{self, FreeFormat};
 use crate::app::sequence::Sequence;
 use crate::app::variations::Variation;
 use crate::app::{FunctionCode, QualifierCode};
@@ -47,7 +46,7 @@ pub(crate) fn start_request<'a, 'b>(
     cursor: &'b mut WriteCursor<'a>,
 ) -> Result<HeaderWriter<'a, 'b>, WriteError> {
     cursor.write_u8(control.to_u8())?;
-    function.write(cursor)?;
+    cursor.write_u8(function.as_u8())?;
     Ok(HeaderWriter::new(cursor))
 }
 
@@ -85,7 +84,7 @@ impl HeaderWriter<'_, '_> {
     pub(crate) fn write_prefixed_items<'c, V, I, It>(&mut self, items: It) -> Result<(), WriteError>
     where
         V: FixedSizeVariation + 'c,
-        I: Index + 'c,
+        I: PrefixCount + 'c,
         It: IntoIterator<Item = &'c (V, I)>,
     {
         let mut writer = PrefixWriter::new(self.cursor);
@@ -98,7 +97,7 @@ impl HeaderWriter<'_, '_> {
     pub(crate) fn write_free_format<T: FreeFormat>(
         &mut self,
         value: &T,
-    ) -> Result<(), format::WriteError> {
+    ) -> Result<(), file::WriteError> {
         T::VARIATION.write(self.cursor)?;
         QualifierCode::FreeFormat16.write(self.cursor)?;
         self.cursor.write_u8(1)?; // count of 1
@@ -110,11 +109,36 @@ impl HeaderWriter<'_, '_> {
             .cursor
             .position()
             .checked_sub(object_start)
-            .ok_or(format::WriteError::Overflow)?;
-        let length = u16::try_from(length).map_err(|_| format::WriteError::Overflow)?;
+            .ok_or(file::WriteError::Overflow)?;
+        let length = u16::try_from(length).map_err(|_| file::WriteError::Overflow)?;
         self.cursor
             .at_pos(length_pos, |cur| cur.write_u16_le(length))?;
         Ok(())
+    }
+}
+
+/// The count of a header a [`PrefixWriter`] writes, which has the width of its indices
+pub(crate) trait PrefixCount: Index {
+    fn one() -> Self;
+    /// the next index, or `None` past the type's maximum
+    fn next(self) -> Option<Self>;
+}
+
+impl PrefixCount for u8 {
+    fn one() -> Self {
+        1
+    }
+    fn next(self) -> Option<Self> {
+        self.checked_add(1)
+    }
+}
+
+impl PrefixCount for u16 {
+    fn one() -> Self {
+        1
+    }
+    fn next(self) -> Option<Self> {
+        self.checked_add(1)
     }
 }
 
@@ -122,7 +146,7 @@ impl HeaderWriter<'_, '_> {
 /// count when dropped. An empty header is never written: the header starts with its first item.
 struct PrefixWriter<'a, 'b, I, V>
 where
-    I: Index,
+    I: PrefixCount,
     V: FixedSizeVariation,
 {
     cursor: &'a mut WriteCursor<'b>,
@@ -133,7 +157,7 @@ where
 
 impl<'a, 'b, I, V> PrefixWriter<'a, 'b, I, V>
 where
-    I: Index,
+    I: PrefixCount,
     V: FixedSizeVariation,
 {
     fn new(cursor: &'a mut WriteCursor<'b>) -> Self {
@@ -168,7 +192,7 @@ where
 
 impl<I, V> Drop for PrefixWriter<'_, '_, I, V>
 where
-    I: Index,
+    I: PrefixCount,
     V: FixedSizeVariation,
 {
     fn drop(&mut self) {

@@ -997,7 +997,7 @@ fn lifecycle_step(
         LifeOp::Answer { slot, wrong_seq } => {
             let last = model.last_sent[slot];
             let seq = if wrong_seq {
-                Sequence::new(last.next())
+                Sequence::new(last.value().wrapping_add(1))
             } else {
                 last
             };

@@ -88,7 +88,9 @@ impl SelectState {
         object_hash: u64,
     ) -> Result<(), CommandStatus> {
         // check the sequence number
-        if self.select.seq.next() != seq.value() {
+        let mut expected = self.select.seq;
+        expected.increment();
+        if seq != expected {
             warn!("received OPERATE with non-consecutive sequence number");
             return Err(CommandStatus::NoSelect);
         }

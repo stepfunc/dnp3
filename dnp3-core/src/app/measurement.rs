@@ -475,11 +475,6 @@ impl Flags {
     /// The low bit of a double-bit binary input's state
     pub(crate) const DOUBLE_BIT_LOW: Flags = Flags::new(0b0100_0000);
 
-    /// Whether the [`Self::STATE`] bit is set
-    pub(crate) fn state(self) -> bool {
-        self.is_set(Self::STATE)
-    }
-
     /// The state of a double-bit binary input
     pub(crate) fn double_bit_state(self) -> DoubleBit {
         DoubleBit::from(self.is_set(Self::STATE), self.is_set(Self::DOUBLE_BIT_LOW))

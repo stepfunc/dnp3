@@ -20,7 +20,7 @@ use crate::link::test_data;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::transport::reader::{ReceiveStep, Receiver};
 use crate::transport::writer::{FrameFormatter, Transmission};
-use crate::transport::{FragmentAddr, LinkLayerMessageType, Outbound, TransportData};
+use crate::transport::{FragmentAddr, LinkLayerMessage, LinkLayerMessageType, Outbound};
 use crate::util::div_ceil;
 
 pub(super) const MASTER: EndpointAddress = EndpointAddress::raw(1);
@@ -36,7 +36,7 @@ pub(super) const ACK: u8 = 0x00;
 pub(super) const LINK_STATUS: u8 = 0x0B;
 
 pub(super) fn master() -> Receiver {
-    receiver(LinkRole::Master, MASTER)
+    receiver(LinkRole::MASTER, MASTER)
 }
 
 pub(super) fn outstation(self_address: bool) -> Receiver {
@@ -44,7 +44,7 @@ pub(super) fn outstation(self_address: bool) -> Receiver {
         address: OUTSTATION,
         self_address,
     };
-    receiver_of(LinkRole::Outstation, &[local])
+    receiver_of(LinkRole::OUTSTATION, &[local])
 }
 
 /// a receiver of a stream in `role` at `local`, of fragments of up to 2048 bytes
@@ -156,14 +156,11 @@ pub(super) enum Item {
     LinkStatusResponse(EndpointAddress),
 }
 
-impl From<TransportData<'_>> for Item {
-    fn from(data: TransportData<'_>) -> Self {
-        match data {
-            TransportData::Fragment(x) => Item::Fragment(x.data.to_vec()),
-            TransportData::LinkLayerMessage(x) => match x.message {
-                LinkLayerMessageType::LinkStatusRequest => Item::LinkStatusRequest(x.source),
-                LinkLayerMessageType::LinkStatusResponse => Item::LinkStatusResponse(x.source),
-            },
+impl From<LinkLayerMessage> for Item {
+    fn from(msg: LinkLayerMessage) -> Self {
+        match msg.message {
+            LinkLayerMessageType::LinkStatusRequest => Item::LinkStatusRequest(msg.source),
+            LinkLayerMessageType::LinkStatusResponse => Item::LinkStatusResponse(msg.source),
         }
     }
 }
@@ -244,7 +241,11 @@ impl Harness {
     }
 
     pub(super) fn pop(&mut self) -> Option<Item> {
-        self.receiver.pop().map(Item::from)
+        if let Some(msg) = self.receiver.pop_message() {
+            return Some(msg.into());
+        }
+        let fragment = self.receiver.pop_fragment()?;
+        Some(Item::Fragment(fragment.data.to_vec()))
     }
 
     /// queue the frames, then read until something is available

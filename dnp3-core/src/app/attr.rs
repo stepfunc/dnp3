@@ -4,7 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::alloc::string::ToString;
 use crate::app::parse::parser::Width;
 use crate::app::parse::range::Range;
 use crate::app::parse::traits::Index;
@@ -876,11 +875,6 @@ impl AttrProp {
             is_writable: props & Self::READ_BIT != 0,
         }
     }
-
-    /// The properties' byte in a list of attribute variations
-    pub(crate) fn to_u8(self) -> u8 {
-        self.is_writable.into()
-    }
 }
 
 impl Iterator for VariationListIter<'_> {
@@ -952,21 +946,6 @@ impl AttrValue<'_> {
             Self::AttrList(_) => AttrDataType::AttrList,
         }
     }
-
-    pub(crate) fn to_owned(self) -> Option<OwnedAttrValue> {
-        let attr = match self {
-            AttrValue::VisibleString(x) => OwnedAttrValue::VisibleString(x.to_string()),
-            AttrValue::UnsignedInt(x) => OwnedAttrValue::UnsignedInt(x),
-            AttrValue::SignedInt(x) => OwnedAttrValue::SignedInt(x),
-            AttrValue::FloatingPoint(x) => OwnedAttrValue::FloatingPoint(x),
-            AttrValue::OctetString(x) => OwnedAttrValue::OctetString(x.to_vec()),
-            AttrValue::Dnp3Time(x) => OwnedAttrValue::Dnp3Time(x),
-            AttrValue::BitString(x) => OwnedAttrValue::BitString(x.to_vec()),
-            AttrValue::AttrList(_) => return None,
-        };
-
-        Some(attr)
-    }
 }
 
 /// Represents the value of an attribute
@@ -990,48 +969,21 @@ pub enum OwnedAttrValue {
     BitString(Vec<u8>),
 }
 
-impl OwnedAttrValue {
-    pub(crate) fn data_type(&self) -> AttrDataType {
-        self.view().data_type()
-    }
-
-    pub(crate) fn view(&self) -> AttrValue<'_> {
-        match self {
-            OwnedAttrValue::VisibleString(x) => AttrValue::VisibleString(x.as_str()),
-            OwnedAttrValue::UnsignedInt(x) => AttrValue::UnsignedInt(*x),
-            OwnedAttrValue::SignedInt(x) => AttrValue::SignedInt(*x),
-            OwnedAttrValue::FloatingPoint(x) => AttrValue::FloatingPoint(*x),
-            OwnedAttrValue::OctetString(x) => AttrValue::OctetString(x.as_slice()),
-            OwnedAttrValue::Dnp3Time(x) => AttrValue::Dnp3Time(*x),
-            OwnedAttrValue::BitString(x) => AttrValue::BitString(x.as_slice()),
-        }
-    }
-}
-
+/// The length of an attribute's value, in bytes, which is more than the 255 it can encode
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
-/// Ways in which attribute encoding can fail
-pub(crate) enum BadAttribute {
-    /// length of the string attribute exceeds what's encodable (max 255)
-    #[error("Data length {0} can not be encoded in a device attribute (max = 255)")]
-    BadLength(usize),
-    /// variation can't be written as an attribute value: 0 doesn't exist, 254 is the request for
-    /// all attributes and 255 is the list of attribute variations, which only an outstation sends
-    #[error(
-        "Variation {0} can not be written as a device attribute value (0, 254 and 255 are reserved)"
-    )]
-    BadVariation(u8),
-}
+#[error("Data length {0} can not be encoded in a device attribute (max = 255)")]
+pub(crate) struct AttrTooLong(pub(crate) usize);
 
 pub(crate) enum AttrWriteError {
     /// underlying cursor error
     Cursor,
-    /// attribute value could not be encoded
-    BadAttribute(BadAttribute),
+    /// the value is too long to encode
+    TooLong(AttrTooLong),
 }
 
-impl From<BadAttribute> for AttrWriteError {
-    fn from(value: BadAttribute) -> Self {
-        AttrWriteError::BadAttribute(value)
+impl From<AttrTooLong> for AttrWriteError {
+    fn from(value: AttrTooLong) -> Self {
+        AttrWriteError::TooLong(value)
     }
 }
 
@@ -1133,7 +1085,7 @@ impl OwnedAttrValue {
     }
 
     /// Check that the value can be encoded
-    pub(crate) fn check_encodable(&self) -> Result<(), BadAttribute> {
+    pub(crate) fn check_encodable(&self) -> Result<(), AttrTooLong> {
         let bytes = match self {
             OwnedAttrValue::VisibleString(s) => s.as_bytes(),
             OwnedAttrValue::OctetString(x) | OwnedAttrValue::BitString(x) => x.as_slice(),
@@ -1146,11 +1098,8 @@ impl OwnedAttrValue {
         Ok(())
     }
 
-    fn bytes_len(bytes: &[u8]) -> Result<u8, BadAttribute> {
-        bytes
-            .len()
-            .try_into()
-            .map_err(|_| BadAttribute::BadLength(bytes.len()))
+    fn bytes_len(bytes: &[u8]) -> Result<u8, AttrTooLong> {
+        bytes.len().try_into().map_err(|_| AttrTooLong(bytes.len()))
     }
 
     fn write_bytes(cursor: &mut WriteCursor, code: u8, bytes: &[u8]) -> Result<(), AttrWriteError> {
@@ -1306,17 +1255,6 @@ pub struct Attribute<'a> {
     pub value: AttrValue<'a>,
 }
 
-impl Attribute<'_> {
-    pub(crate) fn to_owned(self) -> Option<OwnedAttribute> {
-        let value = self.value.to_owned()?;
-        Some(OwnedAttribute {
-            set: self.set,
-            variation: self.variation,
-            value,
-        })
-    }
-}
-
 /// Attribute value and the set to which it belongs
 ///
 /// This type owns all of its data unlike [Attribute].
@@ -1338,22 +1276,6 @@ impl OwnedAttribute {
             variation,
             value,
         }
-    }
-
-    pub(crate) fn view(&self) -> Attribute<'_> {
-        Attribute {
-            set: self.set,
-            variation: self.variation,
-            value: self.value.view(),
-        }
-    }
-
-    /// Check that the variation and value can be encoded as an attribute header
-    pub(crate) fn check_encodable(&self) -> Result<(), BadAttribute> {
-        if is_reserved_variation(self.variation) {
-            return Err(BadAttribute::BadVariation(self.variation));
-        }
-        self.value.check_encodable()
     }
 }
 
@@ -1533,14 +1455,6 @@ impl<'a> AttrSequence<'a> {
             sets: self.sets,
             cursor: ReadCursor::new(self.bytes),
         }
-    }
-
-    /// The attribute of a header that holds exactly one
-    pub(crate) fn single(&self) -> Option<Attribute<'a>> {
-        if self.count != 1 {
-            return None;
-        }
-        self.iter().next()
     }
 
     pub(crate) fn format(&self, f: &mut Formatter) -> core::fmt::Result {
@@ -2427,10 +2341,6 @@ mod test {
             (result, cursor.written().to_vec())
         }
 
-        fn bad_attribute(err: BadAttribute) -> Result<(), TaskErrorDetail> {
-            Err(BadEncoding::Attribute(err).into())
-        }
-
         /// the only header, a g0 attribute in a one-byte range of the set
         fn parse_one(function: FunctionCode, bytes: &[u8]) -> Option<OwnedAttribute> {
             let headers = HeaderCollection::parse(ParseOptions::default(), function, bytes).ok()?;
@@ -2451,15 +2361,14 @@ mod test {
             let mut buffer = [0u8; 512];
             let (result, written) = write(attr, &mut buffer);
             if RESERVED.contains(&attr.variation) {
-                let err = BadAttribute::BadVariation(attr.variation);
-                prop_assert_eq!(attr.check_encodable(), Err(err));
-                prop_assert_eq!(result, bad_attribute(err));
+                let err = BadEncoding::AttributeVariation(attr.variation);
+                prop_assert_eq!(result, Err(err.into()));
                 prop_assert_eq!(written, Vec::<u8>::new());
                 return Ok(());
             }
             match len {
                 Ok(len) => {
-                    prop_assert_eq!(attr.check_encodable(), Ok(()));
+                    prop_assert_eq!(attr.value.check_encodable(), Ok(()));
                     prop_assert_eq!(result, Ok(()));
                     prop_assert_eq!(written.len(), encoded_size(len));
                     prop_assert_eq!(&written[HEADER_LEN..HEADER_LEN + 2], &[code, len]);
@@ -2479,9 +2388,9 @@ mod test {
                     }
                 }
                 Err(len) => {
-                    let err = BadAttribute::BadLength(len);
-                    prop_assert_eq!(attr.check_encodable(), Err(err));
-                    prop_assert_eq!(result, bad_attribute(err));
+                    let err = AttrTooLong(len);
+                    prop_assert_eq!(attr.value.check_encodable(), Err(err));
+                    prop_assert_eq!(result, Err(BadEncoding::Attribute(err).into()));
                     prop_assert_eq!(written, Vec::<u8>::new());
                 }
             }
@@ -2538,7 +2447,7 @@ mod test {
 
             #[test]
             fn attributes_need_exactly_their_encoded_size(attr in attribute()) {
-                if let (Ok(()), (_, Ok(len))) = (attr.check_encodable(), expected_encoding(&attr.value)) {
+                if let (false, (_, Ok(len))) = (RESERVED.contains(&attr.variation), expected_encoding(&attr.value)) {
                     let mut buffer = vec![0u8; encoded_size(len)];
                     prop_assert_eq!(write(&attr, &mut buffer).0, Ok(()));
                     let one_short = buffer.split_last_mut().map(|(_, rest)| write(&attr, rest).0);
