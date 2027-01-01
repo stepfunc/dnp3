@@ -28,7 +28,6 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::app::response::parse::Response;
 use crate::master::completion::Complete;
-use crate::master::tasks::OneShotRequest;
 use crate::master::tasks::empty_response::EmptyResponseRequest;
 use crate::master::tasks::file::authenticate::AuthFileRequest;
 use crate::master::tasks::file::close::CloseFileRequest;
@@ -37,6 +36,7 @@ use crate::master::tasks::file::get_info::GetFileInfoRequest;
 use crate::master::tasks::file::read::FileReadTask;
 use crate::master::tasks::file::write_block::WriteBlockRequest;
 use crate::master::tasks::restart::RestartType;
+use crate::master::tasks::{OneShotRequest, RequestError};
 use crate::master::{FileReadConfig, NoReader, OpenFileRequest};
 
 /// A requester that only takes its result
@@ -52,7 +52,8 @@ type FileRead = FileReadTask<NoReader, Requester>;
 
 #[no_panic::no_panic]
 fn one_shot<R: OneShotRequest>(request: &R, response: Response<'_>) {
-    black_box(request.parse(response).is_ok());
+    let result = request.parse(response);
+    black_box(result.map_err(|err| err.task_error()).is_ok());
 }
 
 #[no_panic::no_panic]

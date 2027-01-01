@@ -15,6 +15,7 @@
 //!   task, response timeouts, and the formatting of requests, confirms and their frames
 //! - [`written`] and [`received`]: what the I/O code reports back, with any count of bytes read
 //! - [`begin`] and [`end`]: the start and the end of a session, which fails what was in progress
+//! - [`request`]: queuing a request that the application made
 //! - [`handle`]: everything `Input::handle` does with a fragment: parsing it, matching a response to
 //!   its request and checking it, passing its measurements to a reader that reads them all, the
 //!   calls to the application, what its answers lead to, and what the master does next. Only with
@@ -26,11 +27,12 @@
 //! - async, with every default feature: all but `handle`
 //!
 //! With file transfer `handle` allocates, for a directory's listing and the information about a
-//! file, so it can't be checked whole. What a master makes of the responses to its file requests is
-//! checked apart from a session, in `src/no_panic_check/responses.rs`.
+//! file, so it can't be checked whole. Reading the responses to its file requests is checked apart
+//! from a session, in `src/no_panic_check/responses.rs`, but not how a session hands each to its
+//! task.
 //!
-//! Adding and removing associations and polls, and making requests, allocate, so they aren't
-//! checked. Neither build has logging, since the check can't see into a logger. The callbacks here
+//! Also not checked: adding associations and polls and building a request, which allocate, and
+//! removing an association, which the optimizer doesn't show can't panic. Neither build has logging, since the check can't see into a logger. The callbacks here
 //! can't panic. It uses the public API only, and shares the modules that draw values from the input
 //! with the harnesses inside the crate (`src/no_panic_check`).
 //!
@@ -57,7 +59,7 @@ use dnp3_core::{app, driver, master};
 
 use input::Source;
 use reader::Reads;
-use requests::{classes, commands, dead_band_header, event_classes, read, request};
+use requests::{classes, commands, dead_band_header, event_classes, read};
 use times::{duration, maybe, now, period};
 
 #[path = "../src/no_panic_check/attributes.rs"]
@@ -77,20 +79,16 @@ mod times;
 type Core = Master<Reads, Sink>;
 type MasterSession<'a> = Session<'a, Reads, Sink>;
 
-fn file_action() -> FileAction {
-    black_box(FileAction::Continue)
-}
-
 #[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl FileReader for Reads {
     fn opened(&mut self, size: u32) -> FileAction {
         black_box(size);
-        file_action()
+        FileAction::Continue
     }
 
     async fn block_received(&mut self, block: u32, data: &[u8]) -> FileAction {
         black_box((block, data));
-        file_action()
+        FileAction::Continue
     }
 
     fn aborted(&mut self, err: FileError) {
@@ -166,6 +164,16 @@ fn received(mut read: Read<'_, Core>, bytes: &[u8], count: usize, source: PhysAd
 #[inline(never)]
 fn begin(master: &mut Core, identity: Option<LinkIdentity>) -> MasterSession<'_> {
     master.begin_session(identity)
+}
+
+#[no_panic::no_panic]
+#[inline(never)]
+fn request(
+    session: &mut MasterSession<'_>,
+    address: EndpointAddress,
+    request: UserRequest<Reads, Sink>,
+) {
+    black_box(session.request(address, request).is_ok());
 }
 
 #[no_panic::no_panic]
@@ -269,7 +277,7 @@ fn user_request(source: &mut Source) -> UserRequest<Reads, Sink> {
                 .ok()
                 .and_then(|function| EmptyResponseFunction::try_from(function).ok())
                 .unwrap_or(EmptyResponseFunction::Write);
-            UserRequest::expect_empty_response(function, request(source), Sink)
+            UserRequest::expect_empty_response(function, requests::request(source), Sink)
         }
         3 => UserRequest::operate(CommandMode::DirectOperate, commands(source), Sink),
         4 => UserRequest::operate(CommandMode::SelectBeforeOperate, commands(source), Sink),
@@ -320,7 +328,7 @@ fn identity(source: &mut Source) -> Option<LinkIdentity> {
 fn step(session: &mut MasterSession<'_>, source: &mut Source) {
     if source.bool() {
         let address = address(source);
-        black_box(session.request(address, user_request(source)).is_ok());
+        request(session, address, user_request(source));
     }
     if source.bool() {
         let address = address(source);
