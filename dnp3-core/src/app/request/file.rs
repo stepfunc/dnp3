@@ -6,7 +6,7 @@
 
 //! How a master writes the file objects, which are free-format
 
-use scursor::WriteCursor;
+use scursor::{WriteCursor, WriteError};
 
 use crate::app::Variation;
 use crate::app::file::*;
@@ -15,20 +15,6 @@ pub(crate) trait FreeFormat {
     const VARIATION: Variation;
 
     fn write(&self, cursor: &mut WriteCursor) -> Result<(), WriteError>;
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum WriteError {
-    /// cursor error
-    WriteError(scursor::WriteError),
-    /// provided data would overflow a numeric representation
-    Overflow,
-}
-
-impl From<scursor::WriteError> for WriteError {
-    fn from(value: scursor::WriteError) -> Self {
-        Self::WriteError(value)
-    }
 }
 
 impl FreeFormat for Group70Var2<'_> {
@@ -40,7 +26,7 @@ impl FreeFormat for Group70Var2<'_> {
         cursor.write_u16_le(user_name_size)?;
 
         let password_offset = match Self::USER_NAME_OFFSET.checked_add(user_name_size) {
-            None => return Err(WriteError::Overflow),
+            None => return Err(WriteError::NumericOverflow),
             Some(x) => x,
         };
 
@@ -158,7 +144,7 @@ impl Permissions {
         self.world.value() | (self.group.value() << 3) | (self.owner.value() << 6)
     }
 
-    pub(crate) fn write(&self, cursor: &mut WriteCursor) -> Result<(), scursor::WriteError> {
+    pub(crate) fn write(&self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
         cursor.write_u16_le(self.value())
     }
 }
@@ -189,5 +175,5 @@ impl FileStatus {
 
 /// The length of `s` in bytes, which a g70 object writes as a `u16`
 fn byte_length(s: &str) -> Result<u16, WriteError> {
-    u16::try_from(s.len()).map_err(|_| WriteError::Overflow)
+    u16::try_from(s.len()).map_err(|_| WriteError::NumericOverflow)
 }

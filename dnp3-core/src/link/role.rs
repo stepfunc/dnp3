@@ -8,26 +8,17 @@
 /// accepts
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct LinkRole {
-    /// the DIR bit of the frames it sends
-    pub(crate) dir_bit: bool,
-    /// whether it accepts frames sent to a broadcast address
-    pub(crate) accepts_broadcast: bool,
+    /// a master sets the DIR bit of the frames it sends and ignores broadcasts, and an outstation
+    /// clears it and accepts them
+    pub(crate) is_master: bool,
 }
 
 #[cfg(feature = "master")]
 impl LinkRole {
-    /// A master sets the DIR bit, and nothing broadcasts to it
-    pub(crate) const MASTER: Self = Self {
-        dir_bit: true,
-        accepts_broadcast: false,
-    };
+    pub(crate) const MASTER: Self = Self { is_master: true };
 }
 
 #[cfg(feature = "outstation")]
 impl LinkRole {
-    /// An outstation leaves the DIR bit clear, and a master may broadcast to it
-    pub(crate) const OUTSTATION: Self = Self {
-        dir_bit: false,
-        accepts_broadcast: true,
-    };
+    pub(crate) const OUTSTATION: Self = Self { is_master: false };
 }

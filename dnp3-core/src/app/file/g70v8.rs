@@ -32,8 +32,8 @@ mod test {
     use super::*;
     use crate::app::Variation;
     use crate::app::request::file::FreeFormat;
-    use crate::app::request::file::WriteError;
     use scursor::WriteCursor;
+    use scursor::WriteError;
 
     impl FreeFormat for Group70Var8<'_> {
         const VARIATION: Variation = Variation::Group70Var8;

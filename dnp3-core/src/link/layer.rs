@@ -281,7 +281,7 @@ impl Layer {
 
     pub(crate) fn get_header(&self, reply: Reply) -> Header {
         Header::new(
-            ControlField::new(self.role.dir_bit, reply.function),
+            ControlField::new(self.role.is_master, reply.function),
             reply.address.wrap(),
             reply.source.wrap(),
         )
@@ -391,7 +391,7 @@ impl Layer {
         mut ignore: F,
     ) -> (Option<FrameInfo>, Option<Reply>) {
         // ignore frames sent from the same endpoint type
-        if header.control.master == self.role.dir_bit {
+        if header.control.master == self.role.is_master {
             // we don't log this
             return (None, None);
         }
@@ -429,7 +429,7 @@ impl Layer {
             AnyAddress::Reserved(destination) => {
                 return Err(Ignored::ReservedDestination(destination));
             }
-            AnyAddress::Broadcast(_) if !self.role.accepts_broadcast => {
+            AnyAddress::Broadcast(_) if self.role.is_master => {
                 return Err(Ignored::BroadcastToMaster);
             }
             AnyAddress::Broadcast(mode) => Target::Broadcast {
@@ -1056,7 +1056,7 @@ mod test {
                         }
                     }
                     (AnyAddress::Reserved(x), _) => reasons.push(Ignored::ReservedDestination(x)),
-                    (AnyAddress::Broadcast(_), role) if !role.accepts_broadcast => {
+                    (AnyAddress::Broadcast(_), _) if setup.is_master() => {
                         reasons.push(Ignored::BroadcastToMaster)
                     }
                     (AnyAddress::Broadcast(mode), _) => {

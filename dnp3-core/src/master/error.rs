@@ -6,7 +6,6 @@
 
 use crate::app::attr::{AttrTooLong, AttrWriteError};
 use crate::app::control::{CommandStatus, ControlCode};
-use crate::app::request::file;
 use crate::app::response::parse::{ParseErrorCause, SingleHeaderError};
 use crate::app::{FreezeInterval, FunctionCode};
 use crate::app::{Iin, ObjectParseError, Shutdown, Variation};
@@ -493,15 +492,6 @@ impl From<scursor::WriteError> for TaskErrorDetail {
             scursor::WriteError::WriteOverflow { .. } | scursor::WriteError::BadSeek { .. } => {
                 TaskErrorDetail::WriteError
             }
-        }
-    }
-}
-
-impl From<file::WriteError> for TaskErrorDetail {
-    fn from(err: file::WriteError) -> Self {
-        match err {
-            file::WriteError::WriteError(err) => err.into(),
-            file::WriteError::Overflow => BadEncoding::FieldOverflow.into(),
         }
     }
 }

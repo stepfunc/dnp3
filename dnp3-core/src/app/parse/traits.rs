@@ -19,7 +19,7 @@ pub(crate) trait FixedSize: Copy {
     fn write(&self, cursor: &mut WriteCursor) -> Result<(), WriteError>;
 }
 
-pub(crate) trait Index: FixedSize + PartialEq + Display {
+pub(crate) trait Index: FixedSize + PartialEq + Display + From<u8> + TryFrom<u16> {
     fn widen_to_u16(self) -> u16;
 
     const WIDTH: Width;

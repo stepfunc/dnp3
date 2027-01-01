@@ -7,7 +7,7 @@
 use alloc::vec::Vec;
 
 use crate::app::format::write::HeaderWriter;
-use crate::app::request::format::PrefixCount;
+use crate::app::parse::traits::Index;
 use crate::app::variations::*;
 
 /// Represents a single header in a WRITE request to modify dead-bands within the outstation
@@ -103,7 +103,7 @@ enum DeadBands<I> {
     V3(Vec<(Group34Var3, I)>),
 }
 
-impl<I: PrefixCount> DeadBands<I> {
+impl<I: Index> DeadBands<I> {
     fn write(&self, writer: &mut HeaderWriter) -> Result<(), scursor::WriteError> {
         match self {
             Self::V1(x) => writer.write_prefixed_items(x.iter()),

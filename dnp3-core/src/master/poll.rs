@@ -82,7 +82,8 @@ impl ActivePoll {
 
 /// The time one period after `now`, or `None` past the end of time
 fn after(period: Period, now: MonotonicTime) -> Option<MonotonicTime> {
-    now.checked_add(period.into())
+    let elapsed = now.to_elapsed().checked_add(period.into())?;
+    Some(MonotonicTime::from_elapsed(elapsed))
 }
 
 /// The polls of an association, in the order they were added, which is the order of their serials

@@ -43,7 +43,7 @@ pub(crate) fn format_segment<'a>(
 ) -> Result<(Header, FrameData<'a>), LinkFault> {
     let header = Header::new(position.last, position.first, seq.increment());
     let link_header =
-        LinkHeader::unconfirmed_user_data(role.dir_bit, destination.wrap(), local.wrap());
+        LinkHeader::unconfirmed_user_data(role.is_master, destination.wrap(), local.wrap());
     let data = format_data_frame(link_header, Payload::new(header.to_u8(), chunk), cursor)?;
     Ok((header, data))
 }
@@ -197,7 +197,7 @@ impl FrameFormatter {
             }
             Outbound::LinkStatusRequest { destination } => {
                 let header =
-                    LinkHeader::request_link_status(self.role.dir_bit, destination.link, source);
+                    LinkHeader::request_link_status(self.role.is_master, destination.link, source);
                 let mut writer = WriteCursor::new(&mut self.buffer);
                 let len = frame_len(format_header_only(header, &mut writer)?.frame)?;
                 (len, None, Formatted::HeaderOnly(header))

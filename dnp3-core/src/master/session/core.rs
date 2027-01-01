@@ -137,8 +137,11 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// association over for the next session. The associations and their polls stay
     fn end_session(&mut self, reason: EndReason) {
         let reason = reason.into();
-        let span = self.phase.span().clone();
-        span.in_scope(|| self.phase.settle(&mut self.associations, reason));
+        {
+            // the task's span closes before the queued requests fail
+            let span = self.phase.span().clone();
+            span.in_scope(|| self.phase.settle(&mut self.associations, reason));
+        }
         self.associations.end_session(reason);
     }
 }

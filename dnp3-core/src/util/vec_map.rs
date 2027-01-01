@@ -47,7 +47,8 @@ impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
         self.values.get_mut(position)
     }
 
-    /// [`Self::insert`] for a value that's only made if the key doesn't exist
+    /// Add what `value` makes at `key` and return it, or `None` if the key exists, which leaves
+    /// the map unchanged
     pub(crate) fn insert_with<F: FnOnce() -> V>(&mut self, key: K, value: F) -> Option<&mut V> {
         let position = self.find(key).err()?;
         insert_at(&mut self.keys, position, key);

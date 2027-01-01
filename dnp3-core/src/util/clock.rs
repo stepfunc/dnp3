@@ -53,18 +53,10 @@ impl MonotonicTime {
     }
 }
 
-#[cfg(feature = "master")]
-impl MonotonicTime {
-    /// Add `duration`, or `None` if the result can't be represented.
-    pub(crate) fn checked_add(self, duration: Duration) -> Option<Self> {
-        self.0.checked_add(duration).map(Self)
-    }
-}
-
 /// One reading of the clock: the monotonic time, and the wall time if there is one
 ///
 /// Only a master uses the wall time, to synchronize an outstation's clock.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Now {
     pub(crate) monotonic: MonotonicTime,
     pub(crate) wall: Option<Timestamp>,
@@ -74,16 +66,6 @@ impl Now {
     /// The time `monotonic` on the monotonic clock, and `wall` on the wall clock, if there is one
     pub const fn new(monotonic: MonotonicTime, wall: Option<Timestamp>) -> Self {
         Self { monotonic, wall }
-    }
-
-    /// The time on the monotonic clock
-    pub const fn monotonic(&self) -> MonotonicTime {
-        self.monotonic
-    }
-
-    /// The time on the wall clock, if there is one
-    pub const fn wall(&self) -> Option<Timestamp> {
-        self.wall
     }
 }
 

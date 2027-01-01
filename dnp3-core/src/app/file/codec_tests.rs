@@ -35,11 +35,11 @@ use crate::app::parse::free_format::FreeFormatVariation;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::request::file::FreeFormat;
-use crate::app::request::file::WriteError;
 use crate::app::{FunctionCode, ObjectParseError, Timestamp};
 use proptest::prelude::*;
 use proptest::sample::Index;
 use scursor::WriteCursor;
+use scursor::WriteError;
 
 /// group, variation, qualifier, count and the length of the object
 const HEADER_LEN: usize = 6;
@@ -317,7 +317,7 @@ fn g70v2_rejects_a_user_name_that_overflows_the_password_offset() {
         let expected = if len + 12 <= usize::from(u16::MAX) {
             Ok(())
         } else {
-            Err(WriteError::Overflow)
+            Err(WriteError::NumericOverflow)
         };
         assert_eq!(
             object.write(&mut cursor),

@@ -51,6 +51,11 @@ where
         self.iter().next()
     }
 
+    /// The encoded values
+    pub(crate) fn bytes(&self) -> &'a [u8] {
+        self.data
+    }
+
     fn new(count: usize, data: &'a [u8]) -> Self {
         Self {
             count,
@@ -62,17 +67,9 @@ where
     pub(crate) fn iter(&self) -> CountIterator<'a, T> {
         CountIterator {
             remaining: self.count,
-            cursor: ReadCursor::new(self.data),
+            cursor: ReadCursor::new(self.bytes()),
             phantom: core::marker::PhantomData {},
         }
-    }
-}
-
-#[cfg(feature = "outstation")]
-impl<'a, T: FixedSize> CountSequence<'a, T> {
-    /// The encoded values
-    pub(crate) fn bytes(&self) -> &'a [u8] {
-        self.data
     }
 }
 

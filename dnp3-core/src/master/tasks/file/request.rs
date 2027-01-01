@@ -6,11 +6,11 @@
 
 use crate::app::file::FileMode;
 use crate::app::format::write::HeaderWriter;
-use crate::app::request::file::WriteError;
 use crate::app::{
     FileStatus, Group70Var2, Group70Var3, Group70Var4, Group70Var5, Permissions, Timestamp,
 };
 use crate::master::{AuthKey, BlockNumber, FileCredentials, FileHandle};
+use scursor::WriteError;
 
 // we don't really care what the ID is as we don't support polling for file stuff
 // we can just be cute and write Step Function (SF) on the wire.

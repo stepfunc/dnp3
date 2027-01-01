@@ -15,7 +15,7 @@ use crate::app::generated::prefixed::PrefixedVariation;
 use crate::app::parse::count::CountSequence;
 use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::parse::prefix::Prefix;
-use crate::app::request::format::PrefixCount;
+use crate::app::parse::traits::Index;
 use crate::master::error::{BadEncoding, CommandResponseError, TaskErrorDetail};
 
 /// Controls how a command request is issued
@@ -59,7 +59,7 @@ pub(crate) trait Command: CommandObject {
 }
 
 /// An index width that `CommandBuilder` addresses commands with
-pub(crate) trait CommandIndex: PrefixCount {
+pub(crate) trait CommandIndex: Index {
     /// a header of `items`
     fn header(items: CommandItems<Self>) -> CommandHeader;
 
@@ -342,7 +342,7 @@ impl CommandHeader {
     }
 }
 
-impl<I: PrefixCount> CommandItems<I> {
+impl<I: Index> CommandItems<I> {
     fn validate(&self) -> Result<(), BadEncoding> {
         match self {
             CommandItems::G12V1(items) => {
@@ -408,7 +408,7 @@ fn compare_items<V, I>(
 ) -> Result<(), CommandResponseError>
 where
     V: Command,
-    I: PrefixCount,
+    I: Index,
 {
     let mut received = seq.iter();
 

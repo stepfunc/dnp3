@@ -1378,7 +1378,6 @@ impl<'a> Attribute<'a> {
 pub(crate) struct AttrSequence<'a> {
     variation: u8,
     sets: Sets,
-    count: usize,
     bytes: &'a [u8],
 }
 
@@ -1444,7 +1443,6 @@ impl<'a> AttrSequence<'a> {
         Ok(Self {
             variation,
             sets,
-            count,
             bytes: cursor.read_bytes(len)?,
         })
     }
@@ -2082,15 +2080,14 @@ mod test {
         //! response writer (the same `HeaderWriter::write_attribute`) encodes values:
         //!
         //! - `attributes_round_trip_in_the_smallest_encoding`: a reserved variation (0, 254, 255)
-        //!   or a value longer than 255 bytes is rejected, as `check_encodable` predicts, before
+        //!   or a value longer than 255 bytes is rejected before
         //!   anything is written; any other attribute is written with the data type code and the
         //!   smallest length that `expected_encoding` predicts, and parses back from a response and
         //!   a WRITE with the same set (0 as the default set), variation and value, floats compared
         //!   by their bits.
-        //! - `attributes_need_exactly_their_encoded_size`: an attribute production accepts as
-        //!   encodable (`check_encodable` succeeds) fits a buffer of exactly its encoded size and
-        //!   fails with `WriteError` one byte short. A false rejection skips the case; the
-        //!   round-trip property checks acceptance.
+        //! - `attributes_need_exactly_their_encoded_size`: an attribute that
+        //!   `expected_encoding` can encode, of a variation that isn't reserved, fits a buffer of
+        //!   exactly its encoded size and fails with `WriteError` one byte short.
         //!
         //! The code, the length and the errors come from `expected_encoding`, independently of the
         //! writer. The value bytes are checked only by parsing them back, so a mistake made in both
