@@ -10,7 +10,7 @@ use crate::app::file::*;
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::free_format::FreeFormatVariation;
 use crate::app::parse::parser::ObjectHeader;
-use crate::app::parse::parser::Response;
+use crate::app::response::parse::Response;
 use crate::master::TaskType;
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::TaskErrorDetail;

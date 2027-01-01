@@ -179,28 +179,6 @@ impl AttrSet {
     }
 }
 
-/// The attribute sets a range names: a parsed range whose stop is a set number, 0 to 255
-#[derive(Copy, Clone)]
-pub(crate) struct SetRange {
-    first: u8,
-    last: u8,
-}
-
-impl SetRange {
-    /// The sets `range` names, if its stop is a set number
-    pub(crate) fn new(range: Range) -> Option<Self> {
-        Some(Self {
-            first: range.get_start().try_into().ok()?,
-            last: range.get_stop().try_into().ok()?,
-        })
-    }
-
-    /// The sets it names, in order
-    pub(crate) fn sets(self) -> impl Iterator<Item = AttrSet> {
-        (self.first..=self.last).map(AttrSet::new)
-    }
-}
-
 /// An attribute the default set defines, or any other attribute
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum AnyAttribute<'a> {

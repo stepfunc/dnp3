@@ -15,7 +15,7 @@ use xxhash_rust::xxh64::xxh64;
 use super::AssociationConfig;
 use crate::app::EventClasses;
 use crate::app::Timestamp;
-use crate::app::parse::parser::Response;
+use crate::app::response::parse::Response;
 use crate::app::{ExponentialBackOff, FunctionCode, RetryStrategy};
 use crate::app::{Iin, ResponseHeader};
 use crate::app::{Period, Sequence};

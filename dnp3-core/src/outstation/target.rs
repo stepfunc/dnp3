@@ -341,16 +341,8 @@ impl Target for AssignClassTarget {
             Variation::Group60Var2 => Self::Class(Some(EventClass::Class1)),
             Variation::Group60Var3 => Self::Class(Some(EventClass::Class2)),
             Variation::Group60Var4 => Self::Class(Some(EventClass::Class3)),
-            Variation::Group1Var0 => Self::Points(PointType::BinaryInput),
-            Variation::Group3Var0 => Self::Points(PointType::DoubleBitBinaryInput),
-            Variation::Group10Var0 => Self::Points(PointType::BinaryOutputStatus),
-            Variation::Group20Var0 => Self::Points(PointType::Counter),
-            Variation::Group21Var0 => Self::Points(PointType::FrozenCounter),
-            Variation::Group30Var0 => Self::Points(PointType::AnalogInput),
-            Variation::Group40Var0 => Self::Points(PointType::AnalogOutputStatus),
-            Variation::Group110(0) => Self::Points(PointType::OctetString),
             Variation::Group12Var0 | Variation::Group41Var0 => Self::Commands,
-            _ => return None,
+            _ => Self::Points(PointType::assigned_by(variation)?),
         };
         Some(target)
     }

@@ -8,6 +8,9 @@
 
 use proptest::prelude::*;
 
+use crate::app::header::ControlField;
+use crate::app::sequence::Sequence;
+
 /// a start and stop up to 32 indices apart, with the top of the index space more likely
 pub(crate) fn start_stop() -> impl Strategy<Value = (u16, u16)> {
     let start = prop_oneof![any::<u16>(), 65500..=u16::MAX];
@@ -29,4 +32,15 @@ where
     assert_eq!(iter.next(), None);
     assert_eq!(iter.next(), None);
     assert_eq!(iter.size_hint(), (0, Some(0)));
+}
+
+/// A control field with these bits
+pub(crate) fn control(fir: bool, fin: bool, con: bool, uns: bool, seq: u8) -> ControlField {
+    ControlField {
+        fir,
+        fin,
+        con,
+        uns,
+        seq: Sequence::new(seq),
+    }
 }

@@ -9,5 +9,4 @@ pub(crate) use error::*;
 mod error;
 pub(crate) mod free_format;
 pub(crate) mod patch;
-pub(crate) mod prefix;
 pub(crate) mod write;

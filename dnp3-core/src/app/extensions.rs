@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::control::*;
-use crate::app::measurement::*;
 use crate::app::{FunctionCode, QualifierCode};
 
 impl Group12Var1 {
@@ -91,85 +90,11 @@ impl Group41Var4 {
     }
 }
 
-impl WireFlags for BinaryInput {
-    fn get_wire_flags(&self) -> u8 {
-        self.flags.with_bits_set_to(Flags::STATE, self.value).value
-    }
-}
-
-impl WireFlags for DoubleBitBinaryInput {
-    fn get_wire_flags(&self) -> u8 {
-        let pair = self.value.to_bit_pair();
-        self.flags
-            .with_bits_set_to(Flags::STATE, pair.high)
-            .with_bits_set_to(Flags::DOUBLE_BIT_LOW, pair.low)
-            .value
-    }
-}
-
-impl WireFlags for BinaryOutputStatus {
-    fn get_wire_flags(&self) -> u8 {
-        self.flags.with_bits_set_to(Flags::STATE, self.value).value
-    }
-}
-
-impl WireFlags for Counter {
-    fn get_wire_flags(&self) -> u8 {
-        self.flags.value
-    }
-}
-
-impl WireFlags for FrozenCounter {
-    fn get_wire_flags(&self) -> u8 {
-        self.flags.value
-    }
-}
-
-impl WireFlags for AnalogInput {
-    fn get_wire_flags(&self) -> u8 {
-        self.flags.value
-    }
-}
-
-impl WireFlags for AnalogOutputStatus {
-    fn get_wire_flags(&self) -> u8 {
-        self.flags.value
-    }
-}
-
-impl AnalogConversions for AnalogInput {
-    fn get_value(&self) -> f64 {
-        self.value
-    }
-
-    fn get_flags(&self) -> Flags {
-        self.flags
-    }
-}
-
-impl AnalogConversions for AnalogOutputStatus {
-    fn get_value(&self) -> f64 {
-        self.value
-    }
-
-    fn get_flags(&self) -> Flags {
-        self.flags
-    }
-}
-
 impl CommandStatus {
-    pub(crate) fn is_success(self) -> bool {
-        self == CommandStatus::Success
-    }
-
     /// true if the status encodes to a byte that parses back to this same status: false for an
     /// `Unknown` that holds a defined value, such as `Unknown(0)`, which is sent as `Success`
     pub(crate) fn is_canonical(self) -> bool {
         Self::from(self.as_u8()) == self
-    }
-
-    pub(crate) fn first_error(&self, other: Self) -> Self {
-        if self.is_success() { other } else { *self }
     }
 }
 
@@ -190,82 +115,4 @@ impl core::fmt::Display for QualifierCode {
     }
 }
 
-impl FunctionCode {
-    /// whether a fragment with this function code may carry object headers
-    pub(crate) fn objects_allowed(self) -> bool {
-        match self {
-            FunctionCode::Read
-            | FunctionCode::Write
-            | FunctionCode::Select
-            | FunctionCode::Operate
-            | FunctionCode::DirectOperate
-            | FunctionCode::DirectOperateNoResponse
-            | FunctionCode::ImmediateFreeze
-            | FunctionCode::ImmediateFreezeNoResponse
-            | FunctionCode::FreezeClear
-            | FunctionCode::FreezeClearNoResponse
-            | FunctionCode::FreezeAtTime
-            | FunctionCode::FreezeAtTimeNoResponse
-            | FunctionCode::InitializeApplication
-            | FunctionCode::StartApplication
-            | FunctionCode::StopApplication
-            | FunctionCode::EnableUnsolicited
-            | FunctionCode::DisableUnsolicited
-            | FunctionCode::AssignClass
-            | FunctionCode::OpenFile
-            | FunctionCode::CloseFile
-            | FunctionCode::DeleteFile
-            | FunctionCode::GetFileInfo
-            | FunctionCode::AuthenticateFile
-            | FunctionCode::AbortFile
-            | FunctionCode::Response
-            | FunctionCode::UnsolicitedResponse => true,
-            FunctionCode::Confirm
-            | FunctionCode::ColdRestart
-            | FunctionCode::WarmRestart
-            | FunctionCode::InitializeData
-            | FunctionCode::DelayMeasure
-            | FunctionCode::RecordCurrentTime
-            | FunctionCode::SaveConfiguration => false,
-        }
-    }
-
-    /// whether a request with this function code is one the outstation never answers
-    pub(crate) fn is_no_response(self) -> bool {
-        match self {
-            FunctionCode::DirectOperateNoResponse
-            | FunctionCode::ImmediateFreezeNoResponse
-            | FunctionCode::FreezeClearNoResponse
-            | FunctionCode::FreezeAtTimeNoResponse => true,
-            FunctionCode::Confirm
-            | FunctionCode::Read
-            | FunctionCode::Write
-            | FunctionCode::Select
-            | FunctionCode::Operate
-            | FunctionCode::DirectOperate
-            | FunctionCode::ImmediateFreeze
-            | FunctionCode::FreezeClear
-            | FunctionCode::FreezeAtTime
-            | FunctionCode::ColdRestart
-            | FunctionCode::WarmRestart
-            | FunctionCode::InitializeData
-            | FunctionCode::InitializeApplication
-            | FunctionCode::StartApplication
-            | FunctionCode::StopApplication
-            | FunctionCode::SaveConfiguration
-            | FunctionCode::EnableUnsolicited
-            | FunctionCode::DisableUnsolicited
-            | FunctionCode::AssignClass
-            | FunctionCode::DelayMeasure
-            | FunctionCode::RecordCurrentTime
-            | FunctionCode::OpenFile
-            | FunctionCode::CloseFile
-            | FunctionCode::DeleteFile
-            | FunctionCode::GetFileInfo
-            | FunctionCode::AuthenticateFile
-            | FunctionCode::AbortFile
-            | FunctionCode::Response
-            | FunctionCode::UnsolicitedResponse => false,
-        }
-    }
-}
+impl FunctionCode {}

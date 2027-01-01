@@ -91,11 +91,6 @@ impl core::fmt::Display for ControlCode {
 /// A command object: the CROB (g12v1) or an analog output block (g41v1 to g41v4)
 pub(crate) trait CommandObject: FixedSizeVariation {
     fn status(&self) -> CommandStatus;
-
-    /// true if this response object is an exact echo of the `sent` object
-    fn echoes(&self, sent: &Self) -> bool {
-        self == sent
-    }
 }
 
 impl CommandObject for Group12Var1 {
@@ -120,19 +115,11 @@ impl CommandObject for Group41Var3 {
     fn status(&self) -> CommandStatus {
         self.status
     }
-
-    fn echoes(&self, sent: &Self) -> bool {
-        self.status == sent.status && self.value.to_bits() == sent.value.to_bits()
-    }
 }
 
 impl CommandObject for Group41Var4 {
     fn status(&self) -> CommandStatus {
         self.status
-    }
-
-    fn echoes(&self, sent: &Self) -> bool {
-        self.status == sent.status && self.value.to_bits() == sent.value.to_bits()
     }
 }
 

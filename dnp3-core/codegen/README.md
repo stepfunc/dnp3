@@ -14,7 +14,8 @@ The code generator creates the following Rust source files:
 - `../src/app/generated/count.rs` - Count-based variations
 - `../src/app/generated/prefixed.rs` - Prefixed variations (with size prefix)
 - `../src/app/generated/read.rs` - The variations a READ request can carry with each qualifier
-- `../src/app/generated/conversion.rs` - Type conversion implementations
+- `../src/app/generated/to_measurement.rs` - Conversions from the variations a master receives to measurements
+- `../src/app/generated/to_variation.rs` - Conversions from measurements to the variations an outstation sends
 - `../src/master/extract/generated.rs` - Master read-handler delivery of parsed objects
 - `../src/outstation/database/variations.rs` - The static and event variation enums of the outstation's point types
 - `../src/outstation/database/variation_lists.rs` - The variation lists the outstation's tests use as inputs (test builds only)

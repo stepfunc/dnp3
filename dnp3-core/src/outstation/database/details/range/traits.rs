@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::measurement::*;
+use crate::app::response::convert::{AnalogConversions, ToVariation};
 use crate::app::variations::*;
 use crate::outstation::database::config::*;
 use crate::outstation::database::details::range::writer::RangeWriter;

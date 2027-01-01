@@ -44,6 +44,7 @@ use crate::outstation::database::DatabaseConfig;
 use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
+use crate::app::response::convert::analog_model;
 use crate::app::{FunctionCode, Iin2, QualifierCode, Timestamp, Variation as V};
 use crate::master::HeaderInfo;
 use crate::master::extract_recorder::{Value, extract};

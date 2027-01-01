@@ -12,9 +12,10 @@ use core::future::Future;
 
 use super::read::ReadOutcome;
 use super::started::{LinkCheck, Started, TaskMeta};
-use crate::app::format::write;
 use crate::app::parse::options::ParseOptions;
-use crate::app::parse::parser::{Response, parse_fragment};
+use crate::app::parse::parser::parse_fragment;
+use crate::app::request::format::start_request;
+use crate::app::response::parse::Response;
 use crate::app::{ControlField, FunctionCode, Period, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
@@ -22,6 +23,7 @@ use crate::fmt::{Instrument, Span};
 use crate::link::EndpointAddress;
 use crate::link::error::{LinkFault, LogicError};
 use crate::master::association::{AssociationMap, Next as Scheduled};
+use crate::master::buffer::Buffer;
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
 use crate::master::extract::ProcessableResponse;
@@ -37,7 +39,6 @@ use crate::transport::writer::Transmission;
 use crate::transport::{
     FragmentAddr, LinkLayerMessage, LinkLayerMessageType, Outbound, TransportData,
 };
-use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicTime, Now};
 
 /// The span of no task
@@ -974,7 +975,7 @@ enum Settled<A: MasterApplication, S: Completions> {
 /// Format a confirm with `control` into `tx`, returning its length
 fn format_confirm(tx: &mut Buffer, control: ControlField) -> Result<usize, TaskErrorDetail> {
     let mut cursor = tx.write_cursor();
-    write::start_request(control, FunctionCode::Confirm, &mut cursor)?;
+    start_request(control, FunctionCode::Confirm, &mut cursor)?;
     Ok(cursor.written().len())
 }
 
@@ -985,8 +986,7 @@ fn format<T: RequestWriter>(
     request: &T,
 ) -> Result<usize, TaskErrorDetail> {
     let mut cursor = tx.write_cursor();
-    let mut writer =
-        write::start_request(ControlField::request(seq), request.function(), &mut cursor)?;
+    let mut writer = start_request(ControlField::request(seq), request.function(), &mut cursor)?;
     request.write(&mut writer)?;
     Ok(cursor.written().len())
 }

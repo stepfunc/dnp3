@@ -13,7 +13,8 @@ use super::context::SessionContext;
 use super::phase::{Answer, SolTx};
 use super::response::ResponseSlot;
 use super::state::{FragmentType, Intake, KeepAlive, LastValidRequest, Received, SessionState};
-use crate::app::parse::parser::{HeaderCollection, Request, parse_fragment};
+use crate::app::parse::parser::{HeaderCollection, parse_fragment};
+use crate::app::request::parse::Request;
 use crate::app::{
     ControlField, FunctionCode, HeaderParseError, Iin, Iin2, ObjectParseError, RequestHeader,
     ResponseFunction, ResponseHeader, Sequence,

@@ -10,12 +10,25 @@ import dev.gridio.dnp3.codegen.model._
 import dev.gridio.dnp3.codegen.render.*
 import dev.gridio.dnp3.codegen.render.given_Conversion_String_RenderString
 
-object ConversionsModule extends Module {
+/** The conversions between the fixed-size variations and the measurements, one direction per module */
+sealed abstract class ConversionsModule extends Module {
+
+  /** The items the module's file imports */
+  protected def uses(implicit indentation: Indentation): Iterator[String]
+
+  /** Whether this direction converts the variation */
+  protected def converts(fs: FixedSize): Boolean
+
+  /** The impl for one variation, given the body of each direction */
+  protected def convert(measurement: String, fs: FixedSize)
+                       (toMeasurement: => Iterator[String])
+                       (toVariation: => Iterator[String])
+                       (implicit indentation: Indentation): Iterator[String]
 
   private def fixedSize(select: FixedSize => Boolean) : List[FixedSize] = {
     ObjectGroup.allVariations.flatMap { v=>
       v match {
-        case fs : FixedSize if select(fs) => Some(fs)
+        case fs : FixedSize if select(fs) && converts(fs) => Some(fs)
         case _ => None
       }
     }
@@ -85,16 +98,7 @@ object ConversionsModule extends Module {
           }
       }
 
-      bracket(s"impl From<${fs.name}> for ${name}") {
-        bracket(s"fn from(v: ${fs.name}) -> Self") {
-          variationToMeas
-        }
-      } ++ space ++
-        bracket(s"impl ToVariation<${fs.name}> for ${name}") {
-          bracket(s"fn to_variation(&self) -> ${fs.name}") {
-            measToVariation
-          }
-        }
+      convert(name, fs)(variationToMeas)(measToVariation)
     }
 
     spaced(binaryVariations.map(single("BinaryInput")).iterator) ++
@@ -136,16 +140,7 @@ object ConversionsModule extends Module {
         }
       }
 
-      bracket(s"impl From<${fs.name}> for DoubleBitBinaryInput") {
-        bracket(s"fn from(v: ${fs.name}) -> Self") {
-          variationToMeas
-        }
-      } ++ space ++
-        bracket(s"impl ToVariation<${fs.name}> for DoubleBitBinaryInput") {
-          bracket(s"fn to_variation(&self) -> ${fs.name}") {
-            measToVariation
-          }
-        }
+      convert("DoubleBitBinaryInput", fs)(variationToMeas)(measToVariation)
     }
 
     spaced(variations.map(single).iterator)
@@ -201,16 +196,7 @@ object ConversionsModule extends Module {
 
 
 
-      bracket(s"impl From<${fs.name}> for ${name}") {
-        bracket(s"fn from(v: ${fs.name}) -> Self") {
-          variationToMeas
-        }
-      } ++ space ++
-        bracket(s"impl ToVariation<${fs.name}> for ${name}") {
-          bracket(s"fn to_variation(&self) -> ${fs.name}") {
-            measToVariation
-          }
-        }
+      convert(name, fs)(variationToMeas)(measToVariation)
     }
 
     spaced(counterVariations.map(single("Counter")).iterator) ++
@@ -311,42 +297,18 @@ object ConversionsModule extends Module {
         }
       }
 
-      // the outstation sends no g43, g31 or g33 objects, so they convert only from the wire
-      def sent: Boolean = fs.parent.groupType match {
-        case GroupType.AnalogOutputCommandEvent | GroupType.StaticFrozenAnalog | GroupType.FrozenAnalogEvent => false
-        case _ => true
-      }
-
-      def toVariation: Iterator[String] = {
-        if(!sent) {
-          Iterator.empty
-        } else {
-          space ++ bracket(s"impl ToVariation<${fs.name}> for ${name}") {
-            bracket(s"fn to_variation(&self) -> ${fs.name}") {
-              if(hasDoubleValue) measToVariation else measToVariationWithCast
-            }
-          }
-        }
-      }
-
-      bracket(s"impl From<${fs.name}> for ${name}") {
-        bracket(s"fn from(v: ${fs.name}) -> Self") {
-          variationToMeas
-        }
-      } ++ toVariation
-
+      convert(name, fs)(variationToMeas)(if(hasDoubleValue) measToVariation else measToVariationWithCast)
     }
 
     spaced(analogVariations.map(single("AnalogInput")).iterator) ++
     space ++
     spaced(analogOutputStatusVariations.map(single("AnalogOutputStatus")).iterator) ++
-    space ++
+    (if(frozenAnalogVariations.isEmpty) Iterator.empty else space) ++
     spaced(frozenAnalogVariations.map(single("FrozenAnalogInput")).iterator)
   }
 
   override def lines(implicit indentation: Indentation): Iterator[String] = {
-    "use crate::app::measurement::*;".eol ++
-    "use crate::app::variations::*;".eol ++
+    uses ++
     space ++
     binaryConversions ++
     space ++
@@ -356,6 +318,47 @@ object ConversionsModule extends Module {
     space ++
     analogConversions
   }
+}
 
+/** What a master receives: `From` each variation for its measurement */
+object ToMeasurementModule extends ConversionsModule {
+  override protected def uses(implicit indentation: Indentation): Iterator[String] =
+    "use crate::app::measurement::*;".eol ++
+    "use crate::app::variations::*;".eol
 
+  override protected def converts(fs: FixedSize): Boolean = true
+
+  override protected def convert(measurement: String, fs: FixedSize)
+                                (toMeasurement: => Iterator[String])
+                                (toVariation: => Iterator[String])
+                                (implicit indentation: Indentation): Iterator[String] =
+    bracket(s"impl From<${fs.name}> for ${measurement}") {
+      bracket(s"fn from(v: ${fs.name}) -> Self") {
+        toMeasurement
+      }
+    }
+}
+
+/** What an outstation sends: `ToVariation` of each measurement */
+object ToVariationModule extends ConversionsModule {
+  override protected def uses(implicit indentation: Indentation): Iterator[String] =
+    "use crate::app::measurement::*;".eol ++
+    "use crate::app::response::convert::*;".eol ++
+    "use crate::app::variations::*;".eol
+
+  // the outstation sends no g43, g31 or g33 objects, so they convert only from the wire
+  override protected def converts(fs: FixedSize): Boolean = fs.parent.groupType match {
+    case GroupType.AnalogOutputCommandEvent | GroupType.StaticFrozenAnalog | GroupType.FrozenAnalogEvent => false
+    case _ => true
+  }
+
+  override protected def convert(measurement: String, fs: FixedSize)
+                                (toMeasurement: => Iterator[String])
+                                (toVariation: => Iterator[String])
+                                (implicit indentation: Indentation): Iterator[String] =
+    bracket(s"impl ToVariation<${fs.name}> for ${measurement}") {
+      bracket(s"fn to_variation(&self) -> ${fs.name}") {
+        toVariation
+      }
+    }
 }

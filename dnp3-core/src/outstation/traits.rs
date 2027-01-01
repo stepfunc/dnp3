@@ -10,6 +10,7 @@ use core::future::{Future, ready};
 use crate::app::RequestHeader;
 use crate::app::Sequence;
 use crate::app::attr::Attribute;
+use crate::app::point_type::PointType;
 use crate::app::{FunctionCode, Iin, Iin1, Iin2};
 use crate::app::{Timestamp, control::*};
 use crate::outstation::database::{DatabaseAccess, EventClass};
@@ -687,31 +688,6 @@ pub enum OperateType {
     DirectOperate,
     /// A DIRECT_OPERATE_NR request
     DirectOperateNoAck,
-}
-
-/// A type of static point that has events
-///
-/// [`OutstationApplication::assign_class`] names the type of the points an ASSIGN_CLASS request
-/// assigns to a class, and [`BufferState::events_of`] counts the buffered events of a type.
-#[non_exhaustive]
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum PointType {
-    /// Binary inputs (g1), whose events are g2
-    BinaryInput,
-    /// Double-bit binary inputs (g3), whose events are g4
-    DoubleBitBinaryInput,
-    /// Binary output status (g10), whose events are g11
-    BinaryOutputStatus,
-    /// Counters (g20), whose events are g22
-    Counter,
-    /// Frozen counters (g21), whose events are g23
-    FrozenCounter,
-    /// Analog inputs (g30), whose events are g32
-    AnalogInput,
-    /// Analog output status (g40), whose events are g42
-    AnalogOutputStatus,
-    /// Octet strings (g110), whose events are g111
-    OctetString,
 }
 
 /// The points of a type that a request names, such as the counters a freeze names or the points an

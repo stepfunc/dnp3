@@ -7,7 +7,8 @@
 use crate::app::file::*;
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::free_format::FreeFormatVariation;
-use crate::app::parse::parser::{ObjectHeader, Response};
+use crate::app::parse::parser::ObjectHeader;
+use crate::app::response::parse::Response;
 use crate::app::{FunctionCode, Timestamp};
 use crate::master::MasterApplication;
 use crate::master::completion::Completions;

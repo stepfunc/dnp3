@@ -6,6 +6,7 @@
 
 use crate::app::measurement::*;
 use crate::app::parse::traits::FixedSize;
+use crate::app::response::convert::{ToVariation, WireFlags};
 use crate::app::variations::{Group2Var3, Group4Var3};
 
 use scursor::{WriteCursor, WriteError};

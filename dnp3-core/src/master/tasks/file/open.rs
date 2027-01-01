@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::format::write::HeaderWriter;
-use crate::app::parse::parser::Response;
+use crate::app::response::parse::Response;
 use crate::app::{FunctionCode, Group70Var3, Permissions, Timestamp};
 use crate::master::MasterApplication;
 use crate::master::completion::Completions;

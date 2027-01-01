@@ -9,6 +9,7 @@ use core::fmt::Formatter;
 use crate::app::format::write::HeaderWriter;
 use crate::app::measurement::*;
 use crate::app::parse::range::Range;
+use crate::app::response::convert::WireFlags;
 use crate::app::variations::{Group50Var1, Variation};
 use crate::app::{Iin, Iin2, Timestamp};
 use crate::outstation::database::DatabaseConfig;

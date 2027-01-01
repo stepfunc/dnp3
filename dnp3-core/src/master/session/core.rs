@@ -20,6 +20,7 @@ use crate::link::{EndpointAddress, LinkRole};
 use crate::link::{LinkConfig, LinkErrorMode, LinkReadMode};
 use crate::master::association::MasterSetup;
 use crate::master::association::{AssociationConfig, AssociationMap, AssociationSetup};
+use crate::master::buffer::Buffer;
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
 use crate::master::error::{AssociationError, PollError, PollErrorDetail};
@@ -27,7 +28,6 @@ use crate::master::poll::PollId;
 use crate::master::request::{PollRequest, ReadRequest};
 use crate::master::{MasterApplication, MasterConfig, TaskError, UserRequest};
 use crate::transport::reader::Stack;
-use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
 
@@ -81,7 +81,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     fn build(config: &MasterConfig, link: LinkConfig, setup: MasterSetup<A, S>) -> Self {
         Self {
             phase: Phase::new(),
-            tx: config.tx_buffer_size.create_buffer(),
+            tx: Buffer::new(config.tx_buffer_size.value()),
             stack: Stack::new(
                 link,
                 LinkRole::Master,

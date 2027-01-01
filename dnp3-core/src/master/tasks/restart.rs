@@ -9,7 +9,7 @@ use core::time::Duration;
 use crate::app::FunctionCode;
 use crate::app::format::write::HeaderWriter;
 use crate::app::generated::count::CountVariation;
-use crate::app::parse::parser::Response;
+use crate::app::response::parse::Response;
 use crate::master::MasterApplication;
 use crate::master::TaskType;
 use crate::master::completion::Completions;

@@ -6,8 +6,9 @@
 
 use crate::app::QualifierCode;
 use crate::app::format::patch::Patch;
-use crate::app::measurement::{DoubleBit, OctetString, ToVariation};
+use crate::app::measurement::{DoubleBit, OctetString};
 use crate::app::parse::traits::FixedSizeVariation;
+use crate::app::response::convert::ToVariation;
 use crate::app::variations::Variation;
 use crate::util::BadWrite;
 
