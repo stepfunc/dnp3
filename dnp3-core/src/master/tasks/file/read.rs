@@ -21,7 +21,6 @@ use crate::master::{AuthKey, FileCredentials, FileHandle};
 use crate::master::{FileAction, FileReadConfig, FileReader, MasterApplication};
 use alloc::boxed::Box;
 use alloc::string::String;
-use core::future::Future;
 
 /// Who receives the file: the user's reader, or a directory read's own, which reports to `D`
 enum Reader<F, D> {
@@ -35,6 +34,7 @@ struct FileReaderType<F: FileReader, D: Complete<DirectoryResult>> {
     inner: Option<Reader<F, D>>,
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<F: FileReader, D: Complete<DirectoryResult>> FileReaderType<F, D> {
     /// The user's reader
     fn user(reader: Box<F>) -> Self {
@@ -213,6 +213,7 @@ impl<A: MasterApplication, S: Completions>
     }
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
     /// Read the file `name` into the user's `reader`, within the file limit of `config`
     pub(crate) fn file(

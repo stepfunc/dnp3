@@ -4,8 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::future::{Future, ready};
-
 use crate::app::attr::{AnyAttribute, AttrSequence};
 use crate::app::measurement::*;
 use crate::app::{QualifierCode, ResponseHeader, Timestamp, Variation};
@@ -14,9 +12,9 @@ use crate::master::{FileAction, FileError, FileReader};
 /// Callbacks that receive the measurements an outstation sends
 ///
 /// For each response fragment, the master calls [`Self::begin_fragment`], a `handle_` method for
-/// each object header it extracts, then [`Self::end_fragment`]. The fragment methods can be written as
-/// `async fn`. The master does nothing else until they complete, so keep them short. The
-/// `handle_` methods must return promptly.
+/// each object header it extracts, then [`Self::end_fragment`]. Methods that return `impl Future`
+/// can be written as `async fn`. The master does nothing else until the fragment methods complete,
+/// so keep them short. The `handle_` methods must return promptly.
 ///
 /// Don't await a request on the same master from a callback: the master reads its request queue
 /// only after the callback completes, so such a request never completes.
@@ -24,6 +22,7 @@ use crate::master::{FileAction, FileError, FileReader};
     unused_variables,
     reason = "the default implementations ignore their arguments"
 )]
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 pub trait ReadHandler {
     /// Called before the object headers of a fragment are handled
     ///
@@ -37,7 +36,7 @@ pub trait ReadHandler {
     where
         Self: Sized,
     {
-        ready(())
+        async {}
     }
 
     /// Called after the object headers of a fragment are handled
@@ -54,7 +53,7 @@ pub trait ReadHandler {
     where
         Self: Sized,
     {
-        ready(ReadAction::Continue)
+        async { ReadAction::Continue }
     }
 
     /// Process an object header of `BinaryInput` values
@@ -179,6 +178,7 @@ pub enum NoReader {}
 
 impl ReadHandler for NoReader {}
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl FileReader for NoReader {
     fn opened(&mut self, _size: u32) -> FileAction {
         match *self {}

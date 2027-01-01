@@ -4,8 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::future::Future;
-
 use xxhash_rust::xxh64::xxh64;
 
 use super::admission::Admitted;
@@ -26,6 +24,7 @@ use crate::outstation::read_log::Tracing;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::{Fragment, FragmentAddr};
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// Filter and classify one incoming fragment. Every fragment from an accepted master counts
     /// as link activity for the channel's `keep_alive`, and every request or unknown function

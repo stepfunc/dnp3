@@ -35,6 +35,10 @@ enable the one it uses.
 
 These are off by default:
 
+- **blocking**: the application's callbacks, and the `handle` that calls them, are plain functions
+  instead of async ones, for a program without an async executor. It makes the code smaller and uses
+  less stack. Cargo enables a feature for the whole build, so a program can't use this together with
+  a crate that needs the async callbacks, such as [dnp3].
 - **std**: I/O errors from `std::io`, and wall time from `SystemTime`.
 - **tracing**: log through the [tracing](https://crates.io/crates/tracing) crate.
 - **log**: log through the [log](https://crates.io/crates/log) crate instead. It can't be enabled
@@ -72,8 +76,8 @@ standard library:
 - [`examples/blocking_master.rs`][blocking-master]
 
 ```sh
-cargo run -p dnp3-core --features std --example blocking_outstation
-cargo run -p dnp3-core --features std --example blocking_master
+cargo run -p dnp3-core --features std,blocking --example blocking_outstation
+cargo run -p dnp3-core --features std,blocking --example blocking_master
 ```
 
 [blocking-outstation]: https://github.com/stepfunc/dnp3/blob/2.0.0-M1/dnp3-core/examples/blocking_outstation.rs

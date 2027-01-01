@@ -67,8 +67,8 @@ pub enum Action<'a, C: Core> {
         /// the bytes to write
         tx: Transmit<'a, C>,
     },
-    /// A fragment or link-layer message is ready: run the future its `handle` returns to
-    /// completion, and never race it.
+    /// A fragment or link-layer message is ready: call its `handle`. Run the future it returns to
+    /// completion, and never race it. With the `blocking` feature there's no future.
     #[non_exhaustive]
     Input {
         /// the input for the core

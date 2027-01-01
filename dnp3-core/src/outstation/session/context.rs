@@ -33,6 +33,7 @@ pub(super) struct SessionContext<A, D> {
     pub(super) now: MonotonicTime,
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) fn new(
         config: &OutstationConfig,

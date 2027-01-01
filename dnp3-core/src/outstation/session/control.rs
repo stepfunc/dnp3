@@ -17,6 +17,7 @@ use crate::outstation::control::select::{PendingSelect, Selection};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::{OperateType, OutstationApplication};
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) async fn handle_controls<'a>(
         &mut self,
@@ -124,9 +125,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         controls: &ControlCollection<'_>,
     ) -> (Result<CommandStatus, scursor::WriteError>, Staged<'a>) {
         let mut tx = self.control_transaction(mode);
-        let built = sol
-            .build_async(async |cursor| controls.execute_with_response(cursor, &mut tx).await)
-            .await;
+        let built = sol.build_controls(controls, &mut tx).await;
         tx.finish().await;
         built
     }

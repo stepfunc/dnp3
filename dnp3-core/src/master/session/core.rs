@@ -4,7 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::future::Future;
 use core::mem::DropGuard;
 
 use super::phase::Phase;
@@ -360,11 +359,15 @@ impl<A: MasterApplication, S: Completions> CoreOps for Master<A, S> {
 
 impl<A: MasterApplication, S: Completions> Core for Master<A, S> {}
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<'a, A: MasterApplication, S: Completions> Input<'a, Master<A, S>> {
     /// Process the fragment or link-layer message that arrived, at `now`, staging any answer for
     /// the next [`Session::poll`]
     ///
-    /// Run the future to completion without racing it: dropping it once it has started drops the
+    /// With the `blocking` feature this is a plain function, which returns once the input is
+    /// processed.
+    ///
+    /// Otherwise, run the future to completion without racing it: dropping it once it has started drops the
     /// task in progress without reporting it.
     pub fn handle(self, now: Now) -> impl Future<Output = ()> + 'a {
         let Master {

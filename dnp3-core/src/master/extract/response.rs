@@ -15,6 +15,7 @@ use crate::util::skipped::Skipped;
 
 /// Pass the measurements of a processable response to a handler, between its fragment callbacks,
 /// returning what was delivered and what the handler does with the read next
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 pub(crate) async fn extract_measurements<H: ReadHandler>(
     read_type: ReadType,
     header: ResponseHeader,

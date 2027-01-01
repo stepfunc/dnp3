@@ -58,6 +58,11 @@ jobs:
         run: cargo clippy -p dnp3-core --all-targets --features log -- -D warnings
       - name: Clippy the no_std crate and its tests with std and log
         run: cargo clippy -p dnp3-core --all-targets --features std,log -- -D warnings
+      # the examples need blocking. The macro it uses leaves `-> ()` where a future returned nothing
+      - name: Clippy the no_std crate and its examples with blocking
+        run: cargo clippy -p dnp3-core --lib --examples --features std,blocking -- -D warnings -A clippy::unused_unit
+      - name: Clippy the no_std crate and its examples with blocking and tracing
+        run: cargo clippy -p dnp3-core --lib --examples --features std,tracing,blocking -- -D warnings -A clippy::unused_unit
   # Build the workspace with the feature permutations not built by default
   features:
     # TEMPORARY(2.0): remove this condition
@@ -127,8 +132,9 @@ jobs:
       # apart from the library, since what the examples depend on enables more of its dependencies' features
       - name: Check the examples with every combination
         run: cargo hack check -p dnp3-core --examples --locked --feature-powerset --at-least-one-of master,outstation --features "${{ matrix.features }}" --exclude-features ${{ matrix.exclude }}
+      # the tests call the async functions, so they need blocking off
       - name: Check the tests with both roles
-        run: cargo hack check -p dnp3-core --all-targets --locked --feature-powerset --features "master,outstation,${{ matrix.features }}" --exclude-features ${{ matrix.exclude }}
+        run: cargo hack check -p dnp3-core --all-targets --locked --feature-powerset --features "master,outstation,${{ matrix.features }}" --exclude-features ${{ matrix.exclude }},blocking
   # Check the workspace with the minimum supported Rust version declared in Cargo.toml
   msrv:
     # TEMPORARY(2.0): remove this condition
@@ -362,6 +368,8 @@ jobs:
         run: cargo build -p dnp3-core --target thumbv6m-none-eabi --no-default-features --features master
       - name: Build it again with only the outstation
         run: cargo build -p dnp3-core --target thumbv6m-none-eabi --no-default-features --features outstation
+      - name: Build it again with only the outstation and blocking callbacks
+        run: cargo build -p dnp3-core --target thumbv6m-none-eabi --no-default-features --features outstation,blocking
   # Everything below builds the bindings and their packages: in the merge queue, on tags and on
   # manual runs, not on a PR's own pushes. A PR's FFI changes are compiled by clippy and bindings-test
   # Build API documentation packages

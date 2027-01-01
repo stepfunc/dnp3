@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::FreezeInterval;
-use core::future::{Future, ready};
 
 use crate::app::RequestHeader;
 use crate::app::Sequence;
@@ -218,6 +217,7 @@ impl TypeCount {
 ///
 /// The `on_` methods report what the outstation does, for statistics or health monitoring. The
 /// outstation doesn't rely on them.
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 pub trait OutstationApplication {
     /// The delay, in milliseconds, between receiving a DELAY_MEASURE request and sending the
     /// response, for non-LAN time synchronization
@@ -258,7 +258,7 @@ pub trait OutstationApplication {
         &mut self,
         time: Timestamp,
     ) -> impl Future<Output = Result<(), RequestError>> {
-        ready(Err(RequestError::NotSupported))
+        async { Err(RequestError::NotSupported) }
     }
 
     /// The master requests a cold restart
@@ -266,7 +266,7 @@ pub trait OutstationApplication {
     /// Return how long the restart will take, or `None` (the default) if it isn't supported. The
     /// outstation doesn't restart itself: the application does.
     fn cold_restart(&mut self) -> impl Future<Output = Option<RestartDelay>> {
-        ready(None)
+        async { None }
     }
 
     /// The master requests a warm restart
@@ -274,7 +274,7 @@ pub trait OutstationApplication {
     /// Return how long the restart will take, or `None` (the default) if it isn't supported. The
     /// outstation doesn't restart itself: the application does.
     fn warm_restart(&mut self) -> impl Future<Output = Option<RestartDelay>> {
-        ready(None)
+        async { None }
     }
 
     /// Perform a counter freeze operation
@@ -290,7 +290,7 @@ pub trait OutstationApplication {
         freeze_type: FreezeType,
         database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = Result<(), RequestError>> {
-        ready(Err(RequestError::NotSupported))
+        async { Err(RequestError::NotSupported) }
     }
 
     /// Whether the outstation accepts writes of analog input dead-bands (group 34); the default
@@ -327,7 +327,7 @@ pub trait OutstationApplication {
     /// Dead-bands accumulated in calls to [`Self::write_analog_dead_band`] can be saved here as a
     /// batch.
     fn end_write_analog_dead_bands(&mut self) -> impl Future<Output = ()> {
-        ready(())
+        async {}
     }
 
     /// Whether the outstation accepts ASSIGN_CLASS requests, which change the class of the events
@@ -365,7 +365,7 @@ pub trait OutstationApplication {
 
     /// Called after the point headers of an accepted ASSIGN_CLASS request are reported
     fn end_assign_class(&mut self) -> impl Future<Output = ()> {
-        ready(())
+        async {}
     }
 
     /// Called for a WRITE of a device attribute (group 0) defined as writable, so the application
@@ -379,7 +379,7 @@ pub trait OutstationApplication {
         reason = "the default implementation ignores its arguments"
     )]
     fn write_device_attr(&mut self, attr: Attribute) -> impl Future<Output = bool> {
-        ready(false)
+        async { false }
     }
 
     /// Called before the first control of a request reaches the application
@@ -399,7 +399,7 @@ pub trait OutstationApplication {
         index: u16,
         database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        ready(CommandStatus::NotSupported)
+        async { CommandStatus::NotSupported }
     }
 
     /// Operate a CROB (g12v1)
@@ -417,7 +417,7 @@ pub trait OutstationApplication {
         op_type: OperateType,
         database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        ready(CommandStatus::NotSupported)
+        async { CommandStatus::NotSupported }
     }
 
     /// Select a 32-bit analog output (g41v1) but do not operate it
@@ -431,7 +431,7 @@ pub trait OutstationApplication {
         index: u16,
         database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        ready(CommandStatus::NotSupported)
+        async { CommandStatus::NotSupported }
     }
 
     /// Operate a 32-bit analog output (g41v1)
@@ -446,7 +446,7 @@ pub trait OutstationApplication {
         op_type: OperateType,
         database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        ready(CommandStatus::NotSupported)
+        async { CommandStatus::NotSupported }
     }
 
     /// Select a 16-bit analog output (g41v2) but do not operate it
@@ -460,7 +460,7 @@ pub trait OutstationApplication {
         index: u16,
         database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        ready(CommandStatus::NotSupported)
+        async { CommandStatus::NotSupported }
     }
 
     /// Operate a 16-bit analog output (g41v2)
@@ -475,7 +475,7 @@ pub trait OutstationApplication {
         op_type: OperateType,
         database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        ready(CommandStatus::NotSupported)
+        async { CommandStatus::NotSupported }
     }
 
     /// Select a single-precision analog output (g41v3) but do not operate it
@@ -489,7 +489,7 @@ pub trait OutstationApplication {
         index: u16,
         database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        ready(CommandStatus::NotSupported)
+        async { CommandStatus::NotSupported }
     }
 
     /// Operate a single-precision analog output (g41v3)
@@ -504,7 +504,7 @@ pub trait OutstationApplication {
         op_type: OperateType,
         database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        ready(CommandStatus::NotSupported)
+        async { CommandStatus::NotSupported }
     }
 
     /// Select a double-precision analog output (g41v4) but do not operate it
@@ -518,7 +518,7 @@ pub trait OutstationApplication {
         index: u16,
         database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        ready(CommandStatus::NotSupported)
+        async { CommandStatus::NotSupported }
     }
 
     /// Operate a double-precision analog output (g41v4)
@@ -533,7 +533,7 @@ pub trait OutstationApplication {
         op_type: OperateType,
         database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        ready(CommandStatus::NotSupported)
+        async { CommandStatus::NotSupported }
     }
 
     /// Called after the last control of a request that reached the application
@@ -545,7 +545,7 @@ pub trait OutstationApplication {
         reason = "the default implementation ignores its arguments"
     )]
     fn end_controls(&mut self, database: &mut impl DatabaseAccess) -> impl Future<Output = ()> {
-        ready(())
+        async {}
     }
 
     /// Called before the events a confirm acknowledges are cleared
@@ -569,7 +569,7 @@ pub trait OutstationApplication {
         reason = "the default implementation ignores its arguments"
     )]
     fn end_confirm(&mut self, remaining: BufferState) -> impl Future<Output = ()> {
-        ready(())
+        async {}
     }
 
     /// A request was processed from the idle state

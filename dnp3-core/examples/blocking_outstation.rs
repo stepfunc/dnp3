@@ -13,16 +13,13 @@
 //! unsolicited response once the master enables them.
 //!
 //! ```text
-//! cargo run -p dnp3-core --features std --example blocking_outstation
+//! cargo run -p dnp3-core --features std,blocking --example blocking_outstation
 //! ```
 
 use std::error::Error;
-use std::future::Future;
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::ops::ControlFlow;
-use std::pin::pin;
-use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant, SystemTime};
 
 use dnp3_core::app::measurement::{AnalogInput, Flags, Time};
@@ -104,7 +101,7 @@ fn run_session(
                 tx.written(clock.now());
             }
             // never cut short: it runs the application's callbacks
-            Action::Input { input, .. } => block_on(input.handle(clock.now())),
+            Action::Input { input, .. } => input.handle(clock.now()),
             Action::Wait { read, deadline, .. } => {
                 // wait no longer than the deadline, nor than the next database update. A deadline
                 // too far off to represent is no deadline
@@ -184,17 +181,6 @@ impl Updates {
         let measurement = AnalogInput::new(self.value, Flags::ONLINE, wall_time());
         database.update(0, &measurement, UpdateOptions::default());
         self.next += UPDATE_PERIOD;
-    }
-}
-
-/// Run `future` to completion on this thread. The application's callbacks here never wait, so it
-/// completes the first time it's polled. One that doesn't is a bug in this example: nothing here
-/// would wake it, so it fails loudly instead of polling forever.
-fn block_on<F: Future>(future: F) -> F::Output {
-    let mut context = Context::from_waker(Waker::noop());
-    match pin!(future).poll(&mut context) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!("a callback waited, which this example's loop can't do"),
     }
 }
 

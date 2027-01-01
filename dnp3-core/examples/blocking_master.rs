@@ -20,16 +20,13 @@
 //!
 //! ```text
 //! cargo run -p example-outstation -- tcp-server
-//! cargo run -p dnp3-core --features std --example blocking_master
+//! cargo run -p dnp3-core --features std,blocking --example blocking_master
 //! ```
 
 use std::error::Error;
 use std::fmt::Display;
-use std::future::Future;
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::net::TcpStream;
-use std::pin::pin;
-use std::task::{Context, Poll, Waker};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -130,7 +127,7 @@ fn run_until_ended(
                 tx.written(clock.now());
             }
             // never cut short: it runs the application's callbacks, which print the measurements
-            Action::Input { input, .. } => block_on(input.handle(clock.now())),
+            Action::Input { input, .. } => input.handle(clock.now()),
             // nothing else asks anything of this master, so only bytes and the deadline end the
             // wait. A loop that takes requests, or can be asked to stop, looks for them here too
             Action::Wait { read, deadline, .. } => {
@@ -190,7 +187,7 @@ fn io_fault(err: io::Error) -> EndReason {
 }
 
 impl ReadHandler for Application {
-    async fn begin_fragment(&mut self, read_type: ReadType, header: ResponseHeader) {
+    fn begin_fragment(&mut self, read_type: ReadType, header: ResponseHeader) {
         println!("{read_type:?}: {} {}", header.iin.iin1, header.iin.iin2);
     }
 
@@ -308,17 +305,6 @@ struct Discard;
 
 impl<T> Complete<T> for Discard {
     fn complete(self, _value: T) {}
-}
-
-/// Run `future` to completion on this thread. The application's callbacks here never wait, so it
-/// completes the first time it's polled. One that doesn't is a bug in this example: nothing here
-/// would wake it, so it fails loudly instead of polling forever.
-fn block_on<F: Future>(future: F) -> F::Output {
-    let mut context = Context::from_waker(Waker::noop());
-    match pin!(future).poll(&mut context) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!("a callback waited, which this example's loop can't do"),
-    }
 }
 
 /// The monotonic time the master runs on: the time since the clock started

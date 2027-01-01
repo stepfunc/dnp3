@@ -14,7 +14,6 @@
 
 use alloc::sync::Arc;
 use core::fmt::{Debug, Display};
-use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 use core::time::Duration;
