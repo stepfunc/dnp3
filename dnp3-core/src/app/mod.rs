@@ -12,7 +12,6 @@ pub use freeze_interval::*;
 pub use header::*;
 pub(crate) use parse_error::*;
 pub use period::*;
-pub use point_type::*;
 pub use retry::*;
 pub use sequence::*;
 pub use shutdown::*;
@@ -36,7 +35,6 @@ mod header;
 pub mod measurement;
 pub(crate) mod parse;
 mod period;
-pub(crate) mod point_type;
 /// Requests: what a master writes and an outstation reads
 pub(crate) mod request;
 /// Responses: what an outstation writes and a master reads

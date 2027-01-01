@@ -428,7 +428,7 @@ fn request_errors_are_reported_with_iin2() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
     harness.transaction(binary_inputs(1));
-    let cases: [(&str, &[&[u8]], u8); 7] = [
+    let cases: [(&str, &[&[u8]], u8); 10] = [
         ("no object headers", &[], iin2::PARAMETER_ERROR),
         (
             "points before any class header: no class, which isn't supported",
@@ -459,6 +459,21 @@ fn request_errors_are_reported_with_iin2() {
             "an event group",
             &[header::CLASS_1, &[2, 0, 6]],
             iin2::OBJECT_UNKNOWN,
+        ),
+        (
+            "an index list of an event group",
+            &[header::CLASS_1, &[2, 0, 0x17, 1, 0]],
+            iin2::OBJECT_UNKNOWN,
+        ),
+        (
+            "a one-byte index list of output commands, accepted only as all objects or a range",
+            &[header::CLASS_1, &[12, 0, 0x17, 1, 7]],
+            iin2::PARAMETER_ERROR,
+        ),
+        (
+            "a two-byte index list of output commands",
+            &[header::CLASS_1, &[41, 0, 0x28, 1, 0, 7, 0]],
+            iin2::PARAMETER_ERROR,
         ),
     ];
     for (seq, (case, headers, iin2)) in (0u8..).zip(cases) {

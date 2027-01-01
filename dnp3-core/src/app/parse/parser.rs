@@ -15,7 +15,6 @@ use crate::app::parse::prefix::Prefix;
 use crate::app::parse::range::Range;
 use crate::app::parse::traits::{FixedSizeVariation, Index};
 use crate::app::parse_error::*;
-use crate::app::point_type::PointType;
 use crate::app::variations::Variation;
 use crate::app::{FunctionCode, QualifierCode};
 use crate::decode::AppDecodeLevel;
@@ -492,7 +491,7 @@ impl<'a> ObjectParser<'a> {
     }
 
     /// the count, whose width is the prefix's, and the prefixed objects, in the header `make`
-    /// builds, or the indices of an ASSIGN_CLASS of points, in the index list `list` builds
+    /// builds, or the indices of an ASSIGN_CLASS of variation 0, in the index list `list` builds
     fn parse_count_and_prefix<I, F, L>(
         &mut self,
         v: Variation,
@@ -505,9 +504,10 @@ impl<'a> ObjectParser<'a> {
         L: FnOnce(CountSequence<'a, I>) -> IndexList<'a>,
     {
         let count = I::read(&mut self.cursor)?;
-        // ASSIGN_CLASS names points by an index list without values (IEEE 1815-2012 4.4.14), so
-        // the option to parse zero-length strings doesn't apply to g110v0 here either
-        if self.function == FunctionCode::AssignClass && PointType::assigned_by(v).is_some() {
+        // ASSIGN_CLASS names points by variation 0 and an index list without values (IEEE 1815-2012
+        // 4.4.14), so the option to parse zero-length strings doesn't apply to g110v0 here either.
+        // The outstation refuses the variations that name no points
+        if self.function == FunctionCode::AssignClass && v.to_group_and_var().1 == 0 {
             let indices = CountSequence::parse(count.widen_to_u16(), &mut self.cursor)?;
             return Ok(ObjectHeader::IndexList(v, list(indices)));
         }
@@ -1007,11 +1007,11 @@ mod test {
         }
     }
 
-    /// Only an ASSIGN_CLASS of points parses an index list without values: a READ or WRITE of the
-    /// same header, and an ASSIGN_CLASS of a class with one, are refused as before. Catches the
-    /// index list reaching other functions or variations
+    /// Only an ASSIGN_CLASS of variation 0 parses an index list without values: a READ or WRITE of
+    /// the same header, and an ASSIGN_CLASS of a class with one, are refused. Catches the index
+    /// list reaching other functions or variations
     #[test]
-    fn only_an_assign_class_of_points_parses_an_index_list() {
+    fn only_an_assign_class_of_variation_0_parses_an_index_list() {
         // g1v0, one-byte list of 7
         let points = [0x01, 0x00, 0x17, 0x01, 0x07];
         for function in [FunctionCode::Read, FunctionCode::Write] {
@@ -1030,24 +1030,6 @@ mod test {
             FunctionCode::AssignClass,
             ObjectParseError::InvalidQualifierForVariation(
                 Variation::Group60Var2,
-                QualifierCode::CountAndPrefix16,
-            ),
-        );
-        // output commands, which ASSIGN_CLASS accepts only as all objects or a range: g12v0,
-        // one-byte list of 7, and g41v0, two-byte list of 7
-        test_parse_error(
-            &[0x0C, 0x00, 0x17, 0x01, 0x07],
-            FunctionCode::AssignClass,
-            ObjectParseError::InvalidQualifierForVariation(
-                Variation::Group12Var0,
-                QualifierCode::CountAndPrefix8,
-            ),
-        );
-        test_parse_error(
-            &[0x29, 0x00, 0x28, 0x01, 0x00, 0x07, 0x00],
-            FunctionCode::AssignClass,
-            ObjectParseError::InvalidQualifierForVariation(
-                Variation::Group41Var0,
                 QualifierCode::CountAndPrefix16,
             ),
         );

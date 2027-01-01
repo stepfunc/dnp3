@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-pub use crate::app::point_type::*;
 pub use config::*;
+pub use point_type::*;
 pub use session::*;
 pub use setup::*;
 pub use traits::*;
@@ -17,6 +17,7 @@ pub mod database;
 mod config;
 /// functionality for processing control requests
 pub(crate) mod control;
+mod point_type;
 /// the diagnostics of a READ
 pub(crate) mod read_log;
 pub(crate) mod session;
