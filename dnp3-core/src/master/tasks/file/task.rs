@@ -89,7 +89,7 @@ impl<A: MasterApplication, S: Completions> FileTask<A, S> {
         async move {
             // only a read awaits anything: its reader
             let step = match &mut self {
-                Self::Read(task) => task.on_response(response).await,
+                Self::Read(task) => task.on_response(&response).await,
                 _ => Ok(Step::Next),
             };
             match self {
