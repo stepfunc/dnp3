@@ -204,6 +204,19 @@ mod test {
     }
 
     #[test]
+    fn prefixed_items_with_two_byte_indices_count_past_255() {
+        let items: Vec<(Group41Var2, u16)> = (0..256).map(|i| (Group41Var2::new(513), i)).collect();
+        let mut buffer = [0u8; 2048];
+
+        let mut cursor = WriteCursor::new(&mut buffer);
+        let mut writer = HeaderWriter::new(&mut cursor);
+        writer.write_prefixed_items(items.iter()).unwrap();
+
+        // g41v2, two-byte count and prefix, 256 objects
+        assert_eq!(buffer[..5], [41, 2, 0x28, 0x00, 0x01]);
+    }
+
+    #[test]
     fn prefixed_items_write_no_header_when_there_are_none() {
         let items: Vec<(Group41Var2, u8)> = Vec::new();
         let mut buffer = [0u8; 16];

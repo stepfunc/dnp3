@@ -1044,22 +1044,20 @@ mod test {
                     Function::PriUnconfirmedUserData | Function::PriConfirmedUserData
                 );
                 let mut destination = None;
-                match (header.destination, setup.role) {
-                    (AnyAddress::Endpoint(x), _) if self.states.contains_key(&x) => {
+                match header.destination {
+                    AnyAddress::Endpoint(x) if self.states.contains_key(&x) => {
                         destination = Some(Destination::Station(x));
                     }
-                    (AnyAddress::Endpoint(x), _) => reasons.push(Ignored::OtherDestination(x)),
-                    (AnyAddress::SelfAddress, _) => {
-                        match setup.locals.iter().find(|x| x.self_address) {
-                            Some(first) => destination = Some(Destination::Station(first.address)),
-                            None => reasons.push(Ignored::SelfAddress),
-                        }
-                    }
-                    (AnyAddress::Reserved(x), _) => reasons.push(Ignored::ReservedDestination(x)),
-                    (AnyAddress::Broadcast(_), _) if setup.is_master() => {
+                    AnyAddress::Endpoint(x) => reasons.push(Ignored::OtherDestination(x)),
+                    AnyAddress::SelfAddress => match setup.locals.iter().find(|x| x.self_address) {
+                        Some(first) => destination = Some(Destination::Station(first.address)),
+                        None => reasons.push(Ignored::SelfAddress),
+                    },
+                    AnyAddress::Reserved(x) => reasons.push(Ignored::ReservedDestination(x)),
+                    AnyAddress::Broadcast(_) if setup.is_master() => {
                         reasons.push(Ignored::BroadcastToMaster)
                     }
-                    (AnyAddress::Broadcast(mode), _) => {
+                    AnyAddress::Broadcast(mode) => {
                         destination = Some(Destination::Broadcast(mode));
                         if !is_user_data {
                             reasons.push(Ignored::BroadcastFunction(control.func));

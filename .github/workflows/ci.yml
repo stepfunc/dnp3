@@ -123,7 +123,10 @@ jobs:
           crate: cargo-hack
           version: 0.6.48
       - name: Check every combination
-        run: cargo hack check -p dnp3-core --lib --examples --locked --feature-powerset --at-least-one-of master,outstation --features "${{ matrix.features }}" --exclude-features ${{ matrix.exclude }}
+        run: cargo hack check -p dnp3-core --locked --feature-powerset --at-least-one-of master,outstation --features "${{ matrix.features }}" --exclude-features ${{ matrix.exclude }}
+      # apart from the library, since what the examples depend on enables more of its dependencies' features
+      - name: Check the examples with every combination
+        run: cargo hack check -p dnp3-core --examples --locked --feature-powerset --at-least-one-of master,outstation --features "${{ matrix.features }}" --exclude-features ${{ matrix.exclude }}
       - name: Check the tests with both roles
         run: cargo hack check -p dnp3-core --all-targets --locked --feature-powerset --features "master,outstation,${{ matrix.features }}" --exclude-features ${{ matrix.exclude }}
   # Check the workspace with the minimum supported Rust version declared in Cargo.toml

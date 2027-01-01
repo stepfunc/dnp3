@@ -340,29 +340,21 @@ impl<'a> HeaderCollection<'a> {
         self.data.is_empty()
     }
 
-    /// return and iterator of the headers that lazily parses them
-    pub(crate) fn iter(&self) -> HeaderIterator<'a> {
-        HeaderIterator {
-            parser: ObjectParser::one_pass(self.options, self.function, self.data),
-        }
-    }
-}
-
-#[cfg(feature = "outstation")]
-impl HeaderCollection<'_> {
-    /// The number of bytes the headers take
-    pub(crate) fn len(&self) -> usize {
-        self.data.len()
-    }
-
     /// The function the headers were parsed for
     pub(crate) fn function(&self) -> FunctionCode {
         self.function
     }
 
     /// The encoded headers
-    pub(crate) fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &'a [u8] {
         self.data
+    }
+
+    /// An iterator of the headers that lazily parses them
+    pub(crate) fn iter(&self) -> HeaderIterator<'a> {
+        HeaderIterator {
+            parser: ObjectParser::one_pass(self.options, self.function(), self.bytes()),
+        }
     }
 }
 

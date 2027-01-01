@@ -6,8 +6,6 @@
 
 //! What an outstation does to a parsed fragment to use it as a request
 
-use xxhash_rust::xxh64::xxh64;
-
 use crate::app::FunctionCode;
 use crate::app::header::RequestHeader;
 use crate::app::parse::parser::{FragmentKind, HeaderCollection, ParsedFragment};
@@ -57,12 +55,6 @@ impl<'a> ParsedFragment<'a> {
             },
             objects: self.objects,
         })
-    }
-}
-
-impl HeaderCollection<'_> {
-    pub(crate) fn hash(&self) -> u64 {
-        xxh64(self.bytes(), 0)
     }
 }
 

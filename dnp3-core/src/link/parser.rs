@@ -80,24 +80,21 @@ impl LinkIdentity {
         Ok(Self { header: *bytes })
     }
 
+    /// The header, which a session processes first
+    pub(crate) fn header(&self) -> &[u8; constant::LINK_HEADER_LENGTH] {
+        &self.header
+    }
+
     /// The source address in the header
     pub fn source(&self) -> u16 {
-        let [_, _, _, _, _, _, src_0, src_1, _, _] = self.header;
+        let [_, _, _, _, _, _, src_0, src_1, _, _] = *self.header();
         u16::from_le_bytes([src_0, src_1])
     }
 
     /// The destination address in the header
     pub fn destination(&self) -> u16 {
-        let [_, _, _, _, dest_0, dest_1, _, _, _, _] = self.header;
+        let [_, _, _, _, dest_0, dest_1, _, _, _, _] = *self.header();
         u16::from_le_bytes([dest_0, dest_1])
-    }
-}
-
-#[cfg(feature = "master")]
-impl LinkIdentity {
-    /// The header, which a session processes first
-    pub(crate) fn header(&self) -> &[u8; constant::LINK_HEADER_LENGTH] {
-        &self.header
     }
 }
 
