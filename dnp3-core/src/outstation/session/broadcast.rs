@@ -84,7 +84,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
 /// What a processed broadcast reports: what a direct copy of the request would have been told by
 /// the IIN2 bits of its response, of which only the three that refuse a request count
-pub(super) fn action(iin2: Iin2, function: FunctionCode) -> BroadcastAction {
+fn action(iin2: Iin2, function: FunctionCode) -> BroadcastAction {
     if iin2.no_func_code_support() {
         BroadcastAction::UnsupportedFunction(function)
     } else if iin2.object_unknown() || iin2.parameter_error() {

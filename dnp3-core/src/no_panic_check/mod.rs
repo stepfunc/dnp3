@@ -13,17 +13,17 @@
 //!
 //! The functions marked `no_panic` in these harnesses are the entry points, and everything they
 //! call is checked with them, for every input: the link fails if the optimizer can't remove every
-//! path to a panic from one of them. Nothing else in the crate is marked, except the steps in
-//! `outstation::session::no_panic_steps`, which need the session's private parts. A generic
-//! function is checked only for the types the entry points use it with.
+//! path to a panic from one of them. Nothing else in the crate is marked. A generic function is
+//! checked only for the types the entry points use it with.
 //!
 //! Built by the `no-panic` CI job with `--cfg dnp3_no_panic`, in release with LTO and one
 //! codegen unit, which the optimizer needs to see through calls into other crates. The
 //! [`encode`] module does the same for the encoders, [`queue`] for the bounded queue,
 //! [`respond`] for the outstation's selection and writing of responses, [`control`] for its
-//! echo of controls, and, in a build without logging, `session` for the steps of an outstation's
-//! session and `master_session` for a master's; [`format_rfc3339`] checks the RFC 3339 UTC
-//! timestamp formatter for any `u64` millisecond count.
+//! echo of controls, and, in a build without logging, `master_session` for the steps of a master's
+//! session. An outstation's session is checked from outside the crate, by
+//! `tests/no_panic_outstation.rs`, which shares the modules that draw values from the input. [`format_rfc3339`] checks the
+//! RFC 3339 UTC timestamp formatter for any `u64` millisecond count.
 //!
 //! The job links through `.github/scripts/no-panic-check.sh`, which then lists the binary's tests
 //! and compares them with its own list of these harnesses, so a harness added or renamed here goes
@@ -36,9 +36,12 @@
 #[cfg(not(panic = "unwind"))]
 compile_error!("the no-panic check requires panic unwinding");
 
+use crate::{app, driver, outstation};
 use input::{Source, input};
 
+mod attributes;
 mod control;
+mod database;
 mod encode;
 mod input;
 mod parsers;
@@ -49,4 +52,4 @@ mod rfc3339;
 #[cfg(not(any(feature = "tracing", feature = "log")))]
 mod master_session;
 #[cfg(not(any(feature = "tracing", feature = "log")))]
-mod session;
+mod times;

@@ -409,7 +409,7 @@ impl From<ObjectParseError> for Iin2 {
 /// Answer a request to `to` that repeats the last one with the same response, byte for byte, which
 /// waits for its confirm again if it asked for one (IEEE 1815-2012 Table 6-1), or with silence if
 /// there was none
-pub(super) fn resend(sol: &ResponseSlot, to: FragmentAddr) -> Answer {
+fn resend(sol: &ResponseSlot, to: FragmentAddr) -> Answer {
     match sol.header() {
         Some(header) => Answer::Respond(SolTx::new(to, header)),
         None => Answer::Silent,

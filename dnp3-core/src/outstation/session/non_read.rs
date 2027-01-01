@@ -242,7 +242,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
 /// The schedule for the points `header` of a FREEZE_AT_TIME names, or none if it's a schedule
 /// (g50v2) itself, which replaces the one in `timing`
-pub(super) fn freeze_time(
+fn freeze_time(
     timing: &mut Option<FreezeInterval>,
     header: &ObjectHeader<'_>,
 ) -> Result<Option<FreezeInterval>, Refusal> {
@@ -293,7 +293,7 @@ where
     staged.with_header(header)
 }
 
-pub(super) fn handle_restart(
+fn handle_restart(
     sol: &mut ResponseSlot,
     seq: Sequence,
     delay: Option<RestartDelay>,

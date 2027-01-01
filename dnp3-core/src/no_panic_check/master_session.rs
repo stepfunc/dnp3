@@ -38,7 +38,7 @@ use super::encode::{
     block_number, classes, commands, credentials, dead_band_header, event_classes, file_handle,
     open_mode, permissions, read, request,
 };
-use super::session::{maybe, now, period};
+use super::times::{maybe, now, period};
 use crate::app::{BufferSize, FunctionCode, ResponseHeader, RetryStrategy, Sequence, Timestamp};
 use crate::driver::{Action, EndReason, Input, LinkIdentity, Now, PhysAddr, Read, Transmit};
 use crate::link::constant::LINK_HEADER_LENGTH;
