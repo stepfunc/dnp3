@@ -293,10 +293,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
                         self.state = State::Close(rs.handle, None);
                     }
                     Ok(Some(rs)) => self.state = State::Read(rs),
-                    // the outstation reported the error and closed the file, so there's nothing to
-                    // close
-                    Err(err @ FileErrorDetail::BadStatus(_)) => return Err(err),
-                    Err(err) => self.end_early(rs.handle, err),
+                    Err(err) => self.read_failed(rs.handle, err)?,
                 }
                 Ok(Step::Next)
             }
@@ -308,6 +305,20 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
                 }
             }
         }
+    }
+
+    /// End the transfer because reading a block failed with `err`, which is returned if there's
+    /// nothing to close: the outstation reported the error and closed the file
+    fn read_failed(
+        &mut self,
+        handle: FileHandle,
+        err: FileErrorDetail,
+    ) -> Result<(), FileErrorDetail> {
+        if let FileErrorDetail::BadStatus(_) = err {
+            return Err(err);
+        }
+        self.end_early(handle, err);
+        Ok(())
     }
 
     /// Abort the reader with `err`, and close the file once without retries
@@ -451,23 +462,25 @@ mod no_panic_steps {
             &mut self,
             response: Response<'_>,
         ) -> Result<Step<()>, FileErrorDetail> {
-            let header = response.get_only_object_header()?;
+            let header = response
+                .get_only_object_header()
+                .map_err(FileErrorDetail::from);
             match self.state {
-                State::GetAuth(_) => self.state = State::Open(parse_auth_response(header)?),
+                State::GetAuth(_) => self.state = State::Open(parse_auth_response(header?)?),
                 State::Open(_) => {
-                    let file = parse_open_response(header)?;
+                    let file = parse_open_response(header?)?;
                     self.state = State::Read(ReadState::new(file.file_handle));
                 }
                 State::Read(mut rs) => {
-                    let block = receive_block(&self.settings, &mut rs, header);
+                    let block = header.and_then(|x| receive_block(&self.settings, &mut rs, x));
                     match block.and_then(|_| rs.next()) {
                         Ok(Some(rs)) => self.state = State::Read(rs),
                         Ok(None) => self.state = State::Close(rs.handle, None),
-                        Err(err) => self.end_early(rs.handle, err),
+                        Err(err) => self.read_failed(rs.handle, err)?,
                     }
                 }
                 State::Close(handle, early) => {
-                    let closed = check_close_response(handle, header);
+                    let closed = header.and_then(|x| check_close_response(handle, x));
                     return match early {
                         None => closed,
                         Some(err) => closed_early(err, closed),

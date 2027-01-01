@@ -38,6 +38,7 @@ use super::encode::{
     block_number, classes, commands, credentials, dead_band_header, event_classes, file_handle,
     open_mode, permissions, read, request,
 };
+use super::responses::file_config;
 use super::times::{maybe, now, period};
 use crate::app::{BufferSize, FunctionCode, ResponseHeader, RetryStrategy, Sequence, Timestamp};
 use crate::driver::{Action, EndReason, Input, LinkIdentity, Now, PhysAddr, Read, Transmit};
@@ -205,12 +206,6 @@ fn association_config(source: &mut Source) -> AssociationConfig {
         .auto_integrity_scan_on_buffer_overflow(source.bool())
         .event_scan_on_events_available(event_classes(source))
         .max_queued_user_requests(NonZeroU16::new(source.u16()).unwrap_or(NonZeroU16::MIN))
-}
-
-fn file_config(source: &mut Source) -> FileReadConfig {
-    FileReadConfig::new()
-        .max_block_size(source.u16())
-        .max_file_size(source.len())
 }
 
 fn file_request(source: &mut Source) -> UserRequest<App, Sink> {
