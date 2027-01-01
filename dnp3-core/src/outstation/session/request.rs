@@ -20,7 +20,6 @@ use crate::app::{
     ResponseFunction, ResponseHeader, Sequence,
 };
 use crate::decode::AppDecodeLevel;
-use crate::link::header::Destination;
 use crate::outstation::control::select::Selection;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::read_log::Tracing;
@@ -42,11 +41,11 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         app_decode_level: AppDecodeLevel,
     ) -> Option<Intake<'a>> {
         if let Some(required_master_addr) = self.required_master_address()
-            && fragment.info.addr.link != required_master_addr
+            && fragment.info.source != required_master_addr
         {
             warn!(
                 "Discarding ASDU from master address: {} (configured address == {})",
-                fragment.info.addr.link.raw_value(),
+                fragment.info.source.raw_value(),
                 required_master_addr.raw_value()
             );
             return None;
@@ -69,7 +68,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                     self.state.broadcast.received(mode);
                     return None;
                 }
-                return Some(Intake::UnknownFunction(fragment.info.addr, seq));
+                return Some(Intake::UnknownFunction(fragment.source(), seq));
             }
             Err(HeaderParseError::InsufficientBytes) => {
                 return None;
@@ -93,12 +92,12 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 warn!("ignoring CONFIRM sent to a broadcast address");
                 return None;
             }
-            return Some(Intake::Confirm(fragment.info.addr, request.header));
+            return Some(Intake::Confirm(fragment.source(), request.header));
         }
 
-        let classified = self.state.classify(fragment.info.destination, request)?;
+        let classified = self.state.classify(fragment, request)?;
         Some(Intake::Request(Received {
-            from: fragment.info.addr,
+            from: fragment.source(),
             header: request.header,
             fragment: classified,
         }))
@@ -325,16 +324,16 @@ impl SessionState {
     /// and Table 4-9).
     fn classify<'a>(
         &mut self,
-        destination: Destination,
+        fragment: Fragment<'a>,
         request: Request<'a>,
     ) -> Option<FragmentType<'a>> {
-        if let Some(mode) = destination.broadcast() {
+        if let Some(mode) = fragment.info.destination.broadcast() {
             self.selection = Selection::None;
             self.broadcast.received(mode);
             return Some(FragmentType::Broadcast(request.objects));
         }
 
-        let this_hash = xxh64(request.raw_fragment, 0);
+        let this_hash = xxh64(fragment.data, 0);
 
         let is_repeat = self.last_valid_request.is_some_and(|last| {
             last.seq == request.header.control.seq && last.request_hash == this_hash

@@ -22,10 +22,6 @@ impl Sequence {
         value.wrapping_add(1) & Self::MAX_VALUE
     }
 
-    pub(crate) fn next(self) -> u8 {
-        Self::calc_next(self.value)
-    }
-
     pub(crate) fn new(x: u8) -> Self {
         Self {
             value: x & Self::MAX_VALUE,

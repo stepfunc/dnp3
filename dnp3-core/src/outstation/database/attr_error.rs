@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::{AttrSet, BadAttribute, TypeError};
+use crate::app::attr::{AttrSet, AttrTooLong, TypeError};
 
 /// Errors that can occur when manipulating attributes
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -56,7 +56,7 @@ pub(crate) enum AttrDefErrorDetail {
     NotWritable(AttrSet, u8),
     /// The attribute value cannot be encoded, e.g. a string longer than 255 bytes
     #[error("{0}")]
-    BadValue(BadAttribute),
+    BadValue(AttrTooLong),
 }
 
 impl From<TypeError> for AttrDefErrorDetail {
@@ -65,8 +65,8 @@ impl From<TypeError> for AttrDefErrorDetail {
     }
 }
 
-impl From<BadAttribute> for AttrDefErrorDetail {
-    fn from(value: BadAttribute) -> Self {
+impl From<AttrTooLong> for AttrDefErrorDetail {
+    fn from(value: AttrTooLong) -> Self {
         Self::BadValue(value)
     }
 }

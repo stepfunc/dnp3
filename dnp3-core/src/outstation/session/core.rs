@@ -19,7 +19,6 @@ use crate::outstation::config::{ChannelConfig, OutstationTransport};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::setup::OutstationSetup;
 use crate::outstation::traits::OutstationApplication;
-use crate::transport::TransportData;
 use crate::transport::reader::Stack;
 use crate::util::clock::{MonotonicTime, Now};
 
@@ -79,7 +78,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
         Self {
             stack: Stack::new(
                 receive,
-                LinkRole::Outstation,
+                LinkRole::OUTSTATION,
                 &locals,
                 channel.rx_buffer_size.value(),
             ),
@@ -274,13 +273,13 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>
         let level = stack.level().application;
         let now = now.monotonic;
         async move {
-            let fragment = match stack.receiver().pop() {
-                None => return,
-                Some(TransportData::LinkLayerMessage(_)) => {
-                    keep_alive.on_activity(now);
-                    return;
-                }
-                Some(TransportData::Fragment(fragment)) => fragment,
+            let receiver = stack.receiver();
+            if receiver.pop_message().is_some() {
+                keep_alive.on_activity(now);
+                return;
+            }
+            let Some(fragment) = receiver.pop_fragment() else {
+                return;
             };
             let recipients = match fragment.info.destination {
                 Destination::Broadcast(_) => stations.as_mut_slice(),

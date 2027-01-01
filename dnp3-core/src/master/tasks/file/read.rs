@@ -484,10 +484,10 @@ mod tests {
     use scursor::WriteCursor;
 
     use super::*;
-    use crate::app::format::free_format::FreeFormat;
     use crate::app::format::write::HeaderWriter;
     use crate::app::parse::options::ParseOptions;
     use crate::app::parse::parser::ParsedFragment;
+    use crate::app::request::file::FreeFormat;
     use crate::app::{FileType, Group70Var4, Group70Var5, Group70Var7, Timestamp};
     use crate::master::NoReader;
     use crate::master::test_fixtures::test_result;

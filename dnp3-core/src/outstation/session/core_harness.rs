@@ -257,7 +257,7 @@ impl TestOutstation {
             pending: Vec::new(),
             tx_seq: Sequence::default(),
             replies: VecDeque::new(),
-            frames: FrameCollector::new(LinkRole::Outstation, self.response_frames),
+            frames: FrameCollector::new(LinkRole::OUTSTATION, self.response_frames),
             deadline: None,
         };
         harness.run_until_idle(&mut Progress::new("begin"));
@@ -348,7 +348,7 @@ pub(crate) fn request_frames(
     seq: &mut Sequence,
     fragment: &[u8],
 ) -> Vec<u8> {
-    fragment_frames(LinkRole::Master, source, destination, seq, fragment)
+    fragment_frames(LinkRole::MASTER, source, destination, seq, fragment)
 }
 
 /// Poll `session` at `now`, which must have nothing to send, giving its reads `bytes` from
@@ -659,7 +659,7 @@ impl CoreHarness<'_> {
             .collect();
         if let Sent::Fragment(fragment) = &sent {
             let expected = fragment_frames(
-                LinkRole::Outstation,
+                LinkRole::OUTSTATION,
                 route.source,
                 destination,
                 &mut self.tx_seq,

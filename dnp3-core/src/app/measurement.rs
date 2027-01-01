@@ -482,7 +482,7 @@ impl Flags {
 
     /// The state of a double-bit binary input
     pub(crate) fn double_bit_state(self) -> DoubleBit {
-        DoubleBit::from(self.is_set(Self::STATE), self.is_set(Self::DOUBLE_BIT_LOW))
+        DoubleBit::from(self.state(), self.is_set(Self::DOUBLE_BIT_LOW))
     }
 }
 

@@ -43,17 +43,17 @@ where
         self.count
     }
 
-    /// The encoded values
-    pub(crate) fn bytes(&self) -> &'a [u8] {
-        self.data
-    }
-
     pub(crate) fn single(&self) -> Option<T> {
         if self.count != 1 {
             return None;
         }
 
         self.iter().next()
+    }
+
+    /// The encoded values
+    pub(crate) fn bytes(&self) -> &'a [u8] {
+        self.data
     }
 
     fn new(count: usize, data: &'a [u8]) -> Self {
@@ -67,7 +67,7 @@ where
     pub(crate) fn iter(&self) -> CountIterator<'a, T> {
         CountIterator {
             remaining: self.count,
-            cursor: ReadCursor::new(self.data),
+            cursor: ReadCursor::new(self.bytes()),
             phantom: core::marker::PhantomData {},
         }
     }

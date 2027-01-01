@@ -24,6 +24,7 @@ class EnumModule(enums: List[EnumModel]) extends Module {
 
   private def excludeWriteImpl(model : EnumModel) : Boolean = {
     model match  {
+      case FunctionCode => true
       case OpType => true
       case TripCloseCode => true
       case _ => false

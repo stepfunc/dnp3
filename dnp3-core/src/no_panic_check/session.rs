@@ -38,7 +38,7 @@ use crate::app::attr::Attribute;
 use crate::app::control::{CommandStatus, Group12Var1};
 use crate::app::{BufferSize, Period, Timestamp};
 use crate::driver::{Action, Input, MonotonicTime, Now, PhysAddr, Read, Transmit};
-use crate::link::header::{BroadcastConfirmMode, Destination};
+use crate::link::header::{BroadcastConfirmMode, Destination, FrameInfo, FrameType};
 use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use crate::outstation::database::{Database, DatabaseAccess};
 use crate::outstation::session::no_panic_steps::Steps;
@@ -46,7 +46,7 @@ use crate::outstation::{
     ApplicationIin, ChannelConfig, Outstation, OutstationApplication, OutstationConfig,
     OutstationSetup, OutstationTransport, Session, UnsolicitedHold,
 };
-use crate::transport::{Fragment, FragmentInfo};
+use crate::transport::Fragment;
 
 type Core = Outstation<App, Database>;
 type OutstationSession<'a> = Session<'a, App, Database>;
@@ -284,7 +284,8 @@ fn requests(source: &mut Source) {
     );
     for _ in 0..source.len() {
         let data = source.bytes();
-        let info = FragmentInfo::new(fragment_addr(source), destination(source));
+        let from = fragment_addr(source);
+        let info = FrameInfo::new(from.link, destination(source), FrameType::Data, from.phys);
         let fragment = Fragment { info, data: &data };
         steps.run(fragment, now(source).monotonic);
     }

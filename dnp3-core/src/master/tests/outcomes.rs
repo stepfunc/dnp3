@@ -62,7 +62,7 @@ use crate::util::test_support::Sent;
 use crate::util::test_support::named_case;
 use core::time::Duration;
 
-use crate::app::attr::{AttrSet, BadAttribute, OwnedAttrValue, OwnedAttribute, var};
+use crate::app::attr::{AttrSet, OwnedAttrValue, OwnedAttribute, var};
 use crate::app::control::{CommandStatus, Group12Var1, OpType};
 use crate::app::{
     BufferSize, ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Period,
@@ -1449,7 +1449,7 @@ fn writing_an_attribute_whose_variation_cannot_carry_a_value_sends_nothing() {
             ));
             let result =
                 harness.send_and_expect_empty_response(EmptyResponseFunction::Write, headers);
-            let err = BadEncoding::Attribute(BadAttribute::BadVariation(variation));
+            let err = BadEncoding::AttributeVariation(variation);
             assert_eq!(result.take(), Some(Err(err.into())));
             harness.expect_nothing_sent();
         });

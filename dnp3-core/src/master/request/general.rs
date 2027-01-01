@@ -7,7 +7,7 @@
 use alloc::vec::Vec;
 
 use crate::app::FreezeInterval;
-use crate::app::attr::OwnedAttribute;
+use crate::app::attr::{OwnedAttribute, is_reserved_variation};
 use crate::app::format::write::HeaderWriter;
 use crate::app::variations::*;
 use crate::master::error::{BadEncoding, TaskErrorDetail};
@@ -151,7 +151,10 @@ impl Header {
                 }
                 Ok(())
             }
-            Header::Attribute(x) => x.check_encodable().map_err(BadEncoding::Attribute),
+            Header::Attribute(x) if is_reserved_variation(x.variation) => {
+                Err(BadEncoding::AttributeVariation(x.variation))
+            }
+            Header::Attribute(x) => x.value.check_encodable().map_err(BadEncoding::Attribute),
         }
     }
 }

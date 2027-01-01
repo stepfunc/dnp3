@@ -250,9 +250,9 @@ fn link_header(source: &mut Source) -> LinkHeader {
 
 fn link_role(source: &mut Source) -> LinkRole {
     if source.bool() {
-        LinkRole::Master
+        LinkRole::MASTER
     } else {
-        LinkRole::Outstation
+        LinkRole::OUTSTATION
     }
 }
 

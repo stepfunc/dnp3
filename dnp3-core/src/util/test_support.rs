@@ -297,10 +297,7 @@ impl FrameCollector {
     /// frames
     pub(crate) fn new(role: LinkRole, most: usize) -> Self {
         // DIR is set on the frames of a master, and PRM on both of these
-        let dir = match role {
-            LinkRole::Master => 0x80,
-            LinkRole::Outstation => 0x00,
-        };
+        let dir = if role == LinkRole::MASTER { 0x80 } else { 0x00 };
         Self {
             user_data: dir | 0x44,
             link_status: dir | 0x49,
@@ -424,8 +421,8 @@ mod tests {
     // writing an ACK where it should request link status would pass
     #[test]
     fn only_the_role_s_link_status_request_is_one() {
-        let outstation = FrameCollector::new(LinkRole::Outstation, 1);
-        let master = FrameCollector::new(LinkRole::Master, 1);
+        let outstation = FrameCollector::new(LinkRole::OUTSTATION, 1);
+        let master = FrameCollector::new(LinkRole::MASTER, 1);
 
         assert_eq!(outstation.kind(&ACK_FROM_OUTSTATION), None);
         assert_eq!(outstation.kind(&MASTER_REQUEST), None);

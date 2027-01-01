@@ -11,12 +11,10 @@ use crate::app::generated::count::CountVariation;
 use crate::app::generated::prefixed::PrefixedVariation;
 use crate::app::generated::ranged::RangedVariation;
 use crate::app::header::{ControlField, Iin, ResponseFunction};
-use crate::app::measurement::Time;
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::range::Range;
 use crate::app::parse::traits::{FixedSizeVariation, Index};
 use crate::app::parse_error::*;
-use crate::app::point_type::PointType;
 use crate::app::variations::Variation;
 use crate::app::{FunctionCode, QualifierCode};
 use crate::decode::AppDecodeLevel;
@@ -49,7 +47,6 @@ pub(crate) struct ParsedFragment<'a> {
     pub(crate) kind: FragmentKind,
     pub(crate) options: ParseOptions,
     pub(crate) objects: Result<HeaderCollection<'a>, ObjectParseError>,
-    pub(crate) raw_fragment: &'a [u8],
     pub(crate) raw_objects: &'a [u8],
 }
 
@@ -119,7 +116,6 @@ impl<'a> ParsedFragment<'a> {
             kind,
             options,
             objects: HeaderCollection::parse(options, function, objects),
-            raw_fragment: fragment,
             raw_objects: objects,
         };
 
@@ -257,54 +253,6 @@ impl ObjectHeader<'_> {
         }
     }
 
-    pub(crate) fn count(&self) -> Option<&CountVariation<'_>> {
-        match self {
-            ObjectHeader::Count(_, _, objects) => Some(objects),
-            _ => None,
-        }
-    }
-
-    /// True if the header carries at least one object
-    pub(crate) fn has_objects(&self) -> bool {
-        match self {
-            ObjectHeader::HeaderOnly(..) | ObjectHeader::IndexList(..) => false,
-            // a range covers at least one index, and a free-format header holds one object
-            ObjectHeader::Range(..) | ObjectHeader::FreeFormat(_) => true,
-            ObjectHeader::Count(_, count, _) => *count > 0,
-            ObjectHeader::CountAndPrefix8(count, _) => *count > 0,
-            ObjectHeader::CountAndPrefix16(count, _) => *count > 0,
-        }
-    }
-
-    /// True if the header carries objects whose time is relative to a common time of occurrence.
-    /// Only prefixed headers can: the variations with relative time (g2v3, g4v3) parse with no
-    /// other qualifier that carries objects
-    fn has_relative_time(&self) -> bool {
-        let has_relative_time = match self {
-            ObjectHeader::CountAndPrefix8(_, objects) => objects.has_relative_time(),
-            ObjectHeader::CountAndPrefix16(_, objects) => objects.has_relative_time(),
-            ObjectHeader::Range(..)
-            | ObjectHeader::Count(..)
-            | ObjectHeader::FreeFormat(_)
-            | ObjectHeader::HeaderOnly(..)
-            | ObjectHeader::IndexList(..) => false,
-        };
-        has_relative_time && self.has_objects()
-    }
-
-    /// The time if the header is a common time of occurrence for the headers that follow it
-    pub(crate) fn cto(&self) -> Option<Time> {
-        match self {
-            ObjectHeader::Count(_, 1, CountVariation::Group51Var1(seq)) => {
-                seq.single().map(|x| Time::Synchronized(x.time))
-            }
-            ObjectHeader::Count(_, 1, CountVariation::Group51Var2(seq)) => {
-                seq.single().map(|x| Time::Unsynchronized(x.time))
-            }
-            _ => None,
-        }
-    }
-
     pub(crate) fn format(&self, format_values: bool, f: &mut Formatter) -> core::fmt::Result {
         let variation = self.variation();
         write!(
@@ -364,9 +312,8 @@ struct ObjectParser<'a> {
 #[derive(Copy, Clone)]
 pub(crate) struct HeaderCollection<'a> {
     options: ParseOptions,
-    pub(in crate::app) function: FunctionCode,
-    pub(in crate::app) data: &'a [u8],
-    pub(in crate::app) relative_time_without_cto: Option<Variation>,
+    function: FunctionCode,
+    data: &'a [u8],
 }
 
 impl<'a> HeaderCollection<'a> {
@@ -377,16 +324,8 @@ impl<'a> HeaderCollection<'a> {
         data: &'a [u8],
     ) -> Result<Self, ObjectParseError> {
         // we first do a single pass to ensure the ASDU is well-formed, returning an error if it occurs
-        let mut has_cto = false;
-        let mut relative_time_without_cto = None;
         for result in ObjectParser::one_pass(options, function, data) {
-            let header = result?;
-            if header.cto().is_some() {
-                has_cto = true;
-            } else if !has_cto && relative_time_without_cto.is_none() && header.has_relative_time()
-            {
-                relative_time_without_cto = Some(header.variation());
-            }
+            result?;
         }
 
         // the headers are well-formed, so the iterator can read them again in a second pass
@@ -394,7 +333,6 @@ impl<'a> HeaderCollection<'a> {
             options,
             function,
             data,
-            relative_time_without_cto,
         })
     }
 
@@ -402,10 +340,20 @@ impl<'a> HeaderCollection<'a> {
         self.data.is_empty()
     }
 
-    /// return and iterator of the headers that lazily parses them
+    /// The function the headers were parsed for
+    pub(crate) fn function(&self) -> FunctionCode {
+        self.function
+    }
+
+    /// The encoded headers
+    pub(crate) fn bytes(&self) -> &'a [u8] {
+        self.data
+    }
+
+    /// An iterator of the headers that lazily parses them
     pub(crate) fn iter(&self) -> HeaderIterator<'a> {
         HeaderIterator {
-            parser: ObjectParser::one_pass(self.options, self.function, self.data),
+            parser: ObjectParser::one_pass(self.options, self.function(), self.bytes()),
         }
     }
 }
@@ -535,7 +483,7 @@ impl<'a> ObjectParser<'a> {
     }
 
     /// the count, whose width is the prefix's, and the prefixed objects, in the header `make`
-    /// builds, or the indices of an ASSIGN_CLASS of points, in the index list `list` builds
+    /// builds, or the indices of an ASSIGN_CLASS of variation 0, in the index list `list` builds
     fn parse_count_and_prefix<I, F, L>(
         &mut self,
         v: Variation,
@@ -548,9 +496,10 @@ impl<'a> ObjectParser<'a> {
         L: FnOnce(CountSequence<'a, I>) -> IndexList<'a>,
     {
         let count = I::read(&mut self.cursor)?;
-        // ASSIGN_CLASS names points by an index list without values (IEEE 1815-2012 4.4.14), so
-        // the option to parse zero-length strings doesn't apply to g110v0 here either
-        if self.function == FunctionCode::AssignClass && PointType::assigned_by(v).is_some() {
+        // ASSIGN_CLASS names points by variation 0 and an index list without values (IEEE 1815-2012
+        // 4.4.14), so the option to parse zero-length strings doesn't apply to g110v0 here either.
+        // The outstation refuses the variations that name no points
+        if self.function == FunctionCode::AssignClass && v.to_group_and_var().1 == 0 {
             let indices = CountSequence::parse(count.widen_to_u16(), &mut self.cursor)?;
             return Ok(ObjectHeader::IndexList(v, list(indices)));
         }
@@ -1050,11 +999,11 @@ mod test {
         }
     }
 
-    /// Only an ASSIGN_CLASS of points parses an index list without values: a READ or WRITE of the
-    /// same header, and an ASSIGN_CLASS of a class with one, are refused as before. Catches the
-    /// index list reaching other functions or variations
+    /// Only an ASSIGN_CLASS of variation 0 parses an index list without values: a READ or WRITE of
+    /// the same header, and an ASSIGN_CLASS of a class with one, are refused. Catches the index
+    /// list reaching other functions or variations
     #[test]
-    fn only_an_assign_class_of_points_parses_an_index_list() {
+    fn only_an_assign_class_of_variation_0_parses_an_index_list() {
         // g1v0, one-byte list of 7
         let points = [0x01, 0x00, 0x17, 0x01, 0x07];
         for function in [FunctionCode::Read, FunctionCode::Write] {
@@ -1073,24 +1022,6 @@ mod test {
             FunctionCode::AssignClass,
             ObjectParseError::InvalidQualifierForVariation(
                 Variation::Group60Var2,
-                QualifierCode::CountAndPrefix16,
-            ),
-        );
-        // output commands, which ASSIGN_CLASS accepts only as all objects or a range: g12v0,
-        // one-byte list of 7, and g41v0, two-byte list of 7
-        test_parse_error(
-            &[0x0C, 0x00, 0x17, 0x01, 0x07],
-            FunctionCode::AssignClass,
-            ObjectParseError::InvalidQualifierForVariation(
-                Variation::Group12Var0,
-                QualifierCode::CountAndPrefix8,
-            ),
-        );
-        test_parse_error(
-            &[0x29, 0x00, 0x28, 0x01, 0x00, 0x07, 0x00],
-            FunctionCode::AssignClass,
-            ObjectParseError::InvalidQualifierForVariation(
-                Variation::Group41Var0,
                 QualifierCode::CountAndPrefix16,
             ),
         );
@@ -1740,7 +1671,6 @@ mod test {
                             function,
                         }
                     );
-                    assert_eq!(request.raw_fragment, &fragment);
                     // a request has no IIN, so the two bytes after the function code are objects
                     assert_eq!(
                         request.objects.err(),
@@ -1783,7 +1713,6 @@ mod test {
         ] {
             let request = parse_header(fragment).unwrap().to_request().unwrap();
             assert_eq!(request.header.function, function);
-            assert_eq!(request.raw_fragment, fragment);
             assert!(request.objects.unwrap().is_empty());
         }
     }

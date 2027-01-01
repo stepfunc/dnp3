@@ -23,12 +23,4 @@ impl FileType {
             _ => Self::Other(value),
         }
     }
-
-    pub(super) fn to_u16(self) -> u16 {
-        match self {
-            FileType::Directory => 0,
-            FileType::File => 1,
-            FileType::Other(x) => x,
-        }
-    }
 }

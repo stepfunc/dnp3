@@ -5,10 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use super::*;
-use crate::app::Variation;
-use crate::app::format::WriteError;
-use crate::app::format::free_format::FreeFormat;
-use scursor::{ReadCursor, WriteCursor};
+use scursor::ReadCursor;
 
 /// Group 70 Variation 2 - authentication
 ///
@@ -30,7 +27,7 @@ impl core::fmt::Debug for Group70Var2<'_> {
 
 impl<'a> Group70Var2<'a> {
     // the user name follows the fixed-size fields, which take 12 octets
-    const USER_NAME_OFFSET: u16 = 12;
+    pub(crate) const USER_NAME_OFFSET: u16 = 12;
 
     pub(crate) fn format(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "\nuser name: {}", self.user_name)?;
@@ -92,35 +89,10 @@ impl<'a> Group70Var2<'a> {
     }
 }
 
-impl FreeFormat for Group70Var2<'_> {
-    const VARIATION: Variation = Variation::Group70Var2;
-
-    fn write(&self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
-        cursor.write_u16_le(Self::USER_NAME_OFFSET)?;
-        let user_name_size = byte_length(self.user_name)?;
-        cursor.write_u16_le(user_name_size)?;
-
-        let password_offset = match Self::USER_NAME_OFFSET.checked_add(user_name_size) {
-            None => return Err(WriteError::Overflow),
-            Some(x) => x,
-        };
-
-        cursor.write_u16_le(password_offset)?;
-        let password_size = byte_length(self.password)?;
-
-        cursor.write_u16_le(password_size)?;
-        cursor.write_u32_le(self.auth_key)?;
-        cursor.write_bytes(self.user_name.as_bytes())?;
-        cursor.write_bytes(self.password.as_bytes())?;
-
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod test {
     use super::{Group70Var2, ReadError};
-    use crate::app::format::free_format::FreeFormat;
+    use crate::app::request::file::FreeFormat;
     use scursor::{ReadCursor, WriteCursor};
 
     const OBJECT: Group70Var2 = Group70Var2 {

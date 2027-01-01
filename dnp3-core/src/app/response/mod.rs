@@ -4,6 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+#[cfg(feature = "outstation")]
 pub(crate) mod convert;
+#[cfg(feature = "outstation")]
 pub(crate) mod format;
+#[cfg(feature = "master")]
 pub(crate) mod parse;

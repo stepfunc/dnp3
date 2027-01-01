@@ -65,26 +65,4 @@ impl FileStatus {
             _ => Self::Other(value),
         }
     }
-
-    pub(crate) fn to_u8(self) -> u8 {
-        match self {
-            FileStatus::Success => 0,
-            FileStatus::PermissionDenied => 1,
-            FileStatus::InvalidMode => 2,
-            FileStatus::FileNotFound => 3,
-            FileStatus::FileLocked => 4,
-            FileStatus::TooManyOpen => 5,
-            FileStatus::InvalidHandle => 6,
-            FileStatus::WriteBlockSize => 7,
-            FileStatus::CommLost => 8,
-            FileStatus::CannotAbort => 9,
-            FileStatus::NotOpened => 16,
-            FileStatus::HandleExpired => 17,
-            FileStatus::BufferOverrun => 18,
-            FileStatus::Fatal => 19,
-            FileStatus::BlockSeq => 20,
-            FileStatus::Undefined => 255,
-            FileStatus::Other(x) => x,
-        }
-    }
 }

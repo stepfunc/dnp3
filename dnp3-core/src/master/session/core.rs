@@ -84,7 +84,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
             tx: Buffer::new(config.tx_buffer_size.value()),
             stack: Stack::new(
                 link,
-                LinkRole::Master,
+                LinkRole::MASTER,
                 &[Local::new(config.master_address)],
                 config.rx_buffer_size.value(),
             ),
@@ -138,9 +138,9 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     fn end_session(&mut self, reason: EndReason) {
         let reason = reason.into();
         {
+            // the task's span closes before the queued requests fail
             let span = self.phase.span().clone();
-            let _span = span.enter();
-            self.phase.settle(&mut self.associations, reason);
+            span.in_scope(|| self.phase.settle(&mut self.associations, reason));
         }
         self.associations.end_session(reason);
     }

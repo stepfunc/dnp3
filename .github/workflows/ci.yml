@@ -86,20 +86,24 @@ jobs:
         run: cargo build --release -p dnp3 -p dnp3-ffi-c -p dnp3-ffi-java ${{ matrix.feature-args }}
       - name: Clippy the core crate and its tests with the features
         run: cargo clippy -p dnp3 --all-targets ${{ matrix.feature-args }} -- -D warnings
-  # Check the no_std crate with every combination of its features. cargo-hack reads them from
-  # Cargo.toml, so a new feature is covered without a change here. log and tracing can't be enabled
-  # together, so each has a job, and the third has neither
+  # Check the no_std crate with every combination of its features that has a role, and its tests,
+  # which need both roles, with every combination of the rest. cargo-hack reads them from Cargo.toml,
+  # so a new feature is covered without a change here. log and tracing can't be enabled together, so
+  # each has a job, and the third has neither
   feature-combinations:
     strategy:
       fail-fast: false
       matrix:
         include:
           - logging: none
-            args: "--exclude-features log,tracing"
+            features: ""
+            exclude: default,log,tracing
           - logging: log
-            args: "--features log --exclude-features tracing"
+            features: log
+            exclude: default,tracing
           - logging: tracing
-            args: "--features tracing --exclude-features log"
+            features: tracing
+            exclude: default,log
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -119,7 +123,12 @@ jobs:
           crate: cargo-hack
           version: 0.6.48
       - name: Check every combination
-        run: cargo hack check -p dnp3-core --all-targets --locked --feature-powerset ${{ matrix.args }}
+        run: cargo hack check -p dnp3-core --locked --feature-powerset --at-least-one-of master,outstation --features "${{ matrix.features }}" --exclude-features ${{ matrix.exclude }}
+      # apart from the library, since what the examples depend on enables more of its dependencies' features
+      - name: Check the examples with every combination
+        run: cargo hack check -p dnp3-core --examples --locked --feature-powerset --at-least-one-of master,outstation --features "${{ matrix.features }}" --exclude-features ${{ matrix.exclude }}
+      - name: Check the tests with both roles
+        run: cargo hack check -p dnp3-core --all-targets --locked --feature-powerset --features "master,outstation,${{ matrix.features }}" --exclude-features ${{ matrix.exclude }}
   # Check the workspace with the minimum supported Rust version declared in Cargo.toml
   msrv:
     # TEMPORARY(2.0): remove this condition
@@ -265,7 +274,7 @@ jobs:
           rust-toolchain: manual
           package: dnp3-core
           # std adds the public API of the standard library's types
-          feature-group: only-explicit-features
+          feature-group: default-features
           features: std
           release-type: minor
           baseline-rev: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
@@ -277,7 +286,7 @@ jobs:
           package: dnp3-core
           # a no_std user sees only this API, so an item moved behind std breaks them even when the
           # comparison with std passes
-          feature-group: only-explicit-features
+          feature-group: default-features
           release-type: minor
           baseline-rev: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
   # Check that the parsers can't panic for any input, and the encoders, the outstation's event
@@ -349,6 +358,10 @@ jobs:
         run: cargo build -p dnp3-core --target thumbv6m-none-eabi
       - name: Build it again with log, which needs no compare-and-swap
         run: cargo build -p dnp3-core --target thumbv6m-none-eabi --features log
+      - name: Build it again with only the master
+        run: cargo build -p dnp3-core --target thumbv6m-none-eabi --no-default-features --features master
+      - name: Build it again with only the outstation
+        run: cargo build -p dnp3-core --target thumbv6m-none-eabi --no-default-features --features outstation
   # Everything below builds the bindings and their packages: in the merge queue, on tags and on
   # manual runs, not on a PR's own pushes. A PR's FFI changes are compiled by clippy and bindings-test
   # Build API documentation packages

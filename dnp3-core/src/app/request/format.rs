@@ -8,13 +8,12 @@
 
 use scursor::{WriteCursor, WriteError};
 
-use crate::app::format;
-use crate::app::format::free_format::FreeFormat;
 use crate::app::format::patch::Patch;
 use crate::app::format::write::HeaderWriter;
 use crate::app::header::ControlField;
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::traits::{FixedSize, FixedSizeVariation, Index};
+use crate::app::request::file::FreeFormat;
 use crate::app::sequence::Sequence;
 use crate::app::variations::Variation;
 use crate::app::{FunctionCode, QualifierCode};
@@ -47,7 +46,7 @@ pub(crate) fn start_request<'a, 'b>(
     cursor: &'b mut WriteCursor<'a>,
 ) -> Result<HeaderWriter<'a, 'b>, WriteError> {
     cursor.write_u8(control.to_u8())?;
-    function.write(cursor)?;
+    cursor.write_u8(function.as_u8())?;
     Ok(HeaderWriter::new(cursor))
 }
 
@@ -95,10 +94,7 @@ impl HeaderWriter<'_, '_> {
         Ok(())
     }
 
-    pub(crate) fn write_free_format<T: FreeFormat>(
-        &mut self,
-        value: &T,
-    ) -> Result<(), format::WriteError> {
+    pub(crate) fn write_free_format<T: FreeFormat>(&mut self, value: &T) -> Result<(), WriteError> {
         T::VARIATION.write(self.cursor)?;
         QualifierCode::FreeFormat16.write(self.cursor)?;
         self.cursor.write_u8(1)?; // count of 1
@@ -110,8 +106,8 @@ impl HeaderWriter<'_, '_> {
             .cursor
             .position()
             .checked_sub(object_start)
-            .ok_or(format::WriteError::Overflow)?;
-        let length = u16::try_from(length).map_err(|_| format::WriteError::Overflow)?;
+            .ok_or(WriteError::NumericOverflow)?;
+        let length = u16::try_from(length).map_err(|_| WriteError::NumericOverflow)?;
         self.cursor
             .at_pos(length_pos, |cur| cur.write_u16_le(length))?;
         Ok(())
@@ -151,7 +147,7 @@ where
             let count = self.cursor.transaction(|cur| {
                 V::VARIATION.write(cur)?;
                 I::COUNT_AND_PREFIX_QUALIFIER.write(cur)?;
-                let count = Patch::reserve(cur, I::one())?;
+                let count = Patch::reserve(cur, I::from(1))?;
                 item.write(cur)?;
                 Ok(count)
             })?;
@@ -159,7 +155,9 @@ where
             return Ok(());
         };
 
-        let next = count.value.next().ok_or(WriteError::NumericOverflow)?;
+        let next = (count.value.widen_to_u16().checked_add(1))
+            .and_then(|next| I::try_from(next).ok())
+            .ok_or(WriteError::NumericOverflow)?;
         self.cursor.transaction(|cur| item.write(cur))?;
         count.value = next;
         Ok(())
@@ -203,6 +201,19 @@ mod test {
             writer.write_prefixed_items(items.iter()),
             Err(scursor::WriteError::NumericOverflow)
         );
+    }
+
+    #[test]
+    fn prefixed_items_with_two_byte_indices_count_past_255() {
+        let items: Vec<(Group41Var2, u16)> = (0..256).map(|i| (Group41Var2::new(513), i)).collect();
+        let mut buffer = [0u8; 2048];
+
+        let mut cursor = WriteCursor::new(&mut buffer);
+        let mut writer = HeaderWriter::new(&mut cursor);
+        writer.write_prefixed_items(items.iter()).unwrap();
+
+        // g41v2, two-byte count and prefix, 256 objects
+        assert_eq!(buffer[..5], [41, 2, 0x28, 0x00, 0x01]);
     }
 
     #[test]

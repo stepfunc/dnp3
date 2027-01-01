@@ -71,7 +71,10 @@ impl ControlCode {
         x |= self.op_type.as_u8() & Self::OP_MASK;
         x
     }
+}
 
+#[cfg(feature = "master")]
+impl ControlCode {
     /// true if the fields encode to a byte that parses back to this same value
     pub(crate) fn is_canonical(self) -> bool {
         Self::from(self.as_u8()) == self

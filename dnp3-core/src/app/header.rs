@@ -475,12 +475,6 @@ impl From<ResponseFunction> for FunctionCode {
     }
 }
 
-impl RequestHeader {
-    pub(crate) fn new(control: ControlField, function: FunctionCode) -> Self {
-        Self { control, function }
-    }
-}
-
 impl ResponseHeader {
     pub(crate) fn new(control: ControlField, function: ResponseFunction, iin: Iin) -> Self {
         Self {

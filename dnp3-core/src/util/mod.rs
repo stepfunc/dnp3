@@ -14,6 +14,7 @@ pub(crate) mod buffer;
 mod chunk;
 pub(crate) mod clock;
 pub(crate) mod end;
+#[cfg(feature = "outstation")]
 pub(crate) mod float;
 pub(crate) mod rfc3339;
 mod shared;

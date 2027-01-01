@@ -42,11 +42,6 @@ impl MonotonicTime {
         self.0
     }
 
-    /// Add `duration`, or `None` if the result can't be represented.
-    pub(crate) fn checked_add(self, duration: Duration) -> Option<Self> {
-        self.0.checked_add(duration).map(Self)
-    }
-
     /// Add `duration`, saturating at [`Duration::MAX`] instead of overflowing.
     pub(crate) fn saturating_add(self, duration: Duration) -> Self {
         Self(self.0.saturating_add(duration))
@@ -61,7 +56,7 @@ impl MonotonicTime {
 /// One reading of the clock: the monotonic time, and the wall time if there is one
 ///
 /// Only a master uses the wall time, to synchronize an outstation's clock.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Now {
     pub(crate) monotonic: MonotonicTime,
     pub(crate) wall: Option<Timestamp>,

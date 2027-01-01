@@ -30,10 +30,6 @@ impl<T> BoundedQueue<T> {
         }
     }
 
-    pub(crate) fn max(&self) -> usize {
-        self.slots.len()
-    }
-
     pub(crate) fn is_full(&self) -> bool {
         self.len >= self.slots.len()
     }
@@ -60,19 +56,27 @@ impl<T> BoundedQueue<T> {
         Ok(())
     }
 
+    pub(crate) fn pop_front(&mut self) -> Option<T> {
+        let item = self.slots.get_mut(self.head)?.take()?;
+        self.head = self.slot(1).unwrap_or(0);
+        self.len = self.len.saturating_sub(1);
+        Some(item)
+    }
+}
+
+/// What only an outstation does with a queue
+#[cfg(feature = "outstation")]
+impl<T> BoundedQueue<T> {
+    pub(crate) fn max(&self) -> usize {
+        self.slots.len()
+    }
+
     pub(crate) fn front(&self) -> Option<&T> {
         self.slots.get(self.head)?.as_ref()
     }
 
     pub(crate) fn front_mut(&mut self) -> Option<&mut T> {
         self.slots.get_mut(self.head)?.as_mut()
-    }
-
-    pub(crate) fn pop_front(&mut self) -> Option<T> {
-        let item = self.slots.get_mut(self.head)?.take()?;
-        self.head = self.slot(1).unwrap_or(0);
-        self.len = self.len.saturating_sub(1);
-        Some(item)
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {

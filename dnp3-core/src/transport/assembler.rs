@@ -6,8 +6,8 @@
 
 use crate::link::EndpointAddress;
 use crate::link::header::FrameInfo;
+use crate::transport::Fragment;
 use crate::transport::header::Header;
-use crate::transport::{Fragment, FragmentAddr, FragmentInfo};
 use crate::util::buffer::copy_at;
 use alloc::boxed::Box;
 use alloc::vec;
@@ -31,7 +31,7 @@ enum State {
     Running(Series),
     /// the first `len` bytes of the buffer hold a fragment waiting to be taken
     Complete {
-        info: FragmentInfo,
+        info: FrameInfo,
         len: usize,
     },
 }
@@ -272,14 +272,7 @@ impl Assembler {
             // an empty fragment isn't passed to the application layer
             State::Idle
         } else {
-            let addr = FragmentAddr {
-                link: info.source,
-                phys: info.phys_addr,
-            };
-            State::Complete {
-                info: FragmentInfo::new(addr, info.destination),
-                len,
-            }
+            State::Complete { info, len }
         };
     }
 }
@@ -718,8 +711,8 @@ mod tests {
         impl Completed {
             fn new(fragment: Fragment<'_>) -> Self {
                 Self {
-                    source: fragment.info.addr.link,
-                    phys: fragment.info.addr.phys,
+                    source: fragment.info.source,
+                    phys: fragment.info.phys_addr,
                     destination: fragment.info.destination,
                     data: fragment.data.to_vec(),
                 }

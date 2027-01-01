@@ -7,10 +7,7 @@
 use super::permissions::*;
 use super::*;
 use crate::app::Timestamp;
-use crate::app::Variation;
-use crate::app::format::WriteError;
-use crate::app::format::free_format::FreeFormat;
-use scursor::{ReadCursor, WriteCursor};
+use scursor::ReadCursor;
 
 /// Mode used when opening files
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -35,16 +32,6 @@ impl FileMode {
             2 => Self::Write,
             3 => Self::Append,
             _ => Self::Reserved(value),
-        }
-    }
-
-    pub(crate) fn to_u16(self) -> u16 {
-        match self {
-            Self::Null => 0,
-            Self::Read => 1,
-            Self::Write => 2,
-            Self::Append => 3,
-            Self::Reserved(x) => x,
         }
     }
 }
@@ -80,7 +67,7 @@ impl core::fmt::Debug for Group70Var3<'_> {
 
 impl<'a> Group70Var3<'a> {
     // why on earth have these constants in the protocol?
-    const FILE_NAME_OFFSET: u16 = 26;
+    pub(crate) const FILE_NAME_OFFSET: u16 = 26;
 
     pub(crate) fn format(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "\nfile name: {}", self.file_name)?;
@@ -131,27 +118,11 @@ impl<'a> Group70Var3<'a> {
     }
 }
 
-impl FreeFormat for Group70Var3<'_> {
-    const VARIATION: Variation = Variation::Group70Var3;
-
-    fn write(&self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
-        cursor.write_u16_le(Self::FILE_NAME_OFFSET)?;
-        cursor.write_u16_le(byte_length(self.file_name)?)?;
-        self.time_of_creation.write(cursor)?;
-        self.permissions.write(cursor)?;
-        cursor.write_u32_le(self.auth_key)?;
-        cursor.write_u32_le(self.file_size)?;
-        cursor.write_u16_le(self.mode.to_u16())?;
-        cursor.write_u16_le(self.max_block_size)?;
-        cursor.write_u16_le(self.request_id)?;
-        cursor.write_bytes(self.file_name.as_bytes())?;
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::app::request::file::FreeFormat;
+    use scursor::WriteCursor;
 
     const OBJECT: Group70Var3 = Group70Var3 {
         time_of_creation: Timestamp::new(0xAABBCCDDEEFF),

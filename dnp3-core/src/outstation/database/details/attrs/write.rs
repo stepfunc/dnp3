@@ -75,7 +75,7 @@ pub(crate) fn write_attribute<L: ReadLog>(
     match tx(cursor, |cur| HeaderWriter::new(cur).write_attribute(attr)) {
         Ok(()) => WriteProgress::Complete,
         Err(AttrWriteError::Cursor) => WriteProgress::Partial,
-        Err(AttrWriteError::BadAttribute(err)) => {
+        Err(AttrWriteError::TooLong(err)) => {
             L::attr_not_encodable(err);
             WriteProgress::Complete
         }

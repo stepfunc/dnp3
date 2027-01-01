@@ -36,9 +36,7 @@ use crate::master::tasks::{
 use crate::master::{MasterApplication, TaskType};
 use crate::transport::reader::{Frame, Receiver, Stack};
 use crate::transport::writer::Transmission;
-use crate::transport::{
-    FragmentAddr, LinkLayerMessage, LinkLayerMessageType, Outbound, TransportData,
-};
+use crate::transport::{Fragment, FragmentAddr, LinkLayerMessage, LinkLayerMessageType, Outbound};
 use crate::util::clock::{MonotonicTime, Now};
 
 /// The span of no task
@@ -92,7 +90,11 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         associations: &mut AssociationMap<A, S>,
     ) {
         let span = self.span().clone();
-        let _span = span.enter();
+        span.in_scope(|| self.drop_task_of(address, associations));
+    }
+
+    /// [`Self::remove`], in the span of the task in progress
+    fn drop_task_of(&mut self, address: EndpointAddress, associations: &mut AssociationMap<A, S>) {
         let state = match self.take() {
             State::Waiting(waiting, span) => {
                 State::Waiting(waiting.remove(address, associations), span)
@@ -296,7 +298,10 @@ fn take_input<'a, A: MasterApplication, S: Completions>(
     options: ParseOptions,
     level: AppDecodeLevel,
 ) -> Option<Input<'a>> {
-    let input = Input::parse(receiver.pop()?, options, level);
+    let input = match receiver.pop_message() {
+        Some(msg) => Input::LinkLayerMessage(msg),
+        None => Input::parse(receiver.pop_fragment()?, options, level),
+    };
     credit_link_activity(associations, &input);
     Some(input)
 }
@@ -1350,15 +1355,9 @@ enum Input<'a> {
 }
 
 impl<'a> Input<'a> {
-    /// The input `data` is: a link-layer message as it is, or a fragment parsed with `options` and
-    /// logged at `level`
-    fn parse(data: TransportData<'a>, options: ParseOptions, level: AppDecodeLevel) -> Self {
-        let fragment = match data {
-            TransportData::Fragment(fragment) => fragment,
-            TransportData::LinkLayerMessage(msg) => return Self::LinkLayerMessage(msg),
-        };
-
-        let source = fragment.info.addr;
+    /// The input `fragment` is, parsed with `options` and logged at `level`
+    fn parse(fragment: Fragment<'a>, options: ParseOptions, level: AppDecodeLevel) -> Self {
+        let source = fragment.source();
         let Ok(parsed) = parse_fragment(options, level, fragment.data) else {
             return Self::Malformed(source);
         };

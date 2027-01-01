@@ -25,7 +25,15 @@ TCP, TLS, UDP and serial, and the bindings for C, C++, .NET and Java are built o
 
 # Cargo features and targets
 
-The crate is `no_std`. None of its Cargo features are on by default:
+The crate is `no_std`. These Cargo features are on by default:
+
+- **master**: the master.
+- **outstation**: the outstation.
+
+A build needs at least one. For a program with only one of them, turn off the default features and
+enable the one it uses.
+
+These are off by default:
 
 - **std**: I/O errors from `std::io`, and wall time from `SystemTime`.
 - **tracing**: log through the [tracing](https://crates.io/crates/tracing) crate.

@@ -6,8 +6,6 @@
 
 //! What an outstation does to a parsed fragment to use it as a request
 
-use xxhash_rust::xxh64::xxh64;
-
 use crate::app::FunctionCode;
 use crate::app::header::RequestHeader;
 use crate::app::parse::parser::{FragmentKind, HeaderCollection, ParsedFragment};
@@ -16,7 +14,6 @@ use crate::app::parse_error::ObjectParseError;
 #[derive(Copy, Clone)]
 pub(crate) struct Request<'a> {
     pub(crate) header: RequestHeader,
-    pub(crate) raw_fragment: &'a [u8],
     pub(crate) objects: Result<HeaderCollection<'a>, ObjectParseError>,
 }
 
@@ -52,26 +49,12 @@ impl<'a> ParsedFragment<'a> {
         }
 
         Ok(Request {
-            header: RequestHeader::new(self.control, function),
-            raw_fragment: self.raw_fragment,
+            header: RequestHeader {
+                control: self.control,
+                function,
+            },
             objects: self.objects,
         })
-    }
-}
-
-impl HeaderCollection<'_> {
-    /// The number of bytes the headers take
-    pub(crate) fn len(&self) -> usize {
-        self.data.len()
-    }
-
-    /// The function the headers were parsed for
-    pub(crate) fn function(&self) -> FunctionCode {
-        self.function
-    }
-
-    pub(crate) fn hash(&self) -> u64 {
-        xxh64(self.data, 0)
     }
 }
 

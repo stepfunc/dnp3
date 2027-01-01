@@ -239,9 +239,9 @@ fn link_headers(data: &[u8]) {
     };
     let (locals, data) = locals(config >> 2, rest);
     let role = if config & 0x01 == 0 {
-        LinkRole::Master
+        LinkRole::MASTER
     } else {
-        LinkRole::Outstation
+        LinkRole::OUTSTATION
     };
     let mut layer = Layer::new(
         LinkConfig::Stream(LinkErrorMode::Discard),
@@ -363,7 +363,7 @@ fn receive_side(receiver: &mut Receiver, read: &Read) -> bool {
                 receiver.reply_written();
             }
             ReceiveStep::Input => {
-                black_box(receiver.pop().is_some());
+                black_box(receiver.pop_message().is_some() | receiver.pop_fragment().is_some());
             }
             ReceiveStep::Read => {
                 for (dest, src) in receiver.space().iter_mut().zip(read.chunk) {
@@ -387,9 +387,9 @@ fn receive_side_steps(data: &[u8]) {
     };
     let (locals, rest) = locals(*count, rest);
     let role = if config & 0x08 == 0 {
-        LinkRole::Master
+        LinkRole::MASTER
     } else {
-        LinkRole::Outstation
+        LinkRole::OUTSTATION
     };
     let mut receiver = Receiver::new(
         link_config(*config),

@@ -8,5 +8,7 @@ pub(crate) mod count;
 pub(crate) mod prefixed;
 pub(crate) mod ranged;
 pub(crate) mod read;
+#[cfg(feature = "master")]
 pub(crate) mod to_measurement;
+#[cfg(feature = "outstation")]
 pub(crate) mod to_variation;

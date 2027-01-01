@@ -17,7 +17,7 @@ use crate::outstation::read_log::Tracing;
 // catches an attribute definition error classified as the wrong kind, which the FFI reports
 #[test]
 fn every_attribute_definition_error_has_its_kind() {
-    use crate::app::attr::{AttrDataType, BadAttribute, TypeError};
+    use crate::app::attr::{AttrDataType, AttrTooLong, TypeError};
     let type_error = TypeError::new(AttrDataType::VisibleString, AttrDataType::UnsignedInt);
     let rows = [
         (
@@ -37,7 +37,7 @@ fn every_attribute_definition_error_has_its_kind() {
             AttrDefErrorKind::NotWritable,
         ),
         (
-            AttrDefErrorDetail::BadValue(BadAttribute::BadLength(256)),
+            AttrDefErrorDetail::BadValue(AttrTooLong(256)),
             AttrDefErrorKind::BadValue,
         ),
     ];

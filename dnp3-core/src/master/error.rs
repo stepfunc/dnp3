@@ -4,9 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::{AttrWriteError, BadAttribute};
+use crate::app::attr::{AttrTooLong, AttrWriteError};
 use crate::app::control::{CommandStatus, ControlCode};
-use crate::app::format;
 use crate::app::response::parse::{ParseErrorCause, SingleHeaderError};
 use crate::app::{FreezeInterval, FunctionCode};
 use crate::app::{Iin, ObjectParseError, Shutdown, Variation};
@@ -56,7 +55,14 @@ pub(crate) enum AssociationErrorDetail {
 pub(crate) enum BadEncoding {
     /// Attribute could not be encoded
     #[error("Bad attribute encoding: {0}")]
-    Attribute(BadAttribute),
+    Attribute(AttrTooLong),
+    /// Variation that can't be written as an attribute value: 0 doesn't exist, 254 is the request
+    /// for all attributes and 255 is the list of attribute variations, which only an outstation
+    /// sends
+    #[error(
+        "Bad attribute encoding: Variation {0} can not be written as a device attribute value (0, 254 and 255 are reserved)"
+    )]
+    AttributeVariation(u8),
     /// Control code whose fields encode to a byte that parses back to a different control code
     #[error("Control code does not encode to the same value: {0}")]
     ControlCode(ControlCode),
@@ -473,7 +479,7 @@ impl From<AttrWriteError> for TaskErrorDetail {
     fn from(value: AttrWriteError) -> Self {
         match value {
             AttrWriteError::Cursor => TaskErrorDetail::WriteError,
-            AttrWriteError::BadAttribute(x) => BadEncoding::Attribute(x).into(),
+            AttrWriteError::TooLong(x) => BadEncoding::Attribute(x).into(),
         }
     }
 }
@@ -486,15 +492,6 @@ impl From<scursor::WriteError> for TaskErrorDetail {
             scursor::WriteError::WriteOverflow { .. } | scursor::WriteError::BadSeek { .. } => {
                 TaskErrorDetail::WriteError
             }
-        }
-    }
-}
-
-impl From<format::WriteError> for TaskErrorDetail {
-    fn from(err: format::WriteError) -> Self {
-        match err {
-            format::WriteError::WriteError(err) => err.into(),
-            format::WriteError::Overflow => BadEncoding::FieldOverflow.into(),
         }
     }
 }

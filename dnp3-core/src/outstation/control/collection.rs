@@ -14,6 +14,7 @@ use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::{OperateType, OutstationApplication};
 
 use scursor::{ReadCursor, WriteCursor, WriteError};
+use xxhash_rust::xxh64::xxh64;
 
 impl CommandStatus {
     pub(crate) fn is_success(self) -> bool {
@@ -272,7 +273,7 @@ pub(crate) struct ControlCollection<'a> {
 
 impl<'a> ControlCollection<'a> {
     pub(crate) fn hash(&self) -> u64 {
-        self.inner.hash()
+        xxh64(self.inner.bytes(), 0)
     }
 
     /// The controls of a request whose every header is a control and whose echo fits a response
@@ -291,7 +292,7 @@ impl<'a> ControlCollection<'a> {
 
         // The echo is the request's objects with their statuses set, less the empty headers,
         // which it leaves out
-        let echo = headers.len().saturating_sub(empty);
+        let echo = headers.bytes().len().saturating_sub(empty);
         let capacity = response_capacity.saturating_sub(ResponseHeader::LENGTH);
         if echo > capacity {
             return Err(NotControls::EchoTooLong { echo, capacity });

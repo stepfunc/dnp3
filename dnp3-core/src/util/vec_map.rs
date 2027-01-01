@@ -37,33 +37,9 @@ impl<K, V> Default for VecMap<K, V> {
     }
 }
 
-impl<K, V> VecMap<K, V> {
-    pub(crate) fn len(&self) -> usize {
-        self.keys.len()
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.keys.is_empty()
-    }
-
-    /// The values, in the order of their keys
-    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
-        self.values.iter_mut()
-    }
-}
-
 impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
-    /// The first and last keys, or `None` if the map is empty
-    pub(crate) fn ends(&self) -> Option<(K, K)> {
-        Some((*self.keys.first()?, *self.keys.last()?))
-    }
-
     pub(crate) fn contains(&self, key: K) -> bool {
         self.find(key).is_ok()
-    }
-
-    pub(crate) fn get(&self, key: K) -> Option<&V> {
-        self.values.get(self.find(key).ok()?)
     }
 
     pub(crate) fn get_mut(&mut self, key: K) -> Option<&mut V> {
@@ -71,13 +47,8 @@ impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
         self.values.get_mut(position)
     }
 
-    /// Add `value` at `key` and return it, or `None` if the key exists, which leaves the map
-    /// unchanged
-    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<&mut V> {
-        self.insert_with(key, || value)
-    }
-
-    /// [`Self::insert`] for a value that's only made if the key doesn't exist
+    /// Add what `value` makes at `key` and return it, or `None` if the key exists, which leaves
+    /// the map unchanged
     pub(crate) fn insert_with<F: FnOnce() -> V>(&mut self, key: K, value: F) -> Option<&mut V> {
         let position = self.find(key).err()?;
         insert_at(&mut self.keys, position, key);
@@ -89,6 +60,48 @@ impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
         let position = self.find(key).ok()?;
         remove_at(&mut self.keys, position)?;
         remove_at(&mut self.values, position)
+    }
+
+    /// The position of `key`, or the position to insert it at
+    fn find(&self, key: K) -> Result<usize, usize> {
+        match self.guess(key) {
+            Some(position) => Ok(position),
+            None => self.keys.binary_search(&key),
+        }
+    }
+
+    /// The position of `key`, if no key between the first one and it is missing
+    fn guess(&self, key: K) -> Option<usize> {
+        let first = *self.keys.first()?;
+        let position = usize::from(key.into().checked_sub(first.into())?);
+        (*self.keys.get(position)? == key).then_some(position)
+    }
+}
+
+/// What only an outstation does with a map, of its points and attributes
+#[cfg(feature = "outstation")]
+impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
+    pub(crate) fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// The first and last keys, or `None` if the map is empty
+    pub(crate) fn ends(&self) -> Option<(K, K)> {
+        Some((*self.keys.first()?, *self.keys.last()?))
+    }
+
+    pub(crate) fn get(&self, key: K) -> Option<&V> {
+        self.values.get(self.find(key).ok()?)
+    }
+
+    /// Add `value` at `key` and return it, or `None` if the key exists, which leaves the map
+    /// unchanged
+    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<&mut V> {
+        self.insert_with(key, || value)
     }
 
     /// The entries in order
@@ -120,20 +133,14 @@ impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
             self.keys.partition_point(|key| *key <= last),
         )
     }
+}
 
-    /// The position of `key`, or the position to insert it at
-    fn find(&self, key: K) -> Result<usize, usize> {
-        match self.guess(key) {
-            Some(position) => Ok(position),
-            None => self.keys.binary_search(&key),
-        }
-    }
-
-    /// The position of `key`, if no key between the first one and it is missing
-    fn guess(&self, key: K) -> Option<usize> {
-        let first = *self.keys.first()?;
-        let position = usize::from(key.into().checked_sub(first.into())?);
-        (*self.keys.get(position)? == key).then_some(position)
+/// What only a master does with a map, of its associations
+#[cfg(feature = "master")]
+impl<K, V> VecMap<K, V> {
+    /// The values, in the order of their keys
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.values.iter_mut()
     }
 }
 

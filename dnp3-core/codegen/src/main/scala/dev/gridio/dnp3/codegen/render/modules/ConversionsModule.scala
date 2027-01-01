@@ -322,8 +322,22 @@ sealed abstract class ConversionsModule extends Module {
 
 /** What a master receives: `From` each variation for its measurement */
 object ToMeasurementModule extends ConversionsModule {
+  override def lines(implicit indentation: Indentation): Iterator[String] =
+    super.lines ++ space ++ relativeTime
+
+  /** Which objects need a common time of occurrence to convert */
+  private def relativeTime(implicit indentation: Indentation): Iterator[String] =
+    bracket("impl<I: Index> PrefixedVariation<'_, I>") {
+      "/// True if objects of this variation have a time relative to a common time of occurrence".eol ++
+      bracket("pub(crate) fn has_relative_time(&self) -> bool") {
+        s"matches!(self, ${PrefixedVariationModule.relativeTimeVariations.mkString(" | ")})".eol
+      }
+    }
+
   override protected def uses(implicit indentation: Indentation): Iterator[String] =
+    "use crate::app::generated::prefixed::PrefixedVariation;".eol ++
     "use crate::app::measurement::*;".eol ++
+    "use crate::app::parse::traits::Index;".eol ++
     "use crate::app::variations::*;".eol
 
   override protected def converts(fs: FixedSize): Boolean = true

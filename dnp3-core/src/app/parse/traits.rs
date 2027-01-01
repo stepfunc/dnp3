@@ -19,10 +19,7 @@ pub(crate) trait FixedSize: Copy {
     fn write(&self, cursor: &mut WriteCursor) -> Result<(), WriteError>;
 }
 
-pub(crate) trait Index: FixedSize + PartialEq + Display {
-    fn one() -> Self;
-    /// the next index, or `None` past the type's maximum
-    fn next(self) -> Option<Self>;
+pub(crate) trait Index: FixedSize + PartialEq + Display + From<u8> + TryFrom<u16> {
     fn widen_to_u16(self) -> u16;
 
     const WIDTH: Width;
@@ -55,12 +52,6 @@ impl FixedSize for u16 {
 }
 
 impl Index for u8 {
-    fn one() -> Self {
-        1
-    }
-    fn next(self) -> Option<Self> {
-        self.checked_add(1)
-    }
     fn widen_to_u16(self) -> u16 {
         self.into()
     }
@@ -70,12 +61,6 @@ impl Index for u8 {
 }
 
 impl Index for u16 {
-    fn one() -> Self {
-        1
-    }
-    fn next(self) -> Option<Self> {
-        self.checked_add(1)
-    }
     fn widen_to_u16(self) -> u16 {
         self
     }

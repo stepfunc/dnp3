@@ -286,11 +286,6 @@ impl<'a, I> PrefixedVariation<'a, I> where I : Index {
         }
     }
     
-    /// True if objects of this variation have a time relative to a common time of occurrence
-    pub(crate) fn has_relative_time(&self) -> bool {
-        matches!(self, PrefixedVariation::Group2Var3(_) | PrefixedVariation::Group4Var3(_))
-    }
-    
     #[expect(clippy::too_many_lines, reason = "one match arm per variation")]
     pub(crate) fn format_objects(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         match self {

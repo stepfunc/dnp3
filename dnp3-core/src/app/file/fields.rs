@@ -6,13 +6,6 @@
 
 use core::fmt::Write;
 
-use crate::app::format::WriteError;
-
-/// The length of `s` in bytes, which a g70 object writes as a `u16`
-pub(super) fn byte_length(s: &str) -> Result<u16, WriteError> {
-    u16::try_from(s.len()).map_err(|_| WriteError::Overflow)
-}
-
 /// a key of zero means no key, so only a nonzero key is a secret
 pub(super) fn format_auth_key(f: &mut core::fmt::Formatter, key: u32) -> core::fmt::Result {
     if key == 0 {

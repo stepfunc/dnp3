@@ -10,9 +10,9 @@ use core::future::{Future, ready};
 use crate::app::RequestHeader;
 use crate::app::Sequence;
 use crate::app::attr::Attribute;
-use crate::app::point_type::PointType;
 use crate::app::{FunctionCode, Iin, Iin1, Iin2};
 use crate::app::{Timestamp, control::*};
+use crate::outstation::PointType;
 use crate::outstation::database::{DatabaseAccess, EventClass};
 
 /// Application-controlled IIN bits
