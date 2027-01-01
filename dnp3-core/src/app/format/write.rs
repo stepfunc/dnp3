@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::QualifierCode;
-use crate::app::attr::{AttrWriteError, OwnedAttribute};
 use crate::app::parse::traits::{FixedSizeVariation, Index};
 use crate::app::variations::Variation;
 
@@ -44,17 +43,6 @@ impl<'a, 'b> HeaderWriter<'a, 'b> {
         QualifierCode::Count8.write(self.cursor)?;
         self.cursor.write_u8(1)?;
         item.write(self.cursor)?;
-        Ok(())
-    }
-
-    pub(crate) fn write_attribute(&mut self, attr: &OwnedAttribute) -> Result<(), AttrWriteError> {
-        let variation = Variation::Group0(attr.variation);
-        variation.write(self.cursor)?;
-        QualifierCode::Range8.write(self.cursor)?;
-        let start_stop: u8 = attr.set.value();
-        self.cursor.write_u8(start_stop)?;
-        self.cursor.write_u8(start_stop)?;
-        attr.value.write(self.cursor)?;
         Ok(())
     }
 }

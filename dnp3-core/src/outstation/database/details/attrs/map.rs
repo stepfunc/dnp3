@@ -138,15 +138,15 @@ impl SetMap {
     ) -> Result<(), AttrDefErrorDetail> {
         let number = attr.set.value();
         if let Some(set) = self.sets.get_mut(number) {
-            return match set.insert(variation.value, (prop, attr)) {
+            return match set.insert_with(variation.value, || (prop, attr)) {
                 Some(_) => Ok(()),
                 None => Err(AttrDefErrorDetail::AlreadyDefined),
             };
         }
         // the first attribute of the set
         let mut set = VarMap::default();
-        set.insert(variation.value, (prop, attr));
-        self.sets.insert(number, set);
+        set.insert_with(variation.value, || (prop, attr));
+        self.sets.insert_with(number, || set);
         Ok(())
     }
 
@@ -216,7 +216,7 @@ impl SetMap {
 
     /// Whether the set is defined
     pub(crate) fn defines(&self, set: AttrSet) -> bool {
-        self.sets.contains(set.value())
+        self.sets.get(set.value()).is_some()
     }
 
     fn get_set_mut(&mut self, set: AttrSet) -> Result<&mut VarMap, AttrError> {

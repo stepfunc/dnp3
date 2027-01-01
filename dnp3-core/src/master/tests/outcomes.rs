@@ -18,6 +18,7 @@ use crate::app::FileType;
 use crate::app::Group70Var7;
 use crate::app::Timestamp;
 use crate::master::AuthKey;
+use crate::master::BadAttribute;
 use crate::master::BlockNumber;
 use crate::master::Classes;
 use crate::master::CommandBuilder;
@@ -1449,7 +1450,7 @@ fn writing_an_attribute_whose_variation_cannot_carry_a_value_sends_nothing() {
             ));
             let result =
                 harness.send_and_expect_empty_response(EmptyResponseFunction::Write, headers);
-            let err = BadEncoding::AttributeVariation(variation);
+            let err = BadEncoding::Attribute(BadAttribute::Reserved(variation));
             assert_eq!(result.take(), Some(Err(err.into())));
             harness.expect_nothing_sent();
         });

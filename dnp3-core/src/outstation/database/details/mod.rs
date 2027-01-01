@@ -6,6 +6,8 @@
 
 pub(crate) use progress::*;
 
+// without device attributes, a stand-in that holds none
+#[cfg_attr(not(feature = "device-attributes"), path = "no_attrs.rs")]
 pub(crate) mod attrs;
 pub(crate) mod event;
 pub(crate) mod family;

@@ -15,13 +15,12 @@ use super::details::range::static_db::{
     Deadband, FlagsDetector, OctetStringDetector, PointConfig, StaticDatabase, StaticUpdate,
 };
 use super::{
-    Add, AnalogInputConfig, AnalogOutputStatusConfig, AttrDefError, BinaryInputConfig,
-    BinaryOutputStatusConfig, ClassZeroConfig, CounterConfig, DatabaseConfig,
-    DoubleBitBinaryInputConfig, EventBufferConfig, EventClass, EventOctetStringVariation,
-    EventsInfo, FrozenCounterConfig, Get, OctetStringConfig, Remove, ResponseInfo,
-    StaticOctetStringVariation, Update, UpdateFlags, UpdateFlagsType, UpdateInfo, UpdateOptions,
+    Add, AnalogInputConfig, AnalogOutputStatusConfig, BinaryInputConfig, BinaryOutputStatusConfig,
+    ClassZeroConfig, CounterConfig, DatabaseConfig, DoubleBitBinaryInputConfig, EventBufferConfig,
+    EventClass, EventOctetStringVariation, EventsInfo, FrozenCounterConfig, Get, OctetStringConfig,
+    Remove, ResponseInfo, StaticOctetStringVariation, Update, UpdateFlags, UpdateFlagsType,
+    UpdateInfo, UpdateOptions,
 };
-use crate::app::attr::{AttrProp, OwnedAttribute};
 use crate::app::measurement::*;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{EventClasses, Iin2};
@@ -68,18 +67,6 @@ impl Database {
             event_buffer: EventBuffer::new(config),
             attrs: AttrHandler::new(AttrHandler::MAX_SELECTED),
         }
-    }
-
-    /// Define an attribute that will be exposed to the master
-    pub fn define_attr(
-        &mut self,
-        prop: AttrProp,
-        attr: OwnedAttribute,
-    ) -> Result<(), AttrDefError> {
-        self.attrs
-            .get_attr_map()
-            .define(prop, attr)
-            .map_err(AttrDefError::from)
     }
 
     /// Discard the buffered events of `classes` that no response in progress has selected,

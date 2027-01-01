@@ -4,7 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::{AttrTooLong, AttrWriteError};
 use crate::app::control::{CommandStatus, ControlCode};
 use crate::app::response::parse::{ParseErrorCause, SingleHeaderError};
 use crate::app::{FreezeInterval, FunctionCode};
@@ -13,6 +12,7 @@ use crate::link::EndpointAddress;
 use crate::link::error::{LinkFault, ParseError};
 use crate::master::association::NoAssociation;
 use crate::master::poll::PollId;
+use crate::master::request::BadAttribute;
 use crate::util::end::{EndReason, IoFault};
 
 /// Errors that can occur when adding an association
@@ -55,14 +55,7 @@ pub(crate) enum AssociationErrorDetail {
 pub(crate) enum BadEncoding {
     /// Attribute could not be encoded
     #[error("Bad attribute encoding: {0}")]
-    Attribute(AttrTooLong),
-    /// Variation that can't be written as an attribute value: 0 doesn't exist, 254 is the request
-    /// for all attributes and 255 is the list of attribute variations, which only an outstation
-    /// sends
-    #[error(
-        "Bad attribute encoding: Variation {0} can not be written as a device attribute value (0, 254 and 255 are reserved)"
-    )]
-    AttributeVariation(u8),
+    Attribute(#[from] BadAttribute),
     /// Control code whose fields encode to a byte that parses back to a different control code
     #[error("Control code does not encode to the same value: {0}")]
     ControlCode(ControlCode),
@@ -472,15 +465,6 @@ impl From<TaskErrorDetail> for TimeSyncError {
 impl From<BadEncoding> for TaskErrorDetail {
     fn from(err: BadEncoding) -> Self {
         TaskErrorDetail::BadEncoding(err)
-    }
-}
-
-impl From<AttrWriteError> for TaskErrorDetail {
-    fn from(value: AttrWriteError) -> Self {
-        match value {
-            AttrWriteError::Cursor => TaskErrorDetail::WriteError,
-            AttrWriteError::TooLong(x) => BadEncoding::Attribute(x).into(),
-        }
     }
 }
 

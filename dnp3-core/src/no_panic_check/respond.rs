@@ -67,7 +67,7 @@ use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
 use crate::app::{Iin, Iin1, Iin2, QualifierCode, Sequence, Timestamp, Variation};
 use crate::link::EndpointAddress;
 use crate::outstation::database::details::WriteProgress;
-use crate::outstation::database::details::attrs::{write_attr_list, write_attribute};
+use crate::outstation::database::details::attrs::{AttrLog, write_attr_list, write_attribute};
 use crate::outstation::database::details::event::log::UnsendableEvent;
 use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::range::static_db::{
@@ -92,16 +92,18 @@ impl ReadLog for Quiet {
         black_box((header, count));
     }
 
-    fn attr_not_encodable(err: AttrTooLong) {
-        black_box(err);
-    }
-
     fn header_capacity(max: usize, header: (Variation, QualifierCode), count: Count) {
         black_box((max, header, count));
     }
 
     fn event_unsendable(event: UnsendableEvent) {
         black_box(event);
+    }
+}
+
+impl AttrLog for Quiet {
+    fn attr_not_encodable(err: AttrTooLong) {
+        black_box(err);
     }
 }
 

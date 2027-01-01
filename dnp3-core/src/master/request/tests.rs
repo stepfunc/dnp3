@@ -131,7 +131,7 @@ fn attribute_with_a_variation_that_cannot_carry_a_value_leaves_the_cursor_untouc
 
         assert_eq!(
             request(variation).write(&mut HeaderWriter::new(&mut cursor)),
-            Err(BadEncoding::AttributeVariation(variation).into())
+            Err(BadEncoding::Attribute(BadAttribute::Reserved(variation)).into())
         );
         assert_eq!(cursor.written(), &[0xAA]);
     }

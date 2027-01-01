@@ -8,11 +8,11 @@ use crate::app::Iin2;
 use crate::app::attr::AttrSet;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::details::attrs::map::SetMap;
-use crate::outstation::database::read::{AttrHeader, InEverySet};
 use crate::outstation::read_log::Tracing;
 use crate::util::bounded::{BoundedQueue, Full};
 use scursor::WriteCursor;
 
+use super::header::{AttrHeader, InEverySet};
 use super::{log_selection_full, write_attr_list, write_attribute};
 
 /// A single selection

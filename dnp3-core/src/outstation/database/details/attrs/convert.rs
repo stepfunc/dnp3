@@ -9,7 +9,7 @@
 use alloc::string::ToString;
 
 use crate::app::attr::{
-    AttrDataType, AttrProp, AttrSequence, AttrValue, Attribute, OwnedAttrValue, OwnedAttribute,
+    AttrDataType, AttrProp, AttrValue, Attribute, OwnedAttrValue, OwnedAttribute,
 };
 
 impl AttrProp {
@@ -72,14 +72,5 @@ impl OwnedAttribute {
             variation: self.variation,
             value: self.value.view(),
         }
-    }
-}
-
-impl<'a> AttrSequence<'a> {
-    /// The attribute of a header that holds exactly one
-    pub(crate) fn single(&self) -> Option<Attribute<'a>> {
-        let mut attrs = self.iter();
-        let attr = attrs.next()?;
-        attrs.next().is_none().then_some(attr)
     }
 }

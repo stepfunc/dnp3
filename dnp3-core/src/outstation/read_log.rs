@@ -4,9 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::AttrTooLong;
 use crate::app::{QualifierCode, Variation};
-use crate::outstation::database::details::attrs;
 use crate::outstation::database::details::event::log::{UnsendableEvent, log_unsendable};
 use crate::outstation::session::queued;
 use crate::outstation::target::{self, Unsupported};
@@ -22,8 +20,6 @@ use crate::util::skipped::Count;
 pub(crate) trait ReadLog {
     /// The first header of the request that READ doesn't support, and how many
     fn unsupported_headers(header: Unsupported, count: Count);
-    /// An attribute that can't be encoded, which the response skips
-    fn attr_not_encodable(err: AttrTooLong);
     /// The first header of a READ that doesn't fit the header limit, and how many
     fn header_capacity(max: usize, header: (Variation, QualifierCode), count: Count);
     /// An event that can't fit an empty fragment of the response, which is removed
@@ -36,10 +32,6 @@ pub(crate) struct Tracing;
 impl ReadLog for Tracing {
     fn unsupported_headers(header: Unsupported, count: Count) {
         target::log_unsupported(crate::app::FunctionCode::Read, header, count);
-    }
-
-    fn attr_not_encodable(err: AttrTooLong) {
-        attrs::log_not_encodable(err);
     }
 
     fn header_capacity(max: usize, header: (Variation, QualifierCode), count: Count) {
