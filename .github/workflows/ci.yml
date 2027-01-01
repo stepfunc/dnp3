@@ -63,6 +63,8 @@ jobs:
         run: cargo clippy -p dnp3-core --lib --examples --features std,blocking -- -D warnings -A clippy::unused_unit
       - name: Clippy the no_std crate and its examples with blocking and tracing
         run: cargo clippy -p dnp3-core --lib --examples --features std,tracing,blocking -- -D warnings -A clippy::unused_unit
+      - name: Clippy the no_std crate without device attributes
+        run: cargo clippy -p dnp3-core --lib --no-default-features --features master,outstation -- -D warnings
   # Build the workspace with the feature permutations not built by default
   features:
     # TEMPORARY(2.0): remove this condition
@@ -204,6 +206,10 @@ jobs:
       - name: Run the no_std crate's tests with std
         if: matrix.os == 'ubuntu-latest'
         run: cargo test -p dnp3-core --features std
+      # the other tests need every default feature
+      - name: Run the no_std crate's test without device attributes
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test -p dnp3-core --no-default-features --features master,outstation --test no_device_attributes
       # the fuzz crate is outside the workspace, with a lockfile of its own
       - name: Test the fuzz targets' models
         if: matrix.os == 'ubuntu-latest'

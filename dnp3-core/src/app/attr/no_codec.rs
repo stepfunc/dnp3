@@ -17,9 +17,9 @@ use crate::app::parse::range::Range;
 use crate::app::parse::traits::Index;
 use crate::app::{ObjectParseError, Variation};
 
-/// No variation is an attribute, so the parser doesn't apply the rules for a header of attributes
-pub(crate) fn is_attribute(_variation: Variation) -> bool {
-    false
+/// Whether the parser knows the objects of `variation`, which it doesn't if they're attributes
+pub(crate) fn is_known(variation: Variation) -> bool {
+    !matches!(variation, Variation::Group0(_) | Variation::Group0Var254)
 }
 
 /// An error in a header of attributes, which the parser never looks for

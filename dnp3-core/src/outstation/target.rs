@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::{AttrSet, Attribute};
+use crate::app::attr::{AttrSequence, AttrSet, Attribute};
 use crate::app::generated::count::CountVariation;
 use crate::app::generated::prefixed::PrefixedVariation;
 use crate::app::generated::ranged::RangedVariation;
@@ -198,6 +198,15 @@ pub(crate) enum DeadBands<'a, V: FixedSizeVariation> {
     Range(RangedSequence<'a, V>),
     OneBytePrefix(CountSequence<'a, Prefix<u8, V>>),
     TwoBytePrefix(CountSequence<'a, Prefix<u16, V>>),
+}
+
+impl<'a> AttrSequence<'a> {
+    /// The attribute of a header that holds exactly one
+    pub(crate) fn single(&self) -> Option<Attribute<'a>> {
+        let mut attrs = self.iter();
+        let attr = attrs.next()?;
+        attrs.next().is_none().then_some(attr)
+    }
 }
 
 impl Target for WriteTarget {

@@ -16,7 +16,7 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::parse::parser::Width;
 use crate::app::parse::range::Range;
 use crate::app::parse::traits::Index;
-use crate::app::{ObjectParseError, QualifierCode, Timestamp, Variation};
+use crate::app::{ObjectParseError, Timestamp, Variation};
 
 impl AttrSet {
     pub(crate) fn from_range(range: Range) -> Result<Self, AttrParseError> {
@@ -45,21 +45,6 @@ pub(super) const DNP3_TIME: u8 = 7;
 pub(crate) const ATTR_LIST: u8 = 254;
 /// The code of a list whose length is 256 more than its length byte
 pub(crate) const EXT_ATTR_LIST: u8 = 255;
-
-impl From<AttrDataType> for u8 {
-    fn from(value: AttrDataType) -> Self {
-        match value {
-            AttrDataType::VisibleString => VISIBLE_STRING,
-            AttrDataType::UnsignedInt => UNSIGNED_INT,
-            AttrDataType::SignedInt => SIGNED_INT,
-            AttrDataType::FloatingPoint => FLOATING_POINT,
-            AttrDataType::OctetString => OCTET_STRING,
-            AttrDataType::BitString => BIT_STRING,
-            AttrDataType::Dnp3Time => DNP3_TIME,
-            AttrDataType::AttrList => ATTR_LIST,
-        }
-    }
-}
 
 impl AttrDataType {
     /// The type with this code, and how much longer its value is than its length byte says
@@ -283,9 +268,9 @@ impl AttrValue<'_> {
     }
 }
 
-/// Whether the objects of `variation` are attributes
-pub(crate) fn is_attribute(variation: Variation) -> bool {
-    matches!(variation, Variation::Group0(_))
+/// Whether the parser knows the objects of `variation`: it does, attributes included
+pub(crate) fn is_known(_variation: Variation) -> bool {
+    true
 }
 
 /// Variations that name a request or a list rather than an attribute value: 0, 254 and 255
@@ -637,12 +622,8 @@ impl<'a> AttrValue<'a> {
 
 impl HeaderWriter<'_, '_> {
     pub(crate) fn write_attribute(&mut self, attr: &OwnedAttribute) -> Result<(), AttrWriteError> {
-        let variation = Variation::Group0(attr.variation);
-        variation.write(self.cursor)?;
-        QualifierCode::Range8.write(self.cursor)?;
-        let start_stop: u8 = attr.set.value();
-        self.cursor.write_u8(start_stop)?;
-        self.cursor.write_u8(start_stop)?;
+        let set = attr.set.value();
+        self.write_range_only(Variation::Group0(attr.variation), set, set)?;
         attr.value.write(self.cursor)?;
         Ok(())
     }

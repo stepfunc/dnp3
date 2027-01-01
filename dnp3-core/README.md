@@ -30,8 +30,9 @@ The crate is `no_std`. These Cargo features are on by default:
 - **master**: the master.
 - **outstation**: the outstation.
 - **device-attributes**: device attributes (group 0), which describe a device, such as its
-  manufacturer and serial number. Without it, an outstation has none to define and answers a request
-  for them as it does any object it doesn't know, and a master can't write or receive them.
+  manufacturer and serial number. Without it, they are objects the crate doesn't know: an outstation
+  refuses a request that names one, and a master can't write them, and fails a request whose
+  response carries one.
 
 A build needs a master, an outstation or both. To leave out the rest, turn off the default features
 and enable the ones the program uses.

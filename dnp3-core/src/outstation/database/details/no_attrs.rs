@@ -9,23 +9,23 @@
 
 use scursor::WriteCursor;
 
-use self::map::{AttrError, SetMap};
+use self::map::SetMap;
 use super::WriteProgress;
 use crate::app::Iin2;
-use crate::app::attr::{AttrSequence, Attribute};
+use crate::app::attr::Attribute;
 use crate::app::parse::range::Range;
 
 /// What a header of a READ that names attributes selects, which is nothing
 #[derive(Copy, Clone)]
-pub(crate) struct AttrHeader;
+pub(crate) struct AttrHeader(!);
 
 impl AttrHeader {
     pub(crate) fn in_every_set(_variation: u8) -> Option<Self> {
-        Some(Self)
+        None
     }
 
     pub(crate) fn in_range(_variation: u8, _range: Range) -> Option<Self> {
-        Some(Self)
+        None
     }
 }
 
@@ -42,8 +42,8 @@ impl AttrHandler {
         &mut self.0
     }
 
-    pub(crate) fn select(&mut self, _header: AttrHeader) -> Iin2 {
-        AttrError.into()
+    pub(crate) fn select(&mut self, header: AttrHeader) -> Iin2 {
+        header.0
     }
 
     pub(crate) fn log_refused(&self) {}
@@ -53,12 +53,6 @@ impl AttrHandler {
     }
 
     pub(crate) fn reset(&mut self) {}
-}
-
-impl<'a> AttrSequence<'a> {
-    pub(crate) fn single(&self) -> Option<Attribute<'a>> {
-        self.iter().next()
-    }
 }
 
 pub(crate) mod map {
