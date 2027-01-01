@@ -51,7 +51,8 @@ use crate::app::control::{
     CommandStatus, ControlCode, Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4,
     OpType, TripCloseCode,
 };
-use crate::app::format::write::{HeaderWriter, start_request};
+use crate::app::format::write::HeaderWriter;
+use crate::app::request::format::start_request;
 use crate::app::variations::{Group50Var1, Group50Var3};
 use crate::app::{
     ControlField as AppControlField, FunctionCode, PermissionSet, Permissions, Timestamp, Variation,

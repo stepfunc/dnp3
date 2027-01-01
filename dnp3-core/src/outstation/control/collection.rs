@@ -15,6 +15,16 @@ use crate::outstation::traits::{OperateType, OutstationApplication};
 
 use scursor::{ReadCursor, WriteCursor, WriteError};
 
+impl CommandStatus {
+    pub(crate) fn is_success(self) -> bool {
+        self == CommandStatus::Success
+    }
+
+    pub(crate) fn first_error(&self, other: Self) -> Self {
+        if self.is_success() { other } else { *self }
+    }
+}
+
 /// The execution of one request's controls: how the application executes each, while the limit
 /// admits it. Calls `begin_controls` before the first control reaches the application, and
 /// `end_controls` from [`Self::finish`] if one did

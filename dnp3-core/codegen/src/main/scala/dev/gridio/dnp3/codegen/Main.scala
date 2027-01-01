@@ -54,7 +54,8 @@ object Main {
     (CountVariationModule, implPath.resolve("count.rs")),
     (PrefixedVariationModule, implPath.resolve("prefixed.rs")),
     (ReadQualifierModule, implPath.resolve("read.rs")),
-    (ConversionsModule, implPath.resolve("conversion.rs")),
+    (ToMeasurementModule, implPath.resolve("to_measurement.rs")),
+    (ToVariationModule, implPath.resolve("to_variation.rs")),
     // master-specific delivery of parsed objects
     (MasterExtractModule, FileSystems.getDefault.getPath("../src/master/extract/generated.rs")),
     // the outstation's static and event variation enums

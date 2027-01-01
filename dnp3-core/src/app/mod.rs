@@ -35,6 +35,11 @@ mod header;
 pub mod measurement;
 pub(crate) mod parse;
 mod period;
+pub(crate) mod point_type;
+/// Requests: what a master writes and an outstation reads
+pub(crate) mod request;
+/// Responses: what an outstation writes and a master reads
+pub(crate) mod response;
 mod retry;
 mod sequence;
 mod shutdown;

@@ -47,46 +47,6 @@ impl ControlField {
     const CON_MASK: u8 = 0b0010_0000;
     const UNS_MASK: u8 = 0b0001_0000;
 
-    pub(crate) fn response(seq: Sequence, fir: bool, fin: bool, con: bool) -> Self {
-        Self {
-            fir,
-            fin,
-            con,
-            uns: false,
-            seq,
-        }
-    }
-
-    pub(crate) fn request(seq: Sequence) -> Self {
-        Self {
-            fir: true,
-            fin: true,
-            con: false,
-            uns: false,
-            seq,
-        }
-    }
-
-    pub(crate) fn unsolicited(seq: Sequence) -> Self {
-        Self {
-            fir: true,
-            fin: true,
-            con: false,
-            uns: true,
-            seq,
-        }
-    }
-
-    pub(crate) fn unsolicited_response(seq: Sequence) -> Self {
-        Self {
-            fir: true,
-            fin: true,
-            con: true,
-            uns: true,
-            seq,
-        }
-    }
-
     pub(crate) fn from(x: u8) -> Self {
         Self {
             fir: x & Self::FIR_MASK != 0,
@@ -121,10 +81,6 @@ impl ControlField {
 
     pub(crate) fn parse(cursor: &mut ReadCursor) -> Result<Self, ReadError> {
         Ok(Self::from(cursor.read_u8()?))
-    }
-
-    pub(crate) fn write(self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
-        cursor.write_u8(self.to_u8())
     }
 }
 
@@ -460,16 +416,6 @@ impl Iin {
             iin2: Iin2::new(cursor.read_u8()?),
         })
     }
-
-    /// The IIN2.0, IIN2.1 and IIN2.2 bits, which report a problem with the request
-    pub(crate) fn bad_request_errors(self) -> Iin2 {
-        let errors = Iin2::NO_FUNC_CODE_SUPPORT | Iin2::OBJECT_UNKNOWN | Iin2::PARAMETER_ERROR;
-        Iin2::new(self.iin2.value & errors.value)
-    }
-
-    pub(crate) fn has_bad_request_error(self) -> bool {
-        self.bad_request_errors().value != 0
-    }
 }
 
 /// Application-layer header for requests
@@ -533,17 +479,9 @@ impl RequestHeader {
     pub(crate) fn new(control: ControlField, function: FunctionCode) -> Self {
         Self { control, function }
     }
-
-    pub(crate) fn write(self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
-        self.control.write(cursor)?;
-        self.function.write(cursor)?;
-        Ok(())
-    }
 }
 
 impl ResponseHeader {
-    pub(crate) const LENGTH: usize = 4;
-
     pub(crate) fn new(control: ControlField, function: ResponseFunction, iin: Iin) -> Self {
         Self {
             control,
@@ -551,44 +489,11 @@ impl ResponseHeader {
             iin,
         }
     }
-
-    /// a solicited response in a single fragment that doesn't ask for confirmation
-    pub(crate) fn solicited(seq: Sequence, iin: Iin) -> Self {
-        Self::new(
-            ControlField::response(seq, true, true, false),
-            ResponseFunction::Response,
-            iin,
-        )
-    }
-
-    /// a solicited response that reports IIN2.2 (parameter error)
-    pub(crate) fn parameter_error(seq: Sequence) -> Self {
-        Self::solicited(seq, Iin::default() | Iin2::PARAMETER_ERROR)
-    }
-
-    pub(crate) fn to_bytes(self) -> [u8; Self::LENGTH] {
-        [
-            self.control.to_u8(),
-            FunctionCode::as_u8(self.function.into()),
-            self.iin.iin1.value,
-            self.iin.iin2.value,
-        ]
-    }
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
-
-    #[test]
-    fn bad_request_errors_are_iin2_bits_0_to_2() {
-        for value in 0..=u8::MAX {
-            let iin = Iin::new(Iin1::default(), Iin2::new(value));
-            let errors = value & 0b0000_0111;
-            assert_eq!(iin.bad_request_errors(), Iin2::new(errors), "{value:#04X}");
-            assert_eq!(iin.has_bad_request_error(), errors != 0, "{value:#04X}");
-        }
-    }
 
     #[test]
     fn bitfield_lists_the_names_of_the_set_bits_from_bit_0() {

@@ -4,10 +4,11 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::{SetRange, var};
+use crate::app::attr::{AttrSet, var};
 use crate::app::parse::parser::{
     HeaderCollection, HeaderIterator, HeaderOnlyQualifier, ObjectHeader,
 };
+use crate::app::parse::range::Range;
 use crate::app::{FunctionCode, Iin, Iin2, QualifierCode, Timestamp, Variation};
 use crate::outstation::PointType;
 use crate::outstation::database::EventClass;
@@ -17,6 +18,28 @@ use crate::outstation::read_log::ReadLog;
 use crate::outstation::target::{Selector, Target};
 
 use super::target;
+
+/// The attribute sets a range names: a parsed range whose stop is a set number, 0 to 255
+#[derive(Copy, Clone)]
+pub(crate) struct SetRange {
+    first: u8,
+    last: u8,
+}
+
+impl SetRange {
+    /// The sets `range` names, if its stop is a set number
+    pub(crate) fn new(range: Range) -> Option<Self> {
+        Some(Self {
+            first: range.get_start().try_into().ok()?,
+            last: range.get_stop().try_into().ok()?,
+        })
+    }
+
+    /// The sets it names, in order
+    pub(crate) fn sets(self) -> impl Iterator<Item = AttrSet> {
+        (self.first..=self.last).map(AttrSet::new)
+    }
+}
 
 /// The static points of one type that a READ selects, in the variation it asks for, if any
 #[derive(Copy, Clone)]

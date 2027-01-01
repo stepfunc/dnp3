@@ -4,8 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::util::buffer::Buffer;
-
 /// Size used by [`BufferSize::default`] unless the minimum is larger
 const DEFAULT_SIZE: usize = 2048;
 
@@ -25,10 +23,6 @@ impl<const MIN: usize> BufferSize<MIN> {
             return Self(MIN);
         }
         Self(size)
-    }
-
-    pub(crate) fn create_buffer(&self) -> Buffer {
-        Buffer::new(self.0)
     }
 
     /// get the underlying value

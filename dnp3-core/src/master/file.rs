@@ -9,8 +9,8 @@ use alloc::string::String;
 use core::fmt::Debug;
 use core::future::Future;
 
-use crate::app::file::{FileStatus, FileType, Permissions};
-use crate::app::parse::parser::SingleHeaderError;
+use crate::app::file::{FileMode, FileStatus, FileType, Permissions};
+use crate::app::response::parse::SingleHeaderError;
 use crate::app::{ObjectParseError, Shutdown, Timestamp};
 use crate::master::error::{TaskError, TaskErrorDetail};
 
@@ -248,43 +248,6 @@ impl OpenMode {
         match self {
             Self::Write => FileMode::Write,
             Self::Append => FileMode::Append,
-        }
-    }
-}
-
-/// Mode used when opening files
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FileMode {
-    /// Code used for non-open command requests
-    Null,
-    /// Specifies that an existing file is to be opened for reading
-    Read,
-    /// Specifies that the file is to be opened for writing, truncating any existing file to length 0
-    Write,
-    /// Specifies that the file is to be opened for writing, appending to the end of the file
-    Append,
-    /// Used to capture reserved values
-    Reserved(u16),
-}
-
-impl FileMode {
-    pub(crate) fn new(value: u16) -> Self {
-        match value {
-            0 => Self::Null,
-            1 => Self::Read,
-            2 => Self::Write,
-            3 => Self::Append,
-            _ => Self::Reserved(value),
-        }
-    }
-
-    pub(crate) fn to_u16(self) -> u16 {
-        match self {
-            Self::Null => 0,
-            Self::Read => 1,
-            Self::Write => 2,
-            Self::Append => 3,
-            Self::Reserved(x) => x,
         }
     }
 }

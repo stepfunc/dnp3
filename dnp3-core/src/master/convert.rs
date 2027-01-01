@@ -4,8 +4,23 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use core::time::Duration;
+
 use crate::app::measurement::*;
 use crate::app::variations::{Group2Var3, Group4Var3};
+
+impl Time {
+    pub(crate) fn checked_add(self, x: u16) -> Option<Self> {
+        match self {
+            Time::Synchronized(ts) => ts
+                .checked_add(Duration::from_millis(x.into()))
+                .map(Time::Synchronized),
+            Time::Unsynchronized(ts) => ts
+                .checked_add(Duration::from_millis(x.into()))
+                .map(Time::Unsynchronized),
+        }
+    }
+}
 
 impl Group2Var3 {
     pub(crate) fn to_measurement(self, cto: Option<Time>) -> BinaryInput {

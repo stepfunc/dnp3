@@ -16,5 +16,5 @@ pub(crate) mod parser;
 pub(crate) mod prefix;
 pub(crate) mod range;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 pub(crate) mod traits;

@@ -6,22 +6,20 @@
 
 use core::fmt::{Debug, Formatter};
 
-use xxhash_rust::xxh64::xxh64;
-
 use crate::app::attr::{AttrParseError, AttrSet};
 use crate::app::generated::count::CountVariation;
 use crate::app::generated::prefixed::PrefixedVariation;
 use crate::app::generated::ranged::RangedVariation;
-use crate::app::header::{ControlField, Iin, RequestHeader, ResponseFunction, ResponseHeader};
+use crate::app::header::{ControlField, Iin, ResponseFunction};
 use crate::app::measurement::Time;
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::range::Range;
 use crate::app::parse::traits::{FixedSizeVariation, Index};
 use crate::app::parse_error::*;
+use crate::app::point_type::PointType;
 use crate::app::variations::Variation;
 use crate::app::{FunctionCode, QualifierCode};
 use crate::decode::AppDecodeLevel;
-use crate::outstation::target::{AssignClassTarget, Target};
 
 use crate::app::parse::count::CountSequence;
 use crate::app::parse::free_format::FreeFormatVariation;
@@ -98,56 +96,6 @@ impl<'a> ParsedFragment<'a> {
                 self.raw_objects.len()
             ),
         }
-    }
-
-    pub(crate) fn to_request(self) -> Result<Request<'a>, RequestValidationError> {
-        let function = match self.kind {
-            FragmentKind::Request(function) => function,
-            FragmentKind::Response(function, _) => {
-                return Err(RequestValidationError::UnexpectedFunction(function.into()));
-            }
-        };
-
-        if !(self.control.is_fir_and_fin()) {
-            return Err(RequestValidationError::NonFirFin);
-        }
-
-        if self.control.uns && function != FunctionCode::Confirm {
-            return Err(RequestValidationError::UnexpectedUnsBit(function));
-        }
-
-        Ok(Request {
-            header: RequestHeader::new(self.control, function),
-            raw_fragment: self.raw_fragment,
-            objects: self.objects,
-        })
-    }
-
-    pub(crate) fn to_response(self) -> Result<Response<'a>, ResponseValidationError> {
-        let (function, iin) = match self.kind {
-            FragmentKind::Response(function, iin) => (function, iin),
-            FragmentKind::Request(function) => {
-                return Err(ResponseValidationError::UnexpectedFunction(function));
-            }
-        };
-
-        if !function.is_unsolicited() && self.control.uns {
-            return Err(ResponseValidationError::SolicitedResponseWithUnsBit);
-        }
-
-        if function.is_unsolicited() && !self.control.uns {
-            return Err(ResponseValidationError::UnsolicitedResponseWithoutUnsBit);
-        }
-
-        if function.is_unsolicited() && !self.control.is_fir_and_fin() {
-            return Err(ResponseValidationError::UnsolicitedResponseWithoutFirAndFin);
-        }
-
-        Ok(Response {
-            header: ResponseHeader::new(self.control, function, iin),
-            raw_objects: self.raw_objects,
-            objects: self.objects,
-        })
     }
 
     pub(crate) fn parse(
@@ -404,26 +352,6 @@ impl ObjectHeader<'_> {
 }
 
 #[derive(Copy, Clone)]
-pub(crate) struct Request<'a> {
-    pub(crate) header: RequestHeader,
-    pub(crate) raw_fragment: &'a [u8],
-    pub(crate) objects: Result<HeaderCollection<'a>, ObjectParseError>,
-}
-
-#[derive(Copy, Clone)]
-pub(crate) struct Response<'a> {
-    pub(crate) header: ResponseHeader,
-    pub(crate) raw_objects: &'a [u8],
-    pub(crate) objects: Result<HeaderCollection<'a>, ObjectParseError>,
-}
-
-impl<'a> Response<'a> {
-    pub(crate) fn get_only_object_header(&self) -> Result<ObjectHeader<'a>, SingleHeaderError> {
-        self.objects?.get_only_header()
-    }
-}
-
-#[derive(Copy, Clone)]
 struct ObjectParser<'a> {
     errored: bool,
     function: FunctionCode,
@@ -436,22 +364,9 @@ struct ObjectParser<'a> {
 #[derive(Copy, Clone)]
 pub(crate) struct HeaderCollection<'a> {
     options: ParseOptions,
-    function: FunctionCode,
-    data: &'a [u8],
-    relative_time_without_cto: Option<Variation>,
-}
-
-#[derive(Copy, Clone, Debug)]
-pub(crate) enum SingleHeaderError {
-    BadParse(ObjectParseError),
-    NoHeaders,
-    MoreThanOneHeader,
-}
-
-impl From<ObjectParseError> for SingleHeaderError {
-    fn from(err: ObjectParseError) -> Self {
-        Self::BadParse(err)
-    }
+    pub(in crate::app) function: FunctionCode,
+    pub(in crate::app) data: &'a [u8],
+    pub(in crate::app) relative_time_without_cto: Option<Variation>,
 }
 
 impl<'a> HeaderCollection<'a> {
@@ -483,24 +398,8 @@ impl<'a> HeaderCollection<'a> {
         })
     }
 
-    /// The variation of the first header with objects whose time is relative to a common time of
-    /// occurrence, if no common time of occurrence precedes it
-    pub(crate) fn relative_time_without_cto(&self) -> Option<Variation> {
-        self.relative_time_without_cto
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
         self.data.is_empty()
-    }
-
-    /// The number of bytes the headers take
-    pub(crate) fn len(&self) -> usize {
-        self.data.len()
-    }
-
-    /// The function the headers were parsed for
-    pub(crate) fn function(&self) -> FunctionCode {
-        self.function
     }
 
     /// return and iterator of the headers that lazily parses them
@@ -508,21 +407,6 @@ impl<'a> HeaderCollection<'a> {
         HeaderIterator {
             parser: ObjectParser::one_pass(self.options, self.function, self.data),
         }
-    }
-
-    pub(crate) fn get_only_header(&self) -> Result<ObjectHeader<'a>, SingleHeaderError> {
-        let mut iter = self.iter();
-        match iter.next() {
-            None => Err(SingleHeaderError::NoHeaders),
-            Some(x) => match iter.next() {
-                Some(_) => Err(SingleHeaderError::MoreThanOneHeader),
-                None => Ok(x),
-            },
-        }
-    }
-
-    pub(crate) fn hash(&self) -> u64 {
-        xxh64(self.data, 0)
     }
 }
 
@@ -666,12 +550,7 @@ impl<'a> ObjectParser<'a> {
         let count = I::read(&mut self.cursor)?;
         // ASSIGN_CLASS names points by an index list without values (IEEE 1815-2012 4.4.14), so
         // the option to parse zero-length strings doesn't apply to g110v0 here either
-        if self.function == FunctionCode::AssignClass
-            && matches!(
-                AssignClassTarget::get(v),
-                Some(AssignClassTarget::Points(_))
-            )
-        {
+        if self.function == FunctionCode::AssignClass && PointType::assigned_by(v).is_some() {
             let indices = CountSequence::parse(count.widen_to_u16(), &mut self.cursor)?;
             return Ok(ObjectHeader::IndexList(v, list(indices)));
         }
@@ -789,11 +668,13 @@ where
 mod test {
     use crate::app::attr::{AttrParseError, AttrSet, AttrValue, Attribute};
     use crate::app::control::{CommandStatus, Group41Var1};
-    use crate::app::header::{ControlField, Iin, Iin1, Iin2};
+    use crate::app::header::{Iin, Iin1, Iin2, RequestHeader, ResponseHeader};
     use crate::app::measurement::DoubleBit;
     use crate::app::parse::header_identity_tests::DATALESS_COUNT_VARIATIONS;
     use crate::app::parse::prefix::Prefix;
-    use crate::app::parse_error::ResponseValidationError;
+    use crate::app::parse::test_support::control;
+    use crate::app::request::parse::RequestValidationError;
+    use crate::app::response::parse::ResponseValidationError;
     use crate::app::sequence::Sequence;
     use crate::app::types::Timestamp;
     use crate::app::variations::*;
@@ -809,28 +690,6 @@ mod test {
     fn test_parse_error(input: &[u8], func: FunctionCode, err: ObjectParseError) {
         assert_eq!(
             HeaderCollection::parse(ParseOptions::default(), func, input)
-                .err()
-                .unwrap(),
-            err
-        );
-    }
-
-    fn test_request_validation_error(input: &[u8], err: RequestValidationError) {
-        assert_eq!(
-            ParsedFragment::parse(ParseOptions::default(), input)
-                .unwrap()
-                .to_request()
-                .err()
-                .unwrap(),
-            err
-        );
-    }
-
-    fn test_response_validation_error(input: &[u8], err: ResponseValidationError) {
-        assert_eq!(
-            ParsedFragment::parse(ParseOptions::default(), input)
-                .unwrap()
-                .to_response()
                 .err()
                 .unwrap(),
             err
@@ -1829,16 +1688,6 @@ mod test {
         ParsedFragment::parse(ParseOptions::default(), input)
     }
 
-    fn control(fir: bool, fin: bool, con: bool, uns: bool, seq: u8) -> ControlField {
-        ControlField {
-            fir,
-            fin,
-            con,
-            uns,
-            seq: Sequence::new(seq),
-        }
-    }
-
     #[test]
     fn every_function_code_parses_as_a_request_or_a_response() {
         for raw in 0..=u8::MAX {
@@ -1936,121 +1785,6 @@ mod test {
             assert_eq!(request.header.function, function);
             assert_eq!(request.raw_fragment, fragment);
             assert!(request.objects.unwrap().is_empty());
-        }
-    }
-
-    #[test]
-    fn request_validation_checks_the_function_then_fir_fin_then_uns() {
-        for (fragment, err) in [
-            (
-                &[0x40, 0x81, 0x00, 0x00][..],
-                RequestValidationError::UnexpectedFunction(FunctionCode::Response),
-            ),
-            (
-                &[0x10, 0x82, 0x00, 0x00],
-                RequestValidationError::UnexpectedFunction(FunctionCode::UnsolicitedResponse),
-            ),
-            (&[0x40, 0x01], RequestValidationError::NonFirFin),
-            (&[0x80, 0x01], RequestValidationError::NonFirFin),
-            (&[0x00, 0x01], RequestValidationError::NonFirFin),
-            (&[0x50, 0x01], RequestValidationError::NonFirFin),
-            (&[0x40, 0x00], RequestValidationError::NonFirFin),
-            (
-                &[0xF0, 0x01],
-                RequestValidationError::UnexpectedUnsBit(FunctionCode::Read),
-            ),
-            (
-                &[0xD0, 0x02],
-                RequestValidationError::UnexpectedUnsBit(FunctionCode::Write),
-            ),
-        ] {
-            test_request_validation_error(fragment, err);
-        }
-
-        let request = parse_header(&[0xE7, 0x01]).unwrap().to_request().unwrap();
-        assert_eq!(request.header.control, control(true, true, true, false, 7));
-
-        // only a CONFIRM may set UNS, to confirm an unsolicited response
-        let request = parse_header(&[0xD0, 0x00]).unwrap().to_request().unwrap();
-        assert_eq!(
-            request.header,
-            RequestHeader {
-                control: control(true, true, false, true, 0),
-                function: FunctionCode::Confirm,
-            }
-        );
-    }
-
-    #[test]
-    fn response_validation_checks_the_function_then_uns_then_fir_fin() {
-        for (fragment, err) in [
-            (
-                &[0xD0, 0x01][..],
-                ResponseValidationError::UnexpectedFunction(FunctionCode::Read),
-            ),
-            (
-                &[0x00, 0x00],
-                ResponseValidationError::UnexpectedFunction(FunctionCode::Confirm),
-            ),
-            (
-                &[0xC0, 0x82, 0x00, 0x00],
-                ResponseValidationError::UnsolicitedResponseWithoutUnsBit,
-            ),
-            (
-                &[0x80, 0x82, 0x00, 0x00],
-                ResponseValidationError::UnsolicitedResponseWithoutUnsBit,
-            ),
-            (
-                &[0x90, 0x82, 0x00, 0x00],
-                ResponseValidationError::UnsolicitedResponseWithoutFirAndFin,
-            ),
-            (
-                &[0x50, 0x82, 0x00, 0x00],
-                ResponseValidationError::UnsolicitedResponseWithoutFirAndFin,
-            ),
-            (
-                &[0x10, 0x82, 0x00, 0x00],
-                ResponseValidationError::UnsolicitedResponseWithoutFirAndFin,
-            ),
-            (
-                &[0xD0, 0x81, 0x00, 0x00],
-                ResponseValidationError::SolicitedResponseWithUnsBit,
-            ),
-            (
-                &[0x50, 0x81, 0x00, 0x00],
-                ResponseValidationError::SolicitedResponseWithUnsBit,
-            ),
-        ] {
-            test_response_validation_error(fragment, err);
-        }
-
-        for (fragment, expected) in [
-            (
-                &[0xA1, 0x81, 0x12, 0x34],
-                control(true, false, true, false, 1),
-            ),
-            (
-                &[0x02, 0x81, 0x12, 0x34],
-                control(false, false, false, false, 2),
-            ),
-            (
-                &[0x43, 0x81, 0x12, 0x34],
-                control(false, true, false, false, 3),
-            ),
-            (
-                &[0xF4, 0x82, 0x12, 0x34],
-                control(true, true, true, true, 4),
-            ),
-        ] {
-            let response = parse_header(fragment).unwrap().to_response().unwrap();
-            assert_eq!(response.header.control, expected);
-            assert_eq!(
-                response.header.iin,
-                Iin {
-                    iin1: Iin1::new(0x12),
-                    iin2: Iin2::new(0x34),
-                }
-            );
         }
     }
 

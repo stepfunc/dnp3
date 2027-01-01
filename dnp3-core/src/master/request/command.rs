@@ -51,6 +51,11 @@ pub(crate) trait Command: CommandObject {
 
     /// the items of `header` if it's of this type
     fn items<I>(header: &mut CommandItems<I>) -> Option<&mut Vec<(Self, I)>>;
+
+    /// true if this response object is an exact echo of the `sent` object
+    fn echoes(&self, sent: &Self) -> bool {
+        self == sent
+    }
 }
 
 /// An index width that `CommandBuilder` addresses commands with
@@ -112,6 +117,10 @@ impl Command for Group41Var3 {
             _ => None,
         }
     }
+
+    fn echoes(&self, sent: &Self) -> bool {
+        self.status == sent.status && self.value.to_bits() == sent.value.to_bits()
+    }
 }
 
 impl Command for Group41Var4 {
@@ -124,6 +133,10 @@ impl Command for Group41Var4 {
             CommandItems::G41V4(items) => Some(items),
             _ => None,
         }
+    }
+
+    fn echoes(&self, sent: &Self) -> bool {
+        self.status == sent.status && self.value.to_bits() == sent.value.to_bits()
     }
 }
 
@@ -394,7 +407,7 @@ fn compare_items<V, I>(
     sent: &[(V, I)],
 ) -> Result<(), CommandResponseError>
 where
-    V: CommandObject,
+    V: Command,
     I: Index,
 {
     let mut received = seq.iter();

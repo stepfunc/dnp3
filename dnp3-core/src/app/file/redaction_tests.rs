@@ -9,15 +9,15 @@
 //! These tests, and only these, format values into text: each one asserts that a secret is absent
 //! from the formatted output and asserts nothing else about it.
 
-use crate::app::file::{Group70Var2, Group70Var3};
+use crate::app::file::{FileMode, Group70Var2, Group70Var3};
 use crate::app::format::free_format::FreeFormat;
-use crate::app::format::write::start_request;
 use crate::app::parse::free_format::FreeFormatVariation;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{ObjectHeader, ParsedFragment};
+use crate::app::request::format::start_request;
 use crate::app::{ControlField, FunctionCode, Permissions, Sequence, Timestamp};
 use crate::decode::AppDecodeLevel;
-use crate::master::{AuthKey, FileCredentials, FileMode};
+use crate::master::{AuthKey, FileCredentials};
 use core::assert_matches;
 use scursor::WriteCursor;
 

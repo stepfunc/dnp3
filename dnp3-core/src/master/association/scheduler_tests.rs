@@ -68,7 +68,7 @@ use crate::app::Sequence;
 use crate::app::Timestamp;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
-use crate::app::parse::parser::Response;
+use crate::app::response::parse::Response;
 use crate::app::{Iin1, Iin2, Period};
 use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;

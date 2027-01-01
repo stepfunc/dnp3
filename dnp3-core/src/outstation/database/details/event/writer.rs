@@ -9,6 +9,7 @@ use crate::app::format::patch::Patch;
 use crate::app::format::write::HeaderWriter;
 use crate::app::measurement::*;
 use crate::app::parse::traits::FixedSizeVariation;
+use crate::app::response::convert::ToVariation;
 use crate::app::variations::{Group51Var1, Group51Var2, Variation};
 use crate::outstation::database::details::event::traits::{Encoder, EventVariation};
 use crate::outstation::database::details::event::write_fn::{

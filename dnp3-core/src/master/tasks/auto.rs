@@ -7,7 +7,7 @@
 use crate::app::EventClasses;
 use crate::app::FunctionCode;
 use crate::app::format::write::HeaderWriter;
-use crate::app::parse::parser::Response;
+use crate::app::response::parse::Response;
 use crate::master::association::{Association, Reschedule};
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;

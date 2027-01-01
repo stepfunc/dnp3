@@ -6,7 +6,7 @@
 
 use crate::app::FunctionCode;
 use crate::app::format::write::HeaderWriter;
-use crate::app::parse::parser::Response;
+use crate::app::response::parse::Response;
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{
     CommandError, CommandErrorDetail, CommandResponseError, TaskErrorDetail,

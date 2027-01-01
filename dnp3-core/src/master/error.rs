@@ -7,9 +7,9 @@
 use crate::app::attr::{AttrWriteError, BadAttribute};
 use crate::app::control::{CommandStatus, ControlCode};
 use crate::app::format;
-use crate::app::parse::parser::SingleHeaderError;
+use crate::app::response::parse::{ParseErrorCause, SingleHeaderError};
 use crate::app::{FreezeInterval, FunctionCode};
-use crate::app::{Iin, ObjectParseError, ParseErrorCause, Shutdown, Variation};
+use crate::app::{Iin, ObjectParseError, Shutdown, Variation};
 use crate::link::EndpointAddress;
 use crate::link::error::{LinkFault, ParseError};
 use crate::master::association::NoAssociation;

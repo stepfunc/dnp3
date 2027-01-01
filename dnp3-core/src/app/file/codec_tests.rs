@@ -37,7 +37,6 @@ use crate::app::parse::free_format::FreeFormatVariation;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::{FunctionCode, ObjectParseError, Timestamp};
-use crate::master::FileMode;
 use proptest::prelude::*;
 use proptest::sample::Index;
 use scursor::WriteCursor;

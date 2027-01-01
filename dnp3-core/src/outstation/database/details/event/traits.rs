@@ -6,6 +6,7 @@
 
 use crate::app::measurement::*;
 use crate::app::parse::traits::FixedSizeVariation;
+use crate::app::response::convert::ToVariation;
 use crate::outstation::database::config::*;
 use crate::outstation::database::details::event::write_fn::ToVariationCto;
 use core::borrow::Borrow;
