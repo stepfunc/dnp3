@@ -21,7 +21,7 @@ set -euo pipefail
 check() {
   local harnesses=$1
   shift
-  cargo test -p dnp3-core --release "$@" -- --list --format terse no_panic |
+  cargo test -p dnp3-core --release "$@" -- --list --format terse |
     LC_ALL=C sort |
     diff -u <(printf '%s\n' "$harnesses" | LC_ALL=C sort) -
 }
@@ -33,17 +33,20 @@ no_panic_check::parsers::parsers_with_unknown_input: test
 no_panic_check::queue::queue_with_unknown_input: test
 no_panic_check::respond::responses_with_unknown_input: test
 no_panic_check::rfc3339::rfc3339_with_unknown_input: test'
-check "$harnesses" --lib --features std,tracing
+check "$harnesses" --lib --features std,tracing no_panic_check::
 
 # without logging, which the check can't see into, a master's sessions too
 check "$harnesses
-no_panic_check::master_session::master_sessions_with_unknown_input: test" --lib --features std
+no_panic_check::master_session::master_sessions_with_unknown_input: test" --lib --features std no_panic_check::
 
-# an outstation's sessions: all but the async `handle` with every default feature, and all of it
-# with plain callbacks and without device attributes, which allocate when a master writes one
+# an outstation's sessions: all but the async `handle` with every default feature, then all of it
+# with plain callbacks. Storing a device attribute that a master wrote allocates, so with them the
+# harness's application refuses every one: that checks all but the storing
 session='no_panic_outstation_sessions_with_unknown_input: test'
 check "$session" --test no_panic_outstation
-check "$session" --test no_panic_outstation --no-default-features --features outstation,blocking
+plain=(--test no_panic_outstation --no-default-features --features)
+check "$session" "${plain[@]}" outstation,blocking
+check "$session" "${plain[@]}" outstation,blocking,device-attributes
 
 # the canary must fail to link, and on its own panic rather than for some other reason
 log=$(mktemp)

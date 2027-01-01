@@ -20,9 +20,12 @@
 //!   every function, the calls to the application, what its answers lead to, and the response. Only
 //!   with plain callbacks (`blocking`)
 //!
-//! It's linked in two builds. One is blocking and without device attributes, since storing one that
-//! a master wrote allocates: it checks all of the above. The other is the async one with every
-//! default feature, which checks all but `handle`.
+//! It's linked in three builds:
+//!
+//! - blocking, without device attributes: all of the above
+//! - blocking, with device attributes: the same, but for storing one that a master wrote, which
+//!   allocates. The application here refuses every one, so all that comes before is checked
+//! - async, with every default feature: all but `handle`
 //!
 //! Neither has logging, since the check can't see into a logger. The callbacks here can't panic.
 //! It uses the public API only, and shares the modules that draw values from the input with the
@@ -66,8 +69,18 @@ mod input;
 #[path = "../src/no_panic_check/times.rs"]
 mod times;
 
-type Core = Outstation<App, Database>;
-type OutstationSession<'a> = Session<'a, App, Database>;
+type Core = Outstation<App, Shared>;
+type OutstationSession<'a> = Session<'a, App, Shared>;
+
+/// A database that the application may change between two accesses, as one behind a mutex does: the
+/// compiler knows nothing of it from the access before
+struct Shared(Database);
+
+impl DatabaseAccess for Shared {
+    fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R {
+        func(black_box(&mut self.0))
+    }
+}
 
 /// An application that answers every callback with a value the compiler can't know
 ///
@@ -81,7 +94,7 @@ fn answer<T>(value: T) -> T {
 }
 
 fn status() -> CommandStatus {
-    CommandStatus::from(answer(0u8))
+    answer(CommandStatus::Success)
 }
 
 fn result() -> Result<(), RequestError> {
@@ -140,8 +153,9 @@ impl OutstationApplication for App {
         answer(false)
     }
 
+    /// Always refused, which leaves out only the storing of an attribute, since that allocates
     async fn write_device_attr(&mut self, _attr: Attribute<'_>) -> bool {
-        answer(false)
+        false
     }
 
     async fn select_crob(
@@ -360,7 +374,7 @@ fn step(session: &mut OutstationSession<'_>, source: &mut Source) {
     if source.bool() {
         let address = address(source);
         if let Some(db) = session.manage().database(address) {
-            update(db, source);
+            update(&mut db.0, source);
         }
     }
     let now = now(source);
@@ -382,7 +396,7 @@ fn step(session: &mut OutstationSession<'_>, source: &mut Source) {
 fn sessions(source: &mut Source) {
     let mut setup = OutstationSetup::new();
     for _ in 0..=source.u8() % 3 {
-        let station = (config(source), new_database(source), App);
+        let station = (config(source), Shared(new_database(source)), App);
         black_box(
             setup
                 .add_outstation(station.0, station.1, station.2)
@@ -399,7 +413,7 @@ fn sessions(source: &mut Source) {
         MonotonicTime::from_elapsed(duration(source)),
     );
     for _ in 0..source.u8() {
-        let master = maybe(source, |source| address(source));
+        let master = maybe(source, address);
         let mut session = begin(&mut outstation, master);
         for _ in 0..source.len() {
             step(&mut session, source);
