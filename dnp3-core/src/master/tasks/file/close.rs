@@ -11,6 +11,7 @@ use crate::master::MasterApplication;
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
+use crate::master::tasks::file::FileTask;
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::{FileHandle, TaskType};
 
@@ -39,6 +40,6 @@ impl OneShotRequest for CloseFileRequest {
     }
 
     fn wrap<A: MasterApplication, S: Completions>(task: OneShotTask<Self, S>) -> NonReadTask<A, S> {
-        NonReadTask::CloseFile(task)
+        FileTask::Close(task).into()
     }
 }

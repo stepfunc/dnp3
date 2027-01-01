@@ -8,13 +8,35 @@
 
 use scursor::{WriteCursor, WriteError};
 
-use crate::app::Variation;
 use crate::app::file::*;
+use crate::app::format::write::HeaderWriter;
+use crate::app::{FileStatus, QualifierCode, Variation};
 
 pub(crate) trait FreeFormat {
     const VARIATION: Variation;
 
     fn write(&self, cursor: &mut WriteCursor) -> Result<(), WriteError>;
+}
+
+impl HeaderWriter<'_, '_> {
+    pub(crate) fn write_free_format<T: FreeFormat>(&mut self, value: &T) -> Result<(), WriteError> {
+        T::VARIATION.write(self.cursor)?;
+        QualifierCode::FreeFormat16.write(self.cursor)?;
+        self.cursor.write_u8(1)?; // count of 1
+        let length_pos = self.cursor.position();
+        self.cursor.skip(2)?; // come back and write this after
+        let object_start = self.cursor.position();
+        value.write(self.cursor)?;
+        let length = self
+            .cursor
+            .position()
+            .checked_sub(object_start)
+            .ok_or(WriteError::NumericOverflow)?;
+        let length = u16::try_from(length).map_err(|_| WriteError::NumericOverflow)?;
+        self.cursor
+            .at_pos(length_pos, |cur| cur.write_u16_le(length))?;
+        Ok(())
+    }
 }
 
 impl FreeFormat for Group70Var2<'_> {
@@ -176,4 +198,34 @@ impl FileStatus {
 /// The length of `s` in bytes, which a g70 object writes as a `u16`
 fn byte_length(s: &str) -> Result<u16, WriteError> {
     u16::try_from(s.len()).map_err(|_| WriteError::NumericOverflow)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_free_format() {
+        let mut buffer: [u8; 100] = [0; 100];
+        let mut cursor = WriteCursor::new(&mut buffer);
+
+        let mut writer = HeaderWriter::new(&mut cursor);
+        let data = Group70Var5 {
+            file_handle: 0xFFEEDDCC,
+            block_number: 0x01ABCDEF,
+            file_data: b"hi",
+        };
+
+        writer.write_free_format(&data).unwrap();
+
+        assert_eq!(
+            cursor.written(),
+            [
+                70, 5, 0x5B, // var and qualifier
+                0x01, // count
+                10, 0, // length
+                0xCC, 0xDD, 0xEE, 0xFF, 0xEF, 0xCD, 0xAB, 0x01, b'h', b'i'
+            ]
+        );
+    }
 }

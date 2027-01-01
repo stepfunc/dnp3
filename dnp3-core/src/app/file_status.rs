@@ -42,27 +42,3 @@ pub enum FileStatus {
     /// Used to capture reserved values
     Other(u8),
 }
-
-impl FileStatus {
-    pub(super) fn new(value: u8) -> Self {
-        match value {
-            0 => Self::Success,
-            1 => Self::PermissionDenied,
-            2 => Self::InvalidMode,
-            3 => Self::FileNotFound,
-            4 => Self::FileLocked,
-            5 => Self::TooManyOpen,
-            6 => Self::InvalidHandle,
-            7 => Self::WriteBlockSize,
-            8 => Self::CommLost,
-            9 => Self::CannotAbort,
-            16 => Self::NotOpened,
-            17 => Self::HandleExpired,
-            18 => Self::BufferOverrun,
-            19 => Self::Fatal,
-            20 => Self::BlockSeq,
-            255 => Self::Undefined,
-            _ => Self::Other(value),
-        }
-    }
-}

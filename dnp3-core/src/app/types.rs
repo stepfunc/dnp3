@@ -67,12 +67,6 @@ impl Timestamp {
         cursor.write_bytes(&self.bytes)
     }
 
-    pub(crate) fn read(cursor: &mut scursor::ReadCursor) -> Result<Self, scursor::ReadError> {
-        Ok(Self {
-            bytes: cursor.read_array()?,
-        })
-    }
-
     pub(crate) fn checked_add(self, x: Duration) -> Option<Timestamp> {
         let millis: u64 = x.as_millis().try_into().ok()?;
         let value = self.raw_value().checked_add(millis)?;

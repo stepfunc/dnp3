@@ -7,6 +7,11 @@
 use crate::app::{ObjectParseError, QualifierCode, Variation, file};
 use scursor::ReadCursor;
 
+/// Whether the parser knows the objects of `variation`: a build with file transfer knows them all
+pub(crate) fn is_known(_variation: Variation) -> bool {
+    true
+}
+
 #[derive(Debug)]
 pub(crate) enum FreeFormatVariation<'a> {
     Group70Var2(file::Group70Var2<'a>),

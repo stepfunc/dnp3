@@ -33,6 +33,9 @@ The crate is `no_std`. These Cargo features are on by default:
   manufacturer and serial number. Without it, they are objects the crate doesn't know: an outstation
   refuses a request that names one, and a master can't write them, and fails a request whose
   response carries one.
+- **file-transfer**: file transfer (group 70), with which a master reads, writes and lists the files
+  of an outstation. Without it, a master has no file requests, and file objects are ones the crate
+  doesn't know. A `MasterApplication` still names a `FileReader`: use `NoReader`.
 
 A build needs a master, an outstation or both. To leave out the rest, turn off the default features
 and enable the ones the program uses.

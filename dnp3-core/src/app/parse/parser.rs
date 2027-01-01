@@ -6,7 +6,7 @@
 
 use core::fmt::{Debug, Formatter};
 
-use crate::app::attr::{AttrParseError, AttrSet, is_known};
+use crate::app::attr::{self, AttrParseError, AttrSet};
 use crate::app::generated::count::CountVariation;
 use crate::app::generated::prefixed::PrefixedVariation;
 use crate::app::generated::ranged::RangedVariation;
@@ -20,7 +20,7 @@ use crate::app::{FunctionCode, QualifierCode};
 use crate::decode::AppDecodeLevel;
 
 use crate::app::parse::count::CountSequence;
-use crate::app::parse::free_format::FreeFormatVariation;
+use crate::app::parse::free_format::{self, FreeFormatVariation};
 use crate::app::parse::index_list::IndexList;
 use crate::app::parse::options::ParseOptions;
 use scursor::{ReadCursor, ReadError};
@@ -558,7 +558,7 @@ impl Variation {
     pub(crate) fn parse(cursor: &mut ReadCursor) -> Result<Variation, ObjectParseError> {
         let group = cursor.read_u8()?;
         let var = cursor.read_u8()?;
-        match Self::lookup(group, var).filter(|x| is_known(*x)) {
+        match Self::lookup(group, var).filter(|x| attr::is_known(*x) && free_format::is_known(*x)) {
             Some(gv) => Ok(gv),
             None => Err(ObjectParseError::UnknownGroupVariation(group, var)),
         }

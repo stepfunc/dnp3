@@ -49,7 +49,7 @@ impl<'a> Group70Var7<'a> {
         let file_name_length = cursor.read_u16_le()?;
         let file_type = FileType::new(cursor.read_u16_le()?);
         let file_size = cursor.read_u32_le()?;
-        let time_of_creation = Timestamp::read(cursor)?;
+        let time_of_creation = Timestamp::new(cursor.read_u48_le()?);
         let permissions = Permissions::read(cursor)?;
         let request_id = cursor.read_u16_le()?;
         let file_name_bytes = cursor.read_bytes(file_name_length.into())?;

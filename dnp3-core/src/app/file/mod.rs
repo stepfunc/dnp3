@@ -19,7 +19,6 @@ mod g70v8;
 mod permissions;
 #[cfg(test)]
 mod redaction_tests;
-mod status;
 #[cfg(test)]
 mod tests;
 
@@ -36,4 +35,3 @@ pub(crate) use fields::OptionalText;
 use fields::format_auth_key;
 pub use file_type::*;
 pub use permissions::*;
-pub use status::*;

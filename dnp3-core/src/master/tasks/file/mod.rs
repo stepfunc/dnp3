@@ -9,6 +9,7 @@ use response::{
     check_block, check_close_response, check_handle, check_transport_status, parse_auth_response,
     parse_open_response,
 };
+pub(crate) use task::*;
 
 pub(crate) mod authenticate;
 pub(crate) mod close;
@@ -20,3 +21,5 @@ pub(crate) mod write_block;
 
 mod request;
 mod response;
+mod task;
+mod user_request;

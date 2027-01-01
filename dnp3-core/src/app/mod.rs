@@ -7,7 +7,9 @@
 pub use app_enums::*;
 pub use buffer_size::*;
 pub use event_classes::*;
+#[cfg(feature = "file-transfer")]
 pub use file::*;
+pub use file_status::*;
 pub use freeze_interval::*;
 pub use header::*;
 pub(crate) use parse_error::*;
@@ -29,7 +31,9 @@ mod event_classes;
 mod extensions;
 mod freeze_interval;
 
+#[cfg(feature = "file-transfer")]
 pub(crate) mod file;
+mod file_status;
 mod header;
 /// Measurement types, e.g. Binary, Analog, Counter, etc
 pub mod measurement;

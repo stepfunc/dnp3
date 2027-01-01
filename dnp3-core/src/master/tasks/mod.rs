@@ -10,6 +10,7 @@ pub(crate) mod auto;
 pub(crate) mod command;
 pub(crate) mod command_no_ack;
 pub(crate) mod empty_response;
+#[cfg_attr(not(feature = "file-transfer"), path = "no_file.rs")]
 pub(crate) mod file;
 pub(crate) mod read;
 pub(crate) mod restart;

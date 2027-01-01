@@ -47,8 +47,8 @@ no_panic_check::responses::responses_to_the_master_with_unknown_input: test" --l
 session='no_panic_outstation_sessions_with_unknown_input: test'
 check "$session" --test no_panic_outstation
 plain=(--test no_panic_outstation --no-default-features --features)
-check "$session" "${plain[@]}" outstation,blocking
-check "$session" "${plain[@]}" outstation,blocking,device-attributes
+check "$session" "${plain[@]}" outstation,blocking,file-transfer
+check "$session" "${plain[@]}" outstation,blocking,file-transfer,device-attributes
 
 # the canary must fail to link, and on its own panic rather than for some other reason
 log=$(mktemp)
