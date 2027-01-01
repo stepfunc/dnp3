@@ -158,18 +158,15 @@ jobs:
           version: 0.51.0
       - name: Compare the public API with the base revision
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-        uses: obi1kenobi/cargo-semver-checks-action@6b69fcf40e9b5fb17adeb57e4b6ecd020649a239 # v2.9
-        with:
-          rust-toolchain: manual
-          package: dnp3
-          # the features with public API that semver covers: unstable is exempt, and ffi only
-          # serves the FFI crates; tls and tls-aws-lc can't be enabled together
-          feature-group: only-explicit-features
-          features: default,serialization
-          # every change must be at most a minor release; derived from a pre-release version
-          # (such as X.Y.Z-M3) the tool would skip every check
-          release-type: minor
-          baseline-rev: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        # Checks the features with public API that semver covers: unstable is exempt, and ffi only
+        # serves the FFI crates; tls and tls-aws-lc can't be enabled together. Every change must be
+        # at most a minor release; derived from a pre-release version (such as X.Y.Z-M3) the tool
+        # would skip every check
+        run: >-
+          cargo semver-checks check-release --package dnp3 --only-explicit-features
+          --features default,serialization --release-type minor --baseline-rev "$BASE"
   # Check that the parsers can't panic for any input, and the encoders, the outstation's event
   # buffer and deferred READ storage for any value, database and output buffer up to 16 MiB
   # (dnp3/src/no_panic_check.rs), with arithmetic overflow checks off
