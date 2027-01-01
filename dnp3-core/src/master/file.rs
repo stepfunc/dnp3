@@ -9,8 +9,7 @@ use alloc::string::String;
 use core::fmt::Debug;
 use core::future::Future;
 
-use crate::app::file::FileMode;
-use crate::app::file::{FileStatus, FileType, Permissions};
+use crate::app::file::{FileMode, FileStatus, FileType, Permissions};
 use crate::app::response::parse::SingleHeaderError;
 use crate::app::{ObjectParseError, Shutdown, Timestamp};
 use crate::master::error::{TaskError, TaskErrorDetail};

@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::QualifierCode;
 use crate::app::control::*;
-use crate::app::{FunctionCode, QualifierCode};
 
 impl Group12Var1 {
     /// construct a `Group12Var1` instance. The status field is automatically set to `CommandStatus::Success`
@@ -114,5 +114,3 @@ impl core::fmt::Display for QualifierCode {
         }
     }
 }
-
-impl FunctionCode {}

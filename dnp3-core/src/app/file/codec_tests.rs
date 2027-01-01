@@ -30,7 +30,6 @@
 )]
 
 use super::*;
-use crate::app::file::FileMode;
 use crate::app::format::WriteError;
 use crate::app::format::free_format::FreeFormat;
 use crate::app::format::write::HeaderWriter;

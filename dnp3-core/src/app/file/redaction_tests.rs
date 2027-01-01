@@ -9,8 +9,7 @@
 //! These tests, and only these, format values into text: each one asserts that a secret is absent
 //! from the formatted output and asserts nothing else about it.
 
-use crate::app::file::FileMode;
-use crate::app::file::{Group70Var2, Group70Var3};
+use crate::app::file::{FileMode, Group70Var2, Group70Var3};
 use crate::app::format::free_format::FreeFormat;
 use crate::app::parse::free_format::FreeFormatVariation;
 use crate::app::parse::options::ParseOptions;

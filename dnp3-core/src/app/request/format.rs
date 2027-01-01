@@ -132,7 +132,7 @@ impl HeaderWriter<'_, '_> {
 
 /// Writes one count-and-prefix header of a fixed-size variation an item at a time, patching its
 /// count when dropped. An empty header is never written: the header starts with its first item.
-pub(crate) struct PrefixWriter<'a, 'b, I, V>
+struct PrefixWriter<'a, 'b, I, V>
 where
     I: Index,
     V: FixedSizeVariation,
@@ -148,7 +148,7 @@ where
     I: Index,
     V: FixedSizeVariation,
 {
-    pub(crate) fn new(cursor: &'a mut WriteCursor<'b>) -> Self {
+    fn new(cursor: &'a mut WriteCursor<'b>) -> Self {
         Self {
             cursor,
             count: None,
@@ -157,7 +157,7 @@ where
     }
 
     /// Write `value` at `index`, starting the header with the first, failing if it doesn't fit
-    pub(crate) fn write(&mut self, value: V, index: I) -> Result<(), WriteError> {
+    fn write(&mut self, value: V, index: I) -> Result<(), WriteError> {
         let item = Prefix { index, value };
         let Some(count) = &mut self.count else {
             let count = self.cursor.transaction(|cur| {

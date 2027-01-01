@@ -8,8 +8,11 @@ use crate::app::variations::Variation;
 
 /// A type of static point that has events
 ///
-/// [`OutstationApplication::assign_class`](crate::outstation::OutstationApplication::assign_class) names the type of the points an ASSIGN_CLASS request
-/// assigns to a class, and [`BufferState::events_of`](crate::outstation::BufferState::events_of) counts the buffered events of a type.
+/// [`OutstationApplication::assign_class`] names the type of the points an ASSIGN_CLASS request
+/// assigns to a class, and [`BufferState::events_of`] counts the buffered events of a type.
+///
+/// [`OutstationApplication::assign_class`]: crate::outstation::OutstationApplication::assign_class
+/// [`BufferState::events_of`]: crate::outstation::BufferState::events_of
 #[non_exhaustive]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum PointType {
