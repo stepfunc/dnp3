@@ -6,7 +6,7 @@
 
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use crate::driver::PhysAddr;
+use super::driver::PhysAddr;
 
 /// the bytes of the file named by `DNP3_NO_PANIC_INPUT`, which the compiler can't know
 ///
@@ -91,23 +91,9 @@ impl<'a> Source<'a> {
         (0..len).map(|_| self.u8()).collect()
     }
 
-    pub(super) fn string(&mut self) -> String {
-        String::from_utf8_lossy(&self.bytes()).into_owned()
-    }
-
-    pub(super) fn many<T>(&mut self, mut item: impl FnMut(&mut Self) -> T) -> Vec<T> {
-        let len = self.len();
-        (0..len).map(|_| item(self)).collect()
-    }
-
     /// one of `all`, which isn't empty
     pub(super) fn pick<T: Copy>(&mut self, all: &[T]) -> T {
         let index = usize::from(self.u8()).checked_rem(all.len()).unwrap_or(0);
         all[index]
-    }
-
-    /// an output buffer of 0 bytes to 16 MiB
-    pub(super) fn buffer(&mut self) -> Vec<u8> {
-        vec![0; self.len()]
     }
 }

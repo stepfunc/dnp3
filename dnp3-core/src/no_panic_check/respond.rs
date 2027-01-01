@@ -50,7 +50,7 @@
 //!   for every READ, or keeps the IIN2 of one rejected whole, and holds it while the outstation
 //!   waits for a confirm, and logs the headers that don't fit
 //!
-//! Not checked here, but by `session`, which has no logging: static selection, the walks of the
+//! Not checked here, but by `tests/no_panic_outstation.rs`, which has no logging: static selection, the walks of the
 //! static points and attributes, attribute selection, and the session's assembly of READ responses.
 //! Not checked at all: `Database::update`, allocating an octet string event's bytes, the database
 //! mutex and its notification, clocks, control callbacks, I/O, and the `Tracing` log.
@@ -83,6 +83,8 @@ use crate::transport::FragmentAddr;
 use crate::util::skipped::Count;
 
 use super::Source;
+use super::attributes::attribute;
+use super::database::*;
 
 /// Hands each diagnostic's arguments to `black_box` instead of logging them
 struct Quiet;
@@ -104,6 +106,13 @@ impl ReadLog for Quiet {
 impl AttrLog for Quiet {
     fn attr_not_encodable(err: AttrTooLong) {
         black_box(err);
+    }
+}
+
+impl Source<'_> {
+    /// an output buffer of 0 bytes to 16 MiB
+    pub(super) fn buffer(&mut self) -> Vec<u8> {
+        vec![0; self.len()]
     }
 }
 
@@ -296,206 +305,8 @@ fn hold(
     black_box(queued.held().is_some());
 }
 
-fn class(source: &mut Source) -> Option<EventClass> {
-    source.pick(&[
-        None,
-        Some(EventClass::Class1),
-        Some(EventClass::Class2),
-        Some(EventClass::Class3),
-    ])
-}
-
 fn event_classes(source: &mut Source) -> EventClasses {
     EventClasses::new(source.bool(), source.bool(), source.bool())
-}
-
-fn flags(source: &mut Source) -> Flags {
-    Flags::new(source.u8())
-}
-
-fn time(source: &mut Source) -> Option<Time> {
-    match source.u8() % 3 {
-        0 => None,
-        1 => Some(Time::synchronized(source.u64())),
-        _ => Some(Time::unsynchronized(source.u64())),
-    }
-}
-
-fn options(source: &mut Source) -> UpdateOptions {
-    let mode = source.pick(&[EventMode::Detect, EventMode::Force, EventMode::Suppress]);
-    UpdateOptions::new(source.bool(), mode)
-}
-
-fn binary_input(source: &mut Source) -> BinaryInput {
-    BinaryInput {
-        value: source.bool(),
-        flags: flags(source),
-        time: time(source),
-    }
-}
-
-fn double_bit_binary_input(source: &mut Source) -> DoubleBitBinaryInput {
-    DoubleBitBinaryInput {
-        value: source.pick(&[
-            DoubleBit::Intermediate,
-            DoubleBit::DeterminedOff,
-            DoubleBit::DeterminedOn,
-            DoubleBit::Indeterminate,
-        ]),
-        flags: flags(source),
-        time: time(source),
-    }
-}
-
-fn binary_output_status(source: &mut Source) -> BinaryOutputStatus {
-    BinaryOutputStatus {
-        value: source.bool(),
-        flags: flags(source),
-        time: time(source),
-    }
-}
-
-fn counter(source: &mut Source) -> Counter {
-    Counter {
-        value: source.u32(),
-        flags: flags(source),
-        time: time(source),
-    }
-}
-
-fn frozen_counter(source: &mut Source) -> FrozenCounter {
-    FrozenCounter {
-        value: source.u32(),
-        flags: flags(source),
-        time: time(source),
-    }
-}
-
-fn analog_input(source: &mut Source) -> AnalogInput {
-    AnalogInput {
-        value: f64::from_bits(source.u64()),
-        flags: flags(source),
-        time: time(source),
-    }
-}
-
-fn analog_output_status(source: &mut Source) -> AnalogOutputStatus {
-    AnalogOutputStatus {
-        value: f64::from_bits(source.u64()),
-        flags: flags(source),
-        time: time(source),
-    }
-}
-
-fn octet_string(source: &mut Source) -> Option<OctetString> {
-    OctetString::new(&source.bytes()).ok()
-}
-
-pub(super) fn add(db: &mut Database, source: &mut Source) {
-    let index = source.u16();
-    let class = class(source);
-    let added = match source.u8() % 8 {
-        0 => db.add(
-            index,
-            class,
-            BinaryInputConfig {
-                s_var: source.pick(StaticBinaryInputVariation::ALL),
-                e_var: source.pick(EventBinaryInputVariation::ALL),
-            },
-        ),
-        1 => db.add(
-            index,
-            class,
-            DoubleBitBinaryInputConfig {
-                s_var: source.pick(StaticDoubleBitBinaryInputVariation::ALL),
-                e_var: source.pick(EventDoubleBitBinaryInputVariation::ALL),
-            },
-        ),
-        2 => db.add(
-            index,
-            class,
-            BinaryOutputStatusConfig {
-                s_var: source.pick(StaticBinaryOutputStatusVariation::ALL),
-                e_var: source.pick(EventBinaryOutputStatusVariation::ALL),
-            },
-        ),
-        3 => db.add(
-            index,
-            class,
-            CounterConfig {
-                s_var: source.pick(StaticCounterVariation::ALL),
-                e_var: source.pick(EventCounterVariation::ALL),
-                deadband: source.u32(),
-            },
-        ),
-        4 => db.add(
-            index,
-            class,
-            FrozenCounterConfig {
-                s_var: source.pick(StaticFrozenCounterVariation::ALL),
-                e_var: source.pick(EventFrozenCounterVariation::ALL),
-                deadband: source.u32(),
-            },
-        ),
-        5 => {
-            let s_var = source.pick(StaticAnalogInputVariation::ALL);
-
-            let e_var = source.pick(EventAnalogInputVariation::ALL);
-
-            AnalogDeadband::new(f64::from_bits(source.u64())).is_ok_and(|deadband| {
-                db.add(
-                    index,
-                    class,
-                    AnalogInputConfig {
-                        s_var,
-
-                        e_var,
-
-                        deadband,
-                    },
-                )
-            })
-        }
-        6 => {
-            let s_var = source.pick(StaticAnalogOutputStatusVariation::ALL);
-
-            let e_var = source.pick(EventAnalogOutputStatusVariation::ALL);
-
-            AnalogDeadband::new(f64::from_bits(source.u64())).is_ok_and(|deadband| {
-                db.add(
-                    index,
-                    class,
-                    AnalogOutputStatusConfig {
-                        s_var,
-
-                        e_var,
-
-                        deadband,
-                    },
-                )
-            })
-        }
-        _ => db.add(index, class, OctetStringConfig::default()),
-    };
-    black_box(added);
-}
-
-pub(super) fn update(db: &mut Database, source: &mut Source) {
-    let index = source.u16();
-    let info = match source.u8() % 8 {
-        0 => db.update(index, &binary_input(source), options(source)),
-        1 => db.update(index, &double_bit_binary_input(source), options(source)),
-        2 => db.update(index, &binary_output_status(source), options(source)),
-        3 => db.update(index, &counter(source), options(source)),
-        4 => db.update(index, &frozen_counter(source), options(source)),
-        5 => db.update(index, &analog_input(source), options(source)),
-        6 => db.update(index, &analog_output_status(source), options(source)),
-        _ => match octet_string(source) {
-            Some(value) => db.update(index, &value, options(source)),
-            None => return,
-        },
-    };
-    black_box(info);
 }
 
 /// Points with any indexes, in any order, with values from `value` and default variations from
@@ -626,27 +437,6 @@ pub(super) fn fragment_addr(source: &mut Source) -> FragmentAddr {
     }
 }
 
-pub(super) fn event_buffer_config(source: &mut Source) -> EventBufferConfig {
-    EventBufferConfig {
-        max_class_1: source.u16(),
-        max_class_2: source.u16(),
-        max_class_3: source.u16(),
-    }
-}
-
-pub(super) fn class_zero_config(source: &mut Source) -> ClassZeroConfig {
-    ClassZeroConfig {
-        binary: source.bool(),
-        double_bit_binary: source.bool(),
-        binary_output_status: source.bool(),
-        counter: source.bool(),
-        frozen_counter: source.bool(),
-        analog: source.bool(),
-        analog_output_status: source.bool(),
-        octet_string: source.bool(),
-    }
-}
-
 fn parse_options(source: &mut Source) -> ParseOptions {
     ParseOptions {
         parse_zero_length_strings: source.bool(),
@@ -675,7 +465,7 @@ fn responses(source: &mut Source) {
                         AttrProp::default()
                     },
                 });
-                let attr = super::encode::attribute(source);
+                let attr = attribute(source);
                 attributes(set, &items, &attr, &mut source.buffer());
             }
             3 => {

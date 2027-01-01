@@ -144,6 +144,12 @@ flowchart TB
 The green steps are proven panic-free. The gray ones are covered by the lints but not the proof, and your own handlers
 are code we can't check.
 
+**An outstation is also proven as a whole**, in a build of `dnp3-core` whose callbacks are plain functions (the
+`blocking` feature), without logging. In that build, no message, answer from your application or passage of time can
+make an outstation's session panic, from its start to its end, the code around your callbacks included. The one
+exception is storing a device attribute that the master wrote, which allocates memory. Without the `device-attributes`
+feature there is no exception.
+
 <details>
 <summary>How the proof works</summary>
 
@@ -166,8 +172,9 @@ The `no-panic` job in [CI](https://github.com/stepfunc/dnp3/blob/main/.github/wo
 every pull request and release tag.
 
 :::note What the proof doesn't cover
-* **The async code that calls your callbacks.** The technique can't check async functions. While a session handles a
-  message it received, the functions this code calls are proven, but not the code that connects them.
+* **The async code that calls your callbacks.** The technique can't check async functions. An outstation's is the same
+  source as in the build with plain callbacks, where it's proven but for that exception. For a master, the functions
+  this code calls are proven, but not the code that connects them.
 * **A few steps that allocate memory:** storing a device attribute that the master wrote, and reading a directory's
   listing or a file's information.
 * **Passing a response's measurements to your `ReadHandler`**. Extracting them from each object header is proven.

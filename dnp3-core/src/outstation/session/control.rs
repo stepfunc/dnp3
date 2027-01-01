@@ -138,7 +138,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
 /// `result` is the overall status of the controls built into the response, or the error writing
 /// them.
-pub(super) fn control_response(
+fn control_response(
     seq: Sequence,
     result: Result<CommandStatus, scursor::WriteError>,
     staged: Staged<'_>,

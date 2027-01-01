@@ -17,9 +17,6 @@ mod control;
 mod core;
 #[cfg(test)]
 pub(crate) mod core_harness;
-// logging is left out, since the check can't see into a logger
-#[cfg(all(test, dnp3_no_panic, not(any(feature = "tracing", feature = "log"))))]
-pub(crate) mod no_panic_steps;
 mod non_read;
 mod phase;
 pub(crate) mod queued;

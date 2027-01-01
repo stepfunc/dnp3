@@ -46,7 +46,7 @@ use core::hint::black_box;
 
 use scursor::WriteCursor;
 
-use crate::app::attr::{AttrSet, FloatType, OwnedAttrValue, OwnedAttribute};
+use crate::app::attr::AttrSet;
 use crate::app::control::{
     CommandStatus, ControlCode, Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4,
     OpType, TripCloseCode,
@@ -79,6 +79,7 @@ use crate::transport::writer::{Formatted, FrameFormatter, Transmission};
 use crate::transport::{FragmentAddr, Outbound};
 
 use super::Source;
+use super::attributes::attribute;
 
 /// hand `value`, and anything it refers to, to the optimizer as used
 fn used<T>(value: T) {
@@ -283,28 +284,6 @@ pub(super) fn read(source: &mut Source) -> ReadRequest {
             _ => request.add_classes(classes(source)),
         }
     })
-}
-
-fn attr_value(source: &mut Source) -> OwnedAttrValue {
-    match source.u8() % 8 {
-        0 => OwnedAttrValue::VisibleString(source.string()),
-        1 => OwnedAttrValue::UnsignedInt(source.u32()),
-        2 => OwnedAttrValue::SignedInt(source.u32().cast_signed()),
-        3 => OwnedAttrValue::FloatingPoint(FloatType::F32(f32::from_bits(source.u32()))),
-        4 => OwnedAttrValue::FloatingPoint(FloatType::F64(f64::from_bits(source.u64()))),
-        5 => OwnedAttrValue::OctetString(source.bytes()),
-        6 => OwnedAttrValue::Dnp3Time(Timestamp::new(source.u64())),
-        _ => OwnedAttrValue::BitString(source.bytes()),
-    }
-}
-
-pub(super) fn attribute(source: &mut Source) -> OwnedAttribute {
-    let set = if source.bool() {
-        AttrSet::Default
-    } else {
-        AttrSet::new(source.u8())
-    };
-    OwnedAttribute::new(set, source.u8(), attr_value(source))
 }
 
 pub(super) fn request(source: &mut Source) -> Request {

@@ -65,3 +65,8 @@ required-features = ["std", "master", "blocking"]
 [[example]]
 name = "blocking_outstation"
 required-features = ["outstation", "blocking"]
+
+# the no-panic check of an outstation's session
+[[test]]
+name = "no_panic_outstation"
+required-features = ["outstation"]

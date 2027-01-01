@@ -16,13 +16,14 @@
 #   CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 .github/scripts/no-panic-check.sh
 set -euo pipefail
 
-# link the library's tests with the features in $1, and check that the binary holds exactly the
-# harnesses in $2. A diff means it doesn't; pipefail fails on cargo or sort too
+# link a test binary of the crate with the arguments after the first, and check that it holds
+# exactly the harnesses in $1. A diff means it doesn't; pipefail fails on cargo or sort too
 check() {
-  cargo test -p dnp3-core --features "$1" --lib --release \
-    -- --list --format terse no_panic_check:: |
+  local harnesses=$1
+  shift
+  cargo test -p dnp3-core --release "$@" -- --list --format terse |
     LC_ALL=C sort |
-    diff -u <(printf '%s\n' "$2" | LC_ALL=C sort) -
+    diff -u <(printf '%s\n' "$harnesses" | LC_ALL=C sort) -
 }
 
 # as dnp3 ships it
@@ -32,12 +33,20 @@ no_panic_check::parsers::parsers_with_unknown_input: test
 no_panic_check::queue::queue_with_unknown_input: test
 no_panic_check::respond::responses_with_unknown_input: test
 no_panic_check::rfc3339::rfc3339_with_unknown_input: test'
-check std,tracing "$harnesses"
+check "$harnesses" --lib --features std,tracing no_panic_check::
 
-# without logging, which the check can't see into, the sessions of both roles too
-check std "$harnesses
-no_panic_check::master_session::master_sessions_with_unknown_input: test
-no_panic_check::session::outstation_sessions_with_unknown_input: test"
+# without logging, which the check can't see into, a master's sessions too
+check "$harnesses
+no_panic_check::master_session::master_sessions_with_unknown_input: test" --lib --features std no_panic_check::
+
+# an outstation's sessions: all but the async `handle` with every default feature, then all of it
+# with plain callbacks. Storing a device attribute that a master wrote allocates, so with them the
+# harness's application refuses every one: that checks all but the storing
+session='no_panic_outstation_sessions_with_unknown_input: test'
+check "$session" --test no_panic_outstation
+plain=(--test no_panic_outstation --no-default-features --features)
+check "$session" "${plain[@]}" outstation,blocking
+check "$session" "${plain[@]}" outstation,blocking,device-attributes
 
 # the canary must fail to link, and on its own panic rather than for some other reason
 log=$(mktemp)
