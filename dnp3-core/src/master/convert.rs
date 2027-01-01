@@ -6,10 +6,8 @@
 
 use core::time::Duration;
 
-use crate::app::control::ControlCode;
 use crate::app::measurement::*;
 use crate::app::variations::{Group2Var3, Group4Var3};
-use crate::driver::MonotonicTime;
 
 impl Time {
     pub(crate) fn checked_add(self, x: u16) -> Option<Self> {
@@ -21,29 +19,6 @@ impl Time {
                 .checked_add(Duration::from_millis(x.into()))
                 .map(Time::Unsynchronized),
         }
-    }
-}
-
-impl ControlCode {
-    /// true if the fields encode to a byte that parses back to this same value
-    pub(crate) fn is_canonical(self) -> bool {
-        Self::from(self.as_u8()) == self
-    }
-}
-
-impl Flags {
-    /// Whether the [`Self::STATE`] bit is set
-    pub(crate) fn state(self) -> bool {
-        self.is_set(Self::STATE)
-    }
-}
-
-impl MonotonicTime {
-    /// Add `duration`, or `None` if the result can't be represented.
-    pub(crate) fn checked_add(self, duration: Duration) -> Option<Self> {
-        self.to_elapsed()
-            .checked_add(duration)
-            .map(Self::from_elapsed)
     }
 }
 

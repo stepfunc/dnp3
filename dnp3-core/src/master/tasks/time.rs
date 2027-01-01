@@ -10,7 +10,6 @@ use crate::app::FunctionCode;
 use crate::app::Timestamp;
 use crate::app::format::write::HeaderWriter;
 use crate::app::generated::count::CountVariation;
-use crate::app::parse::parser::ObjectHeader;
 use crate::app::response::parse::Response;
 use crate::app::variations::{Group50Var1, Group50Var3};
 use crate::master::association::Association;
@@ -311,15 +310,6 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
                 Ok(()) => self.on_time_sync_success(),
                 Err(err) => self.on_time_sync_failure(err),
             },
-        }
-    }
-}
-
-impl ObjectHeader<'_> {
-    pub(crate) fn count(&self) -> Option<&CountVariation<'_>> {
-        match self {
-            ObjectHeader::Count(_, _, objects) => Some(objects),
-            _ => None,
         }
     }
 }

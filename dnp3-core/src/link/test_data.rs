@@ -6,14 +6,12 @@
 
 use scursor::WriteCursor;
 
-use crate::link::EndpointAddress;
 use crate::link::constant::{
     CRC_LENGTH, LINK_HEADER_LENGTH, MAX_BLOCK_SIZE_WITH_CRC, MAX_LINK_FRAME_LENGTH,
 };
 use crate::link::format::{Payload, format_data_frame, format_header_only};
 use crate::link::function::Function;
 use crate::link::header::{AnyAddress, ControlField, Header};
-use crate::link::layer::Local;
 use crate::transport::header as transport;
 use crate::transport::sequence::Sequence;
 
@@ -156,14 +154,4 @@ pub(crate) fn user_data(frame: &[u8]) -> Option<(transport::Header, Vec<u8>)> {
         .copied();
     let header = transport::Header::from_u8(data.next()?);
     Some((header, data.collect()))
-}
-
-impl Local {
-    /// `address`, which doesn't answer the self address
-    pub(crate) fn new(address: EndpointAddress) -> Self {
-        Self {
-            address,
-            self_address: false,
-        }
-    }
 }

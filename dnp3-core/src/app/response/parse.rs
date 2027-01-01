@@ -153,6 +153,13 @@ impl Iin {
 }
 
 impl ObjectHeader<'_> {
+    pub(crate) fn count(&self) -> Option<&CountVariation<'_>> {
+        match self {
+            ObjectHeader::Count(_, _, objects) => Some(objects),
+            _ => None,
+        }
+    }
+
     /// True if the header carries at least one object
     pub(crate) fn has_objects(&self) -> bool {
         match self {

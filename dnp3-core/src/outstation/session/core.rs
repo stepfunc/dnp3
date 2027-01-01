@@ -49,14 +49,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> core::fmt::Debug for Outstatio
     }
 }
 
-impl LinkRole {
-    /// An outstation leaves the DIR bit clear, and a master may broadcast to it
-    pub(crate) const OUTSTATION: Self = Self {
-        dir_bit: false,
-        accepts_broadcast: true,
-    };
-}
-
 impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
     /// A channel with `channel`'s settings and the outstations of `setup`, reaching its master
     /// over `transport`, whose timers start at `now`

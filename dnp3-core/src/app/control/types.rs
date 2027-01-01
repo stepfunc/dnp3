@@ -73,6 +73,14 @@ impl ControlCode {
     }
 }
 
+#[cfg(feature = "master")]
+impl ControlCode {
+    /// true if the fields encode to a byte that parses back to this same value
+    pub(crate) fn is_canonical(self) -> bool {
+        Self::from(self.as_u8()) == self
+    }
+}
+
 impl core::fmt::Display for ControlCode {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(

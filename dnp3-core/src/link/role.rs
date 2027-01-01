@@ -6,13 +6,28 @@
 
 /// The role of a link-layer endpoint, which sets the direction bit it sends and the frames it
 /// accepts
-///
-/// Each role is a constant that its own module defines: `LinkRole::MASTER` and
-/// `LinkRole::OUTSTATION`.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct LinkRole {
     /// the DIR bit of the frames it sends
     pub(crate) dir_bit: bool,
     /// whether it accepts frames sent to a broadcast address
     pub(crate) accepts_broadcast: bool,
+}
+
+#[cfg(feature = "master")]
+impl LinkRole {
+    /// A master sets the DIR bit, and nothing broadcasts to it
+    pub(crate) const MASTER: Self = Self {
+        dir_bit: true,
+        accepts_broadcast: false,
+    };
+}
+
+#[cfg(feature = "outstation")]
+impl LinkRole {
+    /// An outstation leaves the DIR bit clear, and a master may broadcast to it
+    pub(crate) const OUTSTATION: Self = Self {
+        dir_bit: false,
+        accepts_broadcast: true,
+    };
 }

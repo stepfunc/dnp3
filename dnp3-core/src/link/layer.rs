@@ -27,6 +27,17 @@ pub(crate) struct Local {
     pub(crate) self_address: bool,
 }
 
+#[cfg(feature = "master")]
+impl Local {
+    /// `address`, which doesn't answer the self address
+    pub(crate) fn new(address: EndpointAddress) -> Self {
+        Self {
+            address,
+            self_address: false,
+        }
+    }
+}
+
 /// The secondary station state of one local address, owned by the peer that last reset the link
 #[derive(Copy, Clone)]
 enum SecondaryState {

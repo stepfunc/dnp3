@@ -313,8 +313,8 @@ struct ObjectParser<'a> {
 #[derive(Copy, Clone)]
 pub(crate) struct HeaderCollection<'a> {
     options: ParseOptions,
-    pub(in crate::app) function: FunctionCode,
-    pub(in crate::app) data: &'a [u8],
+    function: FunctionCode,
+    data: &'a [u8],
 }
 
 impl<'a> HeaderCollection<'a> {
@@ -346,6 +346,24 @@ impl<'a> HeaderCollection<'a> {
         HeaderIterator {
             parser: ObjectParser::one_pass(self.options, self.function, self.data),
         }
+    }
+}
+
+#[cfg(feature = "outstation")]
+impl HeaderCollection<'_> {
+    /// The number of bytes the headers take
+    pub(crate) fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    /// The function the headers were parsed for
+    pub(crate) fn function(&self) -> FunctionCode {
+        self.function
+    }
+
+    /// The encoded headers
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.data
     }
 }
 

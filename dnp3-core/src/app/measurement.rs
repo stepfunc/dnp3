@@ -481,6 +481,14 @@ impl Flags {
     }
 }
 
+#[cfg(feature = "master")]
+impl Flags {
+    /// Whether the [`Self::STATE`] bit is set
+    pub(crate) fn state(self) -> bool {
+        self.is_set(Self::STATE)
+    }
+}
+
 /// Writes the names of the set flags, separated by commas
 struct FlagList {
     prev: bool,

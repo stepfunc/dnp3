@@ -53,6 +53,14 @@ impl MonotonicTime {
     }
 }
 
+#[cfg(feature = "master")]
+impl MonotonicTime {
+    /// Add `duration`, or `None` if the result can't be represented.
+    pub(crate) fn checked_add(self, duration: Duration) -> Option<Self> {
+        self.0.checked_add(duration).map(Self)
+    }
+}
+
 /// One reading of the clock: the monotonic time, and the wall time if there is one
 ///
 /// Only a master uses the wall time, to synchronize an outstation's clock.

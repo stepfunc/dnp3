@@ -69,8 +69,7 @@ pub(crate) fn parse_header_bytes(
     reason = "single-use: a copy would let one connection's first header start a second session"
 )]
 pub struct LinkIdentity {
-    /// which a session processes first
-    pub(crate) header: [u8; constant::LINK_HEADER_LENGTH],
+    header: [u8; constant::LINK_HEADER_LENGTH],
 }
 
 impl LinkIdentity {
@@ -91,6 +90,14 @@ impl LinkIdentity {
     pub fn destination(&self) -> u16 {
         let [_, _, _, _, dest_0, dest_1, _, _, _, _] = self.header;
         u16::from_le_bytes([dest_0, dest_1])
+    }
+}
+
+#[cfg(feature = "master")]
+impl LinkIdentity {
+    /// The header, which a session processes first
+    pub(crate) fn header(&self) -> &[u8; constant::LINK_HEADER_LENGTH] {
+        &self.header
     }
 }
 

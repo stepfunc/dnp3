@@ -14,7 +14,7 @@ where
     T: FixedSize,
 {
     count: usize,
-    pub(in crate::app) data: &'a [u8],
+    data: &'a [u8],
     phantom: core::marker::PhantomData<T>,
 }
 
@@ -65,6 +65,14 @@ where
             cursor: ReadCursor::new(self.data),
             phantom: core::marker::PhantomData {},
         }
+    }
+}
+
+#[cfg(feature = "outstation")]
+impl<'a, T: FixedSize> CountSequence<'a, T> {
+    /// The encoded values
+    pub(crate) fn bytes(&self) -> &'a [u8] {
+        self.data
     }
 }
 

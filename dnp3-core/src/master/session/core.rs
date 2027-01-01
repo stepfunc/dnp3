@@ -58,14 +58,6 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for Master<A, S> {
     }
 }
 
-impl LinkRole {
-    /// A master sets the DIR bit, and nothing broadcasts to it
-    pub(crate) const MASTER: Self = Self {
-        dir_bit: true,
-        accepts_broadcast: false,
-    };
-}
-
 impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// A master on a stream, such as TCP, TLS or a serial port, with the associations and polls
     /// of `setup`
@@ -93,10 +85,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
             stack: Stack::new(
                 link,
                 LinkRole::MASTER,
-                &[Local {
-                    address: config.master_address,
-                    self_address: false,
-                }],
+                &[Local::new(config.master_address)],
                 config.rx_buffer_size.value(),
             ),
             address: config.master_address,
@@ -116,7 +105,8 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// Pass the link `identity` a server read to identify a stream connection, and the session
     /// processes that header as if it had read it. Otherwise, and always on UDP, pass `None`.
     pub fn begin_session(&mut self, identity: Option<LinkIdentity>) -> Session<'_, A, S> {
-        self.stack.reset(identity.as_ref().map(|x| &x.header));
+        self.stack
+            .reset(identity.as_ref().map(LinkIdentity::header));
         Session {
             guard: DropGuard::new(self, Self::drop_session),
         }
