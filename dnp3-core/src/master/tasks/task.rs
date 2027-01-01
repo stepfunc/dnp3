@@ -341,6 +341,7 @@ pub(crate) enum NonReadTask<A: MasterApplication, S: Completions> {
     File(FileTask<A, S>),
 }
 
+// what makes a `File`, in every build: without file transfer nothing else would
 impl<A: MasterApplication, S: Completions> From<FileTask<A, S>> for NonReadTask<A, S> {
     fn from(value: FileTask<A, S>) -> Self {
         Self::File(value)

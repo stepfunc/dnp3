@@ -77,14 +77,14 @@ impl<A: MasterApplication, S: Completions> FileTask<A, S> {
     /// Go on with the task after the response to its request
     //
     // An `async fn`, or moving the task out of `self` before the await, would make the future of the
-    // master's `Input::handle` hold the task twice. The response is borrowed for the same reason.
+    // master's `Input::handle` hold the task twice.
     //
     // With plain callbacks it would be inlined, and much of what's around it too: on a Cortex-M0
     // that took 7 KB more flash and 230 bytes more stack
     #[inline(never)]
     pub(crate) fn respond(
         mut self,
-        response: &Response<'_>,
+        response: Response<'_>,
     ) -> impl Future<Output = Responded<A, S>> {
         async move {
             // only a read awaits anything: its reader
@@ -94,11 +94,11 @@ impl<A: MasterApplication, S: Completions> FileTask<A, S> {
             };
             match self {
                 Self::Read(task) => proceed(task, step, |task| Self::Read(task).into()),
-                Self::Auth(task) => task.respond(*response),
-                Self::Open(task) => task.respond(*response),
-                Self::Close(task) => task.respond(*response),
-                Self::WriteBlock(task) => task.respond(*response),
-                Self::GetInfo(task) => task.respond(*response),
+                Self::Auth(task) => task.respond(response),
+                Self::Open(task) => task.respond(response),
+                Self::Close(task) => task.respond(response),
+                Self::WriteBlock(task) => task.respond(response),
+                Self::GetInfo(task) => task.respond(response),
             }
         }
     }

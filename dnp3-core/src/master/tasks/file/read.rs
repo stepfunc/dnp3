@@ -261,7 +261,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
     /// Handle the response to the last request
     pub(crate) async fn on_response(
         &mut self,
-        response: &Response<'_>,
+        response: Response<'_>,
     ) -> Result<Step<()>, FileErrorDetail> {
         let header = response
             .get_only_object_header()
@@ -539,7 +539,7 @@ mod tests {
             .unwrap()
             .to_response()
             .unwrap();
-        task.on_response(&response).await
+        task.on_response(response).await
     }
 
     // catches a directory read that reads with the application's file reader, which an

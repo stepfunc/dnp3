@@ -1226,7 +1226,7 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
                     result.map(|()| None)
                 }
                 T::TimeSync(task) => association.respond_time_sync(now, task, response),
-                T::File(task) => task.respond(&response).await,
+                T::File(task) => task.respond(response).await,
                 T::Command(mut task) => {
                     let step = task.step(response);
                     proceed(task, step, T::Command)

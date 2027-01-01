@@ -16,6 +16,16 @@ pub enum FileAction {
     Continue,
 }
 
+#[cfg(feature = "file-transfer")]
+impl FileAction {
+    pub(crate) fn is_abort(self) -> bool {
+        match self {
+            Self::Abort => true,
+            Self::Continue => false,
+        }
+    }
+}
+
 /// Callbacks for reading a file
 ///
 /// The reader is told how the read ends exactly once: [`Self::completed`] or [`Self::aborted`].

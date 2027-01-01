@@ -36,7 +36,7 @@ impl<A: MasterApplication, S: Completions> FileTask<A, S> {
         self.never
     }
 
-    pub(crate) async fn respond(self, _response: &Response<'_>) -> Responded<A, S> {
+    pub(crate) async fn respond(self, _response: Response<'_>) -> Responded<A, S> {
         self.never
     }
 }

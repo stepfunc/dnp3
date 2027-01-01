@@ -63,7 +63,7 @@ jobs:
         run: cargo clippy -p dnp3-core --lib --examples --features std,blocking -- -D warnings -A clippy::unused_unit
       - name: Clippy the no_std crate and its examples with blocking and tracing
         run: cargo clippy -p dnp3-core --lib --examples --features std,tracing,blocking -- -D warnings -A clippy::unused_unit
-      - name: Clippy the no_std crate without device attributes
+      - name: Clippy the no_std crate without device attributes and file transfer
         run: cargo clippy -p dnp3-core --lib --no-default-features --features master,outstation -- -D warnings
   # Build the workspace with the feature permutations not built by default
   features:
