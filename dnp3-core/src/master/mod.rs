@@ -15,6 +15,7 @@ pub use read_handler::*;
 pub use request::*;
 pub use session::core::*;
 pub use tasks::empty_response::*;
+#[cfg(feature = "file-transfer")]
 pub use tasks::file::open::*;
 pub use tasks::user_request::*;
 

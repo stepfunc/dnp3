@@ -4,14 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::master::TaskErrorKind;
+//! What only a program that transfers files uses
+
 use alloc::string::String;
 use core::fmt::Debug;
 
-use crate::app::file::{FileMode, FileStatus, FileType, Permissions};
-use crate::app::response::parse::SingleHeaderError;
-use crate::app::{ObjectParseError, Shutdown, Timestamp};
-use crate::master::error::{TaskError, TaskErrorDetail};
+use crate::app::Timestamp;
+use crate::app::file::{FileMode, FileType, Permissions};
 
 /// Credentials for obtaining a file authorization token from the outstation
 #[derive(Clone)]
@@ -89,8 +88,8 @@ impl FileReadConfig {
 
     /// Maximum block size requested by the master during the file open (default: `u16::MAX`)
     ///
-    /// A read fails with [`FileErrorKind::BadBlockSize`] when the outstation sends a block longer
-    /// than this, or an empty block that isn't the last.
+    /// A read fails with [`BadBlockSize`](crate::master::FileErrorKind::BadBlockSize) when the
+    /// outstation sends a block longer than this, or an empty block that isn't the last.
     #[must_use]
     pub fn max_block_size(self, value: u16) -> Self {
         Self {
@@ -118,120 +117,6 @@ impl Default for FileReadConfig {
     }
 }
 
-/// Errors that can occur during file operations
-#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct FileError(pub(crate) FileErrorDetail);
-
-/// What kind of [`FileError`] occurred
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum FileErrorKind {
-    /// The outstation returned this file status, which isn't success
-    BadStatus(FileStatus),
-    /// The outstation denied permission
-    NoPermission,
-    /// A block arrived with an unexpected number
-    BadBlockNum,
-    /// A block arrived longer than the block size the master requested, or empty without being
-    /// the last block
-    BadBlockSize,
-    /// The user aborted the transfer
-    AbortByUser,
-    /// The file exceeded the maximum length configured
-    MaxLengthExceeded,
-    /// The file handle the outstation returned doesn't match the request
-    WrongHandle,
-    /// The task failed
-    Task(TaskErrorKind),
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum FileErrorDetail {
-    /// Outstation returned an error status code
-    #[error("bad status code: {0:?}")]
-    BadStatus(FileStatus),
-    /// File handle returned did not match request
-    #[error("file handle returned by outstation did not match the request")]
-    WrongHandle,
-    /// Outstation indicated no permission to access file
-    #[error("no permission")]
-    NoPermission,
-    /// Received an unexpected block number
-    #[error("bad block number")]
-    BadBlockNum,
-    /// Received a block longer than the requested block size, or an empty block that isn't the last
-    #[error("bad block size")]
-    BadBlockSize,
-    /// File transfer aborted by user
-    #[error("aborted by user")]
-    AbortByUser,
-    /// Exceeded the maximum length specified by the user
-    #[error("exceeded maximum received length")]
-    MaxLengthExceeded,
-    /// Generic task error occurred
-    #[error("{0}")]
-    Task(TaskErrorDetail),
-}
-
-impl FileError {
-    /// What kind of error this is
-    pub fn kind(&self) -> FileErrorKind {
-        match self.0 {
-            FileErrorDetail::BadStatus(status) => FileErrorKind::BadStatus(status),
-            FileErrorDetail::WrongHandle => FileErrorKind::WrongHandle,
-            FileErrorDetail::NoPermission => FileErrorKind::NoPermission,
-            FileErrorDetail::BadBlockNum => FileErrorKind::BadBlockNum,
-            FileErrorDetail::BadBlockSize => FileErrorKind::BadBlockSize,
-            FileErrorDetail::AbortByUser => FileErrorKind::AbortByUser,
-            FileErrorDetail::MaxLengthExceeded => FileErrorKind::MaxLengthExceeded,
-            FileErrorDetail::Task(err) => FileErrorKind::Task(err.kind()),
-        }
-    }
-}
-
-impl From<FileErrorDetail> for FileError {
-    fn from(kind: FileErrorDetail) -> Self {
-        Self(kind)
-    }
-}
-
-impl From<TaskErrorDetail> for FileError {
-    fn from(err: TaskErrorDetail) -> Self {
-        Self(err.into())
-    }
-}
-
-impl From<Shutdown> for FileError {
-    fn from(_: Shutdown) -> Self {
-        TaskErrorDetail::Shutdown.into()
-    }
-}
-
-impl From<ObjectParseError> for FileErrorDetail {
-    fn from(value: ObjectParseError) -> Self {
-        Self::Task(value.into())
-    }
-}
-
-impl From<SingleHeaderError> for FileErrorDetail {
-    fn from(err: SingleHeaderError) -> Self {
-        Self::Task(err.into())
-    }
-}
-
-impl From<TaskErrorDetail> for FileErrorDetail {
-    fn from(err: TaskErrorDetail) -> Self {
-        Self::Task(err)
-    }
-}
-
-impl From<TaskError> for FileError {
-    fn from(err: TaskError) -> Self {
-        Self(FileErrorDetail::Task(err.0))
-    }
-}
-
 /// How an OPEN request opens a file for writing
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OpenMode {
@@ -249,51 +134,6 @@ impl OpenMode {
             Self::Append => FileMode::Append,
         }
     }
-}
-
-/// Whether a file transfer continues or aborts
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-pub enum FileAction {
-    /// Abort the operation
-    Abort,
-    /// Continue the operation
-    #[default]
-    Continue,
-}
-
-impl FileAction {
-    pub(crate) fn is_abort(self) -> bool {
-        match self {
-            Self::Abort => true,
-            Self::Continue => false,
-        }
-    }
-}
-
-/// Callbacks for reading a file
-///
-/// The reader is told how the read ends exactly once: [`Self::completed`] or [`Self::aborted`].
-#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
-pub trait FileReader {
-    /// Called when the file is opened, with the size the outstation reports
-    ///
-    /// Returning [`FileAction::Abort`] aborts the transfer.
-    fn opened(&mut self, size: u32) -> FileAction;
-
-    /// Called with each block received
-    ///
-    /// Returning [`FileAction::Abort`] aborts the transfer. If this method returns `impl Future`,
-    /// it can be written as an `async fn`. The master does nothing else until it completes. Don't
-    /// await a request on the same master from it: such a request never completes.
-    fn block_received(&mut self, block_num: u32, data: &[u8]) -> impl Future<Output = FileAction>;
-
-    /// Called when the transfer ends early, because of an error or an abort
-    ///
-    /// It must not wait for another request on the same master.
-    fn aborted(&mut self, err: FileError);
-
-    /// Called when the transfer completes successfully
-    fn completed(&mut self);
 }
 
 /// Authentication key used when opening a file
@@ -416,13 +256,6 @@ pub struct OpenFile {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // what tests write as `.into()`; production code goes through the detail types
-    impl From<ObjectParseError> for FileError {
-        fn from(err: ObjectParseError) -> Self {
-            Self(err.into())
-        }
-    }
 
     // catches an increment that stops short of the maximum, or that wraps past it
     #[test]

@@ -13,7 +13,6 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::header::ControlField;
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::traits::{FixedSize, FixedSizeVariation, Index};
-use crate::app::request::file::FreeFormat;
 use crate::app::sequence::Sequence;
 use crate::app::variations::Variation;
 use crate::app::{FunctionCode, QualifierCode};
@@ -93,25 +92,6 @@ impl HeaderWriter<'_, '_> {
         }
         Ok(())
     }
-
-    pub(crate) fn write_free_format<T: FreeFormat>(&mut self, value: &T) -> Result<(), WriteError> {
-        T::VARIATION.write(self.cursor)?;
-        QualifierCode::FreeFormat16.write(self.cursor)?;
-        self.cursor.write_u8(1)?; // count of 1
-        let length_pos = self.cursor.position();
-        self.cursor.skip(2)?; // come back and write this after
-        let object_start = self.cursor.position();
-        value.write(self.cursor)?;
-        let length = self
-            .cursor
-            .position()
-            .checked_sub(object_start)
-            .ok_or(WriteError::NumericOverflow)?;
-        let length = u16::try_from(length).map_err(|_| WriteError::NumericOverflow)?;
-        self.cursor
-            .at_pos(length_pos, |cur| cur.write_u16_le(length))?;
-        Ok(())
-    }
 }
 
 /// Writes one count-and-prefix header of a fixed-size variation an item at a time, patching its
@@ -179,7 +159,6 @@ where
 #[cfg(test)]
 mod test {
     use crate::app::control::Group41Var2;
-    use crate::app::file::Group70Var5;
     use crate::app::sequence::Sequence;
     use scursor::WriteCursor;
 
@@ -241,30 +220,5 @@ mod test {
         .unwrap();
 
         assert_eq!(cursor.written(), [0xC1, 0x02, 80, 1, 0, 7, 7, 0]);
-    }
-
-    #[test]
-    fn writes_free_format() {
-        let mut buffer: [u8; 100] = [0; 100];
-        let mut cursor = WriteCursor::new(&mut buffer);
-
-        let mut writer = HeaderWriter::new(&mut cursor);
-        let data = Group70Var5 {
-            file_handle: 0xFFEEDDCC,
-            block_number: 0x01ABCDEF,
-            file_data: b"hi",
-        };
-
-        writer.write_free_format(&data).unwrap();
-
-        assert_eq!(
-            cursor.written(),
-            [
-                70, 5, 0x5B, // var and qualifier
-                0x01, // count
-                10, 0, // length
-                0xCC, 0xDD, 0xEE, 0xFF, 0xEF, 0xCD, 0xAB, 0x01, b'h', b'i'
-            ]
-        );
     }
 }

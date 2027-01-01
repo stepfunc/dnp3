@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use alloc::boxed::Box;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem::DropGuard;
 use core::time::Duration;
@@ -16,20 +15,11 @@ use crate::master::request::{CommandHeaders, CommandMode, ReadRequest, TimeSyncP
 use crate::master::tasks::command::CommandTask;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::empty_response::{EmptyResponseFunction, EmptyResponseRequest};
-use crate::master::tasks::file::authenticate::AuthFileRequest;
-use crate::master::tasks::file::close::CloseFileRequest;
-use crate::master::tasks::file::get_info::GetFileInfoRequest;
-use crate::master::tasks::file::open::OpenFileRequest;
-use crate::master::tasks::file::read::FileReadTask;
-use crate::master::tasks::file::write_block::WriteBlockRequest;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::restart::RestartType;
 use crate::master::tasks::time::PendingTimeSync;
 use crate::master::tasks::{OneShot, Task};
-use crate::master::{
-    AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
-    FileReadConfig, MasterApplication, OpenFile, Request, TaskError,
-};
+use crate::master::{DeadBandHeader, MasterApplication, Request, TaskError};
 
 type PendingTask<A, S> = DropGuard<Task<A, S>, fn(Task<A, S>)>;
 
@@ -130,76 +120,12 @@ impl<A: MasterApplication, S: Completions> UserRequest<A, S> {
         Self::new(Task::LinkStatus(Some(done)))
     }
 
-    /// Get the key that authenticates `credentials`, for opening files
-    pub fn get_file_auth_key(
-        credentials: FileCredentials,
-        done: S::Sink<Result<AuthKey, FileError>>,
-    ) -> Self {
-        Self::new(OneShot::new(AuthFileRequest { credentials }, done))
-    }
-
-    /// Open a file
-    pub fn open_file(request: OpenFileRequest, done: S::Sink<Result<OpenFile, FileError>>) -> Self {
-        Self::new(OneShot::new(request, done))
-    }
-
-    /// Write `block_data` as block `block_number` of the open file `handle`
-    ///
-    /// If the outstation answers with an error status, [`FileErrorKind::BadStatus`], it has closed
-    /// the file and the file's contents are undefined: don't write more blocks to it or close it.
-    /// After any other failure the file may still be open, and [`Self::close_file`] releases it.
-    ///
-    /// [`FileErrorKind::BadStatus`]: crate::master::FileErrorKind::BadStatus
-    pub fn write_file_block(
-        handle: FileHandle,
-        block_number: BlockNumber,
-        block_data: Vec<u8>,
-        done: S::Sink<Result<(), FileError>>,
-    ) -> Self {
-        let request = WriteBlockRequest {
-            handle,
-            block_number,
-            block_data,
-        };
-        Self::new(OneShot::new(request, done))
-    }
-
-    /// Close the open file `handle`
-    pub fn close_file(handle: FileHandle, done: S::Sink<Result<(), FileError>>) -> Self {
-        Self::new(OneShot::new(CloseFileRequest { handle }, done))
-    }
-
-    /// Get the information of the file at `file_path`
-    pub fn get_file_info(file_path: String, done: S::Sink<Result<FileInfo, FileError>>) -> Self {
-        Self::new(OneShot::new(GetFileInfoRequest::new(file_path), done))
-    }
-
-    /// Read the file at `path` into `reader`, which is told exactly once how the read ended
-    pub fn read_file<B: Into<Box<A::FileReader>>>(
-        path: String,
-        config: FileReadConfig,
-        credentials: Option<FileCredentials>,
-        reader: B,
-    ) -> Self {
-        Self::new(FileReadTask::file(path, config, reader.into(), credentials))
-    }
-
-    /// Read the listing of the directory at `path` and report it to `done`
-    pub fn read_directory(
-        path: String,
-        config: FileReadConfig,
-        credentials: Option<FileCredentials>,
-        done: S::Sink<Result<Vec<FileInfo>, FileError>>,
-    ) -> Self {
-        Self::new(FileReadTask::directory(path, config, done, credentials))
-    }
-
     /// Complete the request, which wasn't made, with `err`, as a session completes one it refuses
     pub fn fail(self, err: TaskError) {
         self.into_task().on_task_error(err.0);
     }
 
-    fn new<T: Into<Task<A, S>>>(task: T) -> Self {
+    pub(super) fn new<T: Into<Task<A, S>>>(task: T) -> Self {
         Self {
             task: DropGuard::new(task.into(), |task| {
                 task.on_task_error(TaskErrorDetail::Shutdown)

@@ -13,6 +13,7 @@ use crate::master::MasterApplication;
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
+use crate::master::tasks::file::FileTask;
 use crate::master::tasks::file::{check_block, check_transport_status};
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::{BlockNumber, FileHandle, TaskType};
@@ -67,6 +68,6 @@ impl OneShotRequest for WriteBlockRequest {
     }
 
     fn wrap<A: MasterApplication, S: Completions>(task: OneShotTask<Self, S>) -> NonReadTask<A, S> {
-        NonReadTask::WriteFileBlock(task)
+        FileTask::WriteBlock(task).into()
     }
 }

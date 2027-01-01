@@ -57,11 +57,11 @@ use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::error::{FrameError, LinkFault, ParseError};
 use crate::link::header::{ControlField, Header};
 use crate::link::{EndpointAddress, LinkRole, test_data};
+use crate::master::OpenFileRequest;
 use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
 use crate::master::poll::PollId;
-use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::test_fixtures::{Slot, TestCompletions, TestSink};
 use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,

@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use super::*;
+use crate::app::FileStatus;
 use scursor::ReadCursor;
 
 /// Group 70 Variation 4 - file command status

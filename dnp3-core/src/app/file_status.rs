@@ -43,6 +43,7 @@ pub enum FileStatus {
     Other(u8),
 }
 
+#[cfg(feature = "file-transfer")]
 impl FileStatus {
     pub(super) fn new(value: u8) -> Self {
         match value {

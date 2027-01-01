@@ -7,6 +7,7 @@
 pub(crate) mod bit;
 pub(crate) mod bytes;
 pub(crate) mod count;
+#[cfg_attr(not(feature = "file-transfer"), path = "no_free_format.rs")]
 pub(crate) mod free_format;
 #[cfg(test)]
 pub(crate) mod header_identity_tests;

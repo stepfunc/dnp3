@@ -11,6 +11,7 @@ use crate::master::MasterApplication;
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
+use crate::master::tasks::file::FileTask;
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::{AuthKey, OpenFile, OpenMode, TaskType};
 use alloc::string::String;
@@ -134,6 +135,6 @@ impl OneShotRequest for OpenFileRequest {
     }
 
     fn wrap<A: MasterApplication, S: Completions>(task: OneShotTask<Self, S>) -> NonReadTask<A, S> {
-        NonReadTask::OpenFile(task)
+        FileTask::Open(task).into()
     }
 }

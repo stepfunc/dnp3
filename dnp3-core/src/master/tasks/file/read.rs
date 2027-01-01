@@ -16,7 +16,7 @@ use crate::master::completion::{Complete, Completions};
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::{BlockNumber, FileErrorDetail};
 use crate::master::tasks::file::directory::{DirectoryReader, DirectoryResult};
-use crate::master::tasks::{NonReadTask, ResponseTask, SolicitedTask, Step, Task};
+use crate::master::tasks::{ResponseTask, SolicitedTask, Step, Task};
 use crate::master::{AuthKey, FileCredentials, FileHandle};
 use crate::master::{FileAction, FileReadConfig, FileReader, MasterApplication};
 use alloc::boxed::Box;
@@ -209,7 +209,7 @@ impl<A: MasterApplication, S: Completions>
     From<FileReadTask<A::FileReader, S::Sink<DirectoryResult>>> for Task<A, S>
 {
     fn from(value: FileReadTask<A::FileReader, S::Sink<DirectoryResult>>) -> Self {
-        Task::Solicited(SolicitedTask::NonRead(NonReadTask::FileRead(value)))
+        Task::Solicited(SolicitedTask::NonRead(FileTask::Read(value).into()))
     }
 }
 
@@ -259,9 +259,10 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
     }
 
     /// Handle the response to the last request
+    // borrowed, since a copy would add 88 bytes to the future of the master's `Input::handle`
     pub(crate) async fn on_response(
         &mut self,
-        response: Response<'_>,
+        response: &Response<'_>,
     ) -> Result<Step<()>, FileErrorDetail> {
         let header = response
             .get_only_object_header()
@@ -502,7 +503,7 @@ mod tests {
     use crate::app::parse::options::ParseOptions;
     use crate::app::parse::parser::ParsedFragment;
     use crate::app::request::file::FreeFormat;
-    use crate::app::{FileType, Group70Var4, Group70Var5, Group70Var7, Timestamp};
+    use crate::app::{FileStatus, FileType, Group70Var4, Group70Var5, Group70Var7, Timestamp};
     use crate::master::NoReader;
     use crate::master::test_fixtures::test_result;
     use crate::util::test_support::ready_now;
@@ -539,7 +540,7 @@ mod tests {
             .unwrap()
             .to_response()
             .unwrap();
-        task.on_response(response).await
+        task.on_response(&response).await
     }
 
     // catches a directory read that reads with the application's file reader, which an

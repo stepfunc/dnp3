@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use super::*;
+use crate::app::FileStatus;
 use crate::app::enum_tests::check_wire_table;
 
 const FILE_STATUS: &[(FileStatus, u8)] = &[

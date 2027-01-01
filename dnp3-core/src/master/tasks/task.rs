@@ -16,7 +16,6 @@ use crate::master::error::{
     TimeSyncError, TimeSyncErrorDetail,
 };
 use crate::master::extract::{Delivered, ProcessableResponse, extract_measurements};
-use crate::master::file::{FileError, FileErrorDetail};
 use crate::master::poll::ActivePoll;
 use crate::master::request::Classes;
 use crate::master::tasks::auto::AutoTask;
@@ -28,13 +27,7 @@ use crate::master::tasks::time::{PendingTimeSync, TimeSyncSink, TimeSyncTask};
 use crate::master::{MasterApplication, ReadAction, ReadType, TaskType};
 
 use crate::master::tasks::empty_response::EmptyResponseRequest;
-use crate::master::tasks::file::authenticate::AuthFileRequest;
-use crate::master::tasks::file::close::CloseFileRequest;
-use crate::master::tasks::file::directory::DirectoryResult;
-use crate::master::tasks::file::get_info::GetFileInfoRequest;
-use crate::master::tasks::file::open::OpenFileRequest;
-use crate::master::tasks::file::read::FileReadTask;
-use crate::master::tasks::file::write_block::WriteBlockRequest;
+use crate::master::tasks::file::FileTask;
 use crate::transport::FragmentAddr;
 
 /// The sink of the family `S` for the result of a task that reports only how it ended
@@ -219,23 +212,6 @@ impl RequestError for TimeSyncErrorDetail {
     }
 }
 
-impl RequestError for FileErrorDetail {
-    type Public = FileError;
-
-    fn task_error(self) -> TaskErrorDetail {
-        match self {
-            FileErrorDetail::Task(err) => err,
-            FileErrorDetail::WrongHandle
-            | FileErrorDetail::BadBlockNum
-            | FileErrorDetail::BadBlockSize => TaskErrorDetail::UnexpectedResponseHeaders,
-            FileErrorDetail::BadStatus(_)
-            | FileErrorDetail::NoPermission
-            | FileErrorDetail::AbortByUser
-            | FileErrorDetail::MaxLengthExceeded => TaskErrorDetail::OperationFailed,
-        }
-    }
-}
-
 /// What a response leaves of a non-read task: the task, if it has another request to send, or
 /// nothing once it's done, or the error it failed with. Its requester was told of either end
 pub(crate) type Responded<A, S> = Result<Option<NonReadTask<A, S>>, TaskErrorDetail>;
@@ -266,7 +242,7 @@ where
     }
 }
 
-fn fail<T: ResponseTask>(task: T, err: TaskErrorDetail) {
+pub(super) fn fail<T: ResponseTask>(task: T, err: TaskErrorDetail) {
     task.complete(Err(err.into()))
 }
 
@@ -361,18 +337,15 @@ pub(crate) enum NonReadTask<A: MasterApplication, S: Completions> {
     Restart(OneShotTask<RestartType, S>),
     /// Generic task for anything that doesn't have response object headers
     EmptyResponseTask(OneShotTask<EmptyResponseRequest, S>),
-    /// Read file from the outstation, or a directory's listing
-    FileRead(FileReadTask<A::FileReader, S::Sink<DirectoryResult>>),
-    /// Send username/password and get back an auth key
-    AuthFile(OneShotTask<AuthFileRequest, S>),
-    /// Open a file on the outstation
-    OpenFile(OneShotTask<OpenFileRequest, S>),
-    /// Close a file on the outstation
-    CloseFile(OneShotTask<CloseFileRequest, S>),
-    /// Write a file block
-    WriteFileBlock(OneShotTask<WriteBlockRequest, S>),
-    /// get info about a file
-    GetFileInfo(OneShotTask<GetFileInfoRequest, S>),
+    /// a file request
+    File(FileTask<A, S>),
+}
+
+// what makes a `File`, in every build: without file transfer nothing else would
+impl<A: MasterApplication, S: Completions> From<FileTask<A, S>> for NonReadTask<A, S> {
+    fn from(value: FileTask<A, S>) -> Self {
+        Self::File(value)
+    }
 }
 
 impl<A: MasterApplication, S: Completions> RequestWriter for SolicitedTask<A, S> {
@@ -419,12 +392,7 @@ impl<A: MasterApplication, S: Completions> RequestWriter for NonReadTask<A, S> {
             NonReadTask::TimeSync(t) => t.write(writer),
             NonReadTask::Restart(t) => t.write(writer),
             NonReadTask::EmptyResponseTask(t) => t.write(writer),
-            NonReadTask::FileRead(t) => t.write(writer),
-            NonReadTask::GetFileInfo(t) => t.write(writer),
-            NonReadTask::OpenFile(t) => t.write(writer),
-            NonReadTask::CloseFile(t) => t.write(writer),
-            NonReadTask::WriteFileBlock(t) => t.write(writer),
-            NonReadTask::AuthFile(t) => t.write(writer),
+            NonReadTask::File(t) => t.write(writer),
         }
     }
 }
@@ -565,12 +533,7 @@ impl<A: MasterApplication, S: Completions> NonReadTask<A, S> {
             Self::TimeSync(task) => (task.task_type(), task.function()),
             Self::Restart(task) => (task.task_type(), task.function()),
             Self::EmptyResponseTask(task) => (task.task_type(), task.function()),
-            Self::FileRead(task) => (task.task_type(), task.function()),
-            Self::GetFileInfo(task) => (task.task_type(), task.function()),
-            Self::OpenFile(task) => (task.task_type(), task.function()),
-            Self::CloseFile(task) => (task.task_type(), task.function()),
-            Self::WriteFileBlock(task) => (task.task_type(), task.function()),
-            Self::AuthFile(task) => (task.task_type(), task.function()),
+            Self::File(task) => task.identity(),
         }
     }
 
@@ -582,12 +545,7 @@ impl<A: MasterApplication, S: Completions> NonReadTask<A, S> {
             Self::Auto(_) => {}
             Self::Restart(task) => fail(task, err),
             Self::EmptyResponseTask(task) => fail(task, err),
-            Self::FileRead(task) => fail(task, err),
-            Self::GetFileInfo(task) => fail(task, err),
-            Self::OpenFile(task) => fail(task, err),
-            Self::CloseFile(task) => fail(task, err),
-            Self::WriteFileBlock(task) => fail(task, err),
-            Self::AuthFile(task) => fail(task, err),
+            Self::File(task) => task.on_task_error(err),
         }
     }
 }

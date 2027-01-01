@@ -27,6 +27,8 @@
 //!   allocates. The application here refuses every one, so all that comes before is checked
 //! - async, with every default feature: all but `handle`
 //!
+//! All three have file transfer, whose objects a request can carry.
+//!
 //! Neither has logging, since the check can't see into a logger. The callbacks here can't panic.
 //! It uses the public API only, and shares the modules that draw values from the input with the
 //! harnesses inside the crate (`src/no_panic_check`).

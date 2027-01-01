@@ -4,9 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Without device attributes, a request for one is a request for an object the outstation doesn't know
+//! Without the feature a group of objects belongs to, a request for one is a request for an object
+//! the outstation doesn't know
 
-#![cfg(not(feature = "device-attributes"))]
+#![cfg(not(all(feature = "device-attributes", feature = "file-transfer")))]
 
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
@@ -36,6 +37,11 @@ const ANALOG_INPUT_0: &[u8] = &[30, 1, 0x00, 0, 0];
 const CLEAR_RESTART: &[u8] = &[80, 1, 0x00, 7, 7, 0];
 /// a group that no standard object has
 const UNKNOWN: u8 = 250;
+/// the groups that are features, and whether this build has them
+const FEATURES: [(u8, bool); 2] = [
+    (0, cfg!(feature = "device-attributes")),
+    (70, cfg!(feature = "file-transfer")),
+];
 
 const START: MonotonicTime = MonotonicTime::from_elapsed(Duration::ZERO);
 
@@ -141,7 +147,7 @@ const HEADERS: &[&[u8]] = &[
 /// A header of `group` alone, and before and after a header that the outstation supports
 fn requests(group: u8, supported: &[u8]) -> Vec<Vec<u8>> {
     let mut requests = Vec::new();
-    for variation in [0, 1, 240, 254, 255] {
+    for variation in [0, 1, 2, 3, 4, 5, 6, 7, 8, 240, 254, 255] {
         for header in HEADERS {
             let object = [&[group, variation][..], header].concat();
             requests.push([supported, &object].concat());
@@ -161,12 +167,14 @@ fn answers_as_for_an_unknown_object() {
         (ASSIGN_CLASS, CLEAR_RESTART),
     ] {
         let unknown = requests(UNKNOWN, supported);
-        for (request, unknown) in requests(0, supported).iter().zip(&unknown) {
-            assert_eq!(
-                answer(function, request),
-                answer(function, unknown),
-                "function {function}, objects {request:?}"
-            );
+        for (group, _) in FEATURES.iter().filter(|(_, present)| !present) {
+            for (request, unknown) in requests(*group, supported).iter().zip(&unknown) {
+                assert_eq!(
+                    answer(function, request),
+                    answer(function, unknown),
+                    "function {function}, objects {request:?}"
+                );
+            }
         }
     }
 }

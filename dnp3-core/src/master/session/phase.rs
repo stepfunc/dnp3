@@ -1226,21 +1226,13 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
                     result.map(|()| None)
                 }
                 T::TimeSync(task) => association.respond_time_sync(now, task, response),
-                T::FileRead(mut task) => {
-                    let step = task.on_response(response).await;
-                    proceed(task, step, T::FileRead)
-                }
+                T::File(task) => task.respond(response).await,
                 T::Command(mut task) => {
                     let step = task.step(response);
                     proceed(task, step, T::Command)
                 }
                 T::Restart(task) => task.respond(response),
                 T::EmptyResponseTask(task) => task.respond(response),
-                T::GetFileInfo(task) => task.respond(response),
-                T::OpenFile(task) => task.respond(response),
-                T::CloseFile(task) => task.respond(response),
-                T::WriteFileBlock(task) => task.respond(response),
-                T::AuthFile(task) => task.respond(response),
             };
 
             after_response(self.meta, seq, associations, response, result)
@@ -1548,21 +1540,9 @@ mod no_panic_steps {
                 let step = task.step(response);
                 proceed(task, step, T::Command)
             }
-            T::FileRead(mut task) => {
-                let step = task.run_steps(response);
-                proceed(task, step, T::FileRead)
-            }
+            T::File(task) => task.run_steps(response),
             T::Restart(task) => task.respond(response),
             T::EmptyResponseTask(task) => task.respond(response),
-            // the information about a file allocates its name
-            task @ T::GetFileInfo(_) => {
-                association.fail_non_read(task, TaskErrorDetail::UnexpectedResponseHeaders);
-                Err(TaskErrorDetail::UnexpectedResponseHeaders)
-            }
-            T::OpenFile(task) => task.respond(response),
-            T::CloseFile(task) => task.respond(response),
-            T::WriteFileBlock(task) => task.respond(response),
-            T::AuthFile(task) => task.respond(response),
         };
         after_response(meta, seq, associations, response, result)
     }

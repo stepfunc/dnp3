@@ -40,13 +40,15 @@ proptest = { version = "1.12", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 
 [features]
-default = ["master", "outstation", "device-attributes"]
+default = ["master", "outstation", "device-attributes", "file-transfer"]
 # the tests need every default feature
 # the two roles: a build needs at least one
 master = []
 outstation = []
 # device attributes (group 0): an outstation's definitions, and the ones a master reads and writes
 device-attributes = []
+# file transfer (group 70): a master's requests and the objects
+file-transfer = []
 # make the application's callbacks, and the `handle` that calls them, plain functions instead of async
 # ones. It changes the API rather than adding to it, so it's off by default, and the tests need it off
 blocking = ["dep:maybe-async"]

@@ -6,13 +6,16 @@
 
 pub(crate) use task::*;
 
+// first, so the documentation of `UserRequest` lists its file requests last
+pub(crate) mod user_request;
+
 pub(crate) mod auto;
 pub(crate) mod command;
 pub(crate) mod command_no_ack;
 pub(crate) mod empty_response;
+#[cfg_attr(not(feature = "file-transfer"), path = "no_file.rs")]
 pub(crate) mod file;
 pub(crate) mod read;
 pub(crate) mod restart;
 mod task;
 pub(crate) mod time;
-pub(crate) mod user_request;

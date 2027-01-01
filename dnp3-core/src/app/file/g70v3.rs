@@ -95,7 +95,7 @@ impl<'a> Group70Var3<'a> {
         }
         let file_name_length = cursor.read_u16_le()?;
 
-        let time_of_creation = Timestamp::read(cursor)?;
+        let time_of_creation = Timestamp::new(cursor.read_u48_le()?);
         let permissions = Permissions::read(cursor)?;
         let auth_key = cursor.read_u32_le()?;
         let file_size = cursor.read_u32_le()?;
