@@ -131,15 +131,16 @@
 //! ## Input: run the callbacks that can wait
 //!
 //! [`Action::Input`] carries an [`Input`]: a fragment or a link-layer message is ready for the
-//! core. Call the input's `handle` with the time, and run the future it returns to completion.
+//! core. Call the input's `handle` with the time, and run the future it returns to completion. With
+//! the `blocking` feature, `handle` is a plain function, and the call is all there is to do.
 //! That future runs the application's callbacks that can suspend, such as a master's
 //! [`ReadHandler::end_fragment`] or an outstation's [`OutstationApplication::operate_crob`].
 //!
 //! - Never race the future. Dropping it partway loses the input and cuts the callbacks off. A
 //!   request to stop waits until it finishes.
 //! - Nothing is read or written and no timer runs until the callbacks return, so keep them short.
-//! - On a blocking thread or bare metal, enable the `blocking` feature, as the examples do. Then
-//!   the callbacks and `handle` are plain functions, and there's no future to run.
+//! - On a blocking thread or bare metal, enable the `blocking` feature, as the examples do. The
+//!   callbacks are plain functions then too.
 //!
 //! Callbacks that don't suspend, and a master's completion sinks, can run inside any call into a
 //! core, not only `handle`. Don't hold a lock they take across any call into a core.

@@ -258,7 +258,10 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>
     /// Process the input that arrived at `now`, staging any response to be returned by the next
     /// [`Session::poll`]
     ///
-    /// Dropping the future before it's first polled leaves the input ready. Dropping it while it
+    /// With the `blocking` feature this is a plain function, which returns once the input is
+    /// processed.
+    ///
+    /// Otherwise, dropping the future before it's first polled leaves the input ready. Dropping it while it
     /// awaits a callback abandons the input and resets that outstation's protocol state at the
     /// next poll.
     pub fn handle(self, now: Now) -> impl Future<Output = ()> + 'a {

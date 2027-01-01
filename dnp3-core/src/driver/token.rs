@@ -67,7 +67,7 @@ pub enum Action<'a, C: Core> {
         /// the bytes to write
         tx: Transmit<'a, C>,
     },
-    /// A fragment or link-layer message is ready: run the future its `handle` returns to
+    /// A fragment or link-layer message is ready: call its `handle`, and run the future it returns, if any, to
     /// completion, and never race it.
     #[non_exhaustive]
     Input {
