@@ -22,9 +22,8 @@
 use core::hint::black_box;
 
 use super::Source;
-use super::encode::{
-    block_number, credentials, dead_band_header, file_handle, open_mode, permissions,
-};
+use super::files::{block_number, credentials, file_handle, open_mode, permissions};
+use super::requests::dead_band_header;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::app::response::parse::Response;
@@ -91,7 +90,7 @@ fn one_shot_with_response<R: OneShotRequest>(request: &R, source: &mut Source) {
     with_response(source, |response| one_shot(request, response));
 }
 
-pub(super) fn file_config(source: &mut Source) -> FileReadConfig {
+fn file_config(source: &mut Source) -> FileReadConfig {
     FileReadConfig::new()
         .max_block_size(source.u16())
         .max_file_size(source.len())

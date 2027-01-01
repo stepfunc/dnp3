@@ -20,9 +20,10 @@
 //! codegen unit, which the optimizer needs to see through calls into other crates. The
 //! [`encode`] module does the same for the encoders, [`queue`] for the bounded queue,
 //! [`respond`] for the outstation's selection and writing of responses, [`control`] for its
-//! echo of controls, and, in a build without logging, `master_session` for the steps of a master's
-//! session. An outstation's session is checked from outside the crate, by
-//! `tests/no_panic_outstation.rs`, which shares the modules that draw values from the input. [`format_rfc3339`] checks the
+//! echo of controls, and, in a build without logging, `responses` for what a master makes of the
+//! responses to its requests. The sessions of a master and of an outstation are checked from outside
+//! the crate, by `tests/no_panic_master.rs` and `tests/no_panic_outstation.rs`, which share the
+//! modules that draw values from the input (`times` is only theirs). [`format_rfc3339`] checks the
 //! RFC 3339 UTC timestamp formatter for any `u64` millisecond count.
 //!
 //! The job links through `.github/scripts/no-panic-check.sh`, which then lists the binary's tests
@@ -36,22 +37,21 @@
 #[cfg(not(panic = "unwind"))]
 compile_error!("the no-panic check requires panic unwinding");
 
-use crate::{app, driver, outstation};
+use crate::{app, driver, master, outstation};
 use input::{Source, input};
 
 mod attributes;
 mod control;
 mod database;
 mod encode;
+mod files;
 mod input;
 mod parsers;
 mod queue;
+mod reader;
+mod requests;
 mod respond;
 mod rfc3339;
 // a logger's callsites can panic as far as the check can tell
 #[cfg(not(any(feature = "tracing", feature = "log")))]
-mod master_session;
-#[cfg(not(any(feature = "tracing", feature = "log")))]
 mod responses;
-#[cfg(not(any(feature = "tracing", feature = "log")))]
-mod times;

@@ -35,11 +35,16 @@ no_panic_check::respond::responses_with_unknown_input: test
 no_panic_check::rfc3339::rfc3339_with_unknown_input: test'
 check "$harnesses" --lib --features std,tracing no_panic_check::
 
-# without logging, which the check can't see into, a master's sessions and what it makes of the
-# responses to its requests too
+# without logging, which the check can't see into, what a master makes of the responses to its
+# requests too
 check "$harnesses
-no_panic_check::master_session::master_sessions_with_unknown_input: test
 no_panic_check::responses::responses_to_the_master_with_unknown_input: test" --lib --features std no_panic_check::
+
+# a master's sessions: all but the async `handle` with every default feature, then all of it with
+# plain callbacks. File transfer allocates in `handle`, so that build leaves it out
+session='no_panic_master_sessions_with_unknown_input: test'
+check "$session" --test no_panic_master
+check "$session" --test no_panic_master --no-default-features --features master,blocking,device-attributes
 
 # an outstation's sessions: all but the async `handle` with every default feature, then all of it
 # with plain callbacks. Storing a device attribute that a master wrote allocates, so with them the

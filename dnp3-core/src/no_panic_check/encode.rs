@@ -46,18 +46,10 @@ use core::hint::black_box;
 
 use scursor::WriteCursor;
 
-use crate::app::attr::AttrSet;
-use crate::app::control::{
-    CommandStatus, ControlCode, Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4,
-    OpType, TripCloseCode,
-};
 use crate::app::format::write::HeaderWriter;
 use crate::app::request::format::start_request;
 use crate::app::variations::{Group50Var1, Group50Var3};
-use crate::app::{
-    ControlField as AppControlField, FunctionCode, PermissionSet, Permissions, Timestamp, Variation,
-};
-use crate::app::{EventClasses, FreezeInterval};
+use crate::app::{ControlField as AppControlField, FunctionCode, Timestamp};
 use crate::link::format::{Payload, format_data_frame, format_header_only};
 use crate::link::header::{AnyAddress, ControlField, Header as LinkHeader};
 use crate::link::{EndpointAddress, LinkRole};
@@ -72,14 +64,15 @@ use crate::master::tasks::file::write_block::WriteBlockRequest;
 use crate::master::tasks::file::{write_auth, write_close, write_open_read, write_read};
 use crate::master::tasks::restart::RestartType;
 use crate::master::{
-    AuthKey, BlockNumber, Classes, CommandBuilder, CommandHeaders, CommandSupport, DeadBandHeader,
-    EmptyResponseFunction, FileCredentials, FileHandle, OpenMode, ReadRequest, Request,
+    AuthKey, BlockNumber, CommandHeaders, EmptyResponseFunction, FileCredentials, FileHandle,
+    ReadRequest,
 };
 use crate::transport::writer::{Formatted, FrameFormatter, Transmission};
 use crate::transport::{FragmentAddr, Outbound};
 
 use super::Source;
-use super::attributes::attribute;
+use super::files::{block_number, credentials, file_handle, open_mode, permissions};
+use super::requests::{commands, dead_band_header, event_classes, read, request};
 
 /// hand `value`, and anything it refers to, to the optimizer as used
 fn used<T>(value: T) {
@@ -255,196 +248,6 @@ fn link_role(source: &mut Source) -> LinkRole {
     } else {
         LinkRole::OUTSTATION
     }
-}
-
-/// a defined variation, or g0v0, which names no object
-fn variation(source: &mut Source) -> Variation {
-    Variation::lookup(source.u8(), source.u8()).unwrap_or(Variation::Group0(0))
-}
-
-pub(super) fn event_classes(source: &mut Source) -> EventClasses {
-    EventClasses::new(source.bool(), source.bool(), source.bool())
-}
-
-pub(super) fn classes(source: &mut Source) -> Classes {
-    Classes::new(source.bool(), event_classes(source))
-}
-
-pub(super) fn read(source: &mut Source) -> ReadRequest {
-    let len = source.len();
-    (0..len).fold(ReadRequest::new(), |request, _| {
-        let variation = variation(source);
-        match source.u8() % 7 {
-            0 => request.add_all_objects(variation),
-            1 => request.add_one_byte_range(variation, source.u8(), source.u8()),
-            2 => request.add_two_byte_range(variation, source.u16(), source.u16()),
-            3 => request.add_one_byte_limited_count(variation, source.u8()),
-            4 => request.add_two_byte_limited_count(variation, source.u16()),
-            5 => request.add_device_attribute(source.u8(), AttrSet::new(source.u8())),
-            _ => request.add_classes(classes(source)),
-        }
-    })
-}
-
-pub(super) fn request(source: &mut Source) -> Request {
-    let len = source.len();
-    (0..len).fold(Request::new(), |request, _| {
-        let variation = variation(source);
-        match source.u8() % 7 {
-            0 => request.add_all_objects(variation),
-            1 => request.add_one_byte_range(variation, source.u8(), source.u8()),
-            2 => request.add_two_byte_range(variation, source.u16(), source.u16()),
-            3 => request.add_one_byte_limited_count(variation, source.u8()),
-            4 => request.add_two_byte_limited_count(variation, source.u16()),
-            5 => request.add_freeze_interval(FreezeInterval::new(
-                Timestamp::new(source.u64()),
-                source.u32(),
-            )),
-            _ => request.add_attribute(attribute(source)),
-        }
-    })
-}
-
-/// a control code with each field defined or not, including the undefined values that alias a
-/// defined one, which `ControlCode::from` never produces
-fn control_code(source: &mut Source) -> ControlCode {
-    let tcc = source.u8();
-    let op_type = source.u8();
-    ControlCode {
-        tcc: if source.bool() {
-            TripCloseCode::from(tcc)
-        } else {
-            TripCloseCode::Unknown(tcc)
-        },
-        clear: source.bool(),
-        queue: source.bool(),
-        op_type: if source.bool() {
-            OpType::from(op_type)
-        } else {
-            OpType::Unknown(op_type)
-        },
-    }
-}
-
-/// a status with any value, including the undefined values that alias a defined one, which
-/// `CommandStatus::from` never produces
-fn status(source: &mut Source) -> CommandStatus {
-    let value = source.u8();
-    if source.bool() {
-        CommandStatus::from(value)
-    } else {
-        CommandStatus::Unknown(value)
-    }
-}
-
-/// add `command` with an 8 or 16-bit index
-fn add<T>(builder: &mut CommandBuilder, source: &mut Source, command: T)
-where
-    CommandBuilder: CommandSupport<T>,
-{
-    if source.bool() {
-        builder.add_u8(command, source.u8());
-    } else {
-        builder.add_u16(command, source.u16());
-    }
-}
-
-pub(super) fn commands(source: &mut Source) -> CommandHeaders {
-    let mut builder = CommandBuilder::new();
-    let len = source.len();
-    for _ in 0..len {
-        match source.u8() % 6 {
-            0 => {
-                let command = Group12Var1 {
-                    code: control_code(source),
-                    count: source.u8(),
-                    on_time: source.u32(),
-                    off_time: source.u32(),
-                    status: status(source),
-                };
-                add(&mut builder, source, command);
-            }
-            1 => {
-                let command = Group41Var1 {
-                    value: source.u32().cast_signed(),
-                    status: status(source),
-                };
-                add(&mut builder, source, command);
-            }
-            2 => {
-                let command = Group41Var2 {
-                    value: source.u16().cast_signed(),
-                    status: status(source),
-                };
-                add(&mut builder, source, command);
-            }
-            3 => {
-                let command = Group41Var3 {
-                    value: f32::from_bits(source.u32()),
-                    status: status(source),
-                };
-                add(&mut builder, source, command);
-            }
-            4 => {
-                let command = Group41Var4 {
-                    value: f64::from_bits(source.u64()),
-                    status: status(source),
-                };
-                add(&mut builder, source, command);
-            }
-            _ => builder.finish_header(),
-        }
-    }
-    builder.build()
-}
-
-pub(super) fn dead_band_header(source: &mut Source) -> DeadBandHeader {
-    match source.u8() % 6 {
-        0 => DeadBandHeader::group34_var1_u8(source.many(|x| (x.u8(), x.u16()))),
-        1 => DeadBandHeader::group34_var1_u16(source.many(|x| (x.u16(), x.u16()))),
-        2 => DeadBandHeader::group34_var2_u8(source.many(|x| (x.u8(), x.u32()))),
-        3 => DeadBandHeader::group34_var2_u16(source.many(|x| (x.u16(), x.u32()))),
-        4 => DeadBandHeader::group34_var3_u8(source.many(|x| (x.u8(), f32::from_bits(x.u32())))),
-        _ => DeadBandHeader::group34_var3_u16(source.many(|x| (x.u16(), f32::from_bits(x.u32())))),
-    }
-}
-
-pub(super) fn credentials(source: &mut Source) -> FileCredentials {
-    FileCredentials {
-        user_name: source.string(),
-        password: source.string(),
-    }
-}
-
-fn permission_set(source: &mut Source) -> PermissionSet {
-    PermissionSet {
-        execute: source.bool(),
-        write: source.bool(),
-        read: source.bool(),
-    }
-}
-
-pub(super) fn permissions(source: &mut Source) -> Permissions {
-    Permissions {
-        world: permission_set(source),
-        group: permission_set(source),
-        owner: permission_set(source),
-    }
-}
-
-pub(super) fn open_mode(source: &mut Source) -> OpenMode {
-    match source.u8() % 2 {
-        0 => OpenMode::Write,
-        _ => OpenMode::Append,
-    }
-}
-
-pub(super) fn file_handle(source: &mut Source) -> FileHandle {
-    FileHandle::new(source.u32())
-}
-
-pub(super) fn block_number(source: &mut Source) -> BlockNumber {
-    BlockNumber::from_raw(source.u32())
 }
 
 fn auto(source: &mut Source) -> AutoTask {

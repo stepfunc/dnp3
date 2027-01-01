@@ -4,91 +4,93 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Links a master's session steps with associations, polls, requests, bytes received and times the
-//! compiler can't know.
+//! Links a master's whole session with associations, polls, requests, bytes received, times and
+//! answers of the application that the compiler can't know.
 //!
-//! Checked, for a master with up to 3 associations on a stream or UDP:
+//! The functions marked `no_panic` are the entry points, and everything they call is checked with
+//! them, for every input: the link fails if the optimizer can't remove every path to a panic from
+//! one of them. Checked, for a master with up to 3 associations on a stream or UDP:
 //!
 //! - [`poll`]: everything `Session::poll` does. That's the receive side, the choice of the next
 //!   task, response timeouts, and the formatting of requests, confirms and their frames
 //! - [`written`] and [`received`]: what the I/O code reports back, with any count of bytes read
 //! - [`begin`] and [`end`]: the start and the end of a session, which fails what was in progress
-//! - [`steps`]: the functions `Input::handle` calls to parse a fragment, to match a response to its
-//!   request and check it, and to go on with the task or end it
+//! - [`handle`]: everything `Input::handle` does with a fragment: parsing it, matching a response to
+//!   its request and checking it, passing its measurements to a reader that reads them all, the
+//!   calls to the application, what its answers lead to, and what the master does next. Only with
+//!   plain callbacks (`blocking`)
 //!
-//! `Input::handle` itself can't be checked, since an `async fn` checks that it isn't polled again
-//! once it's done. So code written directly in the async functions isn't covered, nor are the
-//! callbacks, nor a directory's listing and the information about a file, which allocate. Passing
-//! a response's measurements to the handler isn't either, but [`super::parsers`] checks the
-//! extraction of each header. `handle` is called between the polls, for some inputs instead of
-//! [`steps`], and leaves the session in the states a response does.
+//! It's linked in two builds:
+//!
+//! - blocking, without file transfer: all of the above
+//! - async, with every default feature: all but `handle`
+//!
+//! With file transfer `handle` allocates, for a directory's listing and the information about a
+//! file, so it can't be checked whole. What a master makes of the responses to its file requests is
+//! checked apart from a session, in `src/no_panic_check/responses.rs`.
 //!
 //! Adding and removing associations and polls, and making requests, allocate, so they aren't
-//! checked either. Only built without logging, since the check can't see into a logger. The
-//! callbacks here can't panic.
+//! checked. Neither build has logging, since the check can't see into a logger. The callbacks here
+//! can't panic. It uses the public API only, and shares the modules that draw values from the input
+//! with the harnesses inside the crate (`src/no_panic_check`).
+//!
+//! The library has two functions inlined for this check only, `ReadProgress::on_fragment` and
+//! `Started::on_response`. The optimizer removes their paths to a panic too late to tell their
+//! caller, so the link would fail though neither can panic.
 
-use core::future::{Future, ready};
+#![cfg(dnp3_no_panic)]
+
 use core::hint::black_box;
 use core::num::NonZeroU16;
+#[cfg(not(feature = "blocking"))]
 use core::pin::pin;
+#[cfg(not(feature = "blocking"))]
 use core::task::{Context, Waker};
 
-use super::Source;
-use super::encode::{
-    block_number, classes, commands, credentials, dead_band_header, event_classes, file_handle,
-    open_mode, permissions, read, request,
+use dnp3_core::app::{BufferSize, FunctionCode, RetryStrategy, Sequence, Timestamp};
+use dnp3_core::driver::{
+    Action, EndReason, Input, LinkIdentity, MonotonicTime, Now, PhysAddr, Read, Transmit,
 };
-use super::responses::file_config;
-use super::times::{maybe, now, period};
-use crate::app::{BufferSize, FunctionCode, ResponseHeader, RetryStrategy, Sequence, Timestamp};
-use crate::driver::{Action, EndReason, Input, LinkIdentity, Now, PhysAddr, Read, Transmit};
-use crate::link::constant::LINK_HEADER_LENGTH;
-use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
-use crate::master::*;
+use dnp3_core::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
+use dnp3_core::master::*;
+use dnp3_core::{app, driver, master};
 
-type Core = Master<App, Sink>;
-type MasterSession<'a> = Session<'a, App, Sink>;
+use input::Source;
+use reader::Reads;
+use requests::{classes, commands, dead_band_header, event_classes, read, request};
+use times::{duration, maybe, now, period};
 
-/// An application, and a reader of measurements and files, with answers the compiler can't know
-struct App(u8);
+#[path = "../src/no_panic_check/attributes.rs"]
+mod attributes;
+#[cfg(feature = "file-transfer")]
+#[path = "../src/no_panic_check/files.rs"]
+mod files;
+#[path = "../src/no_panic_check/input.rs"]
+mod input;
+#[path = "../src/no_panic_check/reader.rs"]
+mod reader;
+#[path = "../src/no_panic_check/requests.rs"]
+mod requests;
+#[path = "../src/no_panic_check/times.rs"]
+mod times;
 
-impl App {
-    fn bit(&self, bit: u8) -> bool {
-        black_box(self.0) & 1u8.wrapping_shl(bit.into()) != 0
-    }
+type Core = Master<Reads, Sink>;
+type MasterSession<'a> = Session<'a, Reads, Sink>;
 
-    fn file_action(&self, bit: u8) -> FileAction {
-        if self.bit(bit) {
-            FileAction::Abort
-        } else {
-            FileAction::Continue
-        }
-    }
+fn file_action() -> FileAction {
+    black_box(FileAction::Continue)
 }
 
-impl ReadHandler for App {
-    fn end_fragment(
-        &mut self,
-        _read_type: ReadType,
-        _header: ResponseHeader,
-    ) -> impl Future<Output = ReadAction> {
-        ready(if self.bit(0) {
-            ReadAction::Abort
-        } else {
-            ReadAction::Continue
-        })
-    }
-}
-
-impl FileReader for App {
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
+impl FileReader for Reads {
     fn opened(&mut self, size: u32) -> FileAction {
         black_box(size);
-        self.file_action(1)
+        file_action()
     }
 
-    fn block_received(&mut self, block: u32, data: &[u8]) -> impl Future<Output = FileAction> {
+    async fn block_received(&mut self, block: u32, data: &[u8]) -> FileAction {
         black_box((block, data));
-        ready(self.file_action(2))
+        file_action()
     }
 
     fn aborted(&mut self, err: FileError) {
@@ -98,16 +100,14 @@ impl FileReader for App {
     fn completed(&mut self) {}
 }
 
-impl MasterApplication for App {
+/// An application that answers with values the compiler can't know, so the optimizer keeps the code
+/// for every answer
+impl MasterApplication for Reads {
     type RequestReader = Self;
     type FileReader = Self;
 
     fn current_time(&self, clock_time: Option<Timestamp>) -> Option<Timestamp> {
-        if self.bit(3) {
-            clock_time
-        } else {
-            Some(Timestamp::new(black_box(0)))
-        }
+        black_box(clock_time)
     }
 
     fn on_task_start(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {
@@ -120,6 +120,10 @@ impl MasterApplication for App {
 
     fn on_task_fail(&mut self, task_type: TaskType, error: TaskError) {
         black_box((task_type, error));
+    }
+
+    fn on_unsolicited_response(&mut self, is_duplicate: bool, seq: Sequence) {
+        black_box((is_duplicate, seq));
     }
 }
 
@@ -149,7 +153,6 @@ fn written(tx: Transmit<'_, Core>, now: Now) {
     tx.written(now);
 }
 
-/// Copy as much of `bytes` as fits into the read's space, and report `count` bytes
 #[no_panic::no_panic]
 #[inline(never)]
 fn received(mut read: Read<'_, Core>, bytes: &[u8], count: usize, source: PhysAddr) {
@@ -167,23 +170,28 @@ fn begin(master: &mut Core, identity: Option<LinkIdentity>) -> MasterSession<'_>
 
 #[no_panic::no_panic]
 #[inline(never)]
-fn end(session: MasterSession<'_>, reason: EndReason) {
-    black_box(
-        session
-            .end(reason)
-            .refusal(EndpointAddress::raw(black_box(1))),
-    );
+fn end(session: MasterSession<'_>, reason: EndReason, address: EndpointAddress) {
+    black_box(session.end(reason).refusal(address));
 }
 
+#[cfg(feature = "blocking")]
 #[no_panic::no_panic]
 #[inline(never)]
-fn steps(input: Input<'_, Core>, now: Now) {
-    input.run_steps(now);
+fn handle(input: Input<'_, Core>, now: Now) {
+    input.handle(now);
 }
 
+/// Not checked: an `async fn` checks that it isn't polled again once it's done. It leaves the
+/// session in the states that a response does, which the next poll starts from
+#[cfg(not(feature = "blocking"))]
 fn handle(input: Input<'_, Core>, now: Now) {
     let mut context = Context::from_waker(Waker::noop());
     black_box(pin!(input.handle(now)).poll(&mut context).is_ready());
+}
+
+/// Any address but a reserved one, which an application can't construct
+fn address(source: &mut Source) -> EndpointAddress {
+    EndpointAddress::try_new(source.u16()).unwrap_or(EndpointAddress::try_new(1).unwrap())
 }
 
 fn time_sync(source: &mut Source) -> TimeSyncProcedure {
@@ -208,7 +216,17 @@ fn association_config(source: &mut Source) -> AssociationConfig {
         .max_queued_user_requests(NonZeroU16::new(source.u16()).unwrap_or(NonZeroU16::MIN))
 }
 
-fn file_request(source: &mut Source) -> UserRequest<App, Sink> {
+#[cfg(feature = "file-transfer")]
+fn file_config(source: &mut Source) -> FileReadConfig {
+    FileReadConfig::new()
+        .max_block_size(source.u16())
+        .max_file_size(source.len())
+}
+
+#[cfg(feature = "file-transfer")]
+fn file_request(source: &mut Source) -> UserRequest<Reads, Sink> {
+    use files::{block_number, credentials, file_handle, open_mode, permissions};
+
     match source.u8() % 7 {
         0 => UserRequest::get_file_auth_key(credentials(source), Sink),
         1 => {
@@ -228,7 +246,7 @@ fn file_request(source: &mut Source) -> UserRequest<App, Sink> {
         5 => {
             let (name, config) = (source.string(), file_config(source));
             let credentials = maybe(source, credentials);
-            UserRequest::read_file(name, config, credentials, App(source.u8()))
+            UserRequest::read_file(name, config, credentials, Reads)
         }
         _ => {
             let (name, config) = (source.string(), file_config(source));
@@ -237,10 +255,15 @@ fn file_request(source: &mut Source) -> UserRequest<App, Sink> {
     }
 }
 
-fn user_request(source: &mut Source) -> UserRequest<App, Sink> {
+#[cfg(not(feature = "file-transfer"))]
+fn file_request(_source: &mut Source) -> UserRequest<Reads, Sink> {
+    UserRequest::warm_restart(Sink)
+}
+
+fn user_request(source: &mut Source) -> UserRequest<Reads, Sink> {
     match source.u8() % 11 {
         0 => UserRequest::read(read(source), Sink),
-        1 => UserRequest::read_with(read(source), App(source.u8()), Sink),
+        1 => UserRequest::read_with(read(source), Reads, Sink),
         2 => {
             let function = FunctionCode::try_from(source.u8())
                 .ok()
@@ -259,12 +282,12 @@ fn user_request(source: &mut Source) -> UserRequest<App, Sink> {
     }
 }
 
-fn setup(source: &mut Source) -> MasterSetup<App, Sink> {
+fn setup(source: &mut Source) -> MasterSetup<Reads, Sink> {
     let mut setup = MasterSetup::new();
     for _ in 0..source.u8() % 4 {
-        let (address, destination) = (EndpointAddress::raw(source.u16()), source.phys_addr());
-        let (config, app) = (association_config(source), App(source.u8()));
-        let start = now(source).monotonic;
+        let (address, destination) = (address(source), source.phys_addr());
+        let (config, app) = (association_config(source), Reads);
+        let start = MonotonicTime::from_elapsed(duration(source));
         if let Ok(mut association) = setup.add_association(address, destination, config, app, start)
         {
             for _ in 0..source.u8() {
@@ -275,8 +298,8 @@ fn setup(source: &mut Source) -> MasterSetup<App, Sink> {
     setup
 }
 
-fn master(source: &mut Source) -> Core {
-    let config = MasterConfig::new(EndpointAddress::raw(source.u16()))
+fn new_master(source: &mut Source) -> Core {
+    let config = MasterConfig::new(address(source))
         .tx_buffer_size(BufferSize::saturating(source.u16().into()))
         .rx_buffer_size(BufferSize::saturating(source.u16().into()))
         .parse_zero_length_strings(source.bool());
@@ -290,26 +313,22 @@ fn master(source: &mut Source) -> Core {
 }
 
 fn identity(source: &mut Source) -> Option<LinkIdentity> {
-    let mut header = [0; LINK_HEADER_LENGTH];
-    for byte in &mut header {
-        *byte = source.u8();
-    }
+    let header = [(); 10].map(|()| source.u8());
     LinkIdentity::from_header(&header).ok()
 }
 
 fn step(session: &mut MasterSession<'_>, source: &mut Source) {
     if source.bool() {
-        let address = EndpointAddress::raw(source.u16());
+        let address = address(source);
         black_box(session.request(address, user_request(source)).is_ok());
     }
     if source.bool() {
-        let address = EndpointAddress::raw(source.u16());
+        let address = address(source);
         black_box(session.manage().remove_association(address).is_some());
     }
     let now = now(source);
     match poll(session, now) {
         Action::Transmit { tx, .. } => written(tx, now),
-        Action::Input { input, .. } if source.bool() => steps(input, now),
         Action::Input { input, .. } => handle(input, now),
         Action::Wait { read, deadline, .. } => {
             black_box(deadline);
@@ -324,16 +343,17 @@ fn step(session: &mut MasterSession<'_>, source: &mut Source) {
 }
 
 #[test]
-fn master_sessions_with_unknown_input() {
-    let data = black_box(super::input());
+fn no_panic_master_sessions_with_unknown_input() {
+    let data = black_box(input::input());
     let mut source = Source(&data);
-    let mut master = master(&mut source);
+    let mut master = new_master(&mut source);
     for _ in 0..source.u8() {
-        let mut session = begin(&mut master, identity(&mut source));
+        let identity = identity(&mut source);
+        let mut session = begin(&mut master, identity);
         for _ in 0..source.len() {
             step(&mut session, &mut source);
         }
         let reason = source.pick(&[EndReason::Disconnected, EndReason::Shutdown]);
-        end(session, reason);
+        end(session, reason, address(&mut source));
     }
 }
