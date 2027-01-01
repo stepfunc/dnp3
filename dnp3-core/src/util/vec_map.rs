@@ -23,9 +23,9 @@ use alloc::vec::Vec;
 /// What it costs: adding or removing a key moves every value after it.
 pub(crate) struct VecMap<K, V> {
     /// in increasing order
-    pub(super) keys: Vec<K>,
+    keys: Vec<K>,
     /// the value of each key, at the same position
-    pub(super) values: Vec<V>,
+    values: Vec<V>,
 }
 
 impl<K, V> Default for VecMap<K, V> {
@@ -62,7 +62,7 @@ impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
     }
 
     /// The position of `key`, or the position to insert it at
-    pub(super) fn find(&self, key: K) -> Result<usize, usize> {
+    fn find(&self, key: K) -> Result<usize, usize> {
         match self.guess(key) {
             Some(position) => Ok(position),
             None => self.keys.binary_search(&key),
@@ -74,6 +74,72 @@ impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
         let first = *self.keys.first()?;
         let position = usize::from(key.into().checked_sub(first.into())?);
         (*self.keys.get(position)? == key).then_some(position)
+    }
+}
+
+/// What only an outstation does with a map, of its points and attributes
+#[cfg(feature = "outstation")]
+impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
+    pub(crate) fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// The first and last keys, or `None` if the map is empty
+    pub(crate) fn ends(&self) -> Option<(K, K)> {
+        Some((*self.keys.first()?, *self.keys.last()?))
+    }
+
+    pub(crate) fn get(&self, key: K) -> Option<&V> {
+        self.values.get(self.find(key).ok()?)
+    }
+
+    /// Add `value` at `key` and return it, or `None` if the key exists, which leaves the map
+    /// unchanged
+    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<&mut V> {
+        self.insert_with(key, || value)
+    }
+
+    /// The entries in order
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (K, &V)> {
+        self.keys.iter().copied().zip(&self.values)
+    }
+
+    /// The entries from `first` through `last` in order, or none if `first` is past `last`
+    pub(crate) fn range(&self, first: K, last: K) -> impl Iterator<Item = (K, &V)> {
+        let (start, end) = self.span(first, last);
+        let keys = self.keys.get(start..end).unwrap_or_default();
+        let values = self.values.get(start..end).unwrap_or_default();
+        keys.iter().copied().zip(values)
+    }
+
+    /// The entries from `first` through `last` in order, with their values mutable, or none if
+    /// `first` is past `last`
+    pub(crate) fn range_mut(&mut self, first: K, last: K) -> impl Iterator<Item = (K, &mut V)> {
+        let (start, end) = self.span(first, last);
+        let keys = self.keys.get(start..end).unwrap_or_default();
+        let values = self.values.get_mut(start..end).unwrap_or_default();
+        keys.iter().copied().zip(values)
+    }
+
+    /// The position of `first`, or of the key after it, and the position after `last`
+    fn span(&self, first: K, last: K) -> (usize, usize) {
+        (
+            self.keys.partition_point(|key| *key < first),
+            self.keys.partition_point(|key| *key <= last),
+        )
+    }
+}
+
+/// What only a master does with a map, of its associations
+#[cfg(feature = "master")]
+impl<K, V> VecMap<K, V> {
+    /// The values, in the order of their keys
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.values.iter_mut()
     }
 }
 
