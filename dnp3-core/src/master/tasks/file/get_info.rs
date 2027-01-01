@@ -26,6 +26,37 @@ impl GetFileInfoRequest {
     pub(crate) fn new(file_name: String) -> Self {
         Self { file_name }
     }
+
+    /// The file's descriptor in `response`, or the error status the outstation reports instead
+    pub(crate) fn descriptor<'a>(
+        response: Response<'a>,
+    ) -> Result<Group70Var7<'a>, FileErrorDetail> {
+        let header = response.get_only_object_header()?;
+
+        match header {
+            ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var7(obj)) => Ok(obj),
+            // the outstation answers with a status object only to report an error
+            ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var4(obj)) => {
+                if obj.status_code == FileStatus::Success {
+                    warn!("File GET_FILE_INFO response has a success status instead of file info");
+                    return Err(TaskErrorDetail::UnexpectedResponseHeaders.into());
+                }
+                warn!(
+                    "Unable to get file info (status code == {:?}): {:?}",
+                    obj.status_code,
+                    OptionalText(obj.text)
+                );
+                Err(FileErrorDetail::BadStatus(obj.status_code))
+            }
+            _ => {
+                warn!(
+                    "File GET_FILE_INFO response contains unexpected variation: {}",
+                    header.variation()
+                );
+                Err(TaskErrorDetail::UnexpectedResponseHeaders.into())
+            }
+        }
+    }
 }
 
 impl OneShotRequest for GetFileInfoRequest {
@@ -53,31 +84,7 @@ impl OneShotRequest for GetFileInfoRequest {
     }
 
     fn parse(&self, response: Response<'_>) -> Result<FileInfo, FileErrorDetail> {
-        let header = response.get_only_object_header()?;
-
-        match header {
-            ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var7(obj)) => Ok(obj.into()),
-            // the outstation answers with a status object only to report an error
-            ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var4(obj)) => {
-                if obj.status_code == FileStatus::Success {
-                    warn!("File GET_FILE_INFO response has a success status instead of file info");
-                    return Err(TaskErrorDetail::UnexpectedResponseHeaders.into());
-                }
-                warn!(
-                    "Unable to get file info (status code == {:?}): {:?}",
-                    obj.status_code,
-                    OptionalText(obj.text)
-                );
-                Err(FileErrorDetail::BadStatus(obj.status_code))
-            }
-            _ => {
-                warn!(
-                    "File GET_FILE_INFO response contains unexpected variation: {}",
-                    header.variation()
-                );
-                Err(TaskErrorDetail::UnexpectedResponseHeaders.into())
-            }
-        }
+        Ok(Self::descriptor(response)?.into())
     }
 
     fn wrap<A: MasterApplication, S: Completions>(task: OneShotTask<Self, S>) -> NonReadTask<A, S> {

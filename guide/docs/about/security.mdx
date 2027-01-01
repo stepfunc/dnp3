@@ -175,8 +175,8 @@ every pull request and release tag.
 * **The async code that calls your callbacks.** The technique can't check async functions. An outstation's is the same
   source as in the build with plain callbacks, where it's proven but for that exception. For a master, the functions
   this code calls are proven, but not the code that connects them.
-* **A few steps that allocate memory:** storing a device attribute that the master wrote, and reading a directory's
-  listing or a file's information.
+* **A few steps that allocate memory:** storing a device attribute that the master wrote, collecting a directory's
+  listing, and copying the listing or a file's information for your application. Parsing them is proven.
 * **Passing a response's measurements to your `ReadHandler`**. Extracting them from each object header is proven.
 * **Changes your application makes** to a database, or to a master's associations and polls.
 * **What surrounds a session:** the tasks that run each channel, I/O and logging.

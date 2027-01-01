@@ -59,7 +59,7 @@ fn parse_directory(data: &[u8]) -> Result<Vec<FileInfo>, FileErrorDetail> {
 }
 
 /// Read every entry in `data`, passing each one to `each`
-fn read_entries<'a, F: FnMut(Group70Var7<'a>)>(
+pub(crate) fn read_entries<'a, F: FnMut(Group70Var7<'a>)>(
     data: &'a [u8],
     mut each: F,
 ) -> Result<(), FileErrorDetail> {

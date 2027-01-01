@@ -52,4 +52,6 @@ mod rfc3339;
 #[cfg(not(any(feature = "tracing", feature = "log")))]
 mod master_session;
 #[cfg(not(any(feature = "tracing", feature = "log")))]
+mod responses;
+#[cfg(not(any(feature = "tracing", feature = "log")))]
 mod times;
