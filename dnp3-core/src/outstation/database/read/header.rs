@@ -4,42 +4,19 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::{AttrSet, var};
 use crate::app::parse::parser::{
     HeaderCollection, HeaderIterator, HeaderOnlyQualifier, ObjectHeader,
 };
-use crate::app::parse::range::Range;
 use crate::app::{FunctionCode, Iin, Iin2, QualifierCode, Timestamp, Variation};
 use crate::outstation::PointType;
 use crate::outstation::database::EventClass;
+use crate::outstation::database::details::attrs::AttrHeader;
 use crate::outstation::database::details::range::static_db::IndexRange;
 use crate::outstation::database::variations::*;
 use crate::outstation::read_log::ReadLog;
 use crate::outstation::target::{Selector, Target};
 
 use super::target;
-
-/// The attribute sets a range names: a parsed range whose stop is a set number, 0 to 255
-#[derive(Copy, Clone)]
-pub(crate) struct SetRange {
-    first: u8,
-    last: u8,
-}
-
-impl SetRange {
-    /// The sets `range` names, if its stop is a set number
-    pub(crate) fn new(range: Range) -> Option<Self> {
-        Some(Self {
-            first: range.get_start().try_into().ok()?,
-            last: range.get_stop().try_into().ok()?,
-        })
-    }
-
-    /// The sets it names, in order
-    pub(crate) fn sets(self) -> impl Iterator<Item = AttrSet> {
-        (self.first..=self.last).map(AttrSet::new)
-    }
-}
 
 /// The static points of one type that a READ selects, in the variation it asks for, if any
 #[derive(Copy, Clone)]
@@ -100,35 +77,6 @@ impl EventTarget {
                 | Self::Analog(Some(_))
                 | Self::AnalogOutputStatus(Some(_))
         )
-    }
-}
-
-/// What an attribute header of a READ selects
-#[derive(Copy, Clone)]
-pub(crate) enum AttrHeader {
-    /// what an all-objects header reads in every set
-    All(InEverySet),
-    /// a variation of the sets that a range names
-    Sets { variation: u8, sets: SetRange },
-}
-
-/// What an all-objects attribute header reads in every set: a READ can ask only for these that
-/// way
-#[derive(Copy, Clone)]
-pub(crate) enum InEverySet {
-    /// every attribute (g0v254)
-    AllAttributes,
-    /// the list of attribute variations (g0v255)
-    VariationList,
-}
-
-impl InEverySet {
-    fn get(variation: u8) -> Option<Self> {
-        match variation {
-            var::ALL_ATTRIBUTES_REQUEST => Some(Self::AllAttributes),
-            var::LIST_OF_ATTRIBUTE_VARIATIONS => Some(Self::VariationList),
-            _ => None,
-        }
     }
 }
 
@@ -257,14 +205,11 @@ impl Target for ReadTarget {
                 Some(ReadHeader::Event(target, Some(count.into())))
             }
             (Self::Attr(var), HeaderOnlyQualifier::AllObjects) => {
-                InEverySet::get(var).map(|x| ReadHeader::Attr(AttrHeader::All(x)))
+                AttrHeader::in_every_set(var).map(ReadHeader::Attr)
             }
             // a set is numbered 0 to 255
             (Self::Attr(variation), HeaderOnlyQualifier::Range(_, range)) => {
-                Some(ReadHeader::Attr(AttrHeader::Sets {
-                    variation,
-                    sets: SetRange::new(range)?,
-                }))
+                AttrHeader::in_range(variation, range).map(ReadHeader::Attr)
             }
             // the internal indications are 16 bits
             (Self::Iin, HeaderOnlyQualifier::Range(_, range)) => {

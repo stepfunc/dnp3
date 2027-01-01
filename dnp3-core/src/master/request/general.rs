@@ -7,11 +7,11 @@
 use alloc::vec::Vec;
 
 use crate::app::FreezeInterval;
-use crate::app::attr::{OwnedAttribute, is_reserved_variation};
 use crate::app::format::write::HeaderWriter;
 use crate::app::variations::*;
 use crate::master::error::{BadEncoding, TaskErrorDetail};
 
+use super::attribute::AttributeHeader;
 use super::classes::Classes;
 use super::read::ReadHeader;
 
@@ -40,10 +40,10 @@ pub struct Request {
 }
 
 #[derive(Clone, Debug)]
-enum Header {
+pub(super) enum Header {
     Read(ReadHeader),
     TimeAndInterval(FreezeInterval),
-    Attribute(OwnedAttribute),
+    Attribute(AttributeHeader),
 }
 
 impl Request {
@@ -102,11 +102,6 @@ impl Request {
         self.add(Header::TimeAndInterval(interval))
     }
 
-    /// Add an attribute header that will be encoded using 0x00 - one byte start/stop
-    pub fn add_attribute(self, attr: OwnedAttribute) -> Self {
-        self.add(Header::Attribute(attr))
-    }
-
     pub(crate) fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         for header in self.headers.iter() {
             header.validate()?;
@@ -118,9 +113,15 @@ impl Request {
         Ok(())
     }
 
-    fn add(mut self, header: Header) -> Self {
-        self.headers.push(header);
+    pub(super) fn add<H: Into<Header>>(mut self, header: H) -> Self {
+        self.headers.push(header.into());
         self
+    }
+}
+
+impl From<AttributeHeader> for Header {
+    fn from(header: AttributeHeader) -> Self {
+        Self::Attribute(header)
     }
 }
 
@@ -135,7 +136,7 @@ impl Header {
                 writer.write_count_of_one(g50v2)?;
             }
             Header::Attribute(x) => {
-                writer.write_attribute(x)?;
+                x.format(writer)?;
             }
         }
         Ok(())
@@ -151,10 +152,7 @@ impl Header {
                 }
                 Ok(())
             }
-            Header::Attribute(x) if is_reserved_variation(x.variation) => {
-                Err(BadEncoding::AttributeVariation(x.variation))
-            }
-            Header::Attribute(x) => x.value.check_encodable().map_err(BadEncoding::Attribute),
+            Header::Attribute(x) => Ok(x.validate()?),
         }
     }
 }

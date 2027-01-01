@@ -4,18 +4,18 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-pub use attr_error::*;
 pub use class::*;
 pub use config::*;
 pub use database_config::*;
 pub use db::*;
+#[cfg(feature = "device-attributes")]
+pub use details::attrs::error::*;
 pub(crate) use response_info::*;
 pub use update::*;
 pub use variations::*;
 
 /// the assignments of an ASSIGN_CLASS request
 pub(crate) mod assign;
-mod attr_error;
 mod class;
 mod config;
 mod database_config;

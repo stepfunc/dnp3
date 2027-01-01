@@ -5,20 +5,24 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::Variation;
-use crate::app::attr::{AttrDataType, AttrItem, AttrSet, AttrWriteError, OwnedAttribute};
+use crate::app::attr::{
+    ATTR_LIST, AttrItem, AttrSet, AttrWriteError, EXT_ATTR_LIST, OwnedAttribute,
+};
 use crate::app::format::write::HeaderWriter;
 use crate::outstation::database::details::WriteProgress;
-use crate::outstation::read_log::ReadLog;
 use scursor::WriteCursor;
 
-fn get_list_encoding(num_items: usize) -> Option<(u8, AttrDataType)> {
+use super::log::AttrLog;
+
+/// The length byte and the code of a list
+fn get_list_encoding(num_items: usize) -> Option<(u8, u8)> {
     // 2 bytes per attribute
     let len = num_items.checked_mul(2)?;
     if let Ok(x) = u8::try_from(len) {
-        return Some((x, AttrDataType::AttrList));
+        return Some((x, ATTR_LIST));
     }
     let x = u8::try_from(len.checked_sub(256)?).ok()?;
-    Some((x, AttrDataType::ExtAttrList))
+    Some((x, EXT_ATTR_LIST))
 }
 
 /// Run `f`, rolling the cursor back to its starting position if it fails
@@ -43,7 +47,7 @@ pub(crate) fn write_attr_list<I: Iterator<Item = AttrItem>>(
     count: usize,
     items: I,
 ) -> WriteProgress {
-    let Some((len, dt)) = get_list_encoding(count) else {
+    let Some((len, code)) = get_list_encoding(count) else {
         return WriteProgress::Complete;
     };
     // we're committed to writing now
@@ -53,7 +57,7 @@ pub(crate) fn write_attr_list<I: Iterator<Item = AttrItem>>(
             set.value(),
             set.value(),
         )?;
-        cur.write_u8(dt.into())?;
+        cur.write_u8(code)?;
         cur.write_u8(len)?;
         for item in items {
             cur.write_u8(item.variation)?;
@@ -68,7 +72,7 @@ pub(crate) fn write_attr_list<I: Iterator<Item = AttrItem>>(
 }
 
 /// Write an attribute, whole or not at all, skipping one that can't be encoded
-pub(crate) fn write_attribute<L: ReadLog>(
+pub(crate) fn write_attribute<L: AttrLog>(
     cursor: &mut WriteCursor,
     attr: &OwnedAttribute,
 ) -> WriteProgress {

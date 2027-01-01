@@ -6,7 +6,7 @@
 
 use core::fmt::{Debug, Formatter};
 
-use crate::app::attr::{AttrParseError, AttrSet};
+use crate::app::attr::{self, AttrParseError, AttrSet};
 use crate::app::generated::count::CountVariation;
 use crate::app::generated::prefixed::PrefixedVariation;
 use crate::app::generated::ranged::RangedVariation;
@@ -514,8 +514,7 @@ impl<'a> ObjectParser<'a> {
     /// A response may carry several attributes in a header of device attributes (IEEE 1815-2012
     /// 4.2.2.7.3.3), a request one
     fn names_one_attribute_per_header(&self, v: Variation) -> bool {
-        matches!(v, Variation::Group0(_))
-            && ResponseFunction::from_function(self.function).is_none()
+        attr::is_attribute(v) && ResponseFunction::from_function(self.function).is_none()
     }
 
     fn parse_free_format_u16(

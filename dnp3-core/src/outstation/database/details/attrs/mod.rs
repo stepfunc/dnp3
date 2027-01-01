@@ -5,11 +5,15 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 pub(crate) use handler::*;
+pub(crate) use header::*;
 pub(crate) use log::*;
 pub(crate) use write::*;
 
 mod convert;
+mod define;
+pub(crate) mod error;
 mod handler;
+mod header;
 mod log;
 pub(crate) mod map;
 #[cfg(test)]

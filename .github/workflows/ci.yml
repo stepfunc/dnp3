@@ -92,7 +92,7 @@ jobs:
       - name: Clippy the core crate and its tests with the features
         run: cargo clippy -p dnp3 --all-targets ${{ matrix.feature-args }} -- -D warnings
   # Check the no_std crate with every combination of its features that has a role, and its tests,
-  # which need both roles, with every combination of the rest. cargo-hack reads them from Cargo.toml,
+  # which need every default feature, with every combination of the rest. cargo-hack reads them from Cargo.toml,
   # so a new feature is covered without a change here. log and tracing can't be enabled together, so
   # each has a job, and the third has neither
   feature-combinations:
@@ -133,8 +133,8 @@ jobs:
       - name: Check the examples with every combination
         run: cargo hack check -p dnp3-core --examples --locked --feature-powerset --at-least-one-of master,outstation --features "${{ matrix.features }}" --exclude-features ${{ matrix.exclude }}
       # the tests call the async functions, so they need blocking off
-      - name: Check the tests with both roles
-        run: cargo hack check -p dnp3-core --all-targets --locked --feature-powerset --features "master,outstation,${{ matrix.features }}" --exclude-features ${{ matrix.exclude }},blocking
+      - name: Check the tests with the default features
+        run: cargo hack check -p dnp3-core --all-targets --locked --feature-powerset --features "master,outstation,device-attributes,${{ matrix.features }}" --exclude-features ${{ matrix.exclude }},blocking
   # Check the workspace with the minimum supported Rust version declared in Cargo.toml
   msrv:
     # TEMPORARY(2.0): remove this condition

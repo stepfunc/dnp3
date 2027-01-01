@@ -38,10 +38,6 @@ impl<K, V> Default for VecMap<K, V> {
 }
 
 impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
-    pub(crate) fn contains(&self, key: K) -> bool {
-        self.find(key).is_ok()
-    }
-
     pub(crate) fn get_mut(&mut self, key: K) -> Option<&mut V> {
         let position = self.find(key).ok()?;
         self.values.get_mut(position)
@@ -78,13 +74,9 @@ impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
     }
 }
 
-/// What only an outstation does with a map, of its points and attributes
+/// What only an outstation does with a map, of its points
 #[cfg(feature = "outstation")]
 impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
-    pub(crate) fn len(&self) -> usize {
-        self.keys.len()
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
@@ -96,17 +88,6 @@ impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
 
     pub(crate) fn get(&self, key: K) -> Option<&V> {
         self.values.get(self.find(key).ok()?)
-    }
-
-    /// Add `value` at `key` and return it, or `None` if the key exists, which leaves the map
-    /// unchanged
-    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<&mut V> {
-        self.insert_with(key, || value)
-    }
-
-    /// The entries in order
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (K, &V)> {
-        self.keys.iter().copied().zip(&self.values)
     }
 
     /// The entries from `first` through `last` in order, or none if `first` is past `last`
@@ -135,9 +116,26 @@ impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
     }
 }
 
+/// What only an outstation's attributes do with a map
+#[cfg(all(feature = "outstation", feature = "device-attributes"))]
+impl<K: Copy, V> VecMap<K, V> {
+    pub(crate) fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// The entries in order
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (K, &V)> {
+        self.keys.iter().copied().zip(&self.values)
+    }
+}
+
 /// What only a master does with a map, of its associations
 #[cfg(feature = "master")]
-impl<K, V> VecMap<K, V> {
+impl<K: Copy + Ord + Into<u16>, V> VecMap<K, V> {
+    pub(crate) fn contains(&self, key: K) -> bool {
+        self.find(key).is_ok()
+    }
+
     /// The values, in the order of their keys
     pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
         self.values.iter_mut()
@@ -213,7 +211,7 @@ mod tests {
         for keys in layouts() {
             let mut map = VecMap::default();
             for key in &keys {
-                assert!(map.insert(*key, *key).is_some());
+                assert!(map.insert_with(*key, || *key).is_some());
             }
             for key in 0..=u16::MAX {
                 assert_eq!(map.find(key), keys.binary_search(&key));
@@ -227,7 +225,7 @@ mod tests {
         let mut map = VecMap::default();
         // the last key follows a gap
         for key in (1000u16..1100).chain([1101]) {
-            assert!(map.insert(key, ()).is_some());
+            assert!(map.insert_with(key, || ()).is_some());
         }
         for position in 0..100 {
             let key = map.keys[position];
@@ -241,7 +239,7 @@ mod tests {
     fn growing_leaves_at_most_an_eighth_unused() {
         let mut map = VecMap::default();
         for key in 0u16..1000 {
-            assert!(map.insert(key, key).is_some());
+            assert!(map.insert_with(key, || key).is_some());
             let most = map.len() + map.len() / 8 + 1;
             assert!(map.keys.capacity() <= most);
             assert!(map.values.capacity() <= most);
@@ -350,7 +348,7 @@ mod tests {
                 let mut map = VecMap::default();
                 let mut model = BTreeMap::new();
                 for key in keys {
-                    prop_assert!(map.insert(key, 0).is_some());
+                    prop_assert!(map.insert_with(key, || 0).is_some());
                     model.insert(key, 0);
                 }
                 check(&map, &model)?;
@@ -359,7 +357,7 @@ mod tests {
                         Op::Insert(key, value) => {
                             let is_new = !model.contains_key(&key);
                             model.entry(key).or_insert(value);
-                            prop_assert_eq!(map.insert(key, value).copied(), is_new.then_some(value));
+                            prop_assert_eq!(map.insert_with(key, || value).copied(), is_new.then_some(value));
                         }
                         Op::Remove(key) => {
                             prop_assert_eq!(map.contains(key), model.contains_key(&key));
