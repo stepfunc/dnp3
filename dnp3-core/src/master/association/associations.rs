@@ -324,6 +324,7 @@ pub(crate) struct Association<A: MasterApplication, S: Completions> {
     reschedule: Option<Reschedule>,
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: MasterApplication, S: Completions> Association<A, S> {
     /// An association whose keep-alive timer starts at `now`
     pub(crate) fn new(

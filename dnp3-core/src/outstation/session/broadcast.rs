@@ -29,6 +29,7 @@ fn is_broadcast(function: FunctionCode) -> bool {
     )
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// Process a broadcast, which is admitted only once the configuration and its function
     /// say it's processed, so a broadcast the outstation ignores costs nothing

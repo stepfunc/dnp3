@@ -7,7 +7,6 @@
 use crate::master::TaskErrorKind;
 use alloc::string::String;
 use core::fmt::Debug;
-use core::future::Future;
 
 use crate::app::file::{FileMode, FileStatus, FileType, Permissions};
 use crate::app::response::parse::SingleHeaderError;
@@ -274,6 +273,7 @@ impl FileAction {
 /// Callbacks for reading a file
 ///
 /// The reader is told how the read ends exactly once: [`Self::completed`] or [`Self::aborted`].
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 pub trait FileReader {
     /// Called when the file is opened, with the size the outstation reports
     ///
@@ -283,8 +283,9 @@ pub trait FileReader {
     /// Called with each block received
     ///
     /// Returning [`FileAction::Abort`] aborts the transfer. It can be written as an `async fn`,
-    /// and the master does nothing else until it completes. Don't await a request on the same
-    /// master from it: such a request never completes.
+    /// and is a plain function with the `blocking` feature. The master does nothing else until it
+    /// completes. Don't await a request on the same master from it: such a request never
+    /// completes.
     fn block_received(&mut self, block_num: u32, data: &[u8]) -> impl Future<Output = FileAction>;
 
     /// Called when the transfer ends early, because of an error or an abort

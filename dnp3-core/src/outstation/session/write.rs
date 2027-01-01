@@ -17,6 +17,7 @@ use crate::outstation::database::DatabaseAccess;
 use crate::outstation::target::{DeadBands, Refusal, Selector, WriteHeader, WriteTarget};
 use crate::outstation::traits::OutstationApplication;
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) async fn handle_write(&mut self, object_headers: HeaderCollection<'_>) -> Iin2 {
         let mut iin2 = Iin2::default();

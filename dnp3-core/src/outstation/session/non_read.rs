@@ -23,6 +23,7 @@ use crate::outstation::target::{FreezeTarget, Refusal, Selector};
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::traits::{FreezeType, RestartDelay};
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// Run an admitted request other than a READ, returning its response, or none for a function
     /// that's never answered

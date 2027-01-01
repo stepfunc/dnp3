@@ -8,8 +8,6 @@
 //! `AwaitFirst` and `Assembly`, plus the wait for a link status response (clause 9). The
 //! unsolicited reception states run per outstation, in `Association`.
 
-use core::future::Future;
-
 use super::read::ReadOutcome;
 use super::started::{LinkCheck, Started, TaskMeta};
 use crate::app::parse::options::ParseOptions;
@@ -19,7 +17,7 @@ use crate::app::response::parse::Response;
 use crate::app::{ControlField, FunctionCode, Period, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
-use crate::fmt::{Instrument, Span};
+use crate::fmt::Span;
 use crate::link::EndpointAddress;
 use crate::link::error::{LinkFault, LogicError};
 use crate::master::association::{AssociationMap, Next as Scheduled};
@@ -50,6 +48,7 @@ pub(super) struct Phase<A: MasterApplication, S: Completions> {
     state: State<A, S>,
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: MasterApplication, S: Completions> Phase<A, S> {
     /// No task: the first poll runs the scheduler
     pub(super) fn new() -> Self {
@@ -214,30 +213,42 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         options: ParseOptions,
         level: AppDecodeLevel,
     ) -> impl Future<Output = ()> + 'a {
-        let span = self.span().clone();
         async move {
-            let Some(input) = take_input(associations, receiver, options, level) else {
-                return;
-            };
-            if let State::Idle = self.state {
-                self.state = on_idle_input(associations, input).await.with(Span::none());
-                return;
-            }
-            // unreachable unless waiting: input comes only out of a poll, which hands it over
-            // only while idle or waiting
-            let Some((waiting, span)) = self.take_waiting() else {
-                return;
-            };
-            let next = match input {
-                Input::Response(source, response) => {
-                    waiting.on_response(associations, source, response).await
-                }
-                Input::LinkLayerMessage(msg) => waiting.on_link_message(msg),
-                Input::Malformed(source) => waiting.on_malformed(associations, source),
-            };
-            self.state = next.with(span);
+            let span = self.span().clone();
+            in_span!(
+                span,
+                self.input_in_span(associations, receiver, options, level)
+            );
         }
-        .instrument(span)
+    }
+
+    async fn input_in_span(
+        &mut self,
+        associations: &mut AssociationMap<A, S>,
+        receiver: &mut Receiver,
+        options: ParseOptions,
+        level: AppDecodeLevel,
+    ) {
+        let Some(input) = take_input(associations, receiver, options, level) else {
+            return;
+        };
+        if let State::Idle = self.state {
+            self.state = on_idle_input(associations, input).await.with(Span::none());
+            return;
+        }
+        // unreachable unless waiting: input comes only out of a poll, which hands it over
+        // only while idle or waiting
+        let Some((waiting, span)) = self.take_waiting() else {
+            return;
+        };
+        let next = match input {
+            Input::Response(source, response) => {
+                waiting.on_response(associations, source, response).await
+            }
+            Input::LinkLayerMessage(msg) => waiting.on_link_message(msg),
+            Input::Malformed(source) => waiting.on_malformed(associations, source),
+        };
+        self.state = next.with(span);
     }
 
     /// The frame [`Self::poll`] returned was written at `now`. Returns true while the
@@ -423,6 +434,7 @@ impl<A: MasterApplication, S: Completions> Next<A, S> {
 
 /// Process `input` while no task is in progress: an unsolicited response is processed, and
 /// confirmed if it asks to be, while anything else is dropped
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 async fn on_idle_input<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
     input: Input<'_>,
@@ -510,6 +522,7 @@ enum Waiting<A: MasterApplication, S: Completions> {
     },
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: MasterApplication, S: Completions> Waiting<A, S> {
     fn deadline(&self) -> Deadline {
         match self {
@@ -1010,6 +1023,7 @@ enum Then<A: MasterApplication, S: Completions> {
     Request(Started<NonReadTask<A, S>>),
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: MasterApplication, S: Completions> Then<A, S> {
     /// Do what follows, ending a task that finished
     fn proceed(self, associations: &mut AssociationMap<A, S>) -> Next<A, S> {
@@ -1067,6 +1081,7 @@ struct ReadProgress<A: MasterApplication, S: Completions> {
     timeout: Period,
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
     /// A read whose first response, with `seq`, arrived before `deadline`, whose timeout each
     /// further fragment has
@@ -1168,6 +1183,7 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
     }
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
     /// Handle the response to the task's request with sequence `seq`
     // an `async fn` would add 200 bytes to the future of `Input::handle`
@@ -1260,6 +1276,7 @@ fn after_response<A: MasterApplication, S: Completions>(
 /// Process an unsolicited response, returning the confirm to send if it needs one, which goes to
 /// the response's `source`: that may not be where the association that accepted it sends its
 /// requests
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 async fn handle_unsolicited<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
     source: FragmentAddr,

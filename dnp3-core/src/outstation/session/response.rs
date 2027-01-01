@@ -115,6 +115,7 @@ impl<'a> Prepared<'a> {
     }
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl ResponseSlot {
     pub(super) fn new(size: BufferSize) -> Self {
         Self {
@@ -136,23 +137,19 @@ impl ResponseSlot {
         (result, Staged { slot: self })
     }
 
-    /// [`Self::build`] for a writer that awaits between objects, such as one that calls the
-    /// application for each control it echoes
-    pub(super) async fn build_async<R>(
-        &mut self,
-        write: impl AsyncFnOnce(&mut WriteCursor<'_>) -> Result<R, WriteError>,
-    ) -> (Result<R, WriteError>, Staged<'_>) {
+    /// Start a response whose objects are written between awaits. [`Self::finish`] ends it
+    pub(super) fn start(&mut self) -> Result<WriteCursor<'_>, WriteError> {
         self.header = None;
         self.len = ResponseHeader::LENGTH;
         let mut cursor = WriteCursor::new(&mut self.bytes);
-        let result = match cursor.skip(ResponseHeader::LENGTH) {
-            Ok(()) => write(&mut cursor).await,
-            Err(err) => Err(err),
-        };
-        if result.is_ok() {
-            self.len = cursor.position().max(ResponseHeader::LENGTH);
-        }
-        (result, Staged { slot: self })
+        cursor.skip(ResponseHeader::LENGTH)?;
+        Ok(cursor)
+    }
+
+    /// End the response [`Self::start`] began, whose objects end at `len`
+    pub(super) fn finish(&mut self, len: usize) -> Staged<'_> {
+        self.len = len.max(ResponseHeader::LENGTH);
+        Staged { slot: self }
     }
 
     fn write_objects<R>(

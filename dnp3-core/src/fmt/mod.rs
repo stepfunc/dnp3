@@ -5,7 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! What the crate logs with: the `debug!`, `info!`, `warn!`, `error!` and `info_span!`
-//! macros, in scope throughout the crate, and the [`Span`] and [`Instrument`] they go with.
+//! macros, in scope throughout the crate, the [`Span`] they go with, and `in_span!`, which makes a
+//! call to an async function in a span.
 //!
 //! One module here defines the four log macros: `tracing` or `log` if that feature is enabled,
 //! else `none`. Only `tracing` has spans, so it defines those too, and `no_span` defines them

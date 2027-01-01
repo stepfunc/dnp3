@@ -37,6 +37,7 @@ pub(crate) struct ControlTransaction<'a, A, D> {
     database: &'a mut D,
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<'a, A: OutstationApplication, D: DatabaseAccess> ControlTransaction<'a, A, D> {
     /// The controls of a request that may have `max`, or any number
     pub(crate) fn new(
@@ -271,6 +272,7 @@ pub(crate) struct ControlCollection<'a> {
     inner: HeaderCollection<'a>,
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<'a> ControlCollection<'a> {
     pub(crate) fn hash(&self) -> u64 {
         xxh64(self.inner.bytes(), 0)

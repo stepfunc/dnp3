@@ -7,7 +7,7 @@
 //! Logging through the `tracing` crate: its spans, and macros that pass their arguments on to
 //! its macros unchanged
 
-pub(crate) use ::tracing::{Instrument, Span};
+pub(crate) use ::tracing::Span;
 
 macro_rules! debug {
     ($($arg:tt)*) => {
@@ -36,5 +36,21 @@ macro_rules! error {
 macro_rules! info_span {
     ($($arg:tt)*) => {
         ::tracing::info_span!($($arg)*)
+    };
+}
+
+/// Make a call to an async function in the span, which is entered whenever its future is polled
+#[cfg(not(feature = "blocking"))]
+macro_rules! in_span {
+    ($span:expr, $call:expr) => {
+        ::tracing::Instrument::instrument($call, $span).await
+    };
+}
+
+/// Make a call in the span
+#[cfg(feature = "blocking")]
+macro_rules! in_span {
+    ($span:expr, $call:expr) => {
+        $span.in_scope(|| $call)
     };
 }

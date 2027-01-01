@@ -15,7 +15,6 @@ use crate::master::session::core_harness::stream_master;
 use alloc::rc::Rc;
 use core::assert_matches;
 use core::cell::Cell;
-use core::future::Future;
 use core::marker::PhantomData;
 use core::mem;
 use core::num::{NonZeroU16, NonZeroUsize};

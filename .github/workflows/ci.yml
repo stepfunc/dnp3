@@ -127,8 +127,9 @@ jobs:
       # apart from the library, since what the examples depend on enables more of its dependencies' features
       - name: Check the examples with every combination
         run: cargo hack check -p dnp3-core --examples --locked --feature-powerset --at-least-one-of master,outstation --features "${{ matrix.features }}" --exclude-features ${{ matrix.exclude }}
+      # the tests call the async functions, so they need blocking off
       - name: Check the tests with both roles
-        run: cargo hack check -p dnp3-core --all-targets --locked --feature-powerset --features "master,outstation,${{ matrix.features }}" --exclude-features ${{ matrix.exclude }}
+        run: cargo hack check -p dnp3-core --all-targets --locked --feature-powerset --features "master,outstation,${{ matrix.features }}" --exclude-features ${{ matrix.exclude }},blocking
   # Check the workspace with the minimum supported Rust version declared in Cargo.toml
   msrv:
     # TEMPORARY(2.0): remove this condition

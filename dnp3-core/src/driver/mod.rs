@@ -138,8 +138,8 @@
 //! - Never race the future. Dropping it partway loses the input and cuts the callbacks off. A
 //!   request to stop waits until it finishes.
 //! - Nothing is read or written and no timer runs until the callbacks return, so keep them short.
-//! - On a blocking thread or bare metal, where no callback waits, the future is ready the first
-//!   time it's polled: poll it once with a waker that does nothing, as the examples do.
+//! - On a blocking thread or bare metal, enable the `blocking` feature, as the examples do. Then
+//!   the callbacks and `handle` are plain functions, and there's no future to run.
 //!
 //! Callbacks that don't suspend, and a master's completion sinks, can run inside any call into a
 //! core, not only `handle`. Don't hold a lock they take across any call into a core.

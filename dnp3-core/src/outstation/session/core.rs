@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use alloc::vec::Vec;
-use core::future::Future;
 
 use super::state::KeepAlive;
 use super::station::Station;
@@ -254,6 +253,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> CoreOps for Outstation<A, D> {
 
 impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {}
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>> {
     /// Process the input that arrived at `now`, staging any response to be returned by the next
     /// [`Session::poll`]

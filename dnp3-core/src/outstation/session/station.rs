@@ -4,8 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::future::Future;
-
 use super::context::SessionContext;
 use super::phase::Phase;
 use super::response::Slots;
@@ -31,6 +29,7 @@ pub(super) struct Station<A, D> {
     span: StationSpan,
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: OutstationApplication, D: DatabaseAccess> Station<A, D> {
     /// The outstation `config` describes, over `database`, sending what it starts to `remote`,
     /// whose timers start at `now`
@@ -154,6 +153,7 @@ pub(super) struct StationSpan {
     current: Span,
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl StationSpan {
     /// No session
     fn none() -> Self {

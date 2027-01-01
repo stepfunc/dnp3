@@ -4,8 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::future::Future;
-
 use super::context::SessionContext;
 use super::response::Slots;
 use super::state::{
@@ -16,7 +14,6 @@ use super::station::StationSpan;
 use crate::app::{FunctionCode, RequestHeader, ResponseFunction, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
-use crate::fmt::Instrument;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
@@ -32,6 +29,7 @@ pub(super) struct Phase {
     state: State,
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl Phase {
     pub(super) fn idle() -> Self {
         Self {
@@ -172,15 +170,10 @@ impl Phase {
                 self.state = State::Waiting(waiting);
                 return;
             };
-            let next = match Active::on_input(waiting, slots, ctx, intake)
-                .instrument(span.wait())
-                .await
-            {
+            let next = match in_span!(span.wait(), Active::on_input(waiting, slots, ctx, intake)) {
                 Handled::Done(next) => next,
                 Handled::Idle(intake) => {
-                    Active::idle_input(slots, ctx, intake)
-                        .instrument(span.address.clone())
-                        .await
+                    in_span!(span.address.clone(), Active::idle_input(slots, ctx, intake))
                 }
             };
             self.state = next.into();
@@ -257,6 +250,7 @@ enum StagedState {
     UnsolWait(UnsolConfirmWait, UnsolTx),
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl StagedState {
     /// Resolve the staged transmission into its outbound payload from `slots`.
     fn outbound<'a>(self, slots: &'a Slots, default_dest: FragmentAddr) -> Option<Outbound<'a>> {
@@ -394,6 +388,7 @@ enum Active {
     Staged(Staged),
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl Active {
     /// Run timers and staged output, leaving any already-staged transmission intact.
     fn on_poll<A: OutstationApplication, D: DatabaseAccess>(

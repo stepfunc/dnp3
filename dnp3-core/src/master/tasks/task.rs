@@ -504,6 +504,7 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
     }
 }
 
+#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: MasterApplication, S: Completions> Association<A, S> {
     /// Pass a read response's measurements to the read's own handler, if it has one, or to the
     /// association's, returning what was delivered and what that handler does with the read next

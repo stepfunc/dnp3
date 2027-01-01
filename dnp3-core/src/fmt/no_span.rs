@@ -10,8 +10,6 @@
 //! `info_span!` still checks its field values as expressions, in a branch that never runs. So a
 //! value that is only a span's field doesn't become unused, and nothing is evaluated.
 
-use core::future::Future;
-
 /// Takes a name and fields as `"key" = value`, where the value may have the `?` or `%` sigil of
 /// `tracing`, and returns a [`Span`]
 macro_rules! info_span {
@@ -38,12 +36,25 @@ impl Span {
     }
 }
 
-/// Stands in for the `Instrument` of `tracing`
-pub(crate) trait Instrument: Future + Sized {
-    /// The future itself: there's no span to run it in
-    fn instrument(self, _span: Span) -> Self {
-        self
-    }
+/// Make a call to an async function, awaiting it unless the build is blocking: there's no span to
+/// run it in
+macro_rules! in_span {
+    ($span:expr, $call:expr) => {{
+        let _: $crate::fmt::Span = $span;
+        finish!($call)
+    }};
 }
 
-impl<F: Future> Instrument for F {}
+#[cfg(not(feature = "blocking"))]
+macro_rules! finish {
+    ($call:expr) => {
+        $call.await
+    };
+}
+
+#[cfg(feature = "blocking")]
+macro_rules! finish {
+    ($call:expr) => {
+        $call
+    };
+}
