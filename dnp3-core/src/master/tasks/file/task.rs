@@ -120,29 +120,3 @@ impl RequestError for FileErrorDetail {
         }
     }
 }
-
-#[cfg(all(test, dnp3_no_panic, not(any(feature = "tracing", feature = "log"))))]
-mod no_panic_steps {
-    use super::*;
-
-    impl<A: MasterApplication, S: Completions> FileTask<A, S> {
-        /// What [`Self::respond`] does, but for what allocates and the calls to a file's reader
-        pub(crate) fn run_steps(self, response: Response<'_>) -> Responded<A, S> {
-            match self {
-                Self::Read(mut task) => {
-                    let step = task.run_steps(response);
-                    proceed(task, step, |task| Self::Read(task).into())
-                }
-                Self::Auth(task) => task.respond(response),
-                Self::Open(task) => task.respond(response),
-                Self::Close(task) => task.respond(response),
-                Self::WriteBlock(task) => task.respond(response),
-                // the information about a file allocates its name
-                Self::GetInfo(task) => {
-                    fail(task, TaskErrorDetail::UnexpectedResponseHeaders);
-                    Err(TaskErrorDetail::UnexpectedResponseHeaders)
-                }
-            }
-        }
-    }
-}

@@ -383,26 +383,6 @@ impl<'a, A: MasterApplication, S: Completions> Input<'a, Master<A, S>> {
     }
 }
 
-#[cfg(all(test, dnp3_no_panic, not(any(feature = "tracing", feature = "log"))))]
-mod no_panic_steps {
-    use super::*;
-
-    impl<A: MasterApplication, S: Completions> Input<'_, Master<A, S>> {
-        /// Call the functions [`Self::handle`] calls between the application's callbacks
-        pub(crate) fn run_steps(self, now: Now) {
-            let Master {
-                phase,
-                stack,
-                parse_options,
-                associations,
-                ..
-            } = self.into_core();
-            associations.enter(now);
-            phase.run_steps(associations, stack.receiver(), *parse_options);
-        }
-    }
-}
-
 #[cfg(test)]
 mod test_access {
     //! What tests look at inside a master and the session that runs it

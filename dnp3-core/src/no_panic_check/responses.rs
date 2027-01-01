@@ -22,14 +22,12 @@
 use core::hint::black_box;
 
 use super::Source;
-use super::encode::{
-    block_number, credentials, dead_band_header, file_handle, open_mode, permissions,
-};
+use super::files::{block_number, credentials, file_handle, open_mode, permissions};
+use super::requests::dead_band_header;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::app::response::parse::Response;
 use crate::master::completion::Complete;
-use crate::master::tasks::OneShotRequest;
 use crate::master::tasks::empty_response::EmptyResponseRequest;
 use crate::master::tasks::file::authenticate::AuthFileRequest;
 use crate::master::tasks::file::close::CloseFileRequest;
@@ -38,6 +36,7 @@ use crate::master::tasks::file::get_info::GetFileInfoRequest;
 use crate::master::tasks::file::read::FileReadTask;
 use crate::master::tasks::file::write_block::WriteBlockRequest;
 use crate::master::tasks::restart::RestartType;
+use crate::master::tasks::{OneShotRequest, RequestError};
 use crate::master::{FileReadConfig, NoReader, OpenFileRequest};
 
 /// A requester that only takes its result
@@ -53,7 +52,8 @@ type FileRead = FileReadTask<NoReader, Requester>;
 
 #[no_panic::no_panic]
 fn one_shot<R: OneShotRequest>(request: &R, response: Response<'_>) {
-    black_box(request.parse(response).is_ok());
+    let result = request.parse(response);
+    black_box(result.map_err(|err| err.task_error()).is_ok());
 }
 
 #[no_panic::no_panic]
@@ -91,7 +91,7 @@ fn one_shot_with_response<R: OneShotRequest>(request: &R, source: &mut Source) {
     with_response(source, |response| one_shot(request, response));
 }
 
-pub(super) fn file_config(source: &mut Source) -> FileReadConfig {
+fn file_config(source: &mut Source) -> FileReadConfig {
     FileReadConfig::new()
         .max_block_size(source.u16())
         .max_file_size(source.len())

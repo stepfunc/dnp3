@@ -144,11 +144,14 @@ flowchart TB
 The green steps are proven panic-free. The gray ones are covered by the lints but not the proof, and your own handlers
 are code we can't check.
 
-**An outstation is also proven as a whole**, in a build of `dnp3-core` whose callbacks are plain functions (the
-`blocking` feature), without logging. In that build, no message, answer from your application or passage of time can
-make an outstation's session panic, from its start to its end, the code around your callbacks included. The one
-exception is storing a device attribute that the master wrote, which allocates memory. Without the `device-attributes`
-feature there is no exception.
+**A whole session is also proven**, a master's and an outstation's, in builds of `dnp3-core` whose callbacks are plain
+functions (the `blocking` feature), without logging. In those builds, no message, answer from your application or
+passage of time can make a session panic, from its start to its end, the code around your callbacks included. Each role
+has one exception, which allocates memory:
+
+* **Master:** file transfer. The proof is of a build without the `file-transfer` feature.
+* **Outstation:** storing a device attribute that the master wrote. Without the `device-attributes` feature there is no
+  exception.
 
 <details>
 <summary>How the proof works</summary>
@@ -172,13 +175,12 @@ The `no-panic` job in [CI](https://github.com/stepfunc/dnp3/blob/main/.github/wo
 every pull request and release tag.
 
 :::note What the proof doesn't cover
-* **The async code that calls your callbacks.** The technique can't check async functions. An outstation's is the same
-  source as in the build with plain callbacks, where it's proven but for that exception. For a master, the functions
-  this code calls are proven, but not the code that connects them.
+* **The async code that calls your callbacks.** The technique can't check async functions. It's the same source as in
+  the builds with plain callbacks, where it's proven but for those exceptions.
 * **A few steps that allocate memory:** storing a device attribute that the master wrote, collecting a directory's
   listing, and copying the listing or a file's information for your application. Parsing them is proven.
-* **Passing a response's measurements to your `ReadHandler`**. Extracting them from each object header is proven.
-* **Changes your application makes** to a database, or to a master's associations and polls.
+* **Changes your application makes** to a database, or to a master's associations and polls, and building a request.
+  Queuing a master's request is proven.
 * **What surrounds a session:** the tasks that run each channel, I/O and logging.
 * **Code you supply**, such as a `ReadHandler` or an `OutstationApplication`.
 :::

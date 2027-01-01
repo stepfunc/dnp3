@@ -68,7 +68,11 @@ required-features = ["std", "master", "blocking"]
 name = "blocking_outstation"
 required-features = ["outstation", "blocking"]
 
-# the no-panic check of an outstation's session
+# the no-panic checks of a master's session, which draws device attributes too, and an outstation's
+[[test]]
+name = "no_panic_master"
+required-features = ["master", "device-attributes"]
+
 [[test]]
 name = "no_panic_outstation"
 required-features = ["outstation"]
