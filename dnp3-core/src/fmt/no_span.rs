@@ -36,7 +36,11 @@ impl Span {
     }
 }
 
-/// Make a call in the span, which does nothing here
-pub(crate) fn in_span<T, F: FnOnce() -> T>(_span: Span, call: F) -> T {
-    call()
+/// Make a call in the span, which does nothing here. It's a macro because a closure would move the
+/// call's arguments into itself first, which makes the code larger.
+macro_rules! in_span {
+    ($span:expr, $call:expr) => {{
+        let _: $crate::fmt::Span = $span;
+        $call
+    }};
 }

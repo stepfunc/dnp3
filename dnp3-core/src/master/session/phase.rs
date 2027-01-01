@@ -17,7 +17,7 @@ use crate::app::response::parse::Response;
 use crate::app::{ControlField, FunctionCode, Period, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
-use crate::fmt::{Span, in_span};
+use crate::fmt::Span;
 use crate::link::EndpointAddress;
 use crate::link::error::{LinkFault, LogicError};
 use crate::master::association::{AssociationMap, Next as Scheduled};
@@ -213,28 +213,41 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         options: ParseOptions,
         level: AppDecodeLevel,
     ) -> impl Future<Output = ()> + 'a {
-        in_span(self.span().clone(), move || async move {
-            let Some(input) = take_input(associations, receiver, options, level) else {
-                return;
-            };
-            if let State::Idle = self.state {
-                self.state = on_idle_input(associations, input).await.with(Span::none());
-                return;
+        let span = self.span().clone();
+        in_span!(
+            span,
+            self.take_and_process(associations, receiver, options, level)
+        )
+    }
+
+    /// [`Self::input`], in the span it runs in
+    async fn take_and_process(
+        &mut self,
+        associations: &mut AssociationMap<A, S>,
+        receiver: &mut Receiver,
+        options: ParseOptions,
+        level: AppDecodeLevel,
+    ) {
+        let Some(input) = take_input(associations, receiver, options, level) else {
+            return;
+        };
+        if let State::Idle = self.state {
+            self.state = on_idle_input(associations, input).await.with(Span::none());
+            return;
+        }
+        // unreachable unless waiting: input comes only out of a poll, which hands it over
+        // only while idle or waiting
+        let Some((waiting, span)) = self.take_waiting() else {
+            return;
+        };
+        let next = match input {
+            Input::Response(source, response) => {
+                waiting.on_response(associations, source, response).await
             }
-            // unreachable unless waiting: input comes only out of a poll, which hands it over
-            // only while idle or waiting
-            let Some((waiting, span)) = self.take_waiting() else {
-                return;
-            };
-            let next = match input {
-                Input::Response(source, response) => {
-                    waiting.on_response(associations, source, response).await
-                }
-                Input::LinkLayerMessage(msg) => waiting.on_link_message(msg),
-                Input::Malformed(source) => waiting.on_malformed(associations, source),
-            };
-            self.state = next.with(span);
-        })
+            Input::LinkLayerMessage(msg) => waiting.on_link_message(msg),
+            Input::Malformed(source) => waiting.on_malformed(associations, source),
+        };
+        self.state = next.with(span);
     }
 
     /// The frame [`Self::poll`] returned was written at `now`. Returns true while the

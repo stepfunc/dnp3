@@ -282,9 +282,9 @@ pub trait FileReader {
 
     /// Called with each block received
     ///
-    /// Returning [`FileAction::Abort`] aborts the transfer. It can be written as an `async fn`. The master does nothing else until it
-    /// completes. Don't await a request on the same master from it: such a request never
-    /// completes.
+    /// Returning [`FileAction::Abort`] aborts the transfer. If this method returns `impl Future`,
+    /// it can be written as an `async fn`. The master does nothing else until it completes. Don't
+    /// await a request on the same master from it: such a request never completes.
     fn block_received(&mut self, block_num: u32, data: &[u8]) -> impl Future<Output = FileAction>;
 
     /// Called when the transfer ends early, because of an error or an abort

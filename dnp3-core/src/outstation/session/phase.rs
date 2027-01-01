@@ -14,7 +14,6 @@ use super::station::StationSpan;
 use crate::app::{FunctionCode, RequestHeader, ResponseFunction, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
-use crate::fmt::in_span;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
@@ -171,17 +170,13 @@ impl Phase {
                 self.state = State::Waiting(waiting);
                 return;
             };
-            let next = match in_span(span.wait(), || {
-                Active::on_input(waiting, slots, ctx, intake)
-            })
-            .await
-            {
-                Handled::Done(next) => next,
-                Handled::Idle(intake) => {
-                    let address = span.address.clone();
-                    in_span(address, || Active::idle_input(slots, ctx, intake)).await
-                }
-            };
+            let next =
+                match in_span!(span.wait(), Active::on_input(waiting, slots, ctx, intake)).await {
+                    Handled::Done(next) => next,
+                    Handled::Idle(intake) => {
+                        in_span!(span.address.clone(), Active::idle_input(slots, ctx, intake)).await
+                    }
+                };
             self.state = next.into();
         }
     }

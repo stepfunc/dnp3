@@ -12,9 +12,9 @@ use crate::master::{FileAction, FileError, FileReader};
 /// Callbacks that receive the measurements an outstation sends
 ///
 /// For each response fragment, the master calls [`Self::begin_fragment`], a `handle_` method for
-/// each object header it extracts, then [`Self::end_fragment`]. The fragment methods can be written as
-/// `async fn`. The master does nothing else until they complete, so keep them short. The
-/// `handle_` methods must return promptly.
+/// each object header it extracts, then [`Self::end_fragment`]. Methods that return `impl Future`
+/// can be written as `async fn`. The master does nothing else until the fragment methods complete,
+/// so keep them short. The `handle_` methods must return promptly.
 ///
 /// Don't await a request on the same master from a callback: the master reads its request queue
 /// only after the callback completes, so such a request never completes.
