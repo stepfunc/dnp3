@@ -86,14 +86,40 @@ jobs:
         run: cargo build --release -p dnp3 -p dnp3-ffi-c -p dnp3-ffi-java ${{ matrix.feature-args }}
       - name: Clippy the core crate and its tests with the features
         run: cargo clippy -p dnp3 --all-targets ${{ matrix.feature-args }} -- -D warnings
-      # alone, as a dependent that doesn't unify features with the workspace builds it
-      - name: Build the no_std crate without features and with each feature
-        if: matrix.feature-args == '--no-default-features'
-        run: |
-          cargo build --release -p dnp3-core
-          cargo build --release -p dnp3-core --features std
-          cargo build --release -p dnp3-core --features tracing
-          cargo build --release -p dnp3-core --features log
+  # Check the no_std crate with every combination of its features. cargo-hack reads them from
+  # Cargo.toml, so a new feature is covered without a change here. log and tracing can't be enabled
+  # together, so each has a job, and the third has neither
+  feature-combinations:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - logging: none
+            args: "--exclude-features log,tracing"
+          - logging: log
+            args: "--features log --exclude-features tracing"
+          - logging: tracing
+            args: "--features tracing --exclude-features log"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Cache the build
+        # only PR runs cache, so tag and merge-queue builds never restore one a PR wrote, and this
+        # job builds nothing that ships
+        if: github.event_name == 'pull_request' # zizmor: ignore[cache-poisoning]
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install cargo-hack
+        uses: $/.github/actions/cargo-tool
+        with:
+          crate: cargo-hack
+          version: 0.6.48
+      - name: Check every combination
+        run: cargo hack check -p dnp3-core --all-targets --locked --feature-powerset ${{ matrix.args }}
   # Check the workspace with the minimum supported Rust version declared in Cargo.toml
   msrv:
     # TEMPORARY(2.0): remove this condition
@@ -622,7 +648,7 @@ jobs:
   # runs only on tags; those skips are the only ones that pass
   # TEMPORARY(2.0): remove the line for features and msrv, whose skips pass on a PR too
   quality-gate:
-    needs: [linting, features, msrv, test, semver, no-panic, no-std, bindings-test, packaging, conformance]
+    needs: [linting, features, feature-combinations, msrv, test, semver, no-panic, no-std, bindings-test, packaging, conformance]
     if: always()
     runs-on: ubuntu-latest
     steps:
