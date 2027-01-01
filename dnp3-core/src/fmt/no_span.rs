@@ -36,25 +36,7 @@ impl Span {
     }
 }
 
-/// Make a call to an async function, awaiting it unless the build is blocking: there's no span to
-/// run it in
-macro_rules! in_span {
-    ($span:expr, $call:expr) => {{
-        let _: $crate::fmt::Span = $span;
-        finish!($call)
-    }};
-}
-
-#[cfg(not(feature = "blocking"))]
-macro_rules! finish {
-    ($call:expr) => {
-        $call.await
-    };
-}
-
-#[cfg(feature = "blocking")]
-macro_rules! finish {
-    ($call:expr) => {
-        $call
-    };
+/// Make a call in the span, which does nothing here
+pub(crate) fn in_span<T, F: FnOnce() -> T>(_span: Span, call: F) -> T {
+    call()
 }

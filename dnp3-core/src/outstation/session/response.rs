@@ -10,8 +10,10 @@ use scursor::{WriteCursor, WriteError};
 
 use super::context::SessionContext;
 use super::phase::SolTx;
+use crate::app::control::CommandStatus;
 use crate::app::*;
 use crate::outstation::config::OutstationConfig;
+use crate::outstation::control::collection::{ControlCollection, ControlTransaction};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::database::read::{DeviceValues, ReadHeader};
 use crate::outstation::traits::OutstationApplication;
@@ -131,36 +133,47 @@ impl ResponseSlot {
         &mut self,
         write: impl FnOnce(&mut WriteCursor) -> Result<R, WriteError>,
     ) -> (Result<R, WriteError>, Staged<'_>) {
-        self.header = None;
-        self.len = ResponseHeader::LENGTH;
         let result = self.write_objects(write);
         (result, Staged { slot: self })
     }
 
-    /// Start a response whose objects are written between awaits. [`Self::finish`] ends it
-    pub(super) fn start(&mut self) -> Result<WriteCursor<'_>, WriteError> {
-        self.header = None;
-        self.len = ResponseHeader::LENGTH;
-        let mut cursor = WriteCursor::new(&mut self.bytes);
-        cursor.skip(ResponseHeader::LENGTH)?;
-        Ok(cursor)
-    }
-
-    /// End the response [`Self::start`] began, whose objects end at `len`
-    pub(super) fn finish(&mut self, len: usize) -> Staged<'_> {
-        self.len = len.max(ResponseHeader::LENGTH);
-        Staged { slot: self }
+    /// [`Self::build`] for the response that echoes `controls`, which awaits the application for
+    /// each one `tx` executes. The result is their overall status.
+    pub(super) async fn build_controls<A: OutstationApplication, D: DatabaseAccess>(
+        &mut self,
+        controls: &ControlCollection<'_>,
+        tx: &mut ControlTransaction<'_, A, D>,
+    ) -> (Result<CommandStatus, WriteError>, Staged<'_>) {
+        let result = match self.start() {
+            Ok(mut cursor) => {
+                let result = controls.execute_with_response(&mut cursor, tx).await;
+                if result.is_ok() {
+                    self.len = cursor.position().max(ResponseHeader::LENGTH);
+                }
+                result
+            }
+            Err(err) => Err(err),
+        };
+        (result, Staged { slot: self })
     }
 
     fn write_objects<R>(
         &mut self,
         write: impl FnOnce(&mut WriteCursor) -> Result<R, WriteError>,
     ) -> Result<R, WriteError> {
-        let mut cursor = WriteCursor::new(&mut self.bytes);
-        cursor.skip(ResponseHeader::LENGTH)?;
+        let mut cursor = self.start()?;
         let result = write(&mut cursor)?;
         self.len = cursor.position().max(ResponseHeader::LENGTH);
         Ok(result)
+    }
+
+    /// Drop the response held, and return a cursor at the first object of the next one
+    fn start(&mut self) -> Result<WriteCursor<'_>, WriteError> {
+        self.header = None;
+        self.len = ResponseHeader::LENGTH;
+        let mut cursor = WriteCursor::new(&mut self.bytes);
+        cursor.skip(ResponseHeader::LENGTH)?;
+        Ok(cursor)
     }
 
     /// Prepare a response with no objects. The response published before is gone.

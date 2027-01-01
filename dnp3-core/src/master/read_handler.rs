@@ -13,7 +13,7 @@ use crate::master::{FileAction, FileError, FileReader};
 ///
 /// For each response fragment, the master calls [`Self::begin_fragment`], a `handle_` method for
 /// each object header it extracts, then [`Self::end_fragment`]. The fragment methods can be written as
-/// `async fn`, and are plain functions with the `blocking` feature. The master does nothing else until they complete, so keep them short. The
+/// `async fn`. The master does nothing else until they complete, so keep them short. The
 /// `handle_` methods must return promptly.
 ///
 /// Don't await a request on the same master from a callback: the master reads its request queue

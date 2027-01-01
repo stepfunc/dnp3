@@ -125,19 +125,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         controls: &ControlCollection<'_>,
     ) -> (Result<CommandStatus, scursor::WriteError>, Staged<'a>) {
         let mut tx = self.control_transaction(mode);
-        let mut len = 0;
-        let result = match sol.start() {
-            Ok(mut cursor) => {
-                let result = controls.execute_with_response(&mut cursor, &mut tx).await;
-                if result.is_ok() {
-                    len = cursor.position();
-                }
-                result
-            }
-            Err(err) => Err(err),
-        };
+        let built = sol.build_controls(controls, &mut tx).await;
         tx.finish().await;
-        (result, sol.finish(len))
+        built
     }
 
     fn control_transaction(&mut self, mode: ControlMode) -> ControlTransaction<'_, A, D> {

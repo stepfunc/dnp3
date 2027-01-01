@@ -17,7 +17,7 @@ use crate::app::response::parse::Response;
 use crate::app::{ControlField, FunctionCode, Period, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
-use crate::fmt::Span;
+use crate::fmt::{Span, in_span};
 use crate::link::EndpointAddress;
 use crate::link::error::{LinkFault, LogicError};
 use crate::master::association::{AssociationMap, Next as Scheduled};
@@ -213,42 +213,28 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         options: ParseOptions,
         level: AppDecodeLevel,
     ) -> impl Future<Output = ()> + 'a {
-        async move {
-            let span = self.span().clone();
-            in_span!(
-                span,
-                self.input_in_span(associations, receiver, options, level)
-            );
-        }
-    }
-
-    async fn input_in_span(
-        &mut self,
-        associations: &mut AssociationMap<A, S>,
-        receiver: &mut Receiver,
-        options: ParseOptions,
-        level: AppDecodeLevel,
-    ) {
-        let Some(input) = take_input(associations, receiver, options, level) else {
-            return;
-        };
-        if let State::Idle = self.state {
-            self.state = on_idle_input(associations, input).await.with(Span::none());
-            return;
-        }
-        // unreachable unless waiting: input comes only out of a poll, which hands it over
-        // only while idle or waiting
-        let Some((waiting, span)) = self.take_waiting() else {
-            return;
-        };
-        let next = match input {
-            Input::Response(source, response) => {
-                waiting.on_response(associations, source, response).await
+        in_span(self.span().clone(), move || async move {
+            let Some(input) = take_input(associations, receiver, options, level) else {
+                return;
+            };
+            if let State::Idle = self.state {
+                self.state = on_idle_input(associations, input).await.with(Span::none());
+                return;
             }
-            Input::LinkLayerMessage(msg) => waiting.on_link_message(msg),
-            Input::Malformed(source) => waiting.on_malformed(associations, source),
-        };
-        self.state = next.with(span);
+            // unreachable unless waiting: input comes only out of a poll, which hands it over
+            // only while idle or waiting
+            let Some((waiting, span)) = self.take_waiting() else {
+                return;
+            };
+            let next = match input {
+                Input::Response(source, response) => {
+                    waiting.on_response(associations, source, response).await
+                }
+                Input::LinkLayerMessage(msg) => waiting.on_link_message(msg),
+                Input::Malformed(source) => waiting.on_malformed(associations, source),
+            };
+            self.state = next.with(span);
+        })
     }
 
     /// The frame [`Self::poll`] returned was written at `now`. Returns true while the
@@ -1023,7 +1009,6 @@ enum Then<A: MasterApplication, S: Completions> {
     Request(Started<NonReadTask<A, S>>),
 }
 
-#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: MasterApplication, S: Completions> Then<A, S> {
     /// Do what follows, ending a task that finished
     fn proceed(self, associations: &mut AssociationMap<A, S>) -> Next<A, S> {

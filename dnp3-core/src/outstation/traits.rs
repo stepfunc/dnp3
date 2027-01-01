@@ -168,8 +168,7 @@ impl TypeCount {
 /// device is `impl OutstationApplication for Meter {}`, which refuses controls, restarts, freezes,
 /// time writes and every change the master requests.
 ///
-/// Methods that return `impl Future` can be written as `async fn`. With the `blocking` feature
-/// they are plain functions that return the output. The whole session waits for
+/// Methods that return `impl Future` can be written as `async fn`. The whole session waits for
 /// each one: while it's pending, nothing is read or sent, so keep them short. The other methods
 /// are synchronous, and some run with the database locked.
 ///

@@ -14,6 +14,7 @@ use super::station::StationSpan;
 use crate::app::{FunctionCode, RequestHeader, ResponseFunction, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
+use crate::fmt::in_span;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
@@ -170,10 +171,15 @@ impl Phase {
                 self.state = State::Waiting(waiting);
                 return;
             };
-            let next = match in_span!(span.wait(), Active::on_input(waiting, slots, ctx, intake)) {
+            let next = match in_span(span.wait(), || {
+                Active::on_input(waiting, slots, ctx, intake)
+            })
+            .await
+            {
                 Handled::Done(next) => next,
                 Handled::Idle(intake) => {
-                    in_span!(span.address.clone(), Active::idle_input(slots, ctx, intake))
+                    let address = span.address.clone();
+                    in_span(address, || Active::idle_input(slots, ctx, intake)).await
                 }
             };
             self.state = next.into();
@@ -250,7 +256,6 @@ enum StagedState {
     UnsolWait(UnsolConfirmWait, UnsolTx),
 }
 
-#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl StagedState {
     /// Resolve the staged transmission into its outbound payload from `slots`.
     fn outbound<'a>(self, slots: &'a Slots, default_dest: FragmentAddr) -> Option<Outbound<'a>> {

@@ -153,7 +153,6 @@ pub(super) struct StationSpan {
     current: Span,
 }
 
-#[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl StationSpan {
     /// No session
     fn none() -> Self {

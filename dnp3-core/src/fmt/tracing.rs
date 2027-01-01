@@ -8,6 +8,8 @@
 //! its macros unchanged
 
 pub(crate) use ::tracing::Span;
+#[cfg(not(feature = "blocking"))]
+use ::tracing::{Instrument, instrument::Instrumented};
 
 macro_rules! debug {
     ($($arg:tt)*) => {
@@ -39,18 +41,14 @@ macro_rules! info_span {
     };
 }
 
-/// Make a call to an async function in the span, which is entered whenever its future is polled
+/// Run the future a call returns in the span, which is entered whenever the future is polled
 #[cfg(not(feature = "blocking"))]
-macro_rules! in_span {
-    ($span:expr, $call:expr) => {
-        ::tracing::Instrument::instrument($call, $span).await
-    };
+pub(crate) fn in_span<T: Future, F: FnOnce() -> T>(span: Span, call: F) -> Instrumented<T> {
+    call().instrument(span)
 }
 
 /// Make a call in the span
 #[cfg(feature = "blocking")]
-macro_rules! in_span {
-    ($span:expr, $call:expr) => {
-        $span.in_scope(|| $call)
-    };
+pub(crate) fn in_span<T, F: FnOnce() -> T>(span: Span, call: F) -> T {
+    span.in_scope(call)
 }

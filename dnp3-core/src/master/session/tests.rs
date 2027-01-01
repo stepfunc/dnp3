@@ -371,7 +371,7 @@ impl MasterApplication for LargeReaders {
 /// The most the future that handles input may take for an application whose callbacks are ready
 /// at once, as the bindings' are: its size with `std` and `tracing`, so any growth shows up here.
 /// The readers' size doesn't count, so a large one can't make every input's future larger
-const HANDLE_INPUT_FUTURE_BUDGET: usize = 1008;
+const HANDLE_INPUT_FUTURE_BUDGET: usize = 952;
 
 #[test]
 fn handle_input_future_fits_its_budget() {
