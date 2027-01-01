@@ -75,8 +75,13 @@ impl<A: MasterApplication, S: Completions> FileTask<A, S> {
     }
 
     /// Go on with the task after the response to its request
-    // an `async fn`, or moving the task out of `self` before the await, would make the future of the
-    // master's `Input::handle` hold the task twice. The response is borrowed for the same reason
+    //
+    // An `async fn`, or moving the task out of `self` before the await, would make the future of the
+    // master's `Input::handle` hold the task twice. The response is borrowed for the same reason.
+    //
+    // With plain callbacks it would be inlined, and much of what's around it too: on a Cortex-M0
+    // that took 7 KB more flash and 230 bytes more stack
+    #[inline(never)]
     pub(crate) fn respond(
         mut self,
         response: &Response<'_>,
