@@ -127,6 +127,7 @@ pub(crate) enum Refusal {
     /// a WRITE of a last recorded time that overflows once the time since then is added
     TimeOverflow,
     /// a FREEZE_AT_TIME header without a valid time and interval (g50v2) before it
+    #[cfg(feature = "frozen-counters")]
     NoFreezeTime(Variation),
 }
 
@@ -140,8 +141,9 @@ impl Refusal {
             | Self::NotOneTime(_)
             | Self::NoRecordedTime
             | Self::ClockRollback
-            | Self::TimeOverflow
-            | Self::NoFreezeTime(_) => Iin2::PARAMETER_ERROR,
+            | Self::TimeOverflow => Iin2::PARAMETER_ERROR,
+            #[cfg(feature = "frozen-counters")]
+            Self::NoFreezeTime(_) => Iin2::PARAMETER_ERROR,
         }
     }
 }
@@ -162,6 +164,7 @@ impl core::fmt::Display for Refusal {
                 f.write_str("g50v3 after the clock went back since RECORD_CURRENT_TIME")
             }
             Self::TimeOverflow => f.write_str("g50v3 whose time overflows with the delay added"),
+            #[cfg(feature = "frozen-counters")]
             Self::NoFreezeTime(variation) => write!(f, "{variation} without a preceding g50v2"),
         }
     }
@@ -291,31 +294,6 @@ fn dead_bands(header: ObjectHeader<'_>) -> Option<WriteHeader<'_>> {
         _ => return None,
     };
     Some(header)
-}
-
-/// The counters that IMMEDIATE_FREEZE, FREEZE_AND_CLEAR and FREEZE_AT_TIME freeze, named by g20v0
-#[derive(Copy, Clone)]
-pub(crate) struct FreezeTarget;
-
-impl Target for FreezeTarget {
-    type Header<'a> = PointIndices;
-
-    fn get(variation: Variation) -> Option<Self> {
-        match variation {
-            Variation::Group20Var0 => Some(Self),
-            _ => None,
-        }
-    }
-
-    fn with(self, header: ObjectHeader<'_>) -> Option<PointIndices> {
-        match header {
-            ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::AllObjects) => Some(PointIndices::All),
-            ObjectHeader::HeaderOnly(_, HeaderOnlyQualifier::Range(_, range)) => {
-                Some(PointIndices::Range(range.get_start(), range.get_stop()))
-            }
-            _ => None,
-        }
-    }
 }
 
 /// What an ASSIGN_CLASS header of a variation names: the class of the assignment set it starts

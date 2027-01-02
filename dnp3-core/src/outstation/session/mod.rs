@@ -17,6 +17,8 @@ mod control;
 mod core;
 #[cfg(test)]
 pub(crate) mod core_harness;
+#[cfg(feature = "frozen-counters")]
+mod freeze;
 mod non_read;
 mod phase;
 pub(crate) mod queued;

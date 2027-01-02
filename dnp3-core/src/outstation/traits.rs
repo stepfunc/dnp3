@@ -267,7 +267,8 @@ pub trait OutstationApplication {
 
     /// Perform a counter freeze operation
     ///
-    /// The default refuses it.
+    /// The default refuses it. Without the `frozen-counters` feature of `dnp3-core`, the outstation
+    /// refuses every freeze itself and never calls this.
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"

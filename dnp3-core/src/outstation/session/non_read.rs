@@ -8,20 +8,18 @@ use super::admission::Admitted;
 use super::context::SessionContext;
 use super::response::{Prepared, ResponseSlot};
 use super::state::{ControlRequest, LastValidRequest, UnsolicitedState};
-use crate::app::FreezeInterval;
 use crate::app::format::write::HeaderWriter;
-use crate::app::generated::count::CountVariation;
-use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
+use crate::app::parse::parser::HeaderCollection;
 use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::{Group52Var1, Group52Var2};
-use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence, Variation};
+use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence};
 use crate::outstation::control::select::Selection;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::database::EventClass;
 use crate::outstation::database::assign::Assignments;
-use crate::outstation::target::{FreezeTarget, Refusal, Selector};
+use crate::outstation::target::Selector;
 use crate::outstation::traits::OutstationApplication;
-use crate::outstation::traits::{FreezeType, RestartDelay};
+use crate::outstation::traits::RestartDelay;
 
 #[cfg_attr(feature = "blocking", maybe_async::must_be_sync)]
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
@@ -101,17 +99,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 self.state.last_recorded_time = Some(self.now);
                 Iin2::default()
             }
-            FunctionCode::ImmediateFreeze | FunctionCode::ImmediateFreezeNoResponse => {
-                self.handle_freeze(object_headers, FreezeType::ImmediateFreeze)
-                    .await
-            }
-            FunctionCode::FreezeClear | FunctionCode::FreezeClearNoResponse => {
-                self.handle_freeze(object_headers, FreezeType::FreezeAndClear)
-                    .await
-            }
-            FunctionCode::FreezeAtTime | FunctionCode::FreezeAtTimeNoResponse => {
-                self.handle_freeze_at_time(object_headers).await
-            }
+            #[cfg(feature = "frozen-counters")]
+            FunctionCode::ImmediateFreeze
+            | FunctionCode::ImmediateFreezeNoResponse
+            | FunctionCode::FreezeClear
+            | FunctionCode::FreezeClearNoResponse
+            | FunctionCode::FreezeAtTime
+            | FunctionCode::FreezeAtTimeNoResponse => self.handle_freeze(object_headers).await,
             FunctionCode::EnableUnsolicited | FunctionCode::DisableUnsolicited => {
                 self.handle_unsolicited_classes(object_headers)
             }
@@ -179,86 +173,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }
         self.application.end_assign_class().await;
         Iin2::default()
-    }
-
-    async fn handle_freeze(
-        &mut self,
-        object_headers: HeaderCollection<'_>,
-        freeze_type: FreezeType,
-    ) -> Iin2 {
-        let mut iin2 = Iin2::default();
-        let mut selector = Selector::new(object_headers.function());
-
-        for header in object_headers.iter() {
-            iin2 |= self
-                .handle_freeze_header(&mut selector, freeze_type, header)
-                .await;
-        }
-        selector.log();
-
-        iin2
-    }
-
-    async fn handle_freeze_at_time(&mut self, object_headers: HeaderCollection<'_>) -> Iin2 {
-        let mut iin2 = Iin2::default();
-
-        let mut timing: Option<FreezeInterval> = None;
-        let mut selector = Selector::new(object_headers.function());
-
-        for header in object_headers.iter() {
-            match freeze_time(&mut timing, &header) {
-                Ok(Some(time)) => {
-                    let freeze_type = FreezeType::FreezeAtTime(time);
-                    iin2 |= self
-                        .handle_freeze_header(&mut selector, freeze_type, header)
-                        .await;
-                }
-                Ok(None) => {}
-                Err(refusal) => iin2 |= selector.refuse(refusal),
-            }
-        }
-
-        selector.log();
-
-        iin2
-    }
-
-    async fn handle_freeze_header(
-        &mut self,
-        selector: &mut Selector,
-        freeze_type: FreezeType,
-        header: ObjectHeader<'_>,
-    ) -> Iin2 {
-        match selector.select::<FreezeTarget>(header) {
-            Ok(indices) => self
-                .application
-                .freeze_counter(indices, freeze_type, &mut self.db)
-                .await
-                .map_or_else(|err| err.iin2(), |_| Iin2::default()),
-            Err(err) => err,
-        }
-    }
-}
-
-/// The schedule for the points `header` of a FREEZE_AT_TIME names, or none if it's a schedule
-/// (g50v2) itself, which replaces the one in `timing`
-fn freeze_time(
-    timing: &mut Option<FreezeInterval>,
-    header: &ObjectHeader<'_>,
-) -> Result<Option<FreezeInterval>, Refusal> {
-    if let ObjectHeader::Count(_, _, CountVariation::Group50Var2(seq)) = header {
-        // An invalid one replaces it too: the headers after a schedule belong to it (IEEE 1815-2012
-        // 4.4.8), so an earlier schedule must not apply to the points of an invalid one.
-        *timing = seq.single().map(FreezeInterval::from);
-        return match timing {
-            Some(_) => Ok(None),
-            None => Err(Refusal::NotOneTime(Variation::Group50Var2)),
-        };
-    }
-    // Other variations require that there be a preceding g50v2.
-    match timing {
-        Some(time) => Ok(Some(*time)),
-        None => Err(Refusal::NoFreezeTime(header.variation())),
     }
 }
 

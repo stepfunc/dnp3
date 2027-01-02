@@ -12,6 +12,8 @@ pub use db::*;
 pub use details::attrs::error::*;
 #[cfg(feature = "double-bit-inputs")]
 pub use double_bit::*;
+#[cfg(feature = "frozen-counters")]
+pub use frozen_counter::*;
 pub(crate) use response_info::*;
 pub use update::*;
 pub use variations::*;
@@ -30,6 +32,8 @@ mod double_bit;
 mod family_tests;
 #[cfg(test)]
 mod fragment_tests;
+#[cfg(feature = "frozen-counters")]
+mod frozen_counter;
 #[cfg(test)]
 mod membership_tests;
 /// read headers

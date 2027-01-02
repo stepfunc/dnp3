@@ -26,6 +26,7 @@ pub enum PointType {
     /// Counters (g20), whose events are g22
     Counter,
     /// Frozen counters (g21), whose events are g23
+    #[cfg(feature = "frozen-counters")]
     FrozenCounter,
     /// Analog inputs (g30), whose events are g32
     AnalogInput,
@@ -42,6 +43,7 @@ impl PointType {
         Self::DoubleBitBinaryInput,
         Self::BinaryOutputStatus,
         Self::Counter,
+        #[cfg(feature = "frozen-counters")]
         Self::FrozenCounter,
         Self::AnalogInput,
         Self::AnalogOutputStatus,
@@ -57,6 +59,7 @@ impl PointType {
             Variation::Group3Var0 => Self::DoubleBitBinaryInput,
             Variation::Group10Var0 => Self::BinaryOutputStatus,
             Variation::Group20Var0 => Self::Counter,
+            #[cfg(feature = "frozen-counters")]
             Variation::Group21Var0 => Self::FrozenCounter,
             Variation::Group30Var0 => Self::AnalogInput,
             Variation::Group40Var0 => Self::AnalogOutputStatus,

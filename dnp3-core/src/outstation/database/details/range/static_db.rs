@@ -304,6 +304,7 @@ pub(crate) struct StaticDatabase {
     pub(crate) double_bit_binary: PointMap<DoubleBitBinaryInput>,
     pub(crate) binary_output_status: PointMap<BinaryOutputStatus>,
     pub(crate) counter: PointMap<Counter>,
+    #[cfg(feature = "frozen-counters")]
     pub(crate) frozen_counter: PointMap<FrozenCounter>,
     pub(crate) analog: PointMap<AnalogInput>,
     pub(crate) analog_output_status: PointMap<AnalogOutputStatus>,
@@ -330,6 +331,7 @@ impl StaticDatabase {
             double_bit_binary: PointMap::empty(),
             binary_output_status: PointMap::empty(),
             counter: PointMap::empty(),
+            #[cfg(feature = "frozen-counters")]
             frozen_counter: PointMap::empty(),
             analog: PointMap::empty(),
             analog_output_status: PointMap::empty(),
@@ -385,6 +387,7 @@ impl StaticDatabase {
             PointType::DoubleBitBinaryInput => self.double_bit_binary.check_assignment(indices),
             PointType::BinaryOutputStatus => self.binary_output_status.check_assignment(indices),
             PointType::Counter => self.counter.check_assignment(indices),
+            #[cfg(feature = "frozen-counters")]
             PointType::FrozenCounter => self.frozen_counter.check_assignment(indices),
             PointType::AnalogInput => self.analog.check_assignment(indices),
             PointType::AnalogOutputStatus => self.analog_output_status.check_assignment(indices),
@@ -405,6 +408,7 @@ impl StaticDatabase {
             PointType::DoubleBitBinaryInput => self.double_bit_binary.assign(indices, class),
             PointType::BinaryOutputStatus => self.binary_output_status.assign(indices, class),
             PointType::Counter => self.counter.assign(indices, class),
+            #[cfg(feature = "frozen-counters")]
             PointType::FrozenCounter => self.frozen_counter.assign(indices, class),
             PointType::AnalogInput => self.analog.assign(indices, class),
             PointType::AnalogOutputStatus => self.analog_output_status.assign(indices, class),
@@ -530,6 +534,7 @@ impl StaticDatabase {
                 self.write_typed_range::<BinaryOutputStatus>(cursor, range, var)
             }
             StaticTarget::Counter(var) => self.write_typed_range::<Counter>(cursor, range, var),
+            #[cfg(feature = "frozen-counters")]
             StaticTarget::FrozenCounter(var) => {
                 self.write_typed_range::<FrozenCounter>(cursor, range, var)
             }
@@ -599,6 +604,7 @@ impl StaticDatabase {
                 self.binary_output_status.select_values(range, is_full)
             }
             StaticTarget::Counter(_) => self.counter.select_values(range, is_full),
+            #[cfg(feature = "frozen-counters")]
             StaticTarget::FrozenCounter(_) => self.frozen_counter.select_values(range, is_full),
             StaticTarget::Analog(_) => self.analog.select_values(range, is_full),
             StaticTarget::AnalogOutputStatus(_) => {
@@ -630,6 +636,7 @@ impl StaticDatabase {
             PointType::DoubleBitBinaryInput => self.has_points::<DoubleBitBinaryInput>(),
             PointType::BinaryOutputStatus => self.has_points::<BinaryOutputStatus>(),
             PointType::Counter => self.has_points::<Counter>(),
+            #[cfg(feature = "frozen-counters")]
             PointType::FrozenCounter => self.has_points::<FrozenCounter>(),
             PointType::AnalogInput => self.has_points::<AnalogInput>(),
             PointType::AnalogOutputStatus => self.has_points::<AnalogOutputStatus>(),
@@ -678,6 +685,7 @@ impl StaticDatabase {
             self.select_class_zero_type::<DoubleBitBinaryInput>(),
             self.select_class_zero_type::<BinaryOutputStatus>(),
             self.select_class_zero_type::<Counter>(),
+            #[cfg(feature = "frozen-counters")]
             self.select_class_zero_type::<FrozenCounter>(),
             self.select_class_zero_type::<AnalogInput>(),
             self.select_class_zero_type::<AnalogOutputStatus>(),
@@ -761,12 +769,6 @@ pub(crate) trait HasValue<T> {
 }
 
 impl HasValue<u32> for Counter {
-    fn value(&self) -> u32 {
-        self.value
-    }
-}
-
-impl HasValue<u32> for FrozenCounter {
     fn value(&self) -> u32 {
         self.value
     }

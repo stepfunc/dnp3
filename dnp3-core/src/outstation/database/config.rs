@@ -42,16 +42,6 @@ pub struct CounterConfig {
     pub(crate) deadband: u32,
 }
 
-/// configuration for a `FrozenCounter` point
-///
-/// Start from [`FrozenCounterConfig::default`] and change it with the setters.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct FrozenCounterConfig {
-    pub(crate) s_var: StaticFrozenCounterVariation,
-    pub(crate) e_var: EventFrozenCounterVariation,
-    pub(crate) deadband: u32,
-}
-
 /// configuration for an `AnalogInput` point
 ///
 /// Start from [`AnalogInputConfig::default`] and change it with the setters.
@@ -164,45 +154,6 @@ impl Default for CounterConfig {
         Self {
             s_var: StaticCounterVariation::Group20Var1,
             e_var: EventCounterVariation::Group22Var1,
-            deadband: 0,
-        }
-    }
-}
-
-impl FrozenCounterConfig {
-    /// Default static variation (default: [`StaticFrozenCounterVariation::Group21Var1`])
-    #[must_use]
-    pub fn s_var(self, value: StaticFrozenCounterVariation) -> Self {
-        Self {
-            s_var: value,
-            ..self
-        }
-    }
-
-    /// Default event variation (default: [`EventFrozenCounterVariation::Group23Var1`])
-    #[must_use]
-    pub fn e_var(self, value: EventFrozenCounterVariation) -> Self {
-        Self {
-            e_var: value,
-            ..self
-        }
-    }
-
-    /// Deadband; zero means that any change produces an event (default: 0)
-    #[must_use]
-    pub fn deadband(self, value: u32) -> Self {
-        Self {
-            deadband: value,
-            ..self
-        }
-    }
-}
-
-impl Default for FrozenCounterConfig {
-    fn default() -> Self {
-        Self {
-            s_var: StaticFrozenCounterVariation::Group21Var1,
-            e_var: EventFrozenCounterVariation::Group23Var1,
             deadband: 0,
         }
     }

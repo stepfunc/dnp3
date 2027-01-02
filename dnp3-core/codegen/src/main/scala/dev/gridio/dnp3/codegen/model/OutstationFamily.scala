@@ -98,7 +98,7 @@ object OutstationFamily {
     OutstationFamily("DoubleBitBinaryInput", "double-bit binary input", "DoubleBitBinary", Group3, Some(Group4), RustScope.Public, ffi = true, feature = Some("double-bit-inputs")),
     OutstationFamily("BinaryOutputStatus", "binary output status", "BinaryOutputStatus", Group10, Some(Group11), RustScope.Public, ffi = true),
     OutstationFamily("Counter", "counter", "Counter", Group20, Some(Group22), RustScope.Public, ffi = true),
-    OutstationFamily("FrozenCounter", "frozen counter", "FrozenCounter", Group21, Some(Group23), RustScope.Public, ffi = true),
+    OutstationFamily("FrozenCounter", "frozen counter", "FrozenCounter", Group21, Some(Group23), RustScope.Public, ffi = true, feature = Some("frozen-counters")),
     OutstationFamily("AnalogInput", "analog input", "Analog", Group30, Some(Group32), RustScope.Public, ffi = true),
     OutstationFamily("AnalogOutputStatus", "analog output status", "AnalogOutputStatus", Group40, Some(Group42), RustScope.Public, ffi = true),
     OutstationFamily("AnalogInputDeadBand", "analog input deadband", "AnalogInputDeadBand", Group34, None, RustScope.Crate, ffi = false),

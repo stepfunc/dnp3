@@ -121,6 +121,7 @@ pub enum EventCounterVariation {
 }
 
 /// Enum representing all possible `FrozenCounter` static variations
+#[cfg(feature = "frozen-counters")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum StaticFrozenCounterVariation {
     /// Frozen Counter - 32-bit with flags
@@ -138,6 +139,7 @@ pub enum StaticFrozenCounterVariation {
 }
 
 /// Enum representing all possible `FrozenCounter` event variations
+#[cfg(feature = "frozen-counters")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum EventFrozenCounterVariation {
     /// Frozen Counter Event - 32-bit without time

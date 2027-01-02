@@ -136,7 +136,7 @@ jobs:
         run: cargo hack check -p dnp3-core --examples --locked --feature-powerset --at-least-one-of master,outstation --features "${{ matrix.features }}" --exclude-features ${{ matrix.exclude }}
       # the tests call the async functions, so they need blocking off
       - name: Check the tests with the default features
-        run: cargo hack check -p dnp3-core --all-targets --locked --feature-powerset --features "master,outstation,device-attributes,double-bit-inputs,file-transfer,${{ matrix.features }}" --exclude-features ${{ matrix.exclude }},blocking
+        run: cargo hack check -p dnp3-core --all-targets --locked --feature-powerset --features "master,outstation,device-attributes,double-bit-inputs,file-transfer,frozen-counters,${{ matrix.features }}" --exclude-features ${{ matrix.exclude }},blocking
   # Check the workspace with the minimum supported Rust version declared in Cargo.toml
   msrv:
     # TEMPORARY(2.0): remove this condition

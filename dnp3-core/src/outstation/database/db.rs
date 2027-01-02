@@ -17,9 +17,8 @@ use super::details::range::static_db::{
 use super::{
     Add, AnalogInputConfig, AnalogOutputStatusConfig, BinaryInputConfig, BinaryOutputStatusConfig,
     ClassZeroConfig, CounterConfig, DatabaseConfig, EventBufferConfig, EventClass,
-    EventOctetStringVariation, EventsInfo, FrozenCounterConfig, Get, OctetStringConfig, Remove,
-    ResponseInfo, StaticOctetStringVariation, Update, UpdateFlags, UpdateFlagsType, UpdateInfo,
-    UpdateOptions,
+    EventOctetStringVariation, EventsInfo, Get, OctetStringConfig, Remove, ResponseInfo,
+    StaticOctetStringVariation, Update, UpdateFlags, UpdateFlagsType, UpdateInfo, UpdateOptions,
 };
 use crate::app::measurement::*;
 use crate::app::parse::parser::HeaderCollection;
@@ -294,6 +293,7 @@ impl UpdateFlags for Database {
             UpdateFlagsType::Counter => {
                 self.update_flags_by_type::<Counter>(index, flags, time, options)
             }
+            #[cfg(feature = "frozen-counters")]
             UpdateFlagsType::FrozenCounter => {
                 self.update_flags_by_type::<FrozenCounter>(index, flags, time, options)
             }
@@ -353,18 +353,6 @@ impl Add<BinaryOutputStatusConfig> for Database {
 impl Add<CounterConfig> for Database {
     fn add(&mut self, index: u16, class: Option<EventClass>, config: CounterConfig) -> bool {
         let config = PointConfig::<Counter>::new(
-            class,
-            Deadband::new(config.deadband),
-            config.s_var,
-            config.e_var,
-        );
-        self.static_db.add(index, config)
-    }
-}
-
-impl Add<FrozenCounterConfig> for Database {
-    fn add(&mut self, index: u16, class: Option<EventClass>, config: FrozenCounterConfig) -> bool {
-        let config = PointConfig::<FrozenCounter>::new(
             class,
             Deadband::new(config.deadband),
             config.s_var,
