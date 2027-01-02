@@ -51,32 +51,6 @@ impl StaticVariation<BinaryInput> for StaticBinaryInputVariation {
     }
 }
 
-impl StaticVariation<DoubleBitBinaryInput> for StaticDoubleBitBinaryInputVariation {
-    fn promote(&self, value: &DoubleBitBinaryInput) -> Self {
-        if let StaticDoubleBitBinaryInputVariation::Group3Var1 = self {
-            if value.flags.without(Flags::STATE | Flags::DOUBLE_BIT_LOW) == Flags::ONLINE {
-                *self
-            } else {
-                StaticDoubleBitBinaryInputVariation::Group3Var2
-            }
-        } else {
-            *self
-        }
-    }
-
-    fn write(
-        self,
-        writer: &mut RangeWriter,
-        index: u16,
-        value: &DoubleBitBinaryInput,
-    ) -> Result<(), BadWrite> {
-        match self {
-            Self::Group3Var1 => writer.write_packed(index, Variation::Group3Var1, value.value),
-            Self::Group3Var2 => writer.write_fixed::<Group3Var2, _>(index, value),
-        }
-    }
-}
-
 impl StaticVariation<BinaryOutputStatus> for StaticBinaryOutputStatusVariation {
     fn promote(&self, value: &BinaryOutputStatus) -> Self {
         if let StaticBinaryOutputStatusVariation::Group10Var1 = self {

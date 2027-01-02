@@ -40,13 +40,15 @@ proptest = { version = "1.12", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 
 [features]
-default = ["master", "outstation", "device-attributes", "file-transfer"]
+default = ["master", "outstation", "device-attributes", "double-bit-inputs", "file-transfer"]
 # the tests need every default feature
 # the two roles: a build needs at least one
 master = []
 outstation = []
 # device attributes (group 0): an outstation's definitions, and the ones a master reads and writes
 device-attributes = []
+# an outstation's double-bit binary inputs (groups 3 and 4). A master reads them with or without it
+double-bit-inputs = []
 # file transfer (group 70): a master's requests and the objects
 file-transfer = []
 # make the application's callbacks, and the `handle` that calls them, plain functions instead of async
@@ -68,11 +70,12 @@ required-features = ["std", "master", "blocking"]
 name = "blocking_outstation"
 required-features = ["outstation", "blocking"]
 
-# the no-panic checks of a master's session, which draws device attributes too, and an outstation's
+# the no-panic checks of a master's session, which draws device attributes too, and an outstation's,
+# which has double-bit inputs
 [[test]]
 name = "no_panic_master"
 required-features = ["master", "device-attributes"]
 
 [[test]]
 name = "no_panic_outstation"
-required-features = ["outstation"]
+required-features = ["outstation", "double-bit-inputs"]

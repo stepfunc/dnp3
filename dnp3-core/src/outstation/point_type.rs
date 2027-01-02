@@ -19,6 +19,7 @@ pub enum PointType {
     /// Binary inputs (g1), whose events are g2
     BinaryInput,
     /// Double-bit binary inputs (g3), whose events are g4
+    #[cfg(feature = "double-bit-inputs")]
     DoubleBitBinaryInput,
     /// Binary output status (g10), whose events are g11
     BinaryOutputStatus,
@@ -40,6 +41,7 @@ impl PointType {
     pub(crate) fn assigned_by(variation: Variation) -> Option<Self> {
         let point_type = match variation {
             Variation::Group1Var0 => Self::BinaryInput,
+            #[cfg(feature = "double-bit-inputs")]
             Variation::Group3Var0 => Self::DoubleBitBinaryInput,
             Variation::Group10Var0 => Self::BinaryOutputStatus,
             Variation::Group20Var0 => Self::Counter,

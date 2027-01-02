@@ -7,7 +7,7 @@
 use crate::app::measurement::*;
 use crate::app::parse::traits::FixedSize;
 use crate::app::response::convert::{ToVariation, WireFlags};
-use crate::app::variations::{Group2Var3, Group4Var3};
+use crate::app::variations::Group2Var3;
 
 use scursor::{WriteCursor, WriteError};
 
@@ -109,19 +109,6 @@ impl ToVariationCto<Group2Var3> for BinaryInput {
 
     fn to_cto_variation(&self, timestamp: u16) -> Group2Var3 {
         Group2Var3 {
-            flags: self.get_wire_flags(),
-            time: timestamp,
-        }
-    }
-}
-
-impl ToVariationCto<Group4Var3> for DoubleBitBinaryInput {
-    fn get_time(&self) -> Option<Time> {
-        self.time
-    }
-
-    fn to_cto_variation(&self, timestamp: u16) -> Group4Var3 {
-        Group4Var3 {
             flags: self.get_wire_flags(),
             time: timestamp,
         }

@@ -71,47 +71,6 @@ impl Default for BinaryInput {
     }
 }
 
-impl Family for DoubleBitBinaryInput {
-    type EventVariation = EventDoubleBitBinaryInputVariation;
-    type StaticVariation = StaticDoubleBitBinaryInputVariation;
-    type Detector = FlagsDetector;
-
-    fn create_event(&self, default_variation: Self::EventVariation) -> Event {
-        Event::DoubleBitBinary(*self, Variation::new(default_variation))
-    }
-
-    fn points(db: &StaticDatabase) -> &PointMap<Self> {
-        &db.double_bit_binary
-    }
-
-    fn points_mut(db: &mut StaticDatabase) -> &mut PointMap<Self> {
-        &mut db.double_bit_binary
-    }
-
-    fn class_zero_target(config: &ClassZeroConfig) -> Option<StaticTarget> {
-        config
-            .double_bit_binary
-            .then_some(StaticTarget::DoubleBitBinary(None))
-    }
-}
-
-impl UpdatableFlags for DoubleBitBinaryInput {
-    fn update_flags(&mut self, flags: Flags, time: Option<Time>) {
-        self.flags = flags;
-        self.time = time;
-    }
-}
-
-impl Default for DoubleBitBinaryInput {
-    fn default() -> Self {
-        Self::new(
-            DoubleBit::Indeterminate,
-            Flags::RESTART,
-            Time::unsynchronized(0),
-        )
-    }
-}
-
 impl Family for BinaryOutputStatus {
     type EventVariation = EventBinaryOutputStatusVariation;
     type StaticVariation = StaticBinaryOutputStatusVariation;

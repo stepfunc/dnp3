@@ -43,6 +43,7 @@ pub enum EventBinaryInputVariation {
 }
 
 /// Enum representing all possible `DoubleBitBinaryInput` static variations
+#[cfg(feature = "double-bit-inputs")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum StaticDoubleBitBinaryInputVariation {
     /// Double-bit Binary Input - Packed format
@@ -52,6 +53,7 @@ pub enum StaticDoubleBitBinaryInputVariation {
 }
 
 /// Enum representing all possible `DoubleBitBinaryInput` event variations
+#[cfg(feature = "double-bit-inputs")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum EventDoubleBitBinaryInputVariation {
     /// Double-bit Binary Input Event - Without time

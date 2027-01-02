@@ -133,6 +133,7 @@ impl BufferState {
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TypeCount {
     binary_input: usize,
+    #[cfg(feature = "double-bit-inputs")]
     double_bit_binary_input: usize,
     binary_output_status: usize,
     counter: usize,
@@ -151,6 +152,7 @@ impl TypeCount {
     pub(crate) fn get_mut(&mut self, point_type: PointType) -> &mut usize {
         match point_type {
             PointType::BinaryInput => &mut self.binary_input,
+            #[cfg(feature = "double-bit-inputs")]
             PointType::DoubleBitBinaryInput => &mut self.double_bit_binary_input,
             PointType::BinaryOutputStatus => &mut self.binary_output_status,
             PointType::Counter => &mut self.counter,

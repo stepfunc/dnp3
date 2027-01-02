@@ -5,9 +5,13 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! Without the feature a group of objects belongs to, a request for one is a request for an object
-//! the outstation doesn't know
+//! the outstation doesn't know, or doesn't have
 
-#![cfg(not(all(feature = "device-attributes", feature = "file-transfer")))]
+#![cfg(not(all(
+    feature = "device-attributes",
+    feature = "double-bit-inputs",
+    feature = "file-transfer"
+)))]
 
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
@@ -26,7 +30,11 @@ use dnp3_core::outstation::{
 
 struct Application;
 
-impl OutstationApplication for Application {}
+impl OutstationApplication for Application {
+    fn support_assign_class(&mut self) -> bool {
+        true
+    }
+}
 
 const READ: u8 = 1;
 const WRITE: u8 = 2;
@@ -34,6 +42,7 @@ const ENABLE_UNSOLICITED: u8 = 20;
 const ASSIGN_CLASS: u8 = 22;
 
 const ANALOG_INPUT_0: &[u8] = &[30, 1, 0x00, 0, 0];
+const CLASS_1: &[u8] = &[60, 2, 0x06];
 const CLEAR_RESTART: &[u8] = &[80, 1, 0x00, 7, 7, 0];
 /// a group that no standard object has
 const UNKNOWN: u8 = 250;
@@ -164,7 +173,7 @@ fn answers_as_for_an_unknown_object() {
         (READ, ANALOG_INPUT_0),
         (WRITE, CLEAR_RESTART),
         (ENABLE_UNSOLICITED, CLEAR_RESTART),
-        (ASSIGN_CLASS, CLEAR_RESTART),
+        (ASSIGN_CLASS, CLASS_1),
     ] {
         let unknown = requests(UNKNOWN, supported);
         for (group, _) in FEATURES.iter().filter(|(_, present)| !present) {
@@ -176,5 +185,45 @@ fn answers_as_for_an_unknown_object() {
                 );
             }
         }
+    }
+}
+
+/// The parser knows double-bit inputs in every build, for a master. An outstation without them
+/// reports that it has no such object, and still answers the rest of the request
+#[cfg(not(feature = "double-bit-inputs"))]
+#[test]
+fn has_no_double_bit_inputs() {
+    /// where IIN2 is in a response's only frame, and the objects up to the first CRC
+    const IIN2: usize = 14;
+    const OBJECTS: core::ops::Range<usize> = 15..26;
+    /// the bit of IIN2
+    const OBJECT_UNKNOWN: u8 = 0x02;
+
+    let all: &[u8] = &[0x06];
+    let range: &[u8] = &[0x00, 0, 0];
+    let count: &[u8] = &[0x07, 1];
+    let static_reads = [0, 1, 2].map(|variation| (3, variation, [all, range]));
+    let event_reads = [0, 1, 2, 3].map(|variation| (4, variation, [all, count]));
+    let without = answer(READ, ANALOG_INPUT_0);
+    assert_eq!(without[IIN2], 0);
+
+    for (group, variation, headers) in static_reads.into_iter().chain(event_reads) {
+        for header in headers {
+            let object = [&[group, variation][..], header].concat();
+            for request in [
+                [&object, ANALOG_INPUT_0].concat(),
+                [ANALOG_INPUT_0, &object].concat(),
+            ] {
+                let sent = answer(READ, &request);
+                assert_eq!(sent[IIN2], OBJECT_UNKNOWN, "{request:?}");
+                assert_eq!(sent[OBJECTS], without[OBJECTS], "{request:?}");
+            }
+        }
+    }
+    let assign = [CLASS_1, &ANALOG_INPUT_0[..1], &[0, 0x06]].concat();
+    assert_eq!(answer(ASSIGN_CLASS, &assign)[IIN2], 0);
+    for header in [all, range] {
+        let assign = [CLASS_1, &[3, 0], header].concat();
+        assert_eq!(answer(ASSIGN_CLASS, &assign)[IIN2], OBJECT_UNKNOWN);
     }
 }

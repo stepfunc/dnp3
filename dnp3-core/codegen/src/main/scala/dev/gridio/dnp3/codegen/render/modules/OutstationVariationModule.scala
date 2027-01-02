@@ -69,6 +69,7 @@ object OutstationVariationModule extends Module {
     }
 
     commented(s"Enum representing all possible `${e.family.name}` ${e.kind} variations").eol ++
+    e.family.cfg.iterator ++
     "#[derive(Copy, Clone, Debug, PartialEq, Eq)]".eol ++
     bracket(s"$visibility enum ${e.name}") {
       e.variations.iterator.flatMap { v =>
@@ -184,7 +185,7 @@ object EventVariationModule extends Module {
 
   private def variation(e: OutstationEnum)(implicit indent: Indentation): Iterator[String] = {
     val point = e.family.name
-    bracket(s"impl EventVariation<$point> for ${e.name}") {
+    e.family.cfg.iterator ++ bracket(s"impl EventVariation<$point> for ${e.name}") {
       bracket(s"fn encode<E: Encoder<$point>>(self, encoder: E) -> E::Output") {
         bracket("match self") {
           e.variations.iterator.map(encodeArm)

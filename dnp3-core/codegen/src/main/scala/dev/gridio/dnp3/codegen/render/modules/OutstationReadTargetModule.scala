@@ -17,7 +17,7 @@ import dev.gridio.dnp3.codegen.render.given_Conversion_String_RenderString
  */
 object OutstationReadTargetModule extends Module {
 
-  private case class Arm(pattern: String, target: String)
+  private case class Arm(pattern: String, target: String, cfg: List[String] = Nil)
 
   override def lines(implicit indent: Indentation): Iterator[String] = {
     "use crate::app::Variation;".eol ++
@@ -28,21 +28,27 @@ object OutstationReadTargetModule extends Module {
     space ++
     commented("What a READ of a variation selects, whatever its qualifier, or `None` if a READ can't name it").eol ++
     oneArmPerVariation ++ bracket("pub(super) fn get(variation: Variation) -> Option<ReadTarget>") {
-      uses.iterator.map(u => s"use $u;") ++
+      uses.iterator.flatMap { case (u, cfg) => cfg :+ s"use $u;" } ++
       space ++
       bracketSemi("let target = match variation") {
         readable.iterator.flatMap { case (g, arms) =>
-          s"// group ${g.group}".eol ++ arms.iterator.map(a => s"${a.pattern} => ${a.target},")
+          s"// group ${g.group}".eol ++ arms.iterator.flatMap(a => a.cfg :+ s"${a.pattern} => ${a.target},")
         } ++
+        OutstationFamily.all.iterator.flatMap(leftOutArm) ++
         "// not readable".eol ++
-        notReadableArm
+        returnNone(notReadable)
       } ++
       "Some(target)".eol
     }
   }.map(l => if (l.isBlank) "" else l)
 
-  private def notReadableArm: Iterator[String] = {
-    val patterns = notReadable
+  // in a build without the family's feature, a READ can't name its variations
+  private def leftOutArm(family: OutstationFamily): Iterator[String] = family.feature.iterator.flatMap { feature =>
+    val patterns = (family.staticGroup :: family.eventGroup.toList).flatMap(arms).map(_.pattern)
+    Iterator(s"// left out with `$feature`", s"#[cfg(not(feature = \"$feature\"))]") ++ returnNone(patterns)
+  }
+
+  private def returnNone(patterns: List[String]): Iterator[String] = {
     patterns.iterator.zipWithIndex.map { case (p, i) =>
       val line = if (i == 0) p else s"| $p"
       if (i == patterns.size - 1) s"$line => return None," else line
@@ -54,22 +60,22 @@ object OutstationReadTargetModule extends Module {
   }
 
   // in the order rustfmt sorts them
-  private def uses: List[String] = {
-    val enums = OutstationEnum.all.map(e => s"${e.name}::*")
-    ("ReadTarget::{Attr, Class0, Event, Iin, Static, Time}" :: enums).sorted
+  private def uses: List[(String, List[String])] = {
+    val enums = OutstationEnum.all.map(e => (s"${e.name}::*", e.family.cfg))
+    (("ReadTarget::{Attr, Class0, Event, Iin, Static, Time}", Nil) :: enums).sortBy(_._1)
   }
 
   private def familyArms(family: OutstationFamily, g: ObjectGroup, isEvent: Boolean): List[Arm] = {
     val target = if (isEvent) "Event(EventTarget" else "Static(StaticTarget"
     family.scope match {
       case RustScope.UnitStructs => g.variations match {
-        case List(_: SizedByVariation) => List(Arm(s"Variation::${g.name}(0)", s"$target::${family.readTarget})"))
+        case List(_: SizedByVariation) => List(Arm(s"Variation::${g.name}(0)", s"$target::${family.readTarget})", family.cfg))
         case _ => throw new Exception(s"${g.name} has variations other than one sized by variation")
       }
       case RustScope.Public | RustScope.Crate => g.variations.map {
-        case v: AnyVariation => Arm(s"Variation::${v.name}", s"$target::${family.readTarget}(None))")
+        case v: AnyVariation => Arm(s"Variation::${v.name}", s"$target::${family.readTarget}(None))", family.cfg)
         case v: SizedByVariation => throw new Exception(s"${v.name} is sized by variation in a family with enums")
-        case v => Arm(s"Variation::${v.name}", s"$target::${family.readTarget}(Some(${v.name})))")
+        case v => Arm(s"Variation::${v.name}", s"$target::${family.readTarget}(Some(${v.name})))", family.cfg)
       }
     }
   }

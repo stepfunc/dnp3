@@ -54,6 +54,7 @@ pub(crate) enum Event {
         measurement::BinaryInput,
         Variation<EventBinaryInputVariation>,
     ),
+    #[cfg(feature = "double-bit-inputs")]
     DoubleBitBinary(
         measurement::DoubleBitBinaryInput,
         Variation<EventDoubleBitBinaryInputVariation>,
@@ -85,6 +86,7 @@ impl Event {
     pub(super) fn point_type(&self) -> PointType {
         match self {
             Event::Binary(_, _) => PointType::BinaryInput,
+            #[cfg(feature = "double-bit-inputs")]
             Event::DoubleBitBinary(_, _) => PointType::DoubleBitBinaryInput,
             Event::BinaryOutputStatus(_, _) => PointType::BinaryOutputStatus,
             Event::Counter(_, _) => PointType::Counter,
@@ -106,6 +108,7 @@ impl Event {
     pub(super) fn select_default_variation(&mut self) {
         match self {
             Event::Binary(_, v) => v.select_default(),
+            #[cfg(feature = "double-bit-inputs")]
             Event::DoubleBitBinary(_, v) => v.select_default(),
             Event::BinaryOutputStatus(_, v) => v.select_default(),
             Event::Counter(_, v) => v.select_default(),
@@ -120,6 +123,7 @@ impl Event {
     pub(super) fn select_variation(&mut self, target: EventTarget) {
         match (self, target) {
             (Event::Binary(_, v), EventTarget::Binary(Some(x))) => v.selected = x,
+            #[cfg(feature = "double-bit-inputs")]
             (Event::DoubleBitBinary(_, v), EventTarget::DoubleBitBinary(Some(x))) => v.selected = x,
             (Event::BinaryOutputStatus(_, v), EventTarget::BinaryOutputStatus(Some(x))) => {
                 v.selected = x;
@@ -138,6 +142,7 @@ impl Event {
     pub(super) fn write(&self, index: u16, writer: &mut EventWriter) -> Result<(), BadWrite> {
         match &self {
             Event::Binary(evt, v) => writer.write(evt, index, v.selected),
+            #[cfg(feature = "double-bit-inputs")]
             Event::DoubleBitBinary(evt, v) => writer.write(evt, index, v.selected),
             Event::BinaryOutputStatus(evt, v) => writer.write(evt, index, v.selected),
             Event::Counter(evt, v) => writer.write(evt, index, v.selected),

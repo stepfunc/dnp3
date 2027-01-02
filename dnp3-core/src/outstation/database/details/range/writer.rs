@@ -6,7 +6,7 @@
 
 use crate::app::QualifierCode;
 use crate::app::format::patch::Patch;
-use crate::app::measurement::{DoubleBit, OctetString};
+use crate::app::measurement::OctetString;
 use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::response::convert::ToVariation;
 use crate::app::variations::Variation;
@@ -225,14 +225,6 @@ impl BitConverter for bool {
 
     fn to_mask(&self) -> u8 {
         u8::from(*self)
-    }
-}
-
-impl BitConverter for DoubleBit {
-    const NUM_BITS: u8 = 2;
-
-    fn to_mask(&self) -> u8 {
-        self.to_byte()
     }
 }
 
