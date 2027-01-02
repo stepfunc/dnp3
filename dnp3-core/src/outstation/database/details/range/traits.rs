@@ -142,36 +142,6 @@ impl ToVariation<Group34Var3> for f64 {
     }
 }
 
-impl StaticVariation<FrozenCounter> for StaticFrozenCounterVariation {
-    fn promote(&self, value: &FrozenCounter) -> Self {
-        if value.flags == Flags::ONLINE {
-            return *self;
-        }
-
-        match self {
-            Self::Group21Var9 => Self::Group21Var1,
-            Self::Group21Var10 => Self::Group21Var2,
-            Self::Group21Var1 | Self::Group21Var2 | Self::Group21Var5 | Self::Group21Var6 => *self,
-        }
-    }
-
-    fn write(
-        self,
-        writer: &mut RangeWriter,
-        index: u16,
-        value: &FrozenCounter,
-    ) -> Result<(), BadWrite> {
-        match self {
-            Self::Group21Var1 => writer.write_fixed::<Group21Var1, _>(index, value),
-            Self::Group21Var2 => writer.write_fixed::<Group21Var2, _>(index, value),
-            Self::Group21Var5 => writer.write_fixed::<Group21Var5, _>(index, value),
-            Self::Group21Var6 => writer.write_fixed::<Group21Var6, _>(index, value),
-            Self::Group21Var9 => writer.write_fixed::<Group21Var9, _>(index, value),
-            Self::Group21Var10 => writer.write_fixed::<Group21Var10, _>(index, value),
-        }
-    }
-}
-
 impl StaticVariation<AnalogInput> for StaticAnalogInputVariation {
     // the flags checked are those the variation with flags would report,
     // which include OVER_RANGE if the value doesn't fit

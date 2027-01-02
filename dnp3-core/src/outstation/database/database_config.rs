@@ -16,6 +16,7 @@ pub struct ClassZeroConfig {
     pub(crate) double_bit_binary: bool,
     pub(crate) binary_output_status: bool,
     pub(crate) counter: bool,
+    #[cfg(feature = "frozen-counters")]
     pub(crate) frozen_counter: bool,
     pub(crate) analog: bool,
     pub(crate) analog_output_status: bool,
@@ -61,6 +62,7 @@ impl ClassZeroConfig {
     }
 
     /// Report Frozen Counters in Class 0 READ requests (default: `true`)
+    #[cfg(feature = "frozen-counters")]
     #[must_use]
     pub fn frozen_counter(self, value: bool) -> Self {
         Self {
@@ -105,6 +107,7 @@ impl Default for ClassZeroConfig {
             double_bit_binary: true,
             binary_output_status: true,
             counter: true,
+            #[cfg(feature = "frozen-counters")]
             frozen_counter: true,
             analog: true,
             analog_output_status: true,

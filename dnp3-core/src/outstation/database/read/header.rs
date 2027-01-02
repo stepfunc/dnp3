@@ -27,6 +27,7 @@ pub(crate) enum StaticTarget {
     DoubleBitBinary(Option<StaticDoubleBitBinaryInputVariation>),
     BinaryOutputStatus(Option<StaticBinaryOutputStatusVariation>),
     Counter(Option<StaticCounterVariation>),
+    #[cfg(feature = "frozen-counters")]
     FrozenCounter(Option<StaticFrozenCounterVariation>),
     Analog(Option<StaticAnalogInputVariation>),
     AnalogOutputStatus(Option<StaticAnalogOutputStatusVariation>),
@@ -45,6 +46,7 @@ pub(crate) enum EventTarget {
     DoubleBitBinary(Option<EventDoubleBitBinaryInputVariation>),
     BinaryOutputStatus(Option<EventBinaryOutputStatusVariation>),
     Counter(Option<EventCounterVariation>),
+    #[cfg(feature = "frozen-counters")]
     FrozenCounter(Option<EventFrozenCounterVariation>),
     Analog(Option<EventAnalogInputVariation>),
     AnalogOutputStatus(Option<EventAnalogOutputStatusVariation>),
@@ -61,6 +63,7 @@ impl EventTarget {
             Self::DoubleBitBinary(_) => Some(PointType::DoubleBitBinaryInput),
             Self::BinaryOutputStatus(_) => Some(PointType::BinaryOutputStatus),
             Self::Counter(_) => Some(PointType::Counter),
+            #[cfg(feature = "frozen-counters")]
             Self::FrozenCounter(_) => Some(PointType::FrozenCounter),
             Self::Analog(_) => Some(PointType::AnalogInput),
             Self::AnalogOutputStatus(_) => Some(PointType::AnalogOutputStatus),
@@ -77,6 +80,7 @@ impl EventTarget {
             Self::DoubleBitBinary(x) => x.is_some(),
             Self::BinaryOutputStatus(x) => x.is_some(),
             Self::Counter(x) => x.is_some(),
+            #[cfg(feature = "frozen-counters")]
             Self::FrozenCounter(x) => x.is_some(),
             Self::Analog(x) => x.is_some(),
             Self::AnalogOutputStatus(x) => x.is_some(),

@@ -64,6 +64,7 @@ pub(crate) enum Event {
         Variation<EventBinaryOutputStatusVariation>,
     ),
     Counter(measurement::Counter, Variation<EventCounterVariation>),
+    #[cfg(feature = "frozen-counters")]
     FrozenCounter(
         measurement::FrozenCounter,
         Variation<EventFrozenCounterVariation>,
@@ -90,6 +91,7 @@ impl Event {
             Event::DoubleBitBinary(_, _) => PointType::DoubleBitBinaryInput,
             Event::BinaryOutputStatus(_, _) => PointType::BinaryOutputStatus,
             Event::Counter(_, _) => PointType::Counter,
+            #[cfg(feature = "frozen-counters")]
             Event::FrozenCounter(_, _) => PointType::FrozenCounter,
             Event::Analog(_, _) => PointType::AnalogInput,
             Event::AnalogOutputStatus(_, _) => PointType::AnalogOutputStatus,
@@ -112,6 +114,7 @@ impl Event {
             Event::DoubleBitBinary(_, v) => v.select_default(),
             Event::BinaryOutputStatus(_, v) => v.select_default(),
             Event::Counter(_, v) => v.select_default(),
+            #[cfg(feature = "frozen-counters")]
             Event::FrozenCounter(_, v) => v.select_default(),
             Event::Analog(_, v) => v.select_default(),
             Event::AnalogOutputStatus(_, v) => v.select_default(),
@@ -129,6 +132,7 @@ impl Event {
                 v.selected = x;
             }
             (Event::Counter(_, v), EventTarget::Counter(Some(x))) => v.selected = x,
+            #[cfg(feature = "frozen-counters")]
             (Event::FrozenCounter(_, v), EventTarget::FrozenCounter(Some(x))) => v.selected = x,
             (Event::Analog(_, v), EventTarget::Analog(Some(x))) => v.selected = x,
             (Event::AnalogOutputStatus(_, v), EventTarget::AnalogOutputStatus(Some(x))) => {
@@ -146,6 +150,7 @@ impl Event {
             Event::DoubleBitBinary(evt, v) => writer.write(evt, index, v.selected),
             Event::BinaryOutputStatus(evt, v) => writer.write(evt, index, v.selected),
             Event::Counter(evt, v) => writer.write(evt, index, v.selected),
+            #[cfg(feature = "frozen-counters")]
             Event::FrozenCounter(evt, v) => writer.write(evt, index, v.selected),
             Event::Analog(evt, v) => writer.write(evt, index, v.selected),
             Event::AnalogOutputStatus(evt, v) => writer.write(evt, index, v.selected),

@@ -40,7 +40,7 @@ proptest = { version = "1.12", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 
 [features]
-default = ["master", "outstation", "device-attributes", "double-bit-inputs", "file-transfer"]
+default = ["master", "outstation", "device-attributes", "double-bit-inputs", "file-transfer", "frozen-counters"]
 # the tests need every default feature
 # the two roles: a build needs at least one
 master = []
@@ -51,6 +51,9 @@ device-attributes = []
 double-bit-inputs = []
 # file transfer (group 70): a master's requests and the objects
 file-transfer = []
+# an outstation's frozen counters (groups 21 and 23), and the functions that freeze counters. A master
+# reads and freezes them with or without it
+frozen-counters = []
 # make the application's callbacks, and the `handle` that calls them, plain functions instead of async
 # ones. It changes the API rather than adding to it, so it's off by default, and the tests need it off
 blocking = ["dep:maybe-async"]
@@ -71,11 +74,11 @@ name = "blocking_outstation"
 required-features = ["outstation", "blocking"]
 
 # the no-panic checks of a master's session, which draws device attributes too, and an outstation's,
-# which has double-bit inputs
+# which has double-bit inputs and frozen counters
 [[test]]
 name = "no_panic_master"
 required-features = ["master", "device-attributes"]
 
 [[test]]
 name = "no_panic_outstation"
-required-features = ["outstation", "double-bit-inputs"]
+required-features = ["outstation", "double-bit-inputs", "frozen-counters"]

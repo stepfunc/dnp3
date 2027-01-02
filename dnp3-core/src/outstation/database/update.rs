@@ -138,6 +138,7 @@ pub enum UpdateFlagsType {
     /// Counter
     Counter,
     /// Frozen counter
+    #[cfg(feature = "frozen-counters")]
     FrozenCounter,
     /// Analog input
     AnalogInput,

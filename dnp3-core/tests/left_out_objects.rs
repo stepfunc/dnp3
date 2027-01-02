@@ -10,7 +10,8 @@
 #![cfg(not(all(
     feature = "device-attributes",
     feature = "double-bit-inputs",
-    feature = "file-transfer"
+    feature = "file-transfer",
+    feature = "frozen-counters"
 )))]
 
 use core::pin::pin;
@@ -21,11 +22,12 @@ use dnp3_core::app::Timestamp;
 use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr};
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::outstation::database::{
-    Add, AnalogInputConfig, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig,
+    Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, Database, DatabaseAccess,
+    DatabaseConfig, EventBufferConfig,
 };
 use dnp3_core::outstation::{
-    ChannelConfig, Outstation, OutstationApplication, OutstationConfig, OutstationSetup,
-    OutstationTransport,
+    ChannelConfig, FreezeType, Outstation, OutstationApplication, OutstationConfig,
+    OutstationSetup, OutstationTransport, PointIndices, RequestError,
 };
 
 struct Application;
@@ -33,6 +35,15 @@ struct Application;
 impl OutstationApplication for Application {
     fn support_assign_class(&mut self) -> bool {
         true
+    }
+
+    async fn freeze_counter(
+        &mut self,
+        _indices: PointIndices,
+        _freeze_type: FreezeType,
+        _database: &mut impl DatabaseAccess,
+    ) -> Result<(), RequestError> {
+        panic!("the application was asked to freeze counters")
     }
 }
 
@@ -50,6 +61,23 @@ const UNKNOWN: u8 = 250;
 const FEATURES: [(u8, bool); 2] = [
     (0, cfg!(feature = "device-attributes")),
     (70, cfg!(feature = "file-transfer")),
+];
+
+/// a group, and its variations
+type Group = (u8, &'static [u8]);
+/// the static and event groups of the types of point that are features, and whether this build has
+/// them
+const POINTS: [(Group, Group, bool); 2] = [
+    (
+        (3, &[0, 1, 2]),
+        (4, &[0, 1, 2, 3]),
+        cfg!(feature = "double-bit-inputs"),
+    ),
+    (
+        (21, &[0, 1, 2, 5, 6, 9, 10]),
+        (23, &[0, 1, 2, 5, 6]),
+        cfg!(feature = "frozen-counters"),
+    ),
 ];
 
 const START: MonotonicTime = MonotonicTime::from_elapsed(Duration::ZERO);
@@ -95,11 +123,12 @@ fn frame(function: u8, objects: &[u8]) -> Vec<u8> {
     frame
 }
 
-/// What a new outstation with a binary and an analog input sends in answer to a request
+/// What a new outstation with a binary input, a counter and an analog input sends in answer to a request
 fn answer(function: u8, objects: &[u8]) -> Vec<u8> {
     let address = EndpointAddress::try_new(1024).unwrap();
     let mut database = Database::new(DatabaseConfig::new(EventBufferConfig::no_events()));
     database.add(0, None, BinaryInputConfig::default());
+    database.add(0, None, CounterConfig::default());
     database.add(0, None, AnalogInputConfig::default());
     let mut outstation = Outstation::new(
         &ChannelConfig::default(),
@@ -189,13 +218,14 @@ fn answers_as_for_an_unknown_object() {
     }
 }
 
-/// The parser knows double-bit inputs in every build, for a master. An outstation without them
+/// where IIN2 is in a response's only frame
+const IIN2: usize = 14;
+
+/// The parser knows every type of point in every build, for a master. An outstation without a type
 /// reports that it has no such object, and still answers the rest of the request
-#[cfg(not(feature = "double-bit-inputs"))]
 #[test]
-fn has_no_double_bit_inputs() {
-    /// where IIN2 is in a response's only frame, and the objects up to the first CRC
-    const IIN2: usize = 14;
+fn has_no_points_of_a_type_left_out() {
+    /// the objects up to the first CRC
     const OBJECTS: core::ops::Range<usize> = 15..26;
     /// the bit of IIN2
     const OBJECT_UNKNOWN: u8 = 0x02;
@@ -203,28 +233,51 @@ fn has_no_double_bit_inputs() {
     let all: &[u8] = &[0x06];
     let range: &[u8] = &[0x00, 0, 0];
     let count: &[u8] = &[0x07, 1];
-    let static_reads = [0, 1, 2].map(|variation| (3, variation, [all, range]));
-    let event_reads = [0, 1, 2, 3].map(|variation| (4, variation, [all, count]));
     let without = answer(READ, ANALOG_INPUT_0);
     assert_eq!(without[IIN2], 0);
-
-    for (group, variation, headers) in static_reads.into_iter().chain(event_reads) {
-        for header in headers {
-            let object = [&[group, variation][..], header].concat();
-            for request in [
-                [&object, ANALOG_INPUT_0].concat(),
-                [ANALOG_INPUT_0, &object].concat(),
-            ] {
-                let sent = answer(READ, &request);
-                assert_eq!(sent[IIN2], OBJECT_UNKNOWN, "{request:?}");
-                assert_eq!(sent[OBJECTS], without[OBJECTS], "{request:?}");
-            }
-        }
-    }
     let assign = [CLASS_1, &ANALOG_INPUT_0[..1], &[0, 0x06]].concat();
     assert_eq!(answer(ASSIGN_CLASS, &assign)[IIN2], 0);
-    for header in [all, range] {
-        let assign = [CLASS_1, &[3, 0], header].concat();
-        assert_eq!(answer(ASSIGN_CLASS, &assign)[IIN2], OBJECT_UNKNOWN);
+
+    for (static_group, event_group, _) in POINTS.iter().filter(|(_, _, present)| !present) {
+        for ((group, variations), headers) in
+            [(static_group, [all, range]), (event_group, [all, count])]
+        {
+            for (variation, header) in variations.iter().flat_map(|v| headers.map(|h| (*v, h))) {
+                let object = [&[*group, variation][..], header].concat();
+                for request in [
+                    [&object, ANALOG_INPUT_0].concat(),
+                    [ANALOG_INPUT_0, &object].concat(),
+                ] {
+                    let sent = answer(READ, &request);
+                    assert_eq!(sent[IIN2], OBJECT_UNKNOWN, "{request:?}");
+                    assert_eq!(sent[OBJECTS], without[OBJECTS], "{request:?}");
+                }
+            }
+        }
+        for header in [all, range] {
+            let assign = [CLASS_1, &[static_group.0, 0], header].concat();
+            let sent = answer(ASSIGN_CLASS, &assign);
+            assert_eq!(sent[IIN2], OBJECT_UNKNOWN, "{assign:?}");
+        }
+    }
+}
+
+/// The outstation refuses every freeze itself: the application here panics if it's asked for one
+#[cfg(not(feature = "frozen-counters"))]
+#[test]
+fn refuses_to_freeze_counters() {
+    /// the bit of IIN2
+    const NO_FUNC_CODE_SUPPORT: u8 = 0x01;
+    let counters: &[u8] = &[20, 0, 0x06];
+    let schedule: &[u8] = &[50, 2, 0x07, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    // each function, and the one after it that does the same and isn't answered
+    for (function, objects) in [
+        (7, counters.to_vec()),
+        (9, counters.to_vec()),
+        (11, [schedule, counters].concat()),
+    ] {
+        assert_eq!(answer(function, &objects)[IIN2], NO_FUNC_CODE_SUPPORT);
+        assert_eq!(answer(function + 1, &objects), []);
     }
 }

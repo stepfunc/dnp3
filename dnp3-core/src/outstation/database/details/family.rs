@@ -125,37 +125,6 @@ impl UpdatableFlags for Counter {
     }
 }
 
-impl Family for FrozenCounter {
-    type EventVariation = EventFrozenCounterVariation;
-    type StaticVariation = StaticFrozenCounterVariation;
-    type Detector = Deadband<u32>;
-
-    fn create_event(&self, default_variation: Self::EventVariation) -> Event {
-        Event::FrozenCounter(*self, Variation::new(default_variation))
-    }
-
-    fn points(db: &StaticDatabase) -> &PointMap<Self> {
-        &db.frozen_counter
-    }
-
-    fn points_mut(db: &mut StaticDatabase) -> &mut PointMap<Self> {
-        &mut db.frozen_counter
-    }
-
-    fn class_zero_target(config: &ClassZeroConfig) -> Option<StaticTarget> {
-        config
-            .frozen_counter
-            .then_some(StaticTarget::FrozenCounter(None))
-    }
-}
-
-impl UpdatableFlags for FrozenCounter {
-    fn update_flags(&mut self, flags: Flags, time: Option<Time>) {
-        self.flags = flags;
-        self.time = time;
-    }
-}
-
 impl Family for AnalogInput {
     type EventVariation = EventAnalogInputVariation;
     type StaticVariation = StaticAnalogInputVariation;

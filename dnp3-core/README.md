@@ -39,6 +39,10 @@ The crate is `no_std`. These Cargo features are on by default:
 - **file-transfer**: file transfer (group 70), with which a master reads, writes and lists the files
   of an outstation. Without it, a master has no file requests, and file objects are ones the crate
   doesn't know. A `MasterApplication` still names a `FileReader`: use `NoReader`.
+- **frozen-counters**: frozen counters (groups 21 and 23) as points of an outstation, and the
+  functions that freeze counters. Without it, an outstation refuses every freeze as a function it
+  doesn't support, and never calls `OutstationApplication::freeze_counter`. Keep it if the
+  application freezes counters itself. A master reads and freezes counters either way.
 
 A build needs a master, an outstation or both. To leave out the rest, turn off the default features
 and enable the ones the program uses.

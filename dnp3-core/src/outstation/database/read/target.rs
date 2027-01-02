@@ -33,6 +33,7 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
     use EventCounterVariation::*;
     #[cfg(feature = "double-bit-inputs")]
     use EventDoubleBitBinaryInputVariation::*;
+    #[cfg(feature = "frozen-counters")]
     use EventFrozenCounterVariation::*;
     use ReadTarget::{Attr, Class0, Event, Iin, Static, Time};
     use StaticAnalogInputVariation::*;
@@ -42,6 +43,7 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
     use StaticCounterVariation::*;
     #[cfg(feature = "double-bit-inputs")]
     use StaticDoubleBitBinaryInputVariation::*;
+    #[cfg(feature = "frozen-counters")]
     use StaticFrozenCounterVariation::*;
 
     let target = match variation {
@@ -88,12 +90,19 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
         Variation::Group20Var5 => Static(StaticTarget::Counter(Some(Group20Var5))),
         Variation::Group20Var6 => Static(StaticTarget::Counter(Some(Group20Var6))),
         // group 21
+        #[cfg(feature = "frozen-counters")]
         Variation::Group21Var0 => Static(StaticTarget::FrozenCounter(None)),
+        #[cfg(feature = "frozen-counters")]
         Variation::Group21Var1 => Static(StaticTarget::FrozenCounter(Some(Group21Var1))),
+        #[cfg(feature = "frozen-counters")]
         Variation::Group21Var2 => Static(StaticTarget::FrozenCounter(Some(Group21Var2))),
+        #[cfg(feature = "frozen-counters")]
         Variation::Group21Var5 => Static(StaticTarget::FrozenCounter(Some(Group21Var5))),
+        #[cfg(feature = "frozen-counters")]
         Variation::Group21Var6 => Static(StaticTarget::FrozenCounter(Some(Group21Var6))),
+        #[cfg(feature = "frozen-counters")]
         Variation::Group21Var9 => Static(StaticTarget::FrozenCounter(Some(Group21Var9))),
+        #[cfg(feature = "frozen-counters")]
         Variation::Group21Var10 => Static(StaticTarget::FrozenCounter(Some(Group21Var10))),
         // group 22
         Variation::Group22Var0 => Event(EventTarget::Counter(None)),
@@ -102,10 +111,15 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
         Variation::Group22Var5 => Event(EventTarget::Counter(Some(Group22Var5))),
         Variation::Group22Var6 => Event(EventTarget::Counter(Some(Group22Var6))),
         // group 23
+        #[cfg(feature = "frozen-counters")]
         Variation::Group23Var0 => Event(EventTarget::FrozenCounter(None)),
+        #[cfg(feature = "frozen-counters")]
         Variation::Group23Var1 => Event(EventTarget::FrozenCounter(Some(Group23Var1))),
+        #[cfg(feature = "frozen-counters")]
         Variation::Group23Var2 => Event(EventTarget::FrozenCounter(Some(Group23Var2))),
+        #[cfg(feature = "frozen-counters")]
         Variation::Group23Var5 => Event(EventTarget::FrozenCounter(Some(Group23Var5))),
+        #[cfg(feature = "frozen-counters")]
         Variation::Group23Var6 => Event(EventTarget::FrozenCounter(Some(Group23Var6))),
         // group 30
         Variation::Group30Var0 => Static(StaticTarget::Analog(None)),
@@ -168,6 +182,20 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
         | Variation::Group4Var1
         | Variation::Group4Var2
         | Variation::Group4Var3 => return None,
+        // left out with `frozen-counters`
+        #[cfg(not(feature = "frozen-counters"))]
+        Variation::Group21Var0
+        | Variation::Group21Var1
+        | Variation::Group21Var2
+        | Variation::Group21Var5
+        | Variation::Group21Var6
+        | Variation::Group21Var9
+        | Variation::Group21Var10
+        | Variation::Group23Var0
+        | Variation::Group23Var1
+        | Variation::Group23Var2
+        | Variation::Group23Var5
+        | Variation::Group23Var6 => return None,
         // not readable
         Variation::Group12Var0
         | Variation::Group12Var1

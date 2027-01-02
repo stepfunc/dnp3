@@ -104,6 +104,7 @@ impl EventVariation<Counter> for EventCounterVariation {
     }
 }
 
+#[cfg(feature = "frozen-counters")]
 impl EventVariation<FrozenCounter> for EventFrozenCounterVariation {
     fn encode<E: Encoder<FrozenCounter>>(self, encoder: E) -> E::Output {
         match self {
