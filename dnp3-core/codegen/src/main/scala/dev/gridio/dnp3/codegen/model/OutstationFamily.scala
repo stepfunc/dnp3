@@ -37,6 +37,7 @@ case class NoTimeTargets(withoutTime: Variation, unsynchronized: Option[Variatio
  * @param eventGroup the group of the events, if the family has events
  * @param scope how the Rust variation enums are declared
  * @param ffi true if the variation enums have a bindings mirror
+ * @param feature the Cargo feature that the family needs, if a build can leave it out
  */
 case class OutstationFamily(
   name: String,
@@ -45,7 +46,8 @@ case class OutstationFamily(
   staticGroup: ObjectGroup,
   eventGroup: Option[ObjectGroup],
   scope: RustScope,
-  ffi: Boolean
+  ffi: Boolean,
+  feature: Option[String] = None
 ) {
 
   // analog input deadbands are the one static family whose group is not classified as static
@@ -68,6 +70,11 @@ case class OutstationFamily(
   def eventVariations: List[Variation] = eventGroup.toList.flatMap(OutstationFamily.configurable)
 
   /**
+   * The conditional on an item that only this family uses, if it has a feature
+   */
+  def cfg: List[String] = feature.toList.map(f => s"#[cfg(feature = \"$f\")]")
+
+  /**
    * The enum names carry a static or event prefix only when the family has both
    */
   def staticEnumName: String = if (eventGroup.isDefined) s"Static${name}Variation" else s"${name}Variation"
@@ -88,7 +95,7 @@ object OutstationFamily {
 
   val all: List[OutstationFamily] = List(
     OutstationFamily("BinaryInput", "binary input", "Binary", Group1, Some(Group2), RustScope.Public, ffi = true),
-    OutstationFamily("DoubleBitBinaryInput", "double-bit binary input", "DoubleBitBinary", Group3, Some(Group4), RustScope.Public, ffi = true),
+    OutstationFamily("DoubleBitBinaryInput", "double-bit binary input", "DoubleBitBinary", Group3, Some(Group4), RustScope.Public, ffi = true, feature = Some("double-bit-inputs")),
     OutstationFamily("BinaryOutputStatus", "binary output status", "BinaryOutputStatus", Group10, Some(Group11), RustScope.Public, ffi = true),
     OutstationFamily("Counter", "counter", "Counter", Group20, Some(Group22), RustScope.Public, ffi = true),
     OutstationFamily("FrozenCounter", "frozen counter", "FrozenCounter", Group21, Some(Group23), RustScope.Public, ffi = true),

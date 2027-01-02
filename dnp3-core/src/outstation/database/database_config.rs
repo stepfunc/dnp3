@@ -12,6 +12,7 @@ use crate::outstation::database::EventClass;
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct ClassZeroConfig {
     pub(crate) binary: bool,
+    #[cfg(feature = "double-bit-inputs")]
     pub(crate) double_bit_binary: bool,
     pub(crate) binary_output_status: bool,
     pub(crate) counter: bool,
@@ -32,6 +33,7 @@ impl ClassZeroConfig {
     }
 
     /// Report Double-bit Binary Inputs in Class 0 READ requests (default: `true`)
+    #[cfg(feature = "double-bit-inputs")]
     #[must_use]
     pub fn double_bit_binary(self, value: bool) -> Self {
         Self {
@@ -99,6 +101,7 @@ impl Default for ClassZeroConfig {
     fn default() -> Self {
         Self {
             binary: true,
+            #[cfg(feature = "double-bit-inputs")]
             double_bit_binary: true,
             binary_output_status: true,
             counter: true,

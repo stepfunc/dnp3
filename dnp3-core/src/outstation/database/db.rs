@@ -16,10 +16,10 @@ use super::details::range::static_db::{
 };
 use super::{
     Add, AnalogInputConfig, AnalogOutputStatusConfig, BinaryInputConfig, BinaryOutputStatusConfig,
-    ClassZeroConfig, CounterConfig, DatabaseConfig, DoubleBitBinaryInputConfig, EventBufferConfig,
-    EventClass, EventOctetStringVariation, EventsInfo, FrozenCounterConfig, Get, OctetStringConfig,
-    Remove, ResponseInfo, StaticOctetStringVariation, Update, UpdateFlags, UpdateFlagsType,
-    UpdateInfo, UpdateOptions,
+    ClassZeroConfig, CounterConfig, DatabaseConfig, EventBufferConfig, EventClass,
+    EventOctetStringVariation, EventsInfo, FrozenCounterConfig, Get, OctetStringConfig, Remove,
+    ResponseInfo, StaticOctetStringVariation, Update, UpdateFlags, UpdateFlagsType, UpdateInfo,
+    UpdateOptions,
 };
 use crate::app::measurement::*;
 use crate::app::parse::parser::HeaderCollection;
@@ -34,7 +34,7 @@ use crate::outstation::{BufferState, ClassCount};
 /// Create one with [`Self::new`] and add its points, then build an outstation over it, or over a
 /// [`DatabaseAccess`] that shares it.
 pub struct Database {
-    static_db: StaticDatabase,
+    pub(super) static_db: StaticDatabase,
     event_buffer: EventBuffer,
     attrs: AttrHandler,
 }
@@ -284,6 +284,7 @@ impl UpdateFlags for Database {
             UpdateFlagsType::BinaryInput => {
                 self.update_flags_by_type::<BinaryInput>(index, flags, time, options)
             }
+            #[cfg(feature = "double-bit-inputs")]
             UpdateFlagsType::DoubleBitBinaryInput => {
                 self.update_flags_by_type::<DoubleBitBinaryInput>(index, flags, time, options)
             }
@@ -328,23 +329,6 @@ impl Add<BinaryInputConfig> for Database {
     fn add(&mut self, index: u16, class: Option<EventClass>, config: BinaryInputConfig) -> bool {
         let config =
             PointConfig::<BinaryInput>::new(class, FlagsDetector {}, config.s_var, config.e_var);
-        self.static_db.add(index, config)
-    }
-}
-
-impl Add<DoubleBitBinaryInputConfig> for Database {
-    fn add(
-        &mut self,
-        index: u16,
-        class: Option<EventClass>,
-        config: DoubleBitBinaryInputConfig,
-    ) -> bool {
-        let config = PointConfig::<DoubleBitBinaryInput>::new(
-            class,
-            FlagsDetector {},
-            config.s_var,
-            config.e_var,
-        );
         self.static_db.add(index, config)
     }
 }

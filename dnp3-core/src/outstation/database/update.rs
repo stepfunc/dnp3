@@ -131,6 +131,7 @@ pub enum UpdateFlagsType {
     /// Binary input
     BinaryInput,
     /// Double-bit binary input
+    #[cfg(feature = "double-bit-inputs")]
     DoubleBitBinaryInput,
     /// Binary output status
     BinaryOutputStatus,

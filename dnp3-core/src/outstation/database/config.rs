@@ -23,15 +23,6 @@ pub struct BinaryInputConfig {
     pub(crate) e_var: EventBinaryInputVariation,
 }
 
-/// configuration for a `DoubleBitBinaryInput` point
-///
-/// Start from [`DoubleBitBinaryInputConfig::default`] and change it with the setters.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct DoubleBitBinaryInputConfig {
-    pub(crate) s_var: StaticDoubleBitBinaryInputVariation,
-    pub(crate) e_var: EventDoubleBitBinaryInputVariation,
-}
-
 /// configuration for a `BinaryOutputStatus` point
 ///
 /// Start from [`BinaryOutputStatusConfig::default`] and change it with the setters.
@@ -106,35 +97,6 @@ impl Default for BinaryInputConfig {
         Self {
             s_var: StaticBinaryInputVariation::Group1Var1,
             e_var: EventBinaryInputVariation::Group2Var1,
-        }
-    }
-}
-
-impl DoubleBitBinaryInputConfig {
-    /// Default static variation (default: [`StaticDoubleBitBinaryInputVariation::Group3Var1`])
-    #[must_use]
-    pub fn s_var(self, value: StaticDoubleBitBinaryInputVariation) -> Self {
-        Self {
-            s_var: value,
-            ..self
-        }
-    }
-
-    /// Default event variation (default: [`EventDoubleBitBinaryInputVariation::Group4Var1`])
-    #[must_use]
-    pub fn e_var(self, value: EventDoubleBitBinaryInputVariation) -> Self {
-        Self {
-            e_var: value,
-            ..self
-        }
-    }
-}
-
-impl Default for DoubleBitBinaryInputConfig {
-    fn default() -> Self {
-        Self {
-            s_var: StaticDoubleBitBinaryInputVariation::Group3Var1,
-            e_var: EventDoubleBitBinaryInputVariation::Group4Var1,
         }
     }
 }

@@ -43,6 +43,7 @@ impl EventVariation<BinaryInput> for EventBinaryInputVariation {
     }
 }
 
+#[cfg(feature = "double-bit-inputs")]
 impl EventVariation<DoubleBitBinaryInput> for EventDoubleBitBinaryInputVariation {
     fn encode<E: Encoder<DoubleBitBinaryInput>>(self, encoder: E) -> E::Output {
         match self {

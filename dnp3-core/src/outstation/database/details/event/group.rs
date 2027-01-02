@@ -35,23 +35,16 @@ pub(super) struct Group {
 pub(super) const CLASSES: [EventClass; 3] =
     [EventClass::Class1, EventClass::Class2, EventClass::Class3];
 
-const TYPES: [PointType; 8] = [
-    PointType::BinaryInput,
-    PointType::DoubleBitBinaryInput,
-    PointType::BinaryOutputStatus,
-    PointType::Counter,
-    PointType::FrozenCounter,
-    PointType::AnalogInput,
-    PointType::AnalogOutputStatus,
-    PointType::OctetString,
-];
-
 impl Group {
     /// an empty group for each class and type
     pub(super) fn all() -> Box<[Self]> {
         CLASSES
             .into_iter()
-            .flat_map(|class| TYPES.map(|point_type| Self::new(class, point_type)))
+            .flat_map(|class| {
+                PointType::ALL
+                    .iter()
+                    .map(move |point_type| Self::new(class, *point_type))
+            })
             .collect()
     }
 

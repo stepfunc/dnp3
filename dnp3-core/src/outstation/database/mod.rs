@@ -10,6 +10,8 @@ pub use database_config::*;
 pub use db::*;
 #[cfg(feature = "device-attributes")]
 pub use details::attrs::error::*;
+#[cfg(feature = "double-bit-inputs")]
+pub use double_bit::*;
 pub(crate) use response_info::*;
 pub use update::*;
 pub use variations::*;
@@ -22,6 +24,8 @@ mod database_config;
 mod db;
 /// the database internals, which the outstation and the no-panic harness use
 pub(crate) mod details;
+#[cfg(feature = "double-bit-inputs")]
+mod double_bit;
 #[cfg(test)]
 mod family_tests;
 #[cfg(test)]

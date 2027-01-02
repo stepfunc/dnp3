@@ -31,6 +31,7 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
     use EventBinaryInputVariation::*;
     use EventBinaryOutputStatusVariation::*;
     use EventCounterVariation::*;
+    #[cfg(feature = "double-bit-inputs")]
     use EventDoubleBitBinaryInputVariation::*;
     use EventFrozenCounterVariation::*;
     use ReadTarget::{Attr, Class0, Event, Iin, Static, Time};
@@ -39,6 +40,7 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
     use StaticBinaryInputVariation::*;
     use StaticBinaryOutputStatusVariation::*;
     use StaticCounterVariation::*;
+    #[cfg(feature = "double-bit-inputs")]
     use StaticDoubleBitBinaryInputVariation::*;
     use StaticFrozenCounterVariation::*;
 
@@ -56,13 +58,20 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
         Variation::Group2Var2 => Event(EventTarget::Binary(Some(Group2Var2))),
         Variation::Group2Var3 => Event(EventTarget::Binary(Some(Group2Var3))),
         // group 3
+        #[cfg(feature = "double-bit-inputs")]
         Variation::Group3Var0 => Static(StaticTarget::DoubleBitBinary(None)),
+        #[cfg(feature = "double-bit-inputs")]
         Variation::Group3Var1 => Static(StaticTarget::DoubleBitBinary(Some(Group3Var1))),
+        #[cfg(feature = "double-bit-inputs")]
         Variation::Group3Var2 => Static(StaticTarget::DoubleBitBinary(Some(Group3Var2))),
         // group 4
+        #[cfg(feature = "double-bit-inputs")]
         Variation::Group4Var0 => Event(EventTarget::DoubleBitBinary(None)),
+        #[cfg(feature = "double-bit-inputs")]
         Variation::Group4Var1 => Event(EventTarget::DoubleBitBinary(Some(Group4Var1))),
+        #[cfg(feature = "double-bit-inputs")]
         Variation::Group4Var2 => Event(EventTarget::DoubleBitBinary(Some(Group4Var2))),
+        #[cfg(feature = "double-bit-inputs")]
         Variation::Group4Var3 => Event(EventTarget::DoubleBitBinary(Some(Group4Var3))),
         // group 10
         Variation::Group10Var0 => Static(StaticTarget::BinaryOutputStatus(None)),
@@ -150,6 +159,15 @@ pub(super) fn get(variation: Variation) -> Option<ReadTarget> {
         Variation::Group110(0) => Static(StaticTarget::OctetString),
         // group 111
         Variation::Group111(0) => Event(EventTarget::OctetString),
+        // left out with `double-bit-inputs`
+        #[cfg(not(feature = "double-bit-inputs"))]
+        Variation::Group3Var0
+        | Variation::Group3Var1
+        | Variation::Group3Var2
+        | Variation::Group4Var0
+        | Variation::Group4Var1
+        | Variation::Group4Var2
+        | Variation::Group4Var3 => return None,
         // not readable
         Variation::Group12Var0
         | Variation::Group12Var1

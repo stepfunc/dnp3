@@ -33,6 +33,9 @@ The crate is `no_std`. These Cargo features are on by default:
   manufacturer and serial number. Without it, they are objects the crate doesn't know: an outstation
   refuses a request that names one, and a master can't write them, and fails a request whose
   response carries one.
+- **double-bit-inputs**: double-bit binary inputs (groups 3 and 4) as points of an outstation.
+  Without it, a request that names them is answered as for any object the outstation doesn't have. A
+  master reads them either way.
 - **file-transfer**: file transfer (group 70), with which a master reads, writes and lists the files
   of an outstation. Without it, a master has no file requests, and file objects are ones the crate
   doesn't know. A `MasterApplication` still names a `FileReader`: use `NoReader`.

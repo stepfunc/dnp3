@@ -23,6 +23,7 @@ use super::target;
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) enum StaticTarget {
     Binary(Option<StaticBinaryInputVariation>),
+    #[cfg(feature = "double-bit-inputs")]
     DoubleBitBinary(Option<StaticDoubleBitBinaryInputVariation>),
     BinaryOutputStatus(Option<StaticBinaryOutputStatusVariation>),
     Counter(Option<StaticCounterVariation>),
@@ -40,6 +41,7 @@ pub(crate) enum StaticTarget {
 pub(crate) enum EventTarget {
     Class(EventClass),
     Binary(Option<EventBinaryInputVariation>),
+    #[cfg(feature = "double-bit-inputs")]
     DoubleBitBinary(Option<EventDoubleBitBinaryInputVariation>),
     BinaryOutputStatus(Option<EventBinaryOutputStatusVariation>),
     Counter(Option<EventCounterVariation>),
@@ -55,6 +57,7 @@ impl EventTarget {
         match self {
             Self::Class(_) => None,
             Self::Binary(_) => Some(PointType::BinaryInput),
+            #[cfg(feature = "double-bit-inputs")]
             Self::DoubleBitBinary(_) => Some(PointType::DoubleBitBinaryInput),
             Self::BinaryOutputStatus(_) => Some(PointType::BinaryOutputStatus),
             Self::Counter(_) => Some(PointType::Counter),
@@ -67,16 +70,17 @@ impl EventTarget {
 
     /// whether it asks for a variation, rather than for the default one of each event
     pub(crate) fn has_variation(self) -> bool {
-        matches!(
-            self,
-            Self::Binary(Some(_))
-                | Self::DoubleBitBinary(Some(_))
-                | Self::BinaryOutputStatus(Some(_))
-                | Self::Counter(Some(_))
-                | Self::FrozenCounter(Some(_))
-                | Self::Analog(Some(_))
-                | Self::AnalogOutputStatus(Some(_))
-        )
+        match self {
+            Self::Class(_) | Self::OctetString => false,
+            Self::Binary(x) => x.is_some(),
+            #[cfg(feature = "double-bit-inputs")]
+            Self::DoubleBitBinary(x) => x.is_some(),
+            Self::BinaryOutputStatus(x) => x.is_some(),
+            Self::Counter(x) => x.is_some(),
+            Self::FrozenCounter(x) => x.is_some(),
+            Self::Analog(x) => x.is_some(),
+            Self::AnalogOutputStatus(x) => x.is_some(),
+        }
     }
 }
 

@@ -300,6 +300,7 @@ pub(crate) struct StaticDatabase {
     device: DeviceValues,
     // maps for the various types
     pub(crate) binary: PointMap<BinaryInput>,
+    #[cfg(feature = "double-bit-inputs")]
     pub(crate) double_bit_binary: PointMap<DoubleBitBinaryInput>,
     pub(crate) binary_output_status: PointMap<BinaryOutputStatus>,
     pub(crate) counter: PointMap<Counter>,
@@ -325,6 +326,7 @@ impl StaticDatabase {
             selected: BoundedQueue::new(max_read_selection.into()),
             device: DeviceValues::default(),
             binary: PointMap::empty(),
+            #[cfg(feature = "double-bit-inputs")]
             double_bit_binary: PointMap::empty(),
             binary_output_status: PointMap::empty(),
             counter: PointMap::empty(),
@@ -379,6 +381,7 @@ impl StaticDatabase {
         let indices = assignment.indices;
         match assignment.point_type {
             PointType::BinaryInput => self.binary.check_assignment(indices),
+            #[cfg(feature = "double-bit-inputs")]
             PointType::DoubleBitBinaryInput => self.double_bit_binary.check_assignment(indices),
             PointType::BinaryOutputStatus => self.binary_output_status.check_assignment(indices),
             PointType::Counter => self.counter.check_assignment(indices),
@@ -398,6 +401,7 @@ impl StaticDatabase {
         } = assignment;
         match point_type {
             PointType::BinaryInput => self.binary.assign(indices, class),
+            #[cfg(feature = "double-bit-inputs")]
             PointType::DoubleBitBinaryInput => self.double_bit_binary.assign(indices, class),
             PointType::BinaryOutputStatus => self.binary_output_status.assign(indices, class),
             PointType::Counter => self.counter.assign(indices, class),
@@ -518,6 +522,7 @@ impl StaticDatabase {
     ) -> Result<(), IndexRange> {
         match target {
             StaticTarget::Binary(var) => self.write_typed_range::<BinaryInput>(cursor, range, var),
+            #[cfg(feature = "double-bit-inputs")]
             StaticTarget::DoubleBitBinary(var) => {
                 self.write_typed_range::<DoubleBitBinaryInput>(cursor, range, var)
             }
@@ -586,6 +591,7 @@ impl StaticDatabase {
         let is_full = self.selected.is_full();
         let selected = match target {
             StaticTarget::Binary(_) => self.binary.select_values(range, is_full),
+            #[cfg(feature = "double-bit-inputs")]
             StaticTarget::DoubleBitBinary(_) => {
                 self.double_bit_binary.select_values(range, is_full)
             }
@@ -620,6 +626,7 @@ impl StaticDatabase {
     pub(crate) fn has_points_of(&self, point_type: PointType) -> bool {
         match point_type {
             PointType::BinaryInput => self.has_points::<BinaryInput>(),
+            #[cfg(feature = "double-bit-inputs")]
             PointType::DoubleBitBinaryInput => self.has_points::<DoubleBitBinaryInput>(),
             PointType::BinaryOutputStatus => self.has_points::<BinaryOutputStatus>(),
             PointType::Counter => self.has_points::<Counter>(),
@@ -667,6 +674,7 @@ impl StaticDatabase {
     pub(crate) fn select_class_zero(&mut self) -> Iin2 {
         [
             self.select_class_zero_type::<BinaryInput>(),
+            #[cfg(feature = "double-bit-inputs")]
             self.select_class_zero_type::<DoubleBitBinaryInput>(),
             self.select_class_zero_type::<BinaryOutputStatus>(),
             self.select_class_zero_type::<Counter>(),

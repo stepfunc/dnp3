@@ -95,7 +95,7 @@ jobs:
         run: cargo clippy -p dnp3 --all-targets ${{ matrix.feature-args }} -- -D warnings
   # Check the no_std crate with every combination of its features that has a role, and its tests,
   # which need every default feature, with every combination of the rest. cargo-hack reads them from Cargo.toml,
-  # so a new feature is covered without a change here. log and tracing can't be enabled together, so
+  # so a new feature is covered without a change here, except in the list for the tests. log and tracing can't be enabled together, so
   # each has a job, and the third has neither
   feature-combinations:
     strategy:
@@ -136,7 +136,7 @@ jobs:
         run: cargo hack check -p dnp3-core --examples --locked --feature-powerset --at-least-one-of master,outstation --features "${{ matrix.features }}" --exclude-features ${{ matrix.exclude }}
       # the tests call the async functions, so they need blocking off
       - name: Check the tests with the default features
-        run: cargo hack check -p dnp3-core --all-targets --locked --feature-powerset --features "master,outstation,device-attributes,file-transfer,${{ matrix.features }}" --exclude-features ${{ matrix.exclude }},blocking
+        run: cargo hack check -p dnp3-core --all-targets --locked --feature-powerset --features "master,outstation,device-attributes,double-bit-inputs,file-transfer,${{ matrix.features }}" --exclude-features ${{ matrix.exclude }},blocking
   # Check the workspace with the minimum supported Rust version declared in Cargo.toml
   msrv:
     # TEMPORARY(2.0): remove this condition
@@ -207,7 +207,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: cargo test -p dnp3-core --features std
       # the other tests need every default feature
-      - name: Run the no_std crate's test without device attributes and file transfer
+      - name: Run the no_std crate's test without the features an outstation can leave out
         if: matrix.os == 'ubuntu-latest'
         run: cargo test -p dnp3-core --no-default-features --features master,outstation --test left_out_objects
       # the fuzz crate is outside the workspace, with a lockfile of its own

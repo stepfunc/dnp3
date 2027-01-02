@@ -65,53 +65,6 @@ impl UpdatableFlags for BinaryInput {
     }
 }
 
-impl Default for BinaryInput {
-    fn default() -> Self {
-        Self::new(false, Flags::RESTART, Time::unsynchronized(0))
-    }
-}
-
-impl Family for DoubleBitBinaryInput {
-    type EventVariation = EventDoubleBitBinaryInputVariation;
-    type StaticVariation = StaticDoubleBitBinaryInputVariation;
-    type Detector = FlagsDetector;
-
-    fn create_event(&self, default_variation: Self::EventVariation) -> Event {
-        Event::DoubleBitBinary(*self, Variation::new(default_variation))
-    }
-
-    fn points(db: &StaticDatabase) -> &PointMap<Self> {
-        &db.double_bit_binary
-    }
-
-    fn points_mut(db: &mut StaticDatabase) -> &mut PointMap<Self> {
-        &mut db.double_bit_binary
-    }
-
-    fn class_zero_target(config: &ClassZeroConfig) -> Option<StaticTarget> {
-        config
-            .double_bit_binary
-            .then_some(StaticTarget::DoubleBitBinary(None))
-    }
-}
-
-impl UpdatableFlags for DoubleBitBinaryInput {
-    fn update_flags(&mut self, flags: Flags, time: Option<Time>) {
-        self.flags = flags;
-        self.time = time;
-    }
-}
-
-impl Default for DoubleBitBinaryInput {
-    fn default() -> Self {
-        Self::new(
-            DoubleBit::Indeterminate,
-            Flags::RESTART,
-            Time::unsynchronized(0),
-        )
-    }
-}
-
 impl Family for BinaryOutputStatus {
     type EventVariation = EventBinaryOutputStatusVariation;
     type StaticVariation = StaticBinaryOutputStatusVariation;
@@ -143,12 +96,6 @@ impl UpdatableFlags for BinaryOutputStatus {
     }
 }
 
-impl Default for BinaryOutputStatus {
-    fn default() -> Self {
-        Self::new(false, Flags::RESTART, Time::unsynchronized(0))
-    }
-}
-
 impl Family for Counter {
     type EventVariation = EventCounterVariation;
     type StaticVariation = StaticCounterVariation;
@@ -175,12 +122,6 @@ impl UpdatableFlags for Counter {
     fn update_flags(&mut self, flags: Flags, time: Option<Time>) {
         self.flags = flags;
         self.time = time;
-    }
-}
-
-impl Default for Counter {
-    fn default() -> Self {
-        Self::new(0, Flags::RESTART, Time::unsynchronized(0))
     }
 }
 
@@ -215,12 +156,6 @@ impl UpdatableFlags for FrozenCounter {
     }
 }
 
-impl Default for FrozenCounter {
-    fn default() -> Self {
-        Self::new(0, Flags::RESTART, Time::unsynchronized(0))
-    }
-}
-
 impl Family for AnalogInput {
     type EventVariation = EventAnalogInputVariation;
     type StaticVariation = StaticAnalogInputVariation;
@@ -247,12 +182,6 @@ impl UpdatableFlags for AnalogInput {
     fn update_flags(&mut self, flags: Flags, time: Option<Time>) {
         self.flags = flags;
         self.time = time;
-    }
-}
-
-impl Default for AnalogInput {
-    fn default() -> Self {
-        Self::new(0.0, Flags::RESTART, Time::unsynchronized(0))
     }
 }
 
@@ -284,12 +213,6 @@ impl UpdatableFlags for AnalogOutputStatus {
     fn update_flags(&mut self, flags: Flags, time: Option<Time>) {
         self.flags = flags;
         self.time = time;
-    }
-}
-
-impl Default for AnalogOutputStatus {
-    fn default() -> Self {
-        Self::new(0.0, Flags::RESTART, Time::unsynchronized(0))
     }
 }
 
