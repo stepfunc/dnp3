@@ -18,52 +18,18 @@ use crate::outstation::traits::{FreezeType, OutstationApplication, PointIndices}
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// Run a request of any function that freezes counters, answered or not
     pub(super) async fn handle_freeze(&mut self, object_headers: HeaderCollection<'_>) -> Iin2 {
-        match object_headers.function() {
-            FunctionCode::ImmediateFreeze | FunctionCode::ImmediateFreezeNoResponse => {
-                self.freeze(object_headers, FreezeType::ImmediateFreeze)
-                    .await
-            }
-            FunctionCode::FreezeClear | FunctionCode::FreezeClearNoResponse => {
-                self.freeze(object_headers, FreezeType::FreezeAndClear)
-                    .await
-            }
-            _ => self.freeze_at_time(object_headers).await,
-        }
-    }
-
-    async fn freeze(
-        &mut self,
-        object_headers: HeaderCollection<'_>,
-        freeze_type: FreezeType,
-    ) -> Iin2 {
+        let function = object_headers.function();
         let mut iin2 = Iin2::default();
-        let mut selector = Selector::new(object_headers.function());
-
-        for header in object_headers.iter() {
-            iin2 |= self.freeze_header(&mut selector, freeze_type, header).await;
-        }
-        selector.log();
-
-        iin2
-    }
-
-    async fn freeze_at_time(&mut self, object_headers: HeaderCollection<'_>) -> Iin2 {
-        let mut iin2 = Iin2::default();
-
         let mut timing: Option<FreezeInterval> = None;
-        let mut selector = Selector::new(object_headers.function());
+        let mut selector = Selector::new(function);
 
         for header in object_headers.iter() {
-            match freeze_time(&mut timing, &header) {
-                Ok(Some(time)) => {
-                    let freeze_type = FreezeType::FreezeAtTime(time);
-                    iin2 |= self.freeze_header(&mut selector, freeze_type, header).await;
-                }
-                Ok(None) => {}
-                Err(refusal) => iin2 |= selector.refuse(refusal),
-            }
+            iin2 |= match freeze_type(function, &mut timing, &header) {
+                Ok(Some(x)) => self.freeze_header(&mut selector, x, header).await,
+                Ok(None) => Iin2::default(),
+                Err(refusal) => selector.refuse(refusal),
+            };
         }
-
         selector.log();
 
         iin2
@@ -83,6 +49,23 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 .map_or_else(|err| err.iin2(), |_| Iin2::default()),
             Err(err) => err,
         }
+    }
+}
+
+/// How `function` freezes the points of `header`, or none if it names no points but a schedule
+fn freeze_type(
+    function: FunctionCode,
+    timing: &mut Option<FreezeInterval>,
+    header: &ObjectHeader<'_>,
+) -> Result<Option<FreezeType>, Refusal> {
+    match function {
+        FunctionCode::ImmediateFreeze | FunctionCode::ImmediateFreezeNoResponse => {
+            Ok(Some(FreezeType::ImmediateFreeze))
+        }
+        FunctionCode::FreezeClear | FunctionCode::FreezeClearNoResponse => {
+            Ok(Some(FreezeType::FreezeAndClear))
+        }
+        _ => Ok(freeze_time(timing, header)?.map(FreezeType::FreezeAtTime)),
     }
 }
 

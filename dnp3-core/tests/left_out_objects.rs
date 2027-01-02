@@ -43,7 +43,7 @@ impl OutstationApplication for Application {
         _freeze_type: FreezeType,
         _database: &mut impl DatabaseAccess,
     ) -> Result<(), RequestError> {
-        Ok(())
+        panic!("the application was asked to freeze counters")
     }
 }
 
@@ -61,6 +61,23 @@ const UNKNOWN: u8 = 250;
 const FEATURES: [(u8, bool); 2] = [
     (0, cfg!(feature = "device-attributes")),
     (70, cfg!(feature = "file-transfer")),
+];
+
+/// a group, and its variations
+type Group = (u8, &'static [u8]);
+/// the static and event groups of the types of point that are features, and whether this build has
+/// them
+const POINTS: [(Group, Group, bool); 2] = [
+    (
+        (3, &[0, 1, 2]),
+        (4, &[0, 1, 2, 3]),
+        cfg!(feature = "double-bit-inputs"),
+    ),
+    (
+        (21, &[0, 1, 2, 5, 6, 9, 10]),
+        (23, &[0, 1, 2, 5, 6]),
+        cfg!(feature = "frozen-counters"),
+    ),
 ];
 
 const START: MonotonicTime = MonotonicTime::from_elapsed(Duration::ZERO);
@@ -202,13 +219,12 @@ fn answers_as_for_an_unknown_object() {
 }
 
 /// where IIN2 is in a response's only frame
-#[cfg(not(all(feature = "double-bit-inputs", feature = "frozen-counters")))]
 const IIN2: usize = 14;
 
 /// The parser knows every type of point in every build, for a master. An outstation without a type
 /// reports that it has no such object, and still answers the rest of the request
-#[cfg(not(all(feature = "double-bit-inputs", feature = "frozen-counters")))]
-fn has_no_points(static_group: (u8, &[u8]), event_group: (u8, &[u8])) {
+#[test]
+fn has_no_points_of_a_type_left_out() {
     /// the objects up to the first CRC
     const OBJECTS: core::ops::Range<usize> = 15..26;
     /// the bit of IIN2
@@ -219,43 +235,34 @@ fn has_no_points(static_group: (u8, &[u8]), event_group: (u8, &[u8])) {
     let count: &[u8] = &[0x07, 1];
     let without = answer(READ, ANALOG_INPUT_0);
     assert_eq!(without[IIN2], 0);
-
-    for ((group, variations), headers) in
-        [(static_group, [all, range]), (event_group, [all, count])]
-    {
-        for (variation, header) in variations.iter().flat_map(|v| headers.map(|h| (*v, h))) {
-            let object = [&[group, variation][..], header].concat();
-            for request in [
-                [&object, ANALOG_INPUT_0].concat(),
-                [ANALOG_INPUT_0, &object].concat(),
-            ] {
-                let sent = answer(READ, &request);
-                assert_eq!(sent[IIN2], OBJECT_UNKNOWN, "{request:?}");
-                assert_eq!(sent[OBJECTS], without[OBJECTS], "{request:?}");
-            }
-        }
-    }
     let assign = [CLASS_1, &ANALOG_INPUT_0[..1], &[0, 0x06]].concat();
     assert_eq!(answer(ASSIGN_CLASS, &assign)[IIN2], 0);
-    for header in [all, range] {
-        let assign = [CLASS_1, &[static_group.0, 0], header].concat();
-        assert_eq!(answer(ASSIGN_CLASS, &assign)[IIN2], OBJECT_UNKNOWN);
+
+    for (static_group, event_group, _) in POINTS.iter().filter(|(_, _, present)| !present) {
+        for ((group, variations), headers) in
+            [(static_group, [all, range]), (event_group, [all, count])]
+        {
+            for (variation, header) in variations.iter().flat_map(|v| headers.map(|h| (*v, h))) {
+                let object = [&[*group, variation][..], header].concat();
+                for request in [
+                    [&object, ANALOG_INPUT_0].concat(),
+                    [ANALOG_INPUT_0, &object].concat(),
+                ] {
+                    let sent = answer(READ, &request);
+                    assert_eq!(sent[IIN2], OBJECT_UNKNOWN, "{request:?}");
+                    assert_eq!(sent[OBJECTS], without[OBJECTS], "{request:?}");
+                }
+            }
+        }
+        for header in [all, range] {
+            let assign = [CLASS_1, &[static_group.0, 0], header].concat();
+            let sent = answer(ASSIGN_CLASS, &assign);
+            assert_eq!(sent[IIN2], OBJECT_UNKNOWN, "{assign:?}");
+        }
     }
 }
 
-#[cfg(not(feature = "double-bit-inputs"))]
-#[test]
-fn has_no_double_bit_inputs() {
-    has_no_points((3, &[0, 1, 2]), (4, &[0, 1, 2, 3]));
-}
-
-#[cfg(not(feature = "frozen-counters"))]
-#[test]
-fn has_no_frozen_counters() {
-    has_no_points((21, &[0, 1, 2, 5, 6, 9, 10]), (23, &[0, 1, 2, 5, 6]));
-}
-
-/// The application here accepts every freeze, so it's the outstation that refuses them
+/// The outstation refuses every freeze itself: the application here panics if it's asked for one
 #[cfg(not(feature = "frozen-counters"))]
 #[test]
 fn refuses_to_freeze_counters() {
