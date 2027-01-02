@@ -122,6 +122,12 @@ pub struct BinaryInput {
     pub time: Option<Time>,
 }
 
+impl Default for BinaryInput {
+    fn default() -> Self {
+        Self::new(false, Flags::RESTART, Time::unsynchronized(0))
+    }
+}
+
 impl BinaryInput {
     /// construct a `BinaryInput` from its fields
     pub const fn new(value: bool, flags: Flags, time: Time) -> Self {
@@ -142,6 +148,16 @@ pub struct DoubleBitBinaryInput {
     pub flags: Flags,
     /// associated time
     pub time: Option<Time>,
+}
+
+impl Default for DoubleBitBinaryInput {
+    fn default() -> Self {
+        Self::new(
+            DoubleBit::Indeterminate,
+            Flags::RESTART,
+            Time::unsynchronized(0),
+        )
+    }
 }
 
 impl DoubleBitBinaryInput {
@@ -166,6 +182,12 @@ pub struct BinaryOutputStatus {
     pub time: Option<Time>,
 }
 
+impl Default for BinaryOutputStatus {
+    fn default() -> Self {
+        Self::new(false, Flags::RESTART, Time::unsynchronized(0))
+    }
+}
+
 impl BinaryOutputStatus {
     /// construct a `BinaryOutputStatus` from its fields
     pub const fn new(value: bool, flags: Flags, time: Time) -> Self {
@@ -186,6 +208,12 @@ pub struct Counter {
     pub flags: Flags,
     /// associated time
     pub time: Option<Time>,
+}
+
+impl Default for Counter {
+    fn default() -> Self {
+        Self::new(0, Flags::RESTART, Time::unsynchronized(0))
+    }
 }
 
 impl Counter {
@@ -210,6 +238,12 @@ pub struct FrozenCounter {
     pub time: Option<Time>,
 }
 
+impl Default for FrozenCounter {
+    fn default() -> Self {
+        Self::new(0, Flags::RESTART, Time::unsynchronized(0))
+    }
+}
+
 impl FrozenCounter {
     /// construct a `FrozenCounter` from its fields
     pub const fn new(value: u32, flags: Flags, time: Time) -> Self {
@@ -230,6 +264,12 @@ pub struct AnalogInput {
     pub flags: Flags,
     /// associated time
     pub time: Option<Time>,
+}
+
+impl Default for AnalogInput {
+    fn default() -> Self {
+        Self::new(0.0, Flags::RESTART, Time::unsynchronized(0))
+    }
 }
 
 impl AnalogInput {
@@ -606,6 +646,12 @@ pub struct AnalogOutputStatus {
     pub flags: Flags,
     /// associated time
     pub time: Option<Time>,
+}
+
+impl Default for AnalogOutputStatus {
+    fn default() -> Self {
+        Self::new(0.0, Flags::RESTART, Time::unsynchronized(0))
+    }
 }
 
 impl AnalogOutputStatus {

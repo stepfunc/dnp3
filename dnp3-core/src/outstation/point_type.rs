@@ -36,6 +36,18 @@ pub enum PointType {
 }
 
 impl PointType {
+    pub(crate) const ALL: &[Self] = &[
+        Self::BinaryInput,
+        #[cfg(feature = "double-bit-inputs")]
+        Self::DoubleBitBinaryInput,
+        Self::BinaryOutputStatus,
+        Self::Counter,
+        Self::FrozenCounter,
+        Self::AnalogInput,
+        Self::AnalogOutputStatus,
+        Self::OctetString,
+    ];
+
     /// The type of the points that an ASSIGN_CLASS header of `variation` names (IEEE 1815-2012
     /// Table 4-12), or `None` if it names none
     pub(crate) fn assigned_by(variation: Variation) -> Option<Self> {

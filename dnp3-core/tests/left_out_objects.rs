@@ -21,7 +21,7 @@ use dnp3_core::app::Timestamp;
 use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr};
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::outstation::database::{
-    Add, AnalogInputConfig, Database, DatabaseConfig, EventBufferConfig,
+    Add, AnalogInputConfig, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig,
 };
 use dnp3_core::outstation::{
     ChannelConfig, Outstation, OutstationApplication, OutstationConfig, OutstationSetup,
@@ -95,10 +95,11 @@ fn frame(function: u8, objects: &[u8]) -> Vec<u8> {
     frame
 }
 
-/// What a new outstation with an analog input sends in answer to a request
+/// What a new outstation with a binary and an analog input sends in answer to a request
 fn answer(function: u8, objects: &[u8]) -> Vec<u8> {
     let address = EndpointAddress::try_new(1024).unwrap();
     let mut database = Database::new(DatabaseConfig::new(EventBufferConfig::no_events()));
+    database.add(0, None, BinaryInputConfig::default());
     database.add(0, None, AnalogInputConfig::default());
     let mut outstation = Outstation::new(
         &ChannelConfig::default(),

@@ -301,7 +301,7 @@ impl EventBuffer {
     pub(super) fn type_count(&self) -> TypeCount {
         let mut count = TypeCount::default();
         for group in &self.groups {
-            add(count.get_mut(group.point_type), group.len());
+            count.add(group.point_type, group.len());
         }
         count
     }

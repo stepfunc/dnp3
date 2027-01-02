@@ -95,7 +95,7 @@ jobs:
         run: cargo clippy -p dnp3 --all-targets ${{ matrix.feature-args }} -- -D warnings
   # Check the no_std crate with every combination of its features that has a role, and its tests,
   # which need every default feature, with every combination of the rest. cargo-hack reads them from Cargo.toml,
-  # so a new feature is covered without a change here. log and tracing can't be enabled together, so
+  # so a new feature is covered without a change here, except in the list for the tests. log and tracing can't be enabled together, so
   # each has a job, and the third has neither
   feature-combinations:
     strategy:

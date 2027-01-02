@@ -108,16 +108,6 @@ impl UpdatableFlags for DoubleBitBinaryInput {
     }
 }
 
-impl Default for DoubleBitBinaryInput {
-    fn default() -> Self {
-        Self::new(
-            DoubleBit::Indeterminate,
-            Flags::RESTART,
-            Time::unsynchronized(0),
-        )
-    }
-}
-
 impl StaticVariation<DoubleBitBinaryInput> for StaticDoubleBitBinaryInputVariation {
     fn promote(&self, value: &DoubleBitBinaryInput) -> Self {
         if let StaticDoubleBitBinaryInputVariation::Group3Var1 = self {
@@ -148,6 +138,7 @@ impl BitConverter for DoubleBit {
     const NUM_BITS: u8 = 2;
 
     fn to_mask(&self) -> u8 {
+        // a table takes over 200 bytes less flash than packing `to_bit_pair`
         match self {
             Self::Intermediate => 0b00,
             Self::DeterminedOff => 0b01,

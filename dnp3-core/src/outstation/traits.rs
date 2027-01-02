@@ -129,37 +129,23 @@ impl BufferState {
     }
 }
 
-/// The number of events of each type
+/// The number of events of each type, in the order of [`PointType::ALL`]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct TypeCount {
-    binary_input: usize,
-    #[cfg(feature = "double-bit-inputs")]
-    double_bit_binary_input: usize,
-    binary_output_status: usize,
-    counter: usize,
-    frozen_counter: usize,
-    analog_input: usize,
-    analog_output_status: usize,
-    octet_string: usize,
-}
+pub(crate) struct TypeCount([usize; PointType::ALL.len()]);
 
 impl TypeCount {
     pub(crate) fn get(&self, point_type: PointType) -> usize {
-        let mut copy = *self;
-        *copy.get_mut(point_type)
+        let mut counts = PointType::ALL.iter().zip(self.0);
+        counts
+            .find(|(x, _)| **x == point_type)
+            .map_or(0, |(_, count)| count)
     }
 
-    pub(crate) fn get_mut(&mut self, point_type: PointType) -> &mut usize {
-        match point_type {
-            PointType::BinaryInput => &mut self.binary_input,
-            #[cfg(feature = "double-bit-inputs")]
-            PointType::DoubleBitBinaryInput => &mut self.double_bit_binary_input,
-            PointType::BinaryOutputStatus => &mut self.binary_output_status,
-            PointType::Counter => &mut self.counter,
-            PointType::FrozenCounter => &mut self.frozen_counter,
-            PointType::AnalogInput => &mut self.analog_input,
-            PointType::AnalogOutputStatus => &mut self.analog_output_status,
-            PointType::OctetString => &mut self.octet_string,
+    pub(crate) fn add(&mut self, point_type: PointType, events: usize) {
+        for (x, count) in PointType::ALL.iter().zip(&mut self.0) {
+            if *x == point_type {
+                *count = count.saturating_add(events);
+            }
         }
     }
 }
